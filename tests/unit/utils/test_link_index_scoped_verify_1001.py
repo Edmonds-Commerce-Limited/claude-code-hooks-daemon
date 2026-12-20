@@ -258,7 +258,9 @@ class TestWriteBack:
             (root / name).mkdir(parents=True)
         index = build_link_index(str(root))
         index.age_for_tests(seconds=3600)
-        monkeypatch.setattr(link_index, "BUILD_DIRECTORY_CAP", index.directory_count_for_tests() + 1)
+        monkeypatch.setattr(
+            link_index, "BUILD_DIRECTORY_CAP", index.directory_count_for_tests() + 1
+        )
         (root / "a" / "new").mkdir()
         assert index.verify_under(str(root / "a")).complete
         assert str(root / "a" / "new") in index.directory_keys_for_tests()

@@ -77,6 +77,14 @@ _CORRUPT: Final[str] = "the project link index is corrupt"
 _UNCLASSIFIED: Final[str] = "the project link index holds a link whose target cannot be told"
 _UNLISTED: Final[str] = "the project link index holds a directory that cannot be listed"
 
+#: A scoped verify stopped because the judgement's own time ran out, not the index's deadline.
+#: It says nothing about the index, so it neither releases it nor starts a rebuild.
+JUDGEMENT_BUDGET: Final[str] = "the judgement ran out of time before the link index was verified"
+#: The scope of a scoped verify is a link: it is never listed (a listing would be spelled through it).
+SCOPE_IS_LINK: Final[str] = "the scope of the link index verify is a link"
+#: The scope of a scoped verify cannot be stat-ed.
+SCOPE_UNREADABLE: Final[str] = "the scope of the link index verify cannot be stat-ed"
+
 #: The stops that are only time or size (GitHub #958): the secret guard warns on them.
 #: The rest (an unreadable root, a corrupt index, an unknown link target, an
 #: unlistable directory) say something is unknown about the tree itself.
@@ -110,6 +118,11 @@ class _Listing:
         object.__setattr__(
             self, "well_formed", _well_formed(self.directory, (*self.children, *self.links))
         )
+
+
+#: Directories proved during ONE judgement, in the index's spelling (design C2). A listing enters
+#: only from a scoped verify that finished, and the holder drops it when the judgement ends.
+ProvenListings = dict[str, _Listing]
 
 
 @dataclass(frozen=True)
@@ -241,27 +254,102 @@ class LinkIndex:
 
     def verify(self) -> Bounded[LinkScanResult]:
         """What the project holds NOW, or a stopped result naming why that cannot be told."""
+        return self._verify(self.root, None, None)
+
+    def verify_under(
+        self,
+        scope: str,
+        *,
+        budget_seconds: float | None = None,
+        proven: ProvenListings | None = None,
+    ) -> Bounded[LinkScanResult]:
+        """What ``scope`` and the directories below it hold NOW (GitHub #1001, design C1).
+
+        The whole verify's per-directory proof, unchanged, started at ``scope``
+        instead of the project root: the links it reports are exactly the whole
+        verify's links lying under ``scope``. ``scope`` must be a real directory
+        spelled as this index spells it; the caller derives it from the read root's
+        real path only. A scope that is a file or is missing holds no link (an empty
+        finished result, nothing written); one that is a link, or cannot be stat-ed,
+        stops the result, and is never listed.
+
+        ``budget_seconds`` is what the caller's judgement has left: the verify gives
+        up after the lesser of it and :data:`VERIFY_DEADLINE_SECONDS`, and a stop on
+        the budget is reported as :data:`JUDGEMENT_BUDGET`. ``proven`` holds the
+        directories already proved in this judgement: they are not lstat-ed or listed
+        again, but are still visited, so every link below ``scope`` is reported. A
+        finished scoped verify enters what it proved. A stopped one writes nothing to
+        the index and proves nothing.
+
+        Raises:
+            ValueError: ``scope`` is not the project root or a path below it.
+        """
+        if scope != os.path.normpath(scope) or (
+            scope != self.root and not scope.startswith(self.root.rstrip("/") + "/")
+        ):
+            raise ValueError(
+                f"scope {scope!r} is not a normalised path under the link index root {self.root!r}"
+            )
+        return self._verify(scope, budget_seconds, proven)
+
+    def _verify(
+        self, scope: str, budget_seconds: float | None, proven: ProvenListings | None
+    ) -> Bounded[LinkScanResult]:
         empty = LinkScanResult((), ())
         if self._overflowed:
             return stopped(empty, _OVERFLOWED)
         with self._lock:
             if self._released is not None:
                 return stopped(empty, self._released)
-            return self._verify_locked(empty)
+            return self._verify_locked(empty, scope, budget_seconds, proven)
 
-    def _verify_locked(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
-        deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
+    def directory_keys_for_tests(self) -> frozenset[str]:
+        """Every directory the index holds a listing for (tests only)."""
+        with self._lock:
+            return frozenset(self._listings)
+
+    def _verify_locked(
+        self,
+        empty: LinkScanResult,
+        scope: str,
+        budget_seconds: float | None,
+        proven: ProvenListings | None,
+    ) -> Bounded[LinkScanResult]:
+        whole = scope == self.root
+        if budget_seconds is None or budget_seconds >= VERIFY_DEADLINE_SECONDS:
+            deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
+            deadline_reason = _DEADLINE
+        else:
+            deadline = time.monotonic() + budget_seconds
+            deadline_reason = JUDGEMENT_BUDGET
         racy_ns = int(RACY_SECONDS * _NANOSECONDS)
-        if isinstance(_lstat(self.root), OSError):
-            return stopped(empty, _UNREADABLE)
+        # The scope's own lstat, taken once and used as its identity below. A scope the
+        # judgement already proved was lstat-ed (and was no link) earlier in it.
+        carried: os.stat_result | None = None
+        if proven is None or scope not in proven:
+            first = _lstat(scope)
+            if isinstance(first, OSError):
+                if whole:
+                    return stopped(empty, _UNREADABLE)
+                if first.errno in (errno.ENOENT, errno.ENOTDIR):
+                    return finished(empty)
+                return stopped(empty, SCOPE_UNREADABLE)
+            if not whole:
+                if stat.S_ISLNK(first.st_mode):
+                    return stopped(empty, SCOPE_IS_LINK)
+                if not stat.S_ISDIR(first.st_mode):
+                    return finished(empty)
+            carried = first
         holding: list[str] = []
         directory_links: list[str] = []
         links: list[str] = []
         unclassified = False
         unlisted = False
         relisted = 0
+        # True once the walk differs from the stored listings: a relisted, substituted or gone directory.
+        changed = False
         seen: dict[str, _Listing] = {}
-        queue: deque[str] = deque([self.root])
+        queue: deque[str] = deque([scope])
         # Bound once: this loop runs once per directory of the project (GitHub #1001).
         monotonic = time.monotonic
         stored_listing = self._listings.get
@@ -270,37 +358,51 @@ class LinkIndex:
         directory_cap = BUILD_DIRECTORY_CAP
         while queue:
             if monotonic() > deadline:
-                return stopped(empty, _DEADLINE)
+                return stopped(empty, deadline_reason)
             path = next_path()
             stored = stored_listing(path)
             if stored is not None and (stored.directory != path or not stored.well_formed):
                 return stopped(empty, _CORRUPT)
-            now: os.stat_result | None
-            try:
-                now = lstat(path)
-            except OSError as exc:
-                log_and_continue(
-                    logger,
-                    exc,
-                    reason="a directory the link index cannot stat is listed again (fail closed)",
-                    level=logging.DEBUG,
-                )
-                now = None
-            if now is None and stored is not None and not os.path.lexists(path):
-                # Gone since it was listed: a removal adds no link.
-                continue
-            current = stored
-            if (
-                current is None
-                or current.unlistable
-                or now is None
-                or current.identity != _identity(now)
-                or now.st_ctime_ns + racy_ns >= current.listed_at_ns
-            ):
-                relisted += 1
-                if relisted > VERIFY_RELIST_CAP:
-                    return stopped(empty, _STALE)
-                current = _list(path, now)
+            shared = None if proven is None else proven.get(path)
+            if shared is not None:
+                # Proved earlier in this judgement: not proved again, still visited.
+                if shared.directory != path or not shared.well_formed:
+                    return stopped(empty, _CORRUPT)
+                current = shared
+                changed = changed or current is not stored
+            else:
+                now: os.stat_result | None
+                if carried is not None:
+                    now, carried = carried, None
+                else:
+                    try:
+                        now = lstat(path)
+                    except OSError as exc:
+                        log_and_continue(
+                            logger,
+                            exc,
+                            reason="a directory the link index cannot stat is listed again (fail closed)",
+                            level=logging.DEBUG,
+                        )
+                        now = None
+                if now is None and stored is not None and not os.path.lexists(path):
+                    # Gone since it was listed: a removal adds no link.
+                    changed = True
+                    continue
+                if (
+                    stored is None
+                    or stored.unlistable
+                    or now is None
+                    or stored.identity != _identity(now)
+                    or now.st_ctime_ns + racy_ns >= stored.listed_at_ns
+                ):
+                    relisted += 1
+                    if relisted > VERIFY_RELIST_CAP:
+                        return stopped(empty, _STALE)
+                    current = _list(path, now)
+                    changed = True
+                else:
+                    current = stored
             seen[path] = current
             if len(seen) > directory_cap:
                 self._overflowed = True
@@ -319,11 +421,39 @@ class LinkIndex:
                 elif kind is _LinkKind.DIRECTORY:
                     directory_links.append(link)
             queue.extend(current.children)
-        self._listings = seen
+        if whole:
+            self._listings = seen
+        elif changed and not self._replace_subtree(scope, seen):
+            return stopped(empty, _OVERFLOWED)
         result = LinkScanResult(tuple(holding), tuple(directory_links), tuple(links))
         if unlisted:
             return stopped(result, _UNLISTED)
-        return stopped(result, _UNCLASSIFIED) if unclassified else finished(result)
+        if unclassified:
+            return stopped(result, _UNCLASSIFIED)
+        if proven is not None:
+            proven.update(seen)
+        return finished(result)
+
+    def _replace_subtree(self, scope: str, seen: dict[str, _Listing]) -> bool:
+        """Store ``seen`` as everything at or under ``scope``; False when the index outgrew its cap.
+
+        Keys at or under ``scope`` that this walk did not reach (a deleted tree) are
+        dropped; no key elsewhere is touched. No stored listing is trusted without its
+        identity check in the verify that reads it, so the keys left in place stay
+        harmless. The whole index is counted against :data:`BUILD_DIRECTORY_CAP`, and
+        past it the index is marked overflowed and cleared, as a whole verify does:
+        no listing is ever truncated or evicted to fit.
+        """
+        prefix = scope.rstrip("/") + "/"
+        listings = self._listings
+        for key in [k for k in listings if (k == scope or k.startswith(prefix)) and k not in seen]:
+            del listings[key]
+        listings.update(seen)
+        if len(listings) > BUILD_DIRECTORY_CAP:
+            self._overflowed = True
+            self._listings = {}
+            return False
+        return True
 
     def age_for_tests(self, *, seconds: float) -> None:
         """Pretend every directory was listed ``seconds`` later than its ctime (tests only)."""
@@ -395,14 +525,45 @@ _retry_after: dict[str, float] = {}
 def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
     """The verified scan of ``root``'s index; None while there is none (a build is started)."""
     key = os.path.normpath(root)
+    held = _held_index(key)
+    if held is None:
+        return None
+    return _recovering(key, held, held.verify())
+
+
+def link_scan_under(
+    root: str, scope: str, *, budget_seconds: float | None, proven: ProvenListings | None
+) -> Bounded[LinkScanResult] | None:
+    """The verified scan of what lies under ``scope`` in ``root``'s index; None while there is none.
+
+    :meth:`LinkIndex.verify_under` with the same recovery as :func:`link_scan_for`,
+    except that a stop on the judgement's own budget (:data:`JUDGEMENT_BUDGET`) says
+    nothing about the index: it releases nothing and starts no build.
+    """
+    key = os.path.normpath(root)
+    held = _held_index(key)
+    if held is None:
+        return None
+    return _recovering(
+        key, held, held.verify_under(scope, budget_seconds=budget_seconds, proven=proven)
+    )
+
+
+def _held_index(key: str) -> LinkIndex | None:
+    """The index held for ``key``, or None with a background build started."""
     with _lock:
         held = _indexes.get(key)
         if held is not None:
             _indexes.move_to_end(key)
     if held is None:
         _start_build(key)
-        return None
-    result = held.verify()
+    return held
+
+
+def _recovering(
+    key: str, held: LinkIndex, result: Bounded[LinkScanResult]
+) -> Bounded[LinkScanResult]:
+    """``result``, after releasing a stale or corrupt index and starting the rebuild it needs."""
     if not result.complete and result.reason in (_OVERFLOWED, _STALE, _DEADLINE, _CORRUPT):
         if result.reason in (_STALE, _CORRUPT):
             # Neither recovers on a later verify; a deadline miss may, so it keeps its listings.

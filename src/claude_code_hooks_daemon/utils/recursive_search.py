@@ -59,7 +59,11 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
-from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
+from claude_code_hooks_daemon.utils.link_reach import (
+    LinkFollow,
+    judgement_share,
+    reached_through_links,
+)
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import (
     ExemptHook,
@@ -836,6 +840,18 @@ def protected_reach(
     on_fail_closed: Callable[[str], None] | None = None,
 ) -> Reach | None:
     """:func:`protected_reached`, saying also whether a link was followed to the file."""
+    # One snapshot of the directories for all of this call's reads (Plan 00652, design C2).
+    with judgement_share():
+        return _protected_reach(reads, index, is_exempt, on_stopped, on_fail_closed)
+
+
+def _protected_reach(
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    is_exempt: ExemptHook | None,
+    on_stopped: Callable[[str], None] | None,
+    on_fail_closed: Callable[[str], None] | None,
+) -> Reach | None:
     for read in reads:
         if read.physical and _outside_project(read.root, index):
             # `link/..` stepped out of a link to a place the project's index never listed

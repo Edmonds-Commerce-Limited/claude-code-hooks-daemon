@@ -298,14 +298,18 @@ class TestScopeShapes:
         assert _reach(Path(f"{linked}/tree//deep/"), LinkFollow.ALL, index) == _GLOB
 
     def test_the_project_reached_through_a_symlink_is_scoped_in_the_index_spelling(
-        self, linked: Path, tmp_path: Path
+        self, linked: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         alias = tmp_path / "alias-of-project"
         alias.symlink_to(linked)
         index = index_project(alias, _PATTERNS)
         _with_link_index(alias)
-        assert _reach(alias / "tree", LinkFollow.ALL, index) == _GLOB
-        assert _reach(linked / "tree", LinkFollow.ALL, index) == _GLOB
+        scoped = [_reach(root / "tree", LinkFollow.ALL, index) for root in (alias, linked)]
+        monkeypatch.setattr(
+            link_reach._Links, "beneath", _whole_verify_beneath(link_reach._Links.beneath)
+        )
+        whole = [_reach(root / "tree", LinkFollow.ALL, index) for root in (alias, linked)]
+        assert scoped == whole
         held = link_index._indexes[os.path.normpath(str(alias))]
         prefix = str(alias) + "/"
         assert all(
@@ -315,12 +319,14 @@ class TestScopeShapes:
     def test_a_scope_that_is_not_its_own_real_path_stops_and_denies(
         self, linked: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        (linked / "alias").symlink_to(linked / "tree")
         index = _settled(linked)
         real_realpath = os.path.realpath
         tree = str(linked / "tree")
 
         def lying(path: str) -> str:
-            return str(linked / "tree" / "deep") if path == tree else real_realpath(path)
+            # The root's real path is reported as the alias, whose own real path is the tree.
+            return str(linked / "alias") if path == tree else real_realpath(path)
 
         monkeypatch.setattr(os.path, "realpath", lying)
         assert _reach(linked / "tree", LinkFollow.ALL, index) == _GLOB
@@ -407,7 +413,15 @@ def _write_random_project(root: Path, outside: Path, rng: random.Random) -> list
         child = parent / f"d{number}"
         child.mkdir()
         directories.append(child)
-    kinds = ["protected-file", "protected-dir", "plain-file", "inner-dir", "outer", "dangling", "loop"]
+    kinds = [
+        "protected-file",
+        "protected-dir",
+        "plain-file",
+        "inner-dir",
+        "outer",
+        "dangling",
+        "loop",
+    ]
     for number in range(rng.randint(1, 14)):
         link = rng.choice(directories) / f"l{number}"
         kind = rng.choice(kinds)

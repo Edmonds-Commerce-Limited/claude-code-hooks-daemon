@@ -28,18 +28,21 @@ with no link index for a root above it), and any stop for a caller without
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import logging
 import os
 import stat
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from enum import Enum
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.utils import link_index
+from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
@@ -52,6 +55,7 @@ WALK_DIRECTORY_CAP: Final[int] = 4096
 LINK_CAP: Final[int] = 4096
 #: Wall-clock budget of one judgement (the read is then denied).
 DEADLINE_SECONDS: Final[float] = 2.0
+_DEADLINE_PASSED: Final[str] = "the walk passed its deadline"
 
 
 class LinkFollow(Enum):
@@ -103,6 +107,32 @@ def _kind(link: str) -> _Kind:
     return _Kind.DIRECTORY if stat.S_ISDIR(mode) else _Kind.FILE
 
 
+#: The directories proved during the current judgement, by project root (design C2); None outside one.
+#: Set only by :func:`judgement_share` and reset when it ends, so nothing outlives the call; it is
+#: kept apart from ``secret_file_matching``'s computed-``cd`` scan, which needs the whole project.
+_judgement_share: contextvars.ContextVar[dict[str, link_index.ProvenListings] | None] = (
+    contextvars.ContextVar("link_reach_judgement_share", default=None)
+)
+
+
+@contextlib.contextmanager
+def judgement_share() -> Iterator[None]:
+    """Share the directories proved by the link-following reads inside it, until it ends.
+
+    A tool call's reads are judged against one snapshot taken during the judgement:
+    the command runs after all of them. Re-entrant: a nested use joins the share of
+    the outermost one.
+    """
+    if _judgement_share.get() is not None:
+        yield
+        return
+    token = _judgement_share.set({})
+    try:
+        yield
+    finally:
+        _judgement_share.reset(token)
+
+
 class _Links:
     """Where the links below a directory are found: the link index, else a bounded walk."""
 
@@ -110,16 +140,31 @@ class _Links:
         self._root = os.path.normpath(project_root)
         self._real_root = os.path.realpath(project_root)
         self._deadline = deadline
-        self._scan_read = False
-        self._indexed: tuple[str, ...] | None = None
+        shares = _judgement_share.get()
+        # The directories proved in this judgement, reused by every read in it (design C2).
+        self._proven: link_index.ProvenListings = (
+            {} if shares is None else shares.setdefault(self._root, {})
+        )
 
-    def _index_links(self) -> tuple[str, ...] | None:
-        if not self._scan_read:
-            self._scan_read = True
-            scan = link_index.link_scan_for(self._root)
-            if scan is not None and scan.complete:
-                self._indexed = scan.value.links
-        return self._indexed
+    def _scan_under(self, scope: str) -> Bounded[link_index.LinkScanResult] | None:
+        """The link index's verified scan of ``scope``, within what the judgement has left."""
+        remaining = self._deadline - time.monotonic()
+        if remaining < 0:
+            raise _OutOfBudget(_DEADLINE_PASSED)
+        return link_index.link_scan_under(
+            self._root, scope, budget_seconds=remaining, proven=self._proven
+        )
+
+    def _links_under(self, scope: str) -> list[str] | None:
+        """Every link below ``scope`` from the link index; None when it cannot say (walk instead)."""
+        scan = self._scan_under(scope)
+        if scan is not None and not scan.complete and scan.reason == link_index.SCOPE_IS_LINK:
+            # The scope was swapped for a link after its real path was taken: resolve it once more.
+            again = self._in_project(os.path.realpath(scope))
+            scan = None if again is None else self._scan_under(again)
+        if scan is not None and not scan.complete and scan.reason == link_index.JUDGEMENT_BUDGET:
+            raise _OutOfBudget("the judgement ran out of time verifying the link index")
+        return list(scan.value.links) if scan is not None and scan.complete else None
 
     def _in_project(self, path: str) -> str | None:
         """``path`` spelled as the link index spells it, when it lies in the project."""
@@ -131,25 +176,33 @@ class _Links:
 
     def beneath(self, directory: str) -> list[str]:
         """Every link below ``directory`` (it may itself be a link, which is followed)."""
+        if time.monotonic() > self._deadline:
+            raise _OutOfBudget(_DEADLINE_PASSED)
         lexical = os.path.normpath(directory)
         real = os.path.realpath(directory)
-        spelled = [s for s in dict.fromkeys((lexical, real)) if s]
-        placed = [p for p in (self._in_project(s) for s in spelled) if p is not None]
-        if placed:
-            indexed = self._index_links()
-            if indexed is not None:
-                return [link for link in indexed if any(_strictly_under(link, p) for p in placed)]
-            return self._walk(lexical)
-        if any(_is_under(self._real_root, s) or _is_under(self._root, s) for s in spelled):
+        scope = self._in_project(real)
+        if scope is not None:
+            # The links below a root are the links of the directories reachable from its
+            # REAL path, so only that spelling is verified (design C1, R4): never the lexical
+            # one, which may run through a link the index does not follow.
+            if self._in_project(os.path.realpath(scope)) != scope:
+                raise _Stopped("a read root's scope is not its own real path")
+            indexed = self._links_under(scope)
+            return self._walk(lexical) if indexed is None else indexed
+        if any(
+            _is_under(self._real_root, s) or _is_under(self._root, s)
+            for s in dict.fromkeys((lexical, real))
+            if s
+        ):
             # A root above the project (``/`` for a read that cannot be placed): the
             # project's links are judged, and only the link index lists them all.
-            indexed = self._index_links()
+            indexed = self._links_under(self._root)
             if indexed is None:
                 # GitHub #994, owner rule 41: with no index the project is walked within the
                 # same bounds as any root inside it, so a real link is still found and denied;
                 # only a walk stopped on its deadline or cap is a budget stop, which warns.
                 return self._walk(self._root)
-            return list(indexed)
+            return indexed
         return self._walk(lexical)
 
     def _walk(self, directory: str) -> list[str]:
@@ -159,7 +212,7 @@ class _Links:
         listed = 0
         while queue:
             if time.monotonic() > self._deadline:
-                raise _OutOfBudget("the walk passed its deadline")
+                raise _OutOfBudget(_DEADLINE_PASSED)
             listed += 1
             if listed > WALK_DIRECTORY_CAP:
                 raise _OutOfBudget("the walk passed its directory cap")
@@ -217,9 +270,10 @@ def reached_through_links(
     if not _is_directory(root):
         return None
     deadline = deadline_within(DEADLINE_SECONDS)
-    links = _Links(index.project_root, deadline)
     try:
-        return _judge(root, follow, index, links, is_exempt, deadline)
+        with judgement_share():
+            links = _Links(index.project_root, deadline)
+            return _judge(root, follow, index, links, is_exempt, deadline)
     except _OutOfBudget as stopped:
         if on_stopped is None:
             logger.debug("link-following read not judged in time: %s (fail closed)", stopped)
