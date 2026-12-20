@@ -326,6 +326,7 @@ evaluated cheapest-first:
 | ----------------- | ------------------------------------------------------------------------------ |
 | `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)          |
 | `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream           |
+| `remote-held`     | Another live remote branch holds the tip, or the branch's OWN remote copy is at EXACTLY the local tip in the live `ls-remote` listing (never a tracking ref) |
 | `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else |
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
@@ -337,6 +338,12 @@ merged to HEAD". Nothing is at risk: a commit ahead of the upstream and absent
 from the protected ref would fail the ancestry test and never reach this tier.
 The tier is separate rather than folded into `merged` so that a reader can see
 which proof licensed the force flag.
+
+An own remote copy proves only the LOCAL delete, and only at exactly the local tip: a
+copy that is ahead, diverged, deleted, not present locally, or whose listing failed
+proves nothing. The remote copy keeps its own guards: `--remote-only` on it still needs
+the default, a declared line or a vote, because the branch's own copy is never a holder
+of its own remote delete.
 
 Blocking preconditions -- the current branch, a branch checked out in any
 worktree, a protected branch name -- refuse absolutely; nothing overrides them.
@@ -2904,7 +2911,7 @@ handlers:
 | **Type**       | Blocking            |
 | **Event**      | PreToolUse          |
 
-**Description:** Ensures `gh issue view` commands always include the `--comments` flag. Issue comments often contain critical context, clarifications, and updates not in the issue body. Blocks the command and suggests `--json title,body,state,comments`, which returns the body and the comments; `--comments` is still allowed, but without a terminal it prints only the comments and drops the body.
+**Description:** Ensures `gh issue view` commands request the body and the comments with `--json`. Issue comments often contain critical context, clarifications, and updates not in the issue body. Blocks the command and suggests `--json title,body,state,comments`, which returns both. `--comments` alone is not the form to use: without a terminal it prints only the comments and drops the body, and gh refuses it together with `--json`. A quoted argument that merely mentions `gh issue view` (a `--search` value) is text, not a view.
 
 **Example trigger:**
 
@@ -2966,13 +2973,13 @@ handlers:
 | **Type**       | Blocking         |
 | **Event**      | PreToolUse       |
 
-**Description:** Ensures `gh pr view` always includes the `--comments` flag. PR comments carry review feedback, reviewer requests and decisions that never appear in the PR body; reading the body alone routinely misses the reason the PR is open.
+**Description:** Ensures `gh pr view` requests the body and the comments with `--json`. PR comments carry review feedback, reviewer requests and decisions that never appear in the PR body; reading the body alone routinely misses the reason the PR is open.
 
 **Blocked:** `gh pr view 123`, `gh pr view 123 --repo owner/repo`
 
-**Allowed:** `gh pr view 123 --json title,body,state,author,comments` (the suggested form), `gh pr view 123 --comments`
+**Allowed:** `gh pr view 123 --json title,body,state,author,comments` (the suggested form)
 
-Without a terminal, `--comments` prints only the comments and drops the PR body, so the deny suggests the `--json` form. When using `--json`, include `comments` in the field list.
+Without a terminal, `--comments` alone prints only the comments and drops the PR body, and gh refuses it together with `--json`, so use the `--json` form and include `comments` in the field list. A quoted argument that merely mentions `gh pr view` is text, not a view.
 
 **Config example:**
 
@@ -5895,8 +5902,8 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `resume_guard`                  | PreToolUse        | 39       | A SendMessage cold-resuming a large stopped agent (mode: deny)                  |
 | `subagent_handoff_gate`         | SubagentStop      | 11       | An over-hard-budget agent's stop with no handoff file (three blocks max)        |
 | `branch_creation_guard`         | PreToolUse        | 40       | a new branch while open work branches are at branches.wip.cap                   |
-| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --comments                                                |
-| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --comments                                                   |
+| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --json comments                                           |
+| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --json comments                                              |
 | `plan_time_estimates`           | PreToolUse        | 40       | Time estimates in plan docs                                                     |
 | `npm_command`                   | PreToolUse        | 50       | Non-llm: npm commands                                                           |
 | `github_issue_assignment_guard` | PreToolUse        | 53       | Issue-tied work on an unclaimed, foreign or unapproved-author issue             |

@@ -66,3 +66,5 @@ class Judgement:
     #: Pressure mode (DESIGN.md section 5.5) acts on this, never on LIVE itself.
     ttl_hold: Verdict | None = None
     ttl_hold_proofs: tuple[Proof, ...] = ()
+    #: The reasons of the ladder behind :attr:`ttl_hold`: why the entry would be that, if due.
+    ttl_hold_reasons: tuple[str, ...] = ()
