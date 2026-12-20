@@ -505,9 +505,17 @@ class DaemonController:
         # (Plan 00655). Deferred only: it writes into the clone's hooks directory,
         # which a controller built by a test or the docs CLI must not.
         def install_pre_push_hook() -> None:
-            from claude_code_hooks_daemon.pre_push_guard import install_pre_push_hook
+            from claude_code_hooks_daemon import pre_push_guard
 
-            logger.info("pre-push hook: %s", install_pre_push_hook(workspace_root))
+            answer = pre_push_guard.install_pre_push_hook(workspace_root)
+            if answer != "manual":
+                logger.info("pre-push hook: %s", answer)
+                return
+            gap = pre_push_guard.pre_push_hook_gap(workspace_root)
+            logger.warning(
+                "pre-push hook: manual - %s",
+                gap or "the daemon could not install it; the push-time landing check is off",
+            )
 
         # Validate configuration at startup (fail-open: degraded mode on errors).
         # Never deferred: degraded mode changes how requests are answered.

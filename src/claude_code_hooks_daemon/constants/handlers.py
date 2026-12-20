@@ -1056,6 +1056,13 @@ class HandlerID:
         display_name="git-filemode-checker",
     )
 
+    # Pre-push hook gap checker (SessionStart handler, issue 919)
+    PRE_PUSH_HOOK_GAP_CHECKER = HandlerIDMeta(
+        class_name="PrePushHookGapCheckerHandler",
+        config_key="pre_push_hook_gap_checker",
+        display_name="pre-push-hook-gap-checker",
+    )
+
     # Plan 00116 Phase 4: resets DisclosureTracker state for the firing agent
     # on SessionStart (Decision E -- clear/new session has no memory of any
     # verbose block already shown, so the next fire must be verbose again).
@@ -1591,6 +1598,7 @@ HandlerKey = Literal[
     "hedging_language_nitpick",
     "optimal_config_checker",
     "git_filemode_checker",
+    "pre_push_hook_gap_checker",
     "web_search_year",
     "suggest_status_line",
     "global_npm_advisor",

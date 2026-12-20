@@ -625,6 +625,8 @@ class Priority:
     PLUGIN_HOOKS_ADVISOR = 51
     OPTIMAL_CONFIG_CHECKER = 52
     GIT_FILEMODE_CHECKER = 53
+    # Same slot as git_filemode_checker: both report a git setting that defeats a hook.
+    PRE_PUSH_HOOK_GAP_CHECKER = 53
     GITIGNORE_SAFETY_CHECKER = 54
     SUGGEST_STATUSLINE = 55
     VERSION_CHECK = 55

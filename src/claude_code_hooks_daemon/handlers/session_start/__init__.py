@@ -19,6 +19,7 @@ from .model_fallback_detector import ModelFallbackDetectorHandler
 from .optimal_config_checker import OptimalConfigCheckerHandler
 from .persistent_cron_assertor import PersistentCronAssertorHandler
 from .plan_qa_sweep import PlanQaSweepHandler
+from .pre_push_hook_gap_checker import PrePushHookGapCheckerHandler
 from .project_handler_load_checker import ProjectHandlerLoadCheckerHandler
 from .relay_binary_checker import RelayBinaryCheckerHandler
 from .remote_docs_staleness import RemoteDocsStalenessHandler
@@ -53,6 +54,7 @@ __all__ = [
     "OptimalConfigCheckerHandler",
     "PersistentCronAssertorHandler",
     "PlanQaSweepHandler",
+    "PrePushHookGapCheckerHandler",
     "ProjectHandlerLoadCheckerHandler",
     "RelayBinaryCheckerHandler",
     "RemoteDocsStalenessHandler",
