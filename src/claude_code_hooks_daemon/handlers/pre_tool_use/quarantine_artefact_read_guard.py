@@ -107,6 +107,11 @@ _RULE = Rule(
 _NOT_JUDGED_PATTERN: Final[str] = "<not-judged>"
 #: The detail of a finding for a call whose paths could not be placed (no artefact is named).
 _UNPLACED_DETAIL: Final[str] = "a path in this call could not be placed"
+#: GitHub #998: a fail-closed finding names its cause, so it never reads as a real match.
+_GIVE_UP_CAUSE: Final[str] = (
+    "Cause: {detail}. This is a give-up deny: no artefact was found; the guard could "
+    "not finish judging this call, so it fails closed."
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the index of "
     "quarantined artefacts is not available yet (the daemon has just started, or "
@@ -236,6 +241,18 @@ def _ignore_stop(_why: str) -> None:
     """
 
 
+class _LinkWalkFailedClosedError(Exception):
+    """A link walk stopped for a reason other than time or size, so it fails closed (#998).
+
+    The deny route, like a :class:`ResolutionFailedError`: it carries why, so the deny
+    names the give-up instead of reading as a real reach.
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.reason = f"a link-following read could not be judged ({why})"
+
+
 class _ScanStoppedError(Exception):
     """A link walk stopped on its deadline or cap and no read reached an artefact (#994).
 
@@ -308,6 +325,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             pattern = self._evaluate_matched_pattern(hook_input)
         except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
             return (_NOT_JUDGED_PATTERN, doubt.reason)
+        except _LinkWalkFailedClosedError as closed:
+            return fail_closed_finding(self._effective_globs(), closed.reason)
         except _BUDGET_STOPS as stop:
             # GitHub #994, owner rule 41: a scan stopped on time or size warns. A read the
             # stop left placed, or a literal artefact path, is still denied first.
@@ -318,7 +337,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             )
             placed = self._budget_stopped_reach(stop)
             if placed is not None:
-                return (placed, placed)
+                return placed
             return self._literal_finding_or_advisory(
                 hook_input, _BUDGET_STOP_REASON.format(why=_stop_why(stop))
             )
@@ -404,15 +423,30 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             )
             return None
 
-    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> str | None:
-        """The artefact glob a read the stop left placed reaches (an absolute root), else None."""
+    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> tuple[str, str] | None:
+        """``(glob, detail)`` when a read the stop left placed reaches an artefact, else None.
+
+        A placed read whose own link walk failed closed is a give-up deny that says why
+        (GitHub #998), never a bare glob.
+        """
         if not isinstance(stop, recursive_search.BudgetStoppedSearchError) or not stop.reads:
             return None
         index = self._index(self._effective_globs())
         if index is None:
             return None
-        reached = recursive_search.protected_reached(stop.reads, index, on_stopped=_ignore_stop)
-        return None if reached is None else reached[0]
+        failed: list[str] = []
+        reached = recursive_search.protected_reached(
+            stop.reads, index, on_stopped=_ignore_stop, on_fail_closed=failed.append
+        )
+        if reached is None:
+            return None
+        if failed:
+            finding = fail_closed_finding(
+                self._effective_globs(), _LinkWalkFailedClosedError(failed[0]).reason
+            )
+            if finding is not None:
+                return finding
+        return (reached[0], reached[0])
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
@@ -564,8 +598,14 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return _NOT_JUDGED_PATTERN
         stopped: list[str] = []
-        reached = recursive_search.protected_reached(reads, index, on_stopped=stopped.append)
+        failed: list[str] = []
+        reached = recursive_search.protected_reached(
+            reads, index, on_stopped=stopped.append, on_fail_closed=failed.append
+        )
         if reached is not None:
+            if failed:
+                # The first hit ends the search, so this one is the walk that failed closed.
+                raise _LinkWalkFailedClosedError(failed[0])
             return reached[0]
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
@@ -619,6 +659,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.REPL:
             message += f"\n\n{_REPL_CAUSE}"
         message += f"\n\nMatched glob: `{pattern}`"
+        if detail != pattern:
+            message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
 
         return GatingResult(decision=Decision.DENY, reason=message)
 

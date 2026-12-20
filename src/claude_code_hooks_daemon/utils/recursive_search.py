@@ -795,6 +795,7 @@ def protected_reached(
     *,
     is_exempt: ExemptHook | None = None,
     on_stopped: Callable[[str], None] | None = None,
+    on_fail_closed: Callable[[str], None] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, searched root)`` when one of ``reads`` reaches a protected file in ``index``.
 
@@ -804,9 +805,12 @@ def protected_reached(
     stops before judging every link is handed to ``on_stopped`` and the other reads
     are still judged (GitHub #952); with no ``on_stopped`` it fails closed. A raise while
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
-    every caller denies: a read that could not be judged is never allowed.
+    every caller denies: a read that could not be judged is never allowed. A link walk
+    that fails closed for any other reason is handed to ``on_fail_closed`` with why.
     """
-    reach = protected_reach(reads, index, is_exempt=is_exempt, on_stopped=on_stopped)
+    reach = protected_reach(
+        reads, index, is_exempt=is_exempt, on_stopped=on_stopped, on_fail_closed=on_fail_closed
+    )
     return None if reach is None else (reach.pattern, reach.root)
 
 
@@ -829,6 +833,7 @@ def protected_reach(
     *,
     is_exempt: ExemptHook | None = None,
     on_stopped: Callable[[str], None] | None = None,
+    on_fail_closed: Callable[[str], None] | None = None,
 ) -> Reach | None:
     """:func:`protected_reached`, saying also whether a link was followed to the file."""
     for read in reads:
@@ -846,7 +851,12 @@ def protected_reach(
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
         hit = reached_through_links(
-            root, read.follows, index, is_exempt=is_exempt, on_stopped=on_stopped
+            root,
+            read.follows,
+            index,
+            is_exempt=is_exempt,
+            on_stopped=on_stopped,
+            on_fail_closed=on_fail_closed,
         )
         if hit is not None:
             return Reach(hit, root, True)
