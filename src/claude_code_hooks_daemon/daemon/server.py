@@ -462,10 +462,8 @@ def redacted_blocking_response(response_json: str) -> str:
     # The window is the log limit plus the longest term: any term STARTING
     # before the limit ends inside the window, so it is redacted whole.
     #
-    # The cut is made in RESPONSE positions: the log stops at the first
-    # character taken from the response at or beyond the limit, so the cut
-    # never ends inside a redacted region. A placeholder belongs to a term
-    # that started before the limit.
+    # The log keeps the characters taken from the response before the limit,
+    # with the placeholder of each term that starts before it.
     window = BLOCKING_RESPONSE_LOG_CHARS + max(len(term) for term in terms)
     windowed = response_json[:window]
     # Built from the window and the constant placeholder only: the terms

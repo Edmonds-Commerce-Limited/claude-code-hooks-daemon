@@ -174,7 +174,9 @@ def test_redaction_is_skipped_when_debug_logging_is_off() -> None:
 
 
 def test_redaction_runs_when_debug_logging_is_on() -> None:
-    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)) as terms:
+    with patch.object(
+        server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)
+    ) as terms:
         server_module.log_blocking_response(
             json.dumps({"decision": "block", "reason": REDACTION_TERM}), debug_enabled=True
         )
@@ -251,21 +253,58 @@ def _boundary_response(offset: int, term: str) -> str:
 def test_logged_response_starts_the_whole_redacted_response(
     response: str, terms: tuple[str, ...]
 ) -> None:
-    """The log is the start of the fully redacted response, cut at the limit."""
+    """The log holds no term, stays within the limit, and matches the full redaction.
+
+    When no term is longer than the placeholder the log is exactly the fully
+    redacted response cut at the limit. Otherwise the log may hide more than
+    the full redaction near the limit, never less.
+    """
     limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
     whole = sr.redact_text(response, terms)
 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
         logged = server_module.redacted_blocking_response(response)
 
-    assert whole.startswith(logged)
+    _assert_no_term_emitted(logged, terms)
     assert len(logged) <= limit
     if not any(len(t) > len(sr.REDACTED_PLACEHOLDER) for t in terms):
         assert logged == whole[:limit]
 
 
-def test_the_cut_never_ends_inside_a_term() -> None:
-    """With a 50-character term before and after the limit, the log ends clean."""
+def _assert_no_term_emitted(logged: str, terms: tuple[str, ...]) -> None:
+    """No term survives in the response text the log emits.
+
+    Placeholders, including one cut short at the limit, are masked first. A
+    term that occurs inside the placeholder text cannot be told apart from it,
+    so it is not checked here.
+    """
+    placeholder = sr.REDACTED_PLACEHOLDER
+    emitted = logged.replace(placeholder, "\x00")
+    for size in range(len(placeholder) - 1, 0, -1):
+        if emitted.endswith(placeholder[:size]):
+            emitted = emitted[:-size] + "\x00"
+            break
+    for term in (t for t in terms if t and not _in_placeholder(t)):
+        assert sr.redact_text(emitted, (term,)) == emitted
+
+
+def test_a_log_that_hides_more_than_the_full_redaction_still_holds_no_term() -> None:
+    """Two overlapping long terms near the limit: the log may hide extra text, never a term."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    long_term = "Y" * 50
+    joined_term = "a" + "z" * 10 + "Y" * 5
+    response = "x" * (limit - 1) + "a" + "z" * 10 + long_term + "tail"
+    terms = (long_term, joined_term)
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+        logged = server_module.redacted_blocking_response(response)
+
+    _assert_no_term_emitted(logged, terms)
+    assert len(logged) <= limit
+
+
+def test_a_long_term_is_redacted_whole() -> None:
+    """A term longer than the placeholder is redacted whole wherever it falls."""
     limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
     term = "q" * 10 + "abcdefghij" * 4
     response = term + "x" * (limit + 30 - len(term)) + term + "tail"
