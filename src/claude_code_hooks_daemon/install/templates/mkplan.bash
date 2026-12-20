@@ -482,10 +482,17 @@ resolve_meta_dir() {
     # The clone's config is the MAIN checkout's (where the shared plans worktree sits),
     # whichever worktree this is: a linked worktree on an older branch must not decide
     # the storage differently. The daemon's own readers use the same rule.
+    # A failed lookup is never hidden: git's own message stays on stderr. Inside a
+    # checkout the failure is fatal, because the fallback would be the worktree's own
+    # config, the very store this lookup exists to avoid. Only a directory that is not
+    # a git checkout at all (the probe below fails too) is its own config root.
     local config_root="$1" common_dir
-    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" &&
-        [[ "${common_dir##*/}" == ".git" ]]; then
-        config_root="${common_dir%/*}"
+    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)"; then
+        if [[ "${common_dir##*/}" == ".git" ]]; then
+            config_root="${common_dir%/*}"
+        fi
+    elif git -C "$1" rev-parse --git-dir >/dev/null; then
+        die "git could not resolve the common git dir of $1; refusing to guess which config decides the plan storage"
     fi
     local config_file="$config_root/.claude/hooks-daemon.yaml" config_text=""
     if [[ -f "$config_file" ]]; then
