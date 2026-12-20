@@ -172,7 +172,7 @@ def handler_options(handler_config: object) -> dict[str, Any]:
 
 
 def _bare_exception_entries(data: dict[str, Any]) -> list[tuple[str, str]]:
-    """``(location, entry)`` for every plain-string config exception in raw ``data``."""
+    """``(location, entry)`` for every config exception in raw ``data`` with no usable reason."""
     bare: list[tuple[str, str]] = []
     daemon = data.get("daemon")
     if isinstance(daemon, dict):

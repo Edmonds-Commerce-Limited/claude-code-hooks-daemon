@@ -35,7 +35,7 @@ _REASON_KEY: Final[str] = "reason"
 
 @dataclass(frozen=True)
 class NormalisedExceptions:
-    """The plain patterns of an exception list, and which of them had no reason."""
+    """The plain patterns of an exception list, and which of them had no usable reason."""
 
     patterns: list[str]
     unreasoned: list[str]
