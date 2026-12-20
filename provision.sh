@@ -1655,6 +1655,8 @@ _provision_relay_provision() {
     if ((rc != 0)); then
         _PROVISION_RELAY_FAILED=true
         # An untagged check judges usability only: 0 means an older binary still serves.
+        # Deliberately not the helper's _relay_old_binary_serves: the helper sourced
+        # above may be an older clone's, which lacks that function.
         if "$python_cmd" -m claude_code_hooks_daemon.install.relay_deploy --check \
             --daemon-dir "$DAEMON_DIR" --project-root "$PROJECT_PATH" > /dev/null; then
             _PROVISION_RELAY_OLD_SERVES=true
