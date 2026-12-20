@@ -294,7 +294,7 @@ class LinkIndex:
                 current is None
                 or current.unlistable
                 or now is None
-                or current.identity != (now.st_dev, now.st_ino, now.st_ctime_ns)
+                or current.identity != _identity(now)
                 or now.st_ctime_ns + racy_ns >= current.listed_at_ns
             ):
                 relisted += 1
