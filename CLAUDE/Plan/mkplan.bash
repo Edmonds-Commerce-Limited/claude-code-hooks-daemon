@@ -472,33 +472,36 @@ plans_cli() {
     "$meta_cli" plans "$@" --project-root "$repo_root"
 }
 
-# Print the main checkout for a common git dir whose last component is not
-# `.git` (a submodule's .git/modules/<name>, a bare repository, a separate git
-# dir). $1 is the checkout mkplan runs in, $2 the absolute common dir. The
-# common dir's own core.worktree names the main checkout (relative to the common
-# dir); failing that, a checkout whose git dir IS the common dir is the main
-# checkout itself. Anything else is a linked worktree of a checkout this script
-# cannot find, so stop rather than read the worktree's own config.
+# Print the checkout whose config decides the plan storage, for a common git dir
+# whose last component is not `.git` (a submodule's .git/modules/<name>, a bare
+# repository, a separate git dir). $1 is the checkout mkplan runs in, $2 the
+# absolute common dir. The common dir's own core.worktree names the main checkout
+# (relative to the common dir); failing that, a checkout whose git dir IS the
+# common dir is the main checkout itself. Anything else has no main checkout this
+# script can find (a bare repository has none at all): the worktree's own config
+# decides, and stderr says so. Never silent, never a refusal (the owner's rule).
 main_checkout_of_common_dir() {
-    local checkout="$1" common_dir="$2" worktree git_dir
-    if worktree="$(git config --file "$common_dir/config" --get core.worktree)" && [[ -n "$worktree" ]]; then
+    local checkout="$1" common_dir="$2" worktree="" git_dir="" status=0
+    worktree="$(git config --file "$common_dir/config" --get core.worktree)" || status=$?
+    if ((status > 1)); then
+        printf 'mkplan: warning: could not read core.worktree from %s/config (git config exit %s)\n' \
+            "$common_dir" "$status" >&2
+    elif ((status == 0)) && [[ -n "$worktree" ]]; then
         [[ "${worktree:0:1}" == "/" ]] || worktree="$common_dir/$worktree"
         if [[ -d "$worktree" ]]; then
             (cd "$worktree" && pwd -P)
             return 0
         fi
-        printf 'mkplan: error: core.worktree in %s/config names %s, which is not a directory\n' \
+        printf 'mkplan: warning: core.worktree in %s/config names %s, which is not a directory\n' \
             "$common_dir" "$worktree" >&2
-        return 1
     fi
-    git_dir="$(git -C "$checkout" rev-parse --path-format=absolute --git-dir)" || return 1
-    if [[ "$git_dir" == "$common_dir" ]]; then
+    if git_dir="$(git -C "$checkout" rev-parse --absolute-git-dir)" && [[ "$git_dir" == "$common_dir" ]]; then
         printf '%s\n' "$checkout"
         return 0
     fi
-    printf 'mkplan: error: %s is a linked worktree of the common git dir %s, which is not a .git directory and names no core.worktree; cannot find the main checkout whose config decides the plan storage\n' \
+    printf 'mkplan: warning: %s has no main checkout mkplan can find (its common git dir %s is a bare repository, a separate git dir or names no usable core.worktree); its own config decides the plan storage\n' \
         "$checkout" "$common_dir" >&2
-    return 1
+    printf '%s\n' "$checkout"
 }
 
 # Sets the global meta_dir: the plans worktree (a resolved path) in hybrid mode,
@@ -519,17 +522,28 @@ resolve_meta_dir() {
     # checkout the failure is fatal, because the fallback would be the worktree's own
     # config, the very store this lookup exists to avoid. The --git-dir probe is
     # defensive: callers have already refused a directory outside any checkout.
-    local config_root="$1" common_dir
-    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)"; then
-        is_usable_git_dir "$common_dir" ||
-            die "git answered '$common_dir' for the common git dir of $1, not an absolute directory (a git too old for --path-format?); refusing to guess which config decides the plan storage"
+    # A git older than 2.31 echoes --path-format back instead of failing, so an
+    # answer that is not one absolute directory is retried with the plain form,
+    # resolved from $1; only when that fails too is the run refused.
+    local config_root="$1" common_dir="" plain=""
+    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" &&
+        is_usable_git_dir "$common_dir"; then
+        :
+    elif plain="$(git -C "$1" rev-parse --git-common-dir)" && [[ -n "$plain" ]] &&
+        common_dir="$(cd "$1" && cd "$plain" && pwd -P)"; then
+        :
+    elif git -C "$1" rev-parse --git-dir >/dev/null; then
+        die "git could not resolve the common git dir of $1; refusing to guess which config decides the plan storage"
+    else
+        common_dir=""
+    fi
+    if [[ -n "$common_dir" ]]; then
         if [[ "${common_dir##*/}" == ".git" ]]; then
             config_root="${common_dir%/*}"
         else
-            config_root="$(main_checkout_of_common_dir "$1" "$common_dir")" || exit 1
+            config_root="$(main_checkout_of_common_dir "$1" "$common_dir")" ||
+                die "could not work out which checkout's config decides the plan storage for $1"
         fi
-    elif git -C "$1" rev-parse --git-dir >/dev/null; then
-        die "git could not resolve the common git dir of $1; refusing to guess which config decides the plan storage"
     fi
     local config_file="$config_root/.claude/hooks-daemon.yaml" config_text=""
     if [[ -f "$config_file" ]]; then
