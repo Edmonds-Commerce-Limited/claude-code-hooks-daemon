@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.utils import goal_ledger
+from claude_code_hooks_daemon.utils import git_sync, goal_ledger
 from claude_code_hooks_daemon.utils.goal_ledger import LEDGER_FILENAME, GoalLedger
 
 _PLAN = "00100"
@@ -170,6 +170,7 @@ class TestLedgerReadsDefaultBranch:
             return subprocess.CompletedProcess(args, 128, stdout="", stderr="boom")
 
         monkeypatch.setattr(goal_ledger, "run_git", failing_git)
+        monkeypatch.setattr(git_sync, "run_git", failing_git)
 
         assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
 

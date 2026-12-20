@@ -36,6 +36,8 @@ from typing import Any, Final
 
 from claude_code_hooks_daemon.plan_qa.model import GOAL_DROPPING_STATUSES, PlanDoc, PlanStatus
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import remote_default_ref
 from claude_code_hooks_daemon.utils.path_predicates import path_is_file
 
 logger = logging.getLogger(__name__)
@@ -307,6 +309,55 @@ def _plan_state(plan_dir: Path, plan_number: str) -> str:
     return _STATE_MISSING
 
 
+def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict[str, str]:
+    """States the default branch's remote-tracking ref gives these plans (#1008).
+
+    A checkout behind the default branch still reads a finished plan as In
+    Progress. For each plan number, one ``ls-tree`` of the plan dir at the
+    remote-tracking ref says whether the plan folder is still live there, and one
+    ``git show`` reads its PLAN.md. Only plans the ref positively shows as done
+    appear in the result (``terminal``, ``other`` or ``missing`` when archived
+    under ``Completed/``); a plan the ref does not list at all, or any git
+    failure, yields no entry so the working-tree verdict stands.
+    """
+    ref = remote_default_ref(plan_dir)
+    if ref is None:
+        return {}
+    listing = run_git(plan_dir, "ls-tree", "-r", "--name-only", ref, "--", ".")
+    if listing.returncode != 0:
+        logger.info("goal_ledger: cannot list %s at %s: %s", plan_dir, ref, listing.stderr.strip())
+        return {}
+    paths = [line for line in listing.stdout.splitlines() if line.endswith(f"/{_PLAN_MD_FILENAME}")]
+    result: dict[str, str] = {}
+    for number in plan_numbers:
+        prefix = f"{number}-"
+        live = [p for p in paths if p.startswith(prefix) and p.count("/") == 1]
+        archived = [p for p in paths if p.startswith(f"Completed/{prefix}")]
+        if live:
+            state = _state_of_ref_plan(plan_dir, ref, live[0])
+            if state is not None and state != _STATE_IN_PROGRESS:
+                result[number] = state
+        elif archived:
+            result[number] = _STATE_MISSING
+    return result
+
+
+def _state_of_ref_plan(plan_dir: Path, ref: str, relative_path: str) -> str | None:
+    """Classify the PLAN.md at ``ref:./<relative_path>``; None when unreadable."""
+    shown = run_git(plan_dir, "show", f"{ref}:./{relative_path}")
+    if shown.returncode != 0:
+        logger.info("goal_ledger: cannot read %s at %s: %s", relative_path, ref, shown.stderr)
+        return None
+    status = PlanDoc.parse(shown.stdout).status
+    if status is None:
+        return None
+    if status in GOAL_DROPPING_STATUSES:
+        return _STATE_TERMINAL
+    if status is PlanStatus.IN_PROGRESS:
+        return _STATE_IN_PROGRESS
+    return _STATE_OTHER
+
+
 class GoalLedger:
     """Read/write access to the goal ledger file. All public methods fail open."""
 
@@ -547,6 +598,18 @@ class GoalLedger:
         for entry in entries:
             if entry.plan_number not in states:
                 states[entry.plan_number] = _plan_state(plan_dir, entry.plan_number)
+        # The working tree may be behind the default branch: a plan it shows In
+        # Progress can already be Complete or archived there (#1008).
+        pending = sorted(
+            {
+                e.plan_number
+                for e in entries
+                if e.retired_at is None and states[e.plan_number] == _STATE_IN_PROGRESS
+            }
+        )
+        if pending:
+            states.update(_default_branch_plan_states(plan_dir, pending))
+        for entry in entries:
             if entry.retired_at is not None:
                 continue
             state = states[entry.plan_number]
