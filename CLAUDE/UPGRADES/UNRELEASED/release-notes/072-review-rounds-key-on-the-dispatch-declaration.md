@@ -7,6 +7,6 @@
 
 The key now follows the dispatch declaration:
 
-- **A declared plan-folder path** (for example `CLAUDE/Plan/00500-parser/subagent-reports/`): the key is that plan, even when another plan is cited first.
-- **A "not plan work" declaration:** the dispatch is never counted against a plan. The key is the issue named on the declaration line (`issue-12`), or else a `worktree-...` branch the prompt names. With neither, the dispatch is not counted.
+- **A "not plan work" declaration:** the dispatch is never counted against a plan, not even one whose file the prompt cites as context. The key is the issue named on the declaration line (`issue-12`), or else a `worktree-...` branch the prompt names. With neither, the dispatch is not counted.
+- **A plan-folder path** (a five-digit folder such as `CLAUDE/Plan/00500-parser/`): the key is that plan, even when another plan is mentioned by number first. A numbered directory like `docs/02-setup/` is not a plan folder.
 - **No declaration:** the key is chosen as before, from the first plan mention or else a work branch.

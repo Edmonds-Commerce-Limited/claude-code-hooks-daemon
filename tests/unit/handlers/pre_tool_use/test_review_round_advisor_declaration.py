@@ -46,6 +46,21 @@ _ISSUE_PROMPT = (
         ),
         ("Review plan 00463 branch", "", "plan-463"),
         ("review", "Logs are in untracked/logs/2026-12-20/run.txt; see Plan 00276.", "plan-276"),
+        # A cited plan FILE is evidence too: the declaration still wins over its path.
+        (
+            "review",
+            "Not plan work: review issue #1009; report to untracked/scratch/r.md. Context: "
+            "CLAUDE/Plan/00652-hot-path-performance/DESIGN-hotspot3-narrowing.md",
+            "issue-1009",
+        ),
+        # A numbered directory that is not a five-digit plan folder is not a plan.
+        (
+            "review",
+            "Review the change to docs/02-setup/install.md on worktree-docs-x",
+            "branch-worktree-docs-x",
+        ),
+        ("review src/01-a/x.py", "", None),
+        ("review", "Plan work for CLAUDE/Plan/00500-parser/: review it", "plan-500"),
     ],
 )
 def test_the_declaration_decides_the_key(description: str, prompt: str, key: str | None) -> None:
