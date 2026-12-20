@@ -1756,11 +1756,11 @@ if [ -f "$_ENV_SANITISE_SH" ]; then
             HOOKS_DAEMON_VENV_LOCK_TIMEOUT HOOKS_DAEMON_VENV_LOCK_STALE_SECONDS
             HOOKS_DAEMON_VENV_LOCK_HEARTBEAT_SECONDS HOOKS_DAEMON_VENV_LOCK_BACKEND
             HOOKS_DAEMON_SKIP_VENV_BOOTSTRAP CI VERBOSE
-            # The daemon Layer 2 restarts reads these for its socket, PID and
-            # log paths and its logging: without them it listens where the
-            # hooks never look.
+            # The daemon Layer 2 restarts reads these for its socket and PID
+            # paths and its logging: without them it listens where the hooks
+            # never look.
             HOSTNAME XDG_RUNTIME_DIR HOOKS_DAEMON_ROOT_DIR HOOKS_DAEMON_MODE
-            CLAUDE_HOOKS_SOCKET_PATH CLAUDE_HOOKS_PID_PATH CLAUDE_HOOKS_LOG_PATH
+            CLAUDE_HOOKS_SOCKET_PATH CLAUDE_HOOKS_PID_PATH
             HOOKS_DAEMON_EVENTS_DIR HOOKS_DAEMON_LOG_LEVEL
             HOOKS_DAEMON_INPUT_VALIDATION HOOKS_DAEMON_VALIDATION_STRICT
         )

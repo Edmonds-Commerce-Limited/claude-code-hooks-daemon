@@ -1082,13 +1082,14 @@ Each worktree gets its own daemon with isolated socket/PID/log files:
 Main workspace daemon:
   Socket: /workspace/.claude/hooks-daemon/untracked/daemon-{hostname}.sock
   PID:    /workspace/.claude/hooks-daemon/untracked/daemon-{hostname}.pid
-  Log:    /workspace/.claude/hooks-daemon/untracked/daemon-{hostname}.log
 
 Child worktree daemon (isolated automatically):
   Socket: {worktree}/.claude/hooks-daemon/untracked/daemon-{hostname}.sock
   PID:    {worktree}/.claude/hooks-daemon/untracked/daemon-{hostname}.pid
-  Log:    {worktree}/.claude/hooks-daemon/untracked/daemon-{hostname}.log
 ```
+
+Logs are in memory only: read them with `hooks-daemon logs`. A deny's durable
+cause is in `verdicts.jsonl`.
 
 **How isolation works:**
 

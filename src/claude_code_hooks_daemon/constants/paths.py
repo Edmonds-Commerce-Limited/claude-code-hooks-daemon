@@ -35,10 +35,6 @@ class DaemonPath:
     ENV_FILE = "hooks-daemon.env"
     INSTALL_MARKER = ".installed"
 
-    # Log file patterns
-    LOG_FILE_PATTERN = "daemon-{date}.log"
-    ERROR_LOG_FILE = "errors.log"
-
 
 class ProjectPath:
     """Client-project path constants that are genuinely daemon-wide.

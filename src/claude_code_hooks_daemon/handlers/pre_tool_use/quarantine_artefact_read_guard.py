@@ -40,6 +40,7 @@ import re
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
@@ -662,7 +663,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if detail != pattern:
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
 
-        return GatingResult(decision=Decision.DENY, reason=message)
+        cause = DenyCause.WORD_PLACEMENT_UNRESOLVED if detail == _UNPLACED_DETAIL else None
+        return GatingResult(decision=Decision.DENY, reason=message, cause=cause)
 
     # ── Guidance surfaces ───────────────────────────────────────────────────
 

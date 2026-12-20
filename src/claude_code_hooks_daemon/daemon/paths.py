@@ -2225,50 +2225,6 @@ def pid_path_for(project_dir: Path | str) -> Path:
     return fit_pid_path(project_dir)
 
 
-def get_log_path(project_dir: Path | str) -> Path:
-    """
-    Generate log file path for project-specific daemon.
-
-    SECURITY: Stored in daemon's untracked directory, not /tmp.
-    Pattern: {project}/.claude/hooks-daemon/untracked/daemon.log
-    Self-install: {project}/untracked/daemon.log
-    Container: daemon-{hostname}.log
-
-    Can be overridden via CLAUDE_HOOKS_LOG_PATH environment variable
-    (useful for testing to avoid collision with production daemon).
-
-    Args:
-        project_dir: Path to project directory (Path object or string)
-
-    Returns:
-        Path object for log file
-
-    Example:
-        >>> get_log_path(Path('/home/dev/alpha'))
-        Path('/home/dev/alpha/.claude/hooks-daemon/untracked/daemon.log')
-    """
-    # Allow environment variable override for testing
-    if env_path := os.environ.get("CLAUDE_HOOKS_LOG_PATH"):
-        return Path(env_path)
-
-    # Use daemon's untracked directory (secure, project-specific)
-    # Self-install mode uses shorter path: {project}/untracked/
-    # Normal mode uses: {project}/.claude/hooks-daemon/untracked/
-    project_path = Path(project_dir).resolve()
-    untracked_dir = _get_untracked_dir(project_path)
-    untracked_dir.mkdir(parents=True, exist_ok=True)
-
-    # Add hostname-based suffix for isolation
-    suffix = _get_hostname_suffix()
-    path = untracked_dir / f"daemon{suffix}.log"
-
-    # Fallback if path exceeds AF_UNIX socket length limit (consistency with socket)
-    if len(str(path)) > _UNIX_SOCKET_PATH_LIMIT:
-        return _get_fallback_runtime_dir(project_path, "log")
-
-    return path
-
-
 def write_socket_discovery_file(project_dir: Path | str, socket_path: Path | str) -> None:
     """Write the actual socket path to a discovery file.
 
