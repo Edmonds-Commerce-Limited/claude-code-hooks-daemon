@@ -476,7 +476,7 @@ handlers:
         strict: false                        # true denies an undeclared dispatch instead of advising
         fallback_report_dir: "untracked/agent-reports/"  # used when a dispatch is genuinely plan-less
 
-    gh_issue_comments:     # Requires --comments flag for gh issue view
+    gh_issue_comments:     # Requires --json with body and comments for gh issue view
       enabled: true
       priority: 40
 
@@ -487,7 +487,7 @@ handlers:
         auto_claim: false   # true lets the hook claim an unassigned issue itself (default: the agent runs the CLI)
         approved_issue_authors: []   # GitHub logins (case-insensitive); empty = the author check does not apply
 
-    gh_pr_comments:        # Requires --comments flag for gh pr view
+    gh_pr_comments:        # Requires --json with body and comments for gh pr view
       enabled: true
       priority: 40
 

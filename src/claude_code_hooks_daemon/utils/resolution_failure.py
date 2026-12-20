@@ -41,6 +41,19 @@ class IncompleteScanError(ResolutionFailedError):
     """
 
 
+class IncompleteScanOnBudgetError(IncompleteScanError):
+    """An :class:`IncompleteScanError` from a scan that stopped only on time or size.
+
+    GitHub #958 and the owner's rule for the secret guard: it warns, and never
+    fails closed, on what it could not judge, so the guard allows with an
+    advisory naming ``why``. A caller that only knows the base class still denies.
+    """
+
+    def __init__(self, detail: str, why: str) -> None:
+        super().__init__(detail)
+        self.why = why
+
+
 class LinkUnresolvedError(ResolutionFailedError):
     """A word that may pass through a link could not be resolved through it; the caller must deny.
 
@@ -67,6 +80,16 @@ class UncertainReadRootError(ResolutionFailedError):
         self.token = token
 
 
+class ShellPlacedRootError(UncertainReadRootError):
+    """A root that holds an expansion, so only the running shell can place it (GitHub #988).
+
+    A subclass, so every caller that treats an uncertain root alike still does; the
+    quarantine guard takes a program operand of this kind as a doubt to warn on. An
+    extended glob, a dot glob that can match ``..`` or a tilde after HOME is reassigned
+    is a shape the guard cannot model, and stays a plain :class:`UncertainReadRootError`.
+    """
+
+
 class ReadRootDeadlineError(UncertainReadRootError):
     """The recursive-read search ran out of its own time before every root was placed.
 
@@ -84,6 +107,21 @@ class UnscannedWordError(LinkUnresolvedError):
     :class:`LinkUnresolvedError` so a later real match is still reported by its
     class, with ``token`` named so the caller knows which word to rewrite.
     """
+
+
+class UnscannedOnBudgetError(UnscannedWordError):
+    """An :class:`UnscannedWordError` whose link scan stopped only on time or size.
+
+    GitHub #958 and the owner's rule for the secret guard: it warns, and never
+    fails closed, on what it could not judge. A scan that ran out of its cap or
+    its deadline is such a case, so the guard allows the command with an
+    advisory naming ``token`` and ``why``. A caller that only knows
+    :class:`UnscannedWordError` still denies.
+    """
+
+    def __init__(self, token: str, detail: str, why: str) -> None:
+        super().__init__(token, detail)
+        self.why = why
 
 
 class ProcessViewRefusedError(ResolutionFailedError):

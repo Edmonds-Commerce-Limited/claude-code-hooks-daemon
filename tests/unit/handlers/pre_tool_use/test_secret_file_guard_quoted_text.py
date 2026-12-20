@@ -488,7 +488,8 @@ class TestRegexInsideAQuotedProgramIsNotAGlob:
     suffix, so the glob-overlap test denied a read-only jq filter whenever the
     jq program-position exemption could not place the command: inside a ``$(...)``
     substitution or after a compound-command keyword (``do jq ...``). Both are
-    placed now; a wrapper (``timeout 5 jq``) or ``eval`` stays fail-closed.
+    placed now, and so is ``timeout`` with options it knows (GitHub #961); any
+    other wrapper, and ``eval``, stays fail-closed.
     """
 
     _FILTER = "'.[] | select(.title|test(\".*questions\"))'"
@@ -502,6 +503,7 @@ class TestRegexInsideAQuotedProgramIsNotAGlob:
             "for n in a b; do jq -r {f} notes/a.txt; done",
             "if jq -e {f} notes/a.txt; then echo y; fi",
             "while read l; do echo $l | jq -r {f}; done < notes/a.txt",
+            "timeout 5 jq -r {f} notes/a.txt",
             "grep -E '.*questions' notes/a.txt",
             "rg '.*q' notes",
         ],
@@ -530,7 +532,8 @@ class TestRegexInsideAQuotedProgramIsNotAGlob:
             "for n in a; do cat '.*questions'; done",
             "for n in a; do jq -r {f} vault/" + _PROTECTED_NAME + "; done",
             "eval jq -r {f} notes/a.txt",
-            "timeout 5 jq -r {f} notes/a.txt",
+            "nice jq -r {f} notes/a.txt",
+            "timeout --unknown 5 jq -r {f} notes/a.txt",
             'x="$(jq -r {f} notes/a.txt)"',
             "x=`jq -r {f} notes/a.txt`",
             "a=(jq -r {f} notes/a.txt)",
