@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.scratch_tree import GitProject, build_git_project, git
 
 from claude_code_hooks_daemon.daemon.cli import cmd_scratch_retire
-from tests.support.scratch_tree import GitProject, build_git_project, git
 
 _SECRET = "TOPSEKRIT-value-7f3a"
 
