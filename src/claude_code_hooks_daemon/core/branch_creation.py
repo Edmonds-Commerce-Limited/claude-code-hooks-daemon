@@ -1288,7 +1288,12 @@ def _merges_onto_an_older_tip(
     known: dict[tuple[str, str], bool] = {}
 
     def on_line(commit: str) -> bool:
-        """``commit`` is held by a current tip of the line (cached; a failure is False)."""
+        """``commit`` is held by a current tip of the line (cached).
+
+        A failed ``merge-base`` (exit 128) reads as "not on the line". For the first
+        parent that fails safe (not stuck); for a later parent it leans to "stuck".
+        Either way only the hint's wording changes, never a verdict.
+        """
         for target in targets:
             if (commit, target) not in known:
                 found = run_git(
