@@ -316,12 +316,20 @@ def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict
     Progress. For each plan number, one ``ls-tree`` of the plan dir at the
     remote-tracking ref says whether the plan folder is still live there, and one
     ``git show`` reads its PLAN.md. Only plans the ref positively shows as done
-    appear in the result (``terminal``, ``other`` or ``missing`` when archived
-    under ``Completed/``); a plan the ref does not list at all, or any git
-    failure, yields no entry so the working-tree verdict stands.
+    appear in the result (``terminal``, or ``missing`` when archived under
+    ``Completed/``), and only while the checkout is behind the ref (HEAD an
+    ancestor of it) and that plan's PLAN.md is unmodified against HEAD. A plan
+    the ref does not list, any other ref status, local work, or any git failure
+    yields no entry so the working-tree verdict stands. Four git calls plus the
+    ref lookup, then one diff and at most one show per pending plan.
     """
     ref = remote_default_ref(plan_dir)
     if ref is None:
+        return {}
+    # The ref speaks only for a checkout that is behind it: HEAD an ancestor of
+    # the ref. A checkout with commits the ref lacks may have reopened a plan.
+    behind = run_git(plan_dir, "merge-base", "--is-ancestor", "HEAD", ref)
+    if behind.returncode != 0:
         return {}
     # One level of the plan dir and of Completed/, never recursive: a recursive
     # listing walks every archived plan's JOURNAL/ on each stop.
@@ -335,11 +343,20 @@ def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict
         prefix = f"{number}-"
         live = [f for f in folders if f.startswith(prefix)]
         archived = [f for f in folders if f.startswith(f"Completed/{prefix}")]
+        if not live and not archived:
+            continue
+        # A plan whose working-tree PLAN.md differs from HEAD carries local work
+        # (an uncommitted edit, or an unreadable answer): the ref does not speak for it.
+        clean = run_git(
+            plan_dir, "diff", "--quiet", "HEAD", "--", f"./{number}-*/{_PLAN_MD_FILENAME}"
+        )
+        if clean.returncode != 0:
+            continue
         if live:
             state = _state_of_ref_plan(plan_dir, ref, f"{live[0]}/{_PLAN_MD_FILENAME}")
-            if state is not None and state != _STATE_IN_PROGRESS:
+            if state == _STATE_TERMINAL:
                 result[number] = state
-        elif archived:
+        else:
             result[number] = _STATE_MISSING
     return result
 
