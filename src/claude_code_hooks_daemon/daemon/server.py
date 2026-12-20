@@ -83,10 +83,11 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.log_elision import elide_record_arguments
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 from claude_code_hooks_daemon.utils.secret_redaction import (
+    REDACTED_PLACEHOLDER,
     WITHHELD_PLACEHOLDER,
     SecretWordListUnreadableError,
     get_active_secret_terms,
-    redact_text,
+    redaction_index_map,
 )
 from claude_code_hooks_daemon.utils.ssh_agent import call_bound_to_peer
 
@@ -464,7 +465,12 @@ def redacted_blocking_response(response_json: str) -> str:
     # redacting that would let a term straddling the boundary leave its head
     # behind, and half a credential in a log is still a credential in a log.
     window = BLOCKING_RESPONSE_LOG_CHARS + max(len(term) for term in terms)
-    return redact_text(response_json[:window], terms)[:BLOCKING_RESPONSE_LOG_CHARS]
+    windowed = response_json[:window]
+    # Built from the window and the constant placeholder only: the terms
+    # decide which indices are kept, never which characters are emitted.
+    source = windowed + REDACTED_PLACEHOLDER
+    index_map = redaction_index_map(windowed, terms)[:BLOCKING_RESPONSE_LOG_CHARS]
+    return "".join(source[i] for i in index_map)
 
 
 def is_blocking_response(response: dict[str, Any]) -> bool:

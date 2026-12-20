@@ -511,6 +511,40 @@ def redact_text(text: str, terms: tuple[str, ...]) -> str:
     return result
 
 
+def redaction_index_map(text: str, terms: tuple[str, ...]) -> list[int]:
+    """Describe ``redact_text(text, terms)`` without carrying a term into the result.
+
+    Returns one index per character of the redacted output, each pointing into
+    ``text + REDACTED_PLACEHOLDER``: ``i < len(text)`` is a character of
+    ``text`` and anything larger is a character of the placeholder. Joining
+    ``source[i]`` over the map therefore reproduces ``redact_text`` byte for
+    byte (substitutions replayed term by term, variant by variant, exactly as
+    ``_redact_term`` does), while the terms only ever decide WHICH integers
+    appear - the output is built from ``text`` and a constant alone.
+    """
+    placeholder_start = len(text)
+    placeholder_indices = list(
+        range(placeholder_start, placeholder_start + len(REDACTED_PLACEHOLDER))
+    )
+    source = text + REDACTED_PLACEHOLDER
+    index_map = list(range(len(text)))
+    for term in terms:
+        if not term:
+            continue
+        for variant in _term_variants(term):
+            pattern = re.compile(re.escape(variant), re.IGNORECASE)
+            rendered = "".join(source[i] for i in index_map)
+            rebuilt: list[int] = []
+            cursor = 0
+            for match in pattern.finditer(rendered):
+                rebuilt.extend(index_map[cursor : match.start()])
+                rebuilt.extend(placeholder_indices)
+                cursor = match.end()
+            rebuilt.extend(index_map[cursor:])
+            index_map = rebuilt
+    return index_map
+
+
 def redact_structure(obj: Any, terms: tuple[str, ...]) -> Any:
     """Recursively redact every string value in a JSON-like structure.
 

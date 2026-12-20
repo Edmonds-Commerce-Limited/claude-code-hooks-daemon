@@ -23,7 +23,10 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
+
 from claude_code_hooks_daemon.daemon import server as server_module
+from claude_code_hooks_daemon.utils import secret_redaction as sr
 
 SECRET = "zzqx-nonsense-term"
 
@@ -195,7 +198,9 @@ def test_only_a_bounded_window_is_redacted() -> None:
     expected_window = server_module.BLOCKING_RESPONSE_LOG_CHARS + len(longest)
 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
-        with patch.object(server_module, "redact_text", side_effect=lambda text, _: text) as spy:
+        with patch.object(
+            server_module, "redaction_index_map", side_effect=lambda text, _: list(range(len(text)))
+        ) as spy:
             server_module.redacted_blocking_response(huge)
 
     (passed_text, _), _ = spy.call_args
@@ -222,3 +227,34 @@ def test_redaction_happens_before_truncation() -> None:
         logged = server_module.redacted_blocking_response(response_json)
 
     assert SECRET[: len(SECRET) // 2] not in logged
+
+
+def _boundary_response(offset: int, term: str) -> str:
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    return "x" * (limit - offset) + term + "tail" + term
+
+
+@pytest.mark.parametrize("terms", [(), ("alpha",), ("abc", "bcd"), ("ALPHA", "alp"), ("a",)])
+@pytest.mark.parametrize(
+    "response",
+    [
+        "",
+        "alpha Alpha ALPHA abcd alpha",
+        _boundary_response(0, "alpha"),
+        _boundary_response(2, "alpha"),
+        _boundary_response(5, "alpha"),
+        "a" * 3000,
+    ],
+)
+def test_logged_response_equals_redact_text_of_the_window(
+    response: str, terms: tuple[str, ...]
+) -> None:
+    """The span-built output is byte-identical to redacting the window."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    window = limit + max((len(t) for t in terms), default=0)
+    expected = sr.redact_text(response[:window], terms)[:limit] if terms else response[:limit]
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+        logged = server_module.redacted_blocking_response(response)
+
+    assert logged == expected
