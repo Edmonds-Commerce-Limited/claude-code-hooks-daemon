@@ -195,6 +195,22 @@ _AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
 _REDIRECT_MARKER: Final[str] = ">"
 
 
+class _UnplacedOperandsError(Exception):
+    """A script or program run handed an operand only the running shell can place (#988).
+
+    Raised once every placed operand is judged and none reaches an artefact; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, operands: list[str]) -> None:
+        named = ", ".join(f"`{operand}`" for operand in dict.fromkeys(operands))
+        super().__init__(named)
+        self.reason = (
+            f"a script or program was handed {named}, which only the running shell can "
+            "place, so whether it reaches a quarantined artefact is not known"
+        )
+
+
 class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
     """Deny reading a quarantined DETAIL artefact from the main context.
 
@@ -254,6 +270,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
+        except _UnplacedOperandsError as doubt:
+            return (_NOT_JUDGED_PATTERN, doubt.reason)
         except ResolutionFailedError:
             # Plan 00614 round 6: a placement or scan that could not finish is a
             # finding, as in the secret guard; it never reaches the advisory route.
@@ -450,8 +468,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         # A recursive search reads every artefact under its roots without
         # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
         # script or program run counts too (GitHub #911): its text is never read.
+        unplaced: list[str] = []
         try:
-            reads = recursive_search.search_reads(command, cwd, program_operands=True)
+            reads = recursive_search.search_reads(
+                command, cwd, program_operands=True, unplaced=unplaced
+            )
         except ResolutionFailedError:
             # GitHub #988: a root or operand only the shell can place reaches nothing when
             # the project holds no artefact; the unknown is then an advisory, never a deny.
@@ -461,12 +482,19 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             logger.info("quarantine_artefact_read_guard: unplaced word, no artefact to reach")
             return _UNPLACED_NOTHING_TO_REACH
         if not reads:
+            if unplaced:
+                raise _UnplacedOperandsError(unplaced)
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
         index = self._index(patterns)
         if index is None:
             return _NOT_JUDGED_PATTERN
         reached = recursive_search.protected_reached(reads, index)
-        return None if reached is None else reached[0]
+        if reached is not None:
+            return reached[0]
+        if unplaced:
+            # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
+            raise _UnplacedOperandsError(unplaced)
+        return None
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         return self._matched_pattern(hook_input) is not None

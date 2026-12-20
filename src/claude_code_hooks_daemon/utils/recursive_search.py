@@ -123,6 +123,11 @@ _follow_steering_named: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
     "program_operands_read", default=False
 )
+# Where a program operand only the running shell can place is set aside (GitHub #988): a
+# doubt, not a reach, so the caller warns on it. With no list, such an operand raises.
+_unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
+    contextvars.ContextVar("unplaced_program_operands", default=None)
+)
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
     r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
@@ -690,7 +695,13 @@ def _current_evaluation() -> _Evaluation:
 
 
 @fails_closed
-def search_reads(command: str, cwd: str | None, *, program_operands: bool = False) -> list[Read]:
+def search_reads(
+    command: str,
+    cwd: str | None,
+    *,
+    program_operands: bool = False,
+    unplaced: list[str] | None = None,
+) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
     Relative roots are placed from ``cwd``, moved by any literal ``cd`` that
@@ -700,12 +711,16 @@ def search_reads(command: str, cwd: str | None, *, program_operands: bool = Fals
 
     With ``program_operands`` every path operand of a script or program run
     (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
-    text is never read, so a directory it is handed may be searched.
+    text is never read, so a directory it is handed may be searched. A program operand only
+    the running shell can place is appended to ``unplaced`` when a list is given (GitHub
+    #988), so the caller can warn on the doubt; with none it raises.
     """
     operands_reset = _program_operands_read.set(program_operands)
+    unplaced_reset = _unplaced_program_operands.set(unplaced)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
+        _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
 
@@ -2135,7 +2150,8 @@ def _command_reads(
         # GitHub #911: the run's operands may be searched by a script no one reads.
         # GitHub #988: a file the run's output is redirected to is written, never read.
         handed = _without_output_redirections(_before_background(words[1:]))
-        yield from _reads_from_each(tuple(_path_operands(handed)), here)
+        for operand in _path_operands(handed):
+            yield from _program_operand_reads(operand, here)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -3777,6 +3793,25 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
         for word in arguments
     )
     return tuple(_path_operands(arguments)) if recursive else None
+
+
+def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
+    """The trees one program operand may hand a script, or none when it is set aside (#988).
+
+    An operand only the running shell can place (``"$D"``) is recorded in the caller's
+    list as a doubt rather than raised, so the run's other operands are still judged.
+    Any other failure (a ``/proc/self`` view, the search deadline) raises as before.
+    """
+    try:
+        return list(_reads_from_each((operand,), bases))
+    except ReadRootDeadlineError:
+        raise
+    except UncertainReadRootError:
+        unplaced = _unplaced_program_operands.get()
+        if unplaced is None:
+            raise
+        unplaced.append(operand)
+        return []
 
 
 def _without_output_redirections(arguments: list[str]) -> list[str]:

@@ -151,7 +151,7 @@ def test_an_unplaced_operand_beside_an_artefact_is_a_doubt_not_a_deny(
         f"bash scan.sh {_PLAN} > out.txt",
         f'bash scan.sh "$D" {_PLAN}',
         f'bash scan.sh {_PLAN} "$D"',
-        f'./scan.sh "$D" CLAUDE/Plan > "$S/out.txt"',
+        './scan.sh "$D" CLAUDE/Plan > "$S/out.txt"',
     ],
 )
 def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
@@ -164,8 +164,8 @@ def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
 @pytest.mark.parametrize(
     "command",
     [
-        "bash scan.sh $'a\\0b'",
         "bash scan.sh /proc/self/cwd",
+        "./scan.sh /dev/fd/3",
     ],
 )
 def test_an_operand_that_fails_for_another_reason_still_fails_closed(
