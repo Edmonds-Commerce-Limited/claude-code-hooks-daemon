@@ -311,6 +311,7 @@ class TestBashRecursiveSearch:
         payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
         result = handler.handle(payload)
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert "a directory cannot be listed" in result.reason
         assert "give-up" in result.reason
 
@@ -1151,6 +1152,7 @@ class TestAGiveUpDenySaysWhy:
         payload = _hook_input("Bash", {"command": "bash untracked/scratch/qx/run.sh"}, Path("/p"))
         result = handler.handle(payload)
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert guard._UNPLACED_DETAIL in result.reason
         assert "give-up" in result.reason
 
@@ -1168,6 +1170,7 @@ class TestAGiveUpDenySaysWhy:
         payload = _hook_input("Bash", {"command": "cat untracked/scratch/qx/a.md"}, Path("/p"))
         result = handler.handle(payload)
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert f"Matched glob: `{glob}`" in result.reason
         assert "give-up" not in result.reason
 

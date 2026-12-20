@@ -85,7 +85,7 @@ MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAI
 # A launcher's stderr is held when it finds no venv, and shown only if no later
 # launcher judges the push: a push the main checkout judged is not a failed check.
 # With no temp file, stderr streams as it always did.
-ERR=$(mktemp "${{TMPDIR:-/tmp}}/hooks-daemon-pre-push.XXXXXX" 2>/dev/null) || ERR=
+ERR=$(mktemp "${{TMPDIR:-/tmp}}/pre-push-hooks-daemon.XXXXXX" 2>/dev/null) || ERR=
 trap 'rm -f "$ERR"' EXIT
 HELD_ERR=
 FAILED_LAUNCHER=

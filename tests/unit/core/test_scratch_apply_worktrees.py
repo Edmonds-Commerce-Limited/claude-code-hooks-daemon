@@ -56,14 +56,12 @@ def _apply(
     own_session: str | None = "",
     include_worktrees: bool = True,
 ) -> ScratchApplyResult:
-    # The default is the behaviour under test; only a caller that leaves worktrees out says so.
-    extra: dict[str, bool] = {} if include_worktrees else {"include_worktrees": False}
     return apply_expired_scratch(
         gp.project,
         own_session=own_session,
         wall_clock=lambda: now,
         process_cwds=lambda: cwds or {1: Path("/elsewhere")},
-        **extra,
+        include_worktrees=include_worktrees,
     )
 
 

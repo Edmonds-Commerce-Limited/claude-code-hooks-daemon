@@ -254,6 +254,7 @@ class TestEachBudgetStop:
         monkeypatch.setattr(link_reach, "_judge", unlistable)
         result = _bash(handler, "grep -R x sub", empty_project)
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert "a directory cannot be listed" in result.reason
         assert "give-up" in result.reason
 
