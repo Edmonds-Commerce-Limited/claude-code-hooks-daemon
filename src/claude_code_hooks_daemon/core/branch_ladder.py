@@ -36,6 +36,8 @@ from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     WorkGroup,
+    open_pool_over_cap,
+    open_refuse_at,
     read_labels,
     read_pools,
     work_rank,
@@ -94,7 +96,7 @@ def ladder_level(count: int, base: int, thresholds: BranchLadderConfig) -> Ladde
 def pool_base(config: BranchesConfig, pool: Pool) -> int:
     """The count at which creation is refused: the 100 percent of the ladder."""
     if pool == Pool.OPEN:
-        return config.effective_wip_cap() + config.wip.creation_grace
+        return open_refuse_at(config)
     # A cap is the number allowed: the parked and merged pools refuse one past it.
     return config.effective_pool_cap(pool) + 1
 
@@ -185,6 +187,8 @@ class PoolPressure:
     work: tuple[WorkGroup, ...]
     #: Creation is actually refused at the block point (the pool's mode is ``block``).
     refuses: bool = True
+    #: A ``block`` merged pool that does not refuse yet: the open pool is within its cap.
+    held_by_open_pool: bool = False
 
 
 def _pool_section_mode_and_ladder(
@@ -215,6 +219,9 @@ def try_pool_pressures(repo: Path, config: BranchesConfig, labels: Labels) -> Po
     """
     try:
         reading = read_pools(repo, config, labels=labels)
+        # The merged pool refuses only while the open pool is over its cap, as in the
+        # creation report (Plan 00656 R3, GitHub #1003).
+        open_over = open_pool_over_cap(config, reading.counts.get(Pool.OPEN, 0))
         found: list[PoolPressure] = []
         for pool, work in reading.groups.items():
             mode, thresholds = _pool_section_mode_and_ladder(config, pool)
@@ -225,8 +232,17 @@ def try_pool_pressures(repo: Path, config: BranchesConfig, labels: Labels) -> Po
             count = reading.counts[pool]
             level = ladder_level(count, base, thresholds)
             if level != LadderLevel.NONE:
+                held = pool == Pool.MERGED and mode == "block" and not open_over
                 found.append(
-                    PoolPressure(pool, count, base, level, tuple(work), refuses=mode == "block")
+                    PoolPressure(
+                        pool,
+                        count,
+                        base,
+                        level,
+                        tuple(work),
+                        refuses=mode == "block" and not held,
+                        held_by_open_pool=held,
+                    )
                 )
     except Exception as exc:  # advisory only: no failure of the read may become a deny
         log_and_continue(
@@ -256,12 +272,19 @@ _HEADLINES: Final[dict[LadderLevel, str]] = {
 _AT_LIMIT_REFUSING: Final[str] = "AT THE LIMIT (a new branch is refused)"
 #: A pool in ``mode: warn`` reaches its limit without ever refusing creation.
 _AT_LIMIT_WARNING_ONLY: Final[str] = "AT THE LIMIT (this pool's mode is warn: creation goes ahead)"
+#: A ``block`` merged pool past its cap refuses only while the open pool is over its own.
+_AT_LIMIT_HELD: Final[str] = (
+    "AT THE LIMIT (creation still goes ahead: this pool refuses only while the open pool "
+    "is over its cap)"
+)
 
 
 def _headline(pressure: PoolPressure) -> str:
     if pressure.level != LadderLevel.BLOCK:
         return _HEADLINES[pressure.level]
-    return _AT_LIMIT_REFUSING if pressure.refuses else _AT_LIMIT_WARNING_ONLY
+    if pressure.refuses:
+        return _AT_LIMIT_REFUSING
+    return _AT_LIMIT_HELD if pressure.held_by_open_pool else _AT_LIMIT_WARNING_ONLY
 
 
 def _first_to_close(pressure: PoolPressure) -> WorkGroup:

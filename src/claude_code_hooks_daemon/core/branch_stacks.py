@@ -142,10 +142,17 @@ def ledger_charge(
     return LedgerCharge(len(held), len(held - set(counted)), reading.stale, frozenset(held))
 
 
-def active_wip_line(charge: LedgerCharge, cap: int) -> str:
-    """The preflight line: how much active wip is held, against the cap."""
+def active_wip_line(charge: LedgerCharge) -> str:
+    """The preflight line for the held-open (active-wip) list; printed only when it holds entries.
+
+    It is a different quantity from the open pool, so it is labelled as the list and
+    never printed as a count against the pool's cap.
+    """
     stale = " (possibly stale)" if charge.stale else ""
-    return f"active wip: {charge.entries} (of cap {cap}){stale}"
+    return (
+        f"Held-open list (active wip): {charge.entries} entries, {charge.extra} of them "
+        f"charged on top of the open pool{stale}"
+    )
 
 
 def active_wip_json(charge: LedgerCharge, cap: int) -> dict[str, object]:

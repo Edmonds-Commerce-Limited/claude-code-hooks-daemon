@@ -5,7 +5,6 @@ implementations. The handler itself has ZERO language awareness.
 """
 
 import logging
-import os
 import shlex
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
 from pathlib import Path
@@ -29,13 +28,15 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_written_file_paths
 from claude_code_hooks_daemon.core.workspace import Workspace, resolve_workspace
 from claude_code_hooks_daemon.strategies.lint.common import (
-    INTERPRETER_BIN_DIR,
     build_lint_argv,
     is_findings_exit,
+    lint_search_dirs,
+    lint_subprocess_env,
     lint_tool_is_optional,
     matches_skip_path,
     resolve_lint_executable,
     resolve_wrapped_tool,
+    session_path_from_hook_input,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -362,7 +363,10 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         return resolve_workspace(self._project_registry, Path(file_path), project_root)
 
     def _resolve_executable(
-        self, executable: str, workspace_bin_dirs: tuple[Path, ...] = ()
+        self,
+        executable: str,
+        workspace_bin_dirs: tuple[Path, ...] = (),
+        session_path: str | None = None,
     ) -> str | None:
         """Resolve a lint tool name to a runnable path, or None if absent.
 
@@ -376,7 +380,9 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
 
         Delegates to :func:`resolve_lint_executable`, the resolver
         `staged_lint_gate` also uses, so both gates launch the same binary
-        (workspace bin dirs, then the interpreter's ``bin``, then ``PATH``).
+        (workspace bin dirs, the interpreter's ``bin``, the daemon's ``PATH``,
+        the session's ``PATH`` stamped on the payload, then the standard
+        per-user tool directories; GitHub #825).
 
         Returning None rather than guessing is deliberate: the caller turns it
         into an advisory ALLOW. Invoking a missing tool some other way — e.g.
@@ -384,7 +390,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         instead of raising, and a non-zero lint result DENIES the user's edit.
         A tool that is not installed must never block anyone.
         """
-        return resolve_lint_executable(executable, workspace_bin_dirs)
+        return resolve_lint_executable(executable, workspace_bin_dirs, session_path)
 
     def _run_lint_command(
         self,
@@ -438,22 +444,26 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         # PATH. Without this the guard is inert wherever tooling lives in a
         # venv, which is the normal case for a Python project.
         # Looks through a leading `env NAME=VALUE` to the real tool (#526).
+        session_path = session_path_from_hook_input(hook_input)
         wrapped = resolve_wrapped_tool(
-            command_parts, lambda name: self._resolve_executable(name, workspace.bin_dirs)
+            command_parts,
+            lambda name: self._resolve_executable(name, workspace.bin_dirs, session_path),
         )
         if wrapped is None:
             if lint_tool_is_optional(strategy):
                 # An optional linter most projects never adopt: an "install
                 # it" line on every edit of its files would be noise (Plan 00621).
                 return None
-            searched = ", ".join(str(bin_dir) for bin_dir in workspace.bin_dirs)
-            where = f"{searched}, " if searched else ""
+            searched = ", ".join(
+                str(directory) for directory in lint_search_dirs(workspace.bin_dirs, session_path)
+            )
+            session_note = "" if session_path else " (the session's PATH was not available)"
             return BlockingResult(
                 decision=Decision.ALLOW,
                 context=[
                     f"⚠️ {language_name} lint tool not found ({command_parts[0]}) "
-                    f"- looked in {where}{INTERPRETER_BIN_DIR} and on PATH. "
-                    f"Install it to enable lint checking."
+                    f"- looked in, in order: {searched}{session_note}. "
+                    f"Install it in one of those directories to enable lint checking."
                 ],
             )
         command_parts = wrapped
@@ -466,7 +476,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                 text=True,
                 timeout=timeout_seconds,
                 cwd=working_dir,
-                env=({**os.environ, **module_context.env} if module_context.env else None),
+                env=lint_subprocess_env(module_context.env, session_path),
             )
 
             if result.returncode != 0:
@@ -477,9 +487,10 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                     )
 
                 if not is_findings_exit(strategy, result.returncode):
-                    # The strategy names its tool's findings codes and this is
-                    # not one: the tool faulted (bad command line, broken
-                    # toolchain, no verdict), so the file was never judged.
+                    # Not a findings exit (the strategy names its findings codes
+                    # and this is not one, or it is 126/127, cannot execute or
+                    # command not found): the tool faulted, so the file was
+                    # never judged.
                     first_line = (
                         error_output.strip().splitlines()[0] if error_output.strip() else ""
                     )
@@ -614,8 +625,10 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         Plan 00296 Task 4.1. Only the EXTENDED tool is probed -- the built-in
         default command (``bash -n``, ``python -m py_compile``) is always
         available, so its absence is not a meaningful degradation to report.
-        Cheap: reuses `_resolve_executable`'s own filesystem checks (`is_file`/
-        `shutil.which`), no subprocess is run.
+        Cheap: reuses `_resolve_executable`'s own filesystem checks
+        (`lint_search_dirs` with `is_file` and `X_OK`), no subprocess is run.
+        The session's PATH is only known at hook time, so it is not searched
+        here; the message says so.
         """
         self._apply_language_filter()
         workspace = resolve_workspace(self._project_registry, project_root, project_root)
@@ -626,10 +639,12 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                 continue
             executable = extended.split()[0]
             if self._resolve_executable(executable, workspace.bin_dirs) is None:
+                searched = ", ".join(str(d) for d in lint_search_dirs(workspace.bin_dirs))
                 statuses.append(
                     f"lint_on_edit: {strategy.language_name} extended linter "
-                    f"'{executable}' not found at {project_root} (workspace bin dirs, "
-                    "interpreter bin, or PATH) — falls back to the built-in default "
+                    f"'{executable}' not found at {project_root} (looked in, in order: "
+                    f"{searched}; the session's own PATH is only known at hook time and "
+                    "is also searched then) — falls back to the built-in default "
                     "lint command only."
                 )
         return statuses
@@ -702,9 +717,12 @@ may already have run, so check their results before re-issuing them.
 Each language runs a cheap syntax check first (`python -m py_compile`, `bash
 -n`, `go vet`, `php -l`, …) and then an optional deeper linter (`ruff`,
 `shellcheck`, `golangci-lint`, `rubocop`, …). Tools are resolved from the
-daemon's venv before `PATH`.
+file's workspace bin dirs, the daemon's venv, the daemon's `PATH`, the SESSION's
+`PATH` (read from the connected hook process) and the existing `~/.local/bin`,
+`~/.cargo/bin` and `~/go/bin`, in that order; relative `PATH` entries are never used.
 
-**A linter that is not installed never blocks.** You get an advisory saying it
+**A linter that is not installed never blocks.** You get an advisory listing
+every directory it looked in, in order, saying it
 was not found and the write stands — so that message means the check was
 SKIPPED, not that it passed. The one exception is the optional workflow linter
 above, which is silent when missing. Likewise an advisory saying a file was NOT

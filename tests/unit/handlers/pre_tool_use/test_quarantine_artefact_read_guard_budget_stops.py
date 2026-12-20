@@ -232,6 +232,32 @@ class TestEachBudgetStop:
         result = _bash(handler, "cd sub && grep -r x ../CLAUDE", project_with_artefact)
         assert result.decision == Decision.DENY
 
+    def test_a_placed_read_whose_link_walk_fails_closed_names_its_cause(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        empty_project: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """GitHub #998 review: the placed read's own link walk gives up (not on budget):
+        the deny says it is a give-up, never a bare glob."""
+        placed = [recursive_search.Read(root=str(empty_project / "sub"))]
+
+        def stopped(*_args: object, **_kwargs: object) -> list[recursive_search.Read]:
+            raise recursive_search.BudgetStoppedSearchError(
+                "a link scan stopped", "it passed its deadline", placed
+            )
+
+        def unlistable(*_args: object, **_kwargs: object) -> str | None:
+            raise link_reach._Stopped("a directory cannot be listed")
+
+        monkeypatch.setattr(guard.recursive_search, "search_reads", stopped)
+        monkeypatch.setattr(link_reach, "_judge", unlistable)
+        result = _bash(handler, "grep -R x sub", empty_project)
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert "a directory cannot be listed" in result.reason
+        assert "give-up" in result.reason
+
     def test_an_unplaceable_root_that_is_not_a_budget_stop_still_denies(
         self,
         handler: QuarantineArtefactReadGuardHandler,

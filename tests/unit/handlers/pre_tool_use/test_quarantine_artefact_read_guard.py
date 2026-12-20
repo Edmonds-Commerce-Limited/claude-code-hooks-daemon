@@ -30,7 +30,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_r
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
-from claude_code_hooks_daemon.utils import protected_file_index, recursive_search, shell_expansion
+from claude_code_hooks_daemon.utils import (
+    link_reach,
+    protected_file_index,
+    recursive_search,
+    shell_expansion,
+)
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     ResolutionFailedError,
@@ -289,6 +294,26 @@ class TestBashRecursiveSearch:
         payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
         assert handler.matches(payload) is True
         assert handler.handle(payload).decision == Decision.DENY
+
+    def test_a_link_walk_that_fails_closed_names_its_cause(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        holding_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """GitHub #998 review: a link walk stopped for a reason other than time or size
+        denies on the first glob; the deny says why, so it never reads as a real match."""
+
+        def unlistable(*_args: Any, **_kwargs: Any) -> str | None:
+            raise link_reach._Stopped("a directory cannot be listed")
+
+        monkeypatch.setattr(link_reach, "_judge", unlistable)
+        payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert "a directory cannot be listed" in result.reason
+        assert "give-up" in result.reason
 
 
 class TestBashDirectoryReaders:
@@ -1097,6 +1122,57 @@ class TestAPlacementThatCannotFinishDenies:
         payload = _hook_input(tool, tool_input, Path("/p"))
         assert handler.matches(payload) is True
         assert handler.handle(payload).decision == Decision.DENY
+
+
+class TestAGiveUpDenySaysWhy:
+    """GitHub #998: a give-up deny names its cause, so it never reads as a real match.
+
+    The three fail-closed routes return the first glob with a detail naming what
+    could not be placed; the deny printed only the glob, so a seat could not tell
+    a command that reaches an artefact from one the guard failed to place.
+    """
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ResolutionFailedError("unplaceable"),
+            shell_expansion.SpanNestingTooDeepError("simulated depth bound"),
+        ],
+    )
+    def test_the_deny_names_the_give_up(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        def _raise(self: Any, hook_input: dict[str, Any]) -> str | None:
+            raise error
+
+        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _raise)
+        payload = _hook_input("Bash", {"command": "bash untracked/scratch/qx/run.sh"}, Path("/p"))
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert guard._UNPLACED_DETAIL in result.reason
+        assert "give-up" in result.reason
+
+    def test_a_real_match_is_not_called_a_give_up(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        glob = handler._effective_globs()[0]
+
+        def _match(self: Any, hook_input: dict[str, Any]) -> str | None:
+            return glob
+
+        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _match)
+        payload = _hook_input("Bash", {"command": "cat untracked/scratch/qx/a.md"}, Path("/p"))
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert f"Matched glob: `{glob}`" in result.reason
+        assert "give-up" not in result.reason
 
 
 class TestCodeModeReplScript:

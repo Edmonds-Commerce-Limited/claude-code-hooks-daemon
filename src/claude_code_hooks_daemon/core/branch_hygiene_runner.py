@@ -147,6 +147,8 @@ def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> Scratch
         own_session=session_id,
         budget_seconds=SCRATCH_AUTO_APPLY_SECONDS,
         max_inodes=SCRATCH_AUTO_APPLY_MAX_INODES,
+        # A daemon thread on a 5 s budget: the worktrees' roots wait for the housekeeping verb.
+        include_worktrees=False,
     )
 
 

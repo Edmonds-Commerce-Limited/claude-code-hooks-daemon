@@ -487,6 +487,7 @@ class ConfigTemplate:
             "    plugin_hooks_advisor: {enabled: true, priority: 51}  # Name enabled Claude Code plugins that ship hooks (non-blocking)\n"
             "    optimal_config_checker: {enabled: true, priority: 52}  # Check Claude Code env for optimal settings\n"
             "    git_filemode_checker: {enabled: true, priority: 53}  # Warn when git core.fileMode=false\n"
+            "    pre_push_hook_gap_checker: {enabled: true, priority: 53}  # Warn when core.hooksPath leaves the pre-push landing hook unable to run\n"
             "    gitignore_safety_checker: {enabled: true, priority: 54}  # Warn when required .claude/ paths are not gitignored\n"
             "    git_upstream_checker: {enabled: true, priority: 56, options: {auto_fetch: true}}  # Full fetch + advise pull when behind upstream; mode unset = warn (auto-pull in single-branch mode)\n"
             "    branch_sweep: {enabled: true, priority: 56}  # Summarise branches contained nowhere, merged, dormant or over branches.wip.cap (non-blocking)\n"

@@ -198,6 +198,7 @@ def reached_through_links(
     *,
     is_exempt: Callable[[str], bool] | None = None,
     on_stopped: Callable[[str], None] | None = None,
+    on_fail_closed: Callable[[str], None] | None = None,
 ) -> str | None:
     """The protected pattern a read of ``root`` that follows ``follow`` links reaches, else None.
 
@@ -207,7 +208,9 @@ def reached_through_links(
     it and is never walked (GitHub #952: a slow evaluation's spent deadline denied a
     plain ``cp``). A walk stopped only by its deadline or a cap is handed to
     ``on_stopped`` with why, and answers None; with no ``on_stopped``, and for every
-    other stop, it fails closed on the first protected pattern.
+    other stop, it fails closed on the first protected pattern. That other stop is
+    handed to ``on_fail_closed`` with why, so the caller can tell its deny from a real
+    reach (GitHub #998).
     """
     if follow is LinkFollow.NONE or not index.patterns:
         return None
@@ -231,6 +234,8 @@ def reached_through_links(
         return None
     except _Stopped as stopped:
         logger.debug("link-following read not judged in full: %s (fail closed)", stopped)
+        if on_fail_closed is not None:
+            on_fail_closed(str(stopped))
         return index.patterns[0]
 
 

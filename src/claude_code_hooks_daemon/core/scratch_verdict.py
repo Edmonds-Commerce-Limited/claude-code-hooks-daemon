@@ -266,13 +266,19 @@ def in_object_store(node: Node, stores: Sequence[str]) -> bool:
     )
 
 
+def _held_stores(nodes: Sequence[Node], repos: RepoFindings | None) -> tuple[str, ...]:
+    """The object stores only P5 may cover: all of them but those whose objects all landed."""
+    landed = frozenset(repos.landed_stores) if repos is not None else frozenset()
+    return tuple(store for store in object_stores(nodes) if store not in landed)
+
+
 def _coverage(
     nodes: Sequence[Node],
     repos: RepoFindings | None = None,
     p3: frozenset[str] = frozenset(),
 ) -> tuple[tuple[Proof, ...], list[str]]:
     venvs = _venv_directories(nodes)
-    stores = object_stores(nodes)
+    stores = _held_stores(nodes, repos)
     used: set[Proof] = set()
     uncovered: list[str] = []
     for node in nodes:
@@ -305,7 +311,7 @@ def uncovered_nodes(nodes: Sequence[Node], repos: RepoFindings | None) -> list[N
     _proofs, uncovered = _coverage(nodes, repos)
     wanted = set(uncovered)
     found = [node for node in nodes if node.path in wanted]
-    stores = object_stores(nodes)
+    stores = _held_stores(nodes, repos)
     if any(in_object_store(node, stores) for node in found):
         return None
     return found

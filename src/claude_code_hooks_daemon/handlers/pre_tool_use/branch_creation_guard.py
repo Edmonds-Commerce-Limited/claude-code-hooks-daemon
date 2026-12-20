@@ -40,7 +40,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
     CreationVerdict,
     creation_verdict,
     ledger_reserved_creation,
-    open_work_charge,
+    new_work_verdict,
     read_labels,
 )
 from claude_code_hooks_daemon.core.branch_practice import (
@@ -317,18 +317,16 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
 
     def _over_cap_lines(self, hook_input: dict[str, Any]) -> list[str]:
-        """Why new work is refused: the open pool is over its cap in block mode; else none.
+        """Why new work is refused: the open pool is at its refusal point (block mode); else none.
 
-        Counted from git on every call (no cached reading, no claim). A repository that
-        cannot be read refuses nothing here; the creation verdict reports its own failure.
+        The open pool alone, by the count and threshold a branch creation and
+        ``branch-preflight`` use (``cap + creation_grace``); no other pool refuses new work.
+        Counted from git on every call. A repository that cannot be read refuses nothing here;
+        the creation verdict reports its own failure.
         """
-        wip = self._branches.wip
-        if wip.mode != "block":
-            return []
-        cwd = self._pool_cwd(hook_input)
         try:
             labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
-            count = open_work_charge(cwd, self._branches, labels=labels)
+            verdict = new_work_verdict(self._pool_cwd(hook_input), self._branches, labels=labels)
         except RuntimeError as exc:
             log_and_continue(
                 logger,
@@ -338,14 +336,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 level=logging.WARNING,
             )
             return []
-        cap = self._branches.effective_wip_cap()
-        if count <= cap:
+        if verdict.decision != "deny":
             return []
         return [
-            f"Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
-            f"pool is over its cap: {count} open, cap {cap}. Finish (merge) one, "
-            f"{POOL_PARK_CLAUSE}, or delete it ({POOL_DELETE_CONDITION}); every other tool "
-            f"call still passes. {_READ_ONLY_ROUTE} {VALID_ROUTES}"
+            "Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
+            "pool is full; every other tool call still passes.",
+            *verdict.lines,
+            f"{_READ_ONLY_ROUTE} {VALID_ROUTES}",
         ]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -639,10 +636,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to merge its work or file it for the no-value vote "
             f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested. While the OPEN pool is over `branches.wip.cap` (block mode), starting new "
-            "work is refused too: any Agent/Task dispatch and a new plan "
-            "(`mkplan.bash`, not `--journal`). Every other tool call passes, and under the "
-            "cap nothing is refused (Plan 00656). With `branches.mode: single-branch` there "
+            "nested. Starting new work is refused by the OPEN pool alone, at the same count "
+            "as a branch creation (block mode: `branches.wip.cap` plus `wip.creation_grace`): "
+            "any Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`). The "
+            "parked and merged pools, dormancy and the ledger refuse a branch creation only. "
+            "`branch-preflight` prints the open-pool count the verdict used. Remote-tracking "
+            "refs count (a stale one, its branch gone from the remote, until "
+            "`git fetch --prune <remote>`). Every other tool call passes. "
+            "With `branches.mode: single-branch` there "
             "are no pools: every named creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) "
             "and only an isolated Agent dispatch is allowed. A rescue passes every pool and "
             "single-branch mode: a branch (`switch -c`, `checkout -b`, `branch <n> <sha>`) "

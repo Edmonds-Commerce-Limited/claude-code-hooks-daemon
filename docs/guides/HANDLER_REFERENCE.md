@@ -1252,6 +1252,8 @@ handlers:
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
+**A repository that never uses pull requests** is what `branches.mode: single-branch` is for: it lets direct pushes to the default branch through and declares there are no feature branches. `allow_direct_commits` is the narrower switch. Either is the owner's decision.
+
 **Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
 **Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks, which is why `forge_settings_advisor` checks the settings themselves.
@@ -2861,7 +2863,7 @@ handlers:
 | **Type**       | Blocking                |
 | **Event**      | PreToolUse              |
 
-**Description:** Denies a git command that creates a branch (`switch -c`, `checkout -b`, `branch <name>`, `worktree add`) or an Agent dispatch with `isolation: "worktree"` while the open work branches already number `branches.wip.cap` (rule `R-BRANCH-WIP-CAP`), a branch is at the dormancy block stage (`R-BRANCH-DORMANT`), the parked pool is past `branches.parked.cap` or holds a stale park (`R-BRANCH-PARKED-POOL`), or the merged pool is past `branches.merged.cap` or holds an unkept or lapsed merged branch (`R-BRANCH-MERGED-POOL`). Each deny lists that pool's branches with that pool's own actions (merged ones name `branch-sweep --clean`). Each `mode: warn` only warns. `branches.bot_owned` branches are never counted. A name already in `refs/heads` is never a creation, and a name close to an existing branch's draws a duplicate warning (`branches.duplicates.mode`) that never blocks. WorktreeCreate applies the same verdict before its `git worktree add`.
+**Description:** Denies a git command that creates a branch (`switch -c`, `checkout -b`, `branch <name>`, `worktree add`) or an Agent dispatch with `isolation: "worktree"` while the open work branches already number `branches.wip.cap` plus `branches.wip.creation_grace` (rule `R-BRANCH-WIP-CAP`; between the cap and that point a creation only warns), a branch is at the dormancy block stage (`R-BRANCH-DORMANT`), the parked pool is past `branches.parked.cap` or holds a stale park (`R-BRANCH-PARKED-POOL`), or the merged pool is past `branches.merged.cap` or holds an unkept or lapsed merged branch (`R-BRANCH-MERGED-POOL`). Each deny lists that pool's branches with that pool's own actions (merged ones name `branch-sweep --clean`). Each `mode: warn` only warns. Starting new work without a branch name (any Agent/Task dispatch that is not read-only, and `mkplan.bash` without `--journal`) is refused by the open pool alone, at the same count (`cap + creation_grace`, block mode only); the parked and merged pools, dormancy and the ledger do not refuse it. `branch-preflight` prints that open-pool count and where it refuses. `branches.bot_owned` branches are never counted. A name already in `refs/heads` is never a creation, and a name close to an existing branch's draws a duplicate warning (`branches.duplicates.mode`) that never blocks. WorktreeCreate applies the same verdict before its `git worktree add`.
 
 **Example trigger (at the cap):**
 
@@ -4663,6 +4665,29 @@ handlers:
 
 ---
 
+#### pre_push_hook_gap_checker
+
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `pre_push_hook_gap_checker` |
+| **Priority**   | 53                          |
+| **Type**       | Advisory                    |
+| **Event**      | SessionStart                |
+
+**Description:** Warns once per new session when `core.hooksPath` points away from the clone's own hooks directory and the `pre-push` there does not run the daemon's landing hook. The daemon never writes into a shared hooks directory, so without this the push-time landing check is silently off. The warning names the directory and the fix: chain the daemon's hook from that `pre-push`, or install it there. Silent when the hook can run, skipped on session resume, never blocks.
+
+**Config example:**
+
+```yaml
+handlers:
+  session_start:
+    pre_push_hook_gap_checker:
+      enabled: true
+      priority: 53
+```
+
+---
+
 #### suggest_status_line
 
 | Property       | Value                 |
@@ -5938,6 +5963,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `goal_injection`                 | PostToolUse      | 30       | Goal-intent signal on plan flip to In Progress   |
 | `optimal_config_checker`         | SessionStart     | 52       | Audits Claude Code settings                      |
 | `git_filemode_checker`           | SessionStart     | 53       | Warns when core.fileMode=false                   |
+| `pre_push_hook_gap_checker`      | SessionStart     | 53       | Warns when core.hooksPath bypasses pre-push hook |
 | `suggest_status_line`            | SessionStart     | 55       | Suggests status line setup                       |
 | `version_check`                  | SessionStart     | 55       | Checks for daemon updates                        |
 | `plan_qa_sweep`                  | SessionStart     | 57       | Reports plan-tree drift once a session           |

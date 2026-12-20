@@ -16,13 +16,15 @@ import argparse
 import logging
 import os
 import re
+import shlex
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command, launcher_spellings
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.version import __version__
 
@@ -50,6 +52,9 @@ _HOOK_VERSION_PREFIX: Final[str] = "# hooks-daemon version: "
 _HOOK_SHEBANG: Final[str] = "#!/bin/sh"
 _HOOK_NAME: Final[str] = "pre-push"
 _HOOK_CHAINED_NAME: Final[str] = "pre-push.local"
+#: Husky's layout: core.hooksPath is ``.husky/_`` and the user's hooks sit in ``.husky``.
+_HUSKY_DIR: Final[str] = ".husky"
+_HUSKY_STUB_DIR: Final[str] = "_"
 _SKIPPED: Final[str] = "the merge-commit landing check was skipped; the push goes ahead unchecked"
 #: The launcher's own "no venv here, nothing to run" exit (``bin/hooks-daemon``): the one
 #: status that sends the hook on to the main checkout's launcher.
@@ -77,6 +82,12 @@ fi
 # (exit {_LAUNCHER_NO_VENV_EXIT}), the main checkout's launcher judges this
 # worktree's push ("--project-root $ROOT" keeps the judgement on these refs).
 MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAIN=$(dirname "$MAIN") || MAIN=$ROOT
+# A launcher's stderr is held when it finds no venv, and shown only if no later
+# launcher judges the push: a push the main checkout judged is not a failed check.
+# With no temp file, stderr streams as it always did.
+ERR=$(mktemp "${{TMPDIR:-/tmp}}/pre-push-hooks-daemon.XXXXXX" 2>/dev/null) || ERR=
+trap 'rm -f "$ERR"' EXIT
+HELD_ERR=
 FAILED_LAUNCHER=
 FAILED_STATUS=
 TRIED=
@@ -85,8 +96,21 @@ for BASE in "$ROOT" "$MAIN"; do
     TRIED=1
     for LAUNCHER in {_HOOK_LAUNCHERS}; do
         if [ -x "$LAUNCHER" ]; then
-            feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
-            STATUS=$?
+            if [ -n "$ERR" ]; then
+                feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@" 2>"$ERR"
+                STATUS=$?
+                if [ "$STATUS" -eq {_LAUNCHER_NO_VENV_EXIT} ]; then
+                    if [ -s "$ERR" ]; then
+                        HELD_ERR="$HELD_ERR$(cat "$ERR")
+"
+                    fi
+                else
+                    cat "$ERR" >&2
+                fi
+            else
+                feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
+                STATUS=$?
+            fi
             if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
                 exit 1
             fi
@@ -102,6 +126,9 @@ for BASE in "$ROOT" "$MAIN"; do
         fi
     done
 done
+if [ -n "$HELD_ERR" ]; then
+    printf '%s' "$HELD_ERR" >&2
+fi
 if [ -n "$FAILED_LAUNCHER" ]; then
     echo "hooks-daemon pre-push: WARNING: $FAILED_LAUNCHER exited $FAILED_STATUS; {_SKIPPED}" >&2
     exit 0
@@ -145,6 +172,67 @@ def install_pre_push_hook(project_root: Path) -> str:
         hook.rename(chained)
     _write_hook(hook)
     return "installed"
+
+
+def pre_push_hook_gap(project_root: Path) -> str | None:
+    """Say why the landing hook will not run, or None when nothing is missing.
+
+    Read-only and never raises. A ``core.hooksPath`` that points away from the
+    clone's own ``<common git dir>/hooks`` is never written to by
+    ``install_pre_push_hook``, so the push-time check is off unless that
+    directory's ``pre-push`` already runs the daemon's hook (or chains to it).
+    """
+    hooks_answer = run_git(
+        project_root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+    )
+    common_answer = run_git(project_root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if hooks_answer.returncode != 0 or common_answer.returncode != 0:
+        logger.debug("pre-push hook gap: git could not name the hooks directory")
+        return None
+    hooks = Path(hooks_answer.stdout.strip())
+    if hooks.resolve() == (Path(common_answer.stdout.strip()) / "hooks").resolve():
+        return None
+    # Husky points core.hooksPath at .husky/_, whose generated stub sources the
+    # user's .husky/<hook> with sh (no execute bit needed); that file is the one
+    # a project edits, and the stub is regenerated, so judge and name the former.
+    husky = hooks.name == _HUSKY_STUB_DIR and hooks.parent.name == _HUSKY_DIR
+    hook = hooks.parent / _HOOK_NAME if husky else hooks / _HOOK_NAME
+    try:
+        text = hook.read_text(errors="replace") if hook.is_file() else ""
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                f"pre-push hook gap: cannot read {hook}, so whether the landing check runs "
+                "is unjudged; a read-only advisory check must not abort session start"
+            ),
+        )
+        return None
+    # Husky's stub must exist for git to run anything; the user file needs no
+    # execute bit because the stub sources it. Anywhere else git runs the hook
+    # itself, so it must be executable.
+    runs = (hooks / _HOOK_NAME).is_file() if husky else os.access(hook, os.X_OK)
+    if runs and (_HOOK_MARKER in text or PRE_PUSH_VERB in text):
+        return None
+    launcher = shlex.quote(daemon_cli_command())
+    run = (
+        f"`{launcher} {PRE_PUSH_VERB} "
+        f'--project-root "$(git rev-parse --show-toplevel)" "$@"` with the push\'s stdin'
+    )
+    if husky:
+        return (
+            f"core.hooksPath points at {hooks} (husky), so the daemon's pre-push landing "
+            f"check runs only if {hook} runs it, and it does not (or husky's stub "
+            f"{hooks / _HOOK_NAME} is missing: run husky's install). Make {hook} run {run}."
+        )
+    return (
+        f"core.hooksPath points at {hooks}, not this clone's own hooks directory, so the "
+        f"daemon's pre-push landing check does not run and pushes go unchecked. Either "
+        f"make {hook} (executable) run {run}, or, if nothing else needs that directory, "
+        f"run `git config --unset core.hooksPath` and restart the daemon so it installs "
+        f"its own hook."
+    )
 
 
 def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:

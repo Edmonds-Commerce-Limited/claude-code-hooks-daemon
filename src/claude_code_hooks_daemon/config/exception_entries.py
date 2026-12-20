@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from claude_code_hooks_daemon.utils.escape_hatch import is_acceptable_reason
+from claude_code_hooks_daemon.utils.escape_hatch import is_acceptable_reason, is_short_reason
 
 #: Handler option keys whose entries are exceptions and may carry a reason.
 EXCEPTION_OPTION_KEYS: Final[tuple[str, ...]] = ("exclude_paths", "extra_whitelist")
@@ -35,7 +35,7 @@ _REASON_KEY: Final[str] = "reason"
 
 @dataclass(frozen=True)
 class NormalisedExceptions:
-    """The plain patterns of an exception list, and which of them had no reason."""
+    """The plain patterns of an exception list, and which of them had no usable reason."""
 
     patterns: list[str]
     unreasoned: list[str]
@@ -50,6 +50,10 @@ def entry_pattern(entry: object) -> str:
 
 def normalise_exception_entries(entries: list[Any], *, where: str) -> NormalisedExceptions:
     """Reduce ``entries`` to plain patterns, validating every mapping entry.
+
+    A mapping whose reason is refused only by the length floor (``reason: CI``)
+    loads, and counts as unreasoned like a plain string: it carried no usable
+    reason, but it loaded before the floor existed, so it never stops a start.
 
     Args:
         entries: The configured list, each item a string or a
@@ -67,7 +71,11 @@ def normalise_exception_entries(entries: list[Any], *, where: str) -> Normalised
             patterns.append(entry)
             unreasoned.append(entry)
         elif isinstance(entry, Mapping):
-            patterns.append(_pattern_of_mapping(entry, where))
+            pattern = _pattern_of_mapping(entry, where)
+            patterns.append(pattern)
+            reason = entry.get(_REASON_KEY)
+            if isinstance(reason, str) and is_short_reason(reason):
+                unreasoned.append(pattern)
         else:
             raise ValueError(
                 f"{where}: entry {entry!r} must be a string or a "
@@ -84,7 +92,7 @@ def _pattern_of_mapping(entry: Mapping[str, Any], where: str) -> str:
     if not isinstance(pattern, str) or not pattern:
         raise ValueError(f"{where}: entry {dict(entry)!r} needs a non-empty string 'pattern'")
     reason = entry.get(_REASON_KEY)
-    if not isinstance(reason, str) or not is_acceptable_reason(reason):
+    if not isinstance(reason, str) or not (is_acceptable_reason(reason) or is_short_reason(reason)):
         raise ValueError(
             f"{where}: entry {pattern!r} needs a specific 'reason' saying why it is "
             f"exempt (got {reason!r}); a placeholder such as 'tbd' or 'because' is not a reason"

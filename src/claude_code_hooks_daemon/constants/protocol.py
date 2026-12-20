@@ -79,6 +79,12 @@ class HookInputField:
     # utils.session_thread_group to tell later threads of one Claude Code session
     # from its initial thread (Plan 00470 Task 6.4). Absent when unknown.
     PEER_PID = "hooks_daemon_peer_pid"
+    # NOT sent by Claude Code: the PATH of the hook process on the other end of
+    # the event socket (the session's own PATH), stamped by the daemon from that
+    # process's environment, so the lint gates can find a tool the session's
+    # shell finds even when the daemon was started with a different PATH
+    # (GitHub #825). Any caller-supplied value is removed. Absent when unknown.
+    SESSION_PATH = "hooks_daemon_session_path"
 
     # Tool-related fields (PreToolUse, PostToolUse)
     TOOL_NAME = "tool_name"

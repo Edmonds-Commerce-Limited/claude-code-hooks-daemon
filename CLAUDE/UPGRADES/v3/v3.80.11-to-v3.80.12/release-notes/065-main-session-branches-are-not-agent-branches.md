@@ -1,0 +1,6 @@
+# Callout: A branch the main session creates is no longer treated as an agent branch
+
+**Plan**: none (GitHub #1005)
+**Audience**: everyone
+
+For anyone who deletes branches with `delete-branch` or uses the branch removal vote: the branch touch recorder writes a creator record for every branch it sees created, including those the main session makes with `git switch -c`. Any creator record used to make a branch an agent branch. An agent branch is sent to the no-value vote instead of being deleted on its own remote copy, so every branch the main session made was refused from birth, even one whose local tip equalled its own remote copy (reported as issue #1005, and behind #1004). Only a creator record that names a sub-agent, or the harness's `agent-` branch name, now makes an agent branch. A sub-agent that touches a branch the main session made also no longer becomes its creator. That rebinding now happens only for a WorktreeCreate isolation worktree, which the main context makes on the agent's behalf. A WorktreeCreate branch recorded by an older version, before the route was stored, is not rebound either, so it now counts as the main session's. Its own remote copy at exactly its tip can then prove a local delete, and no commit is lost. A creator record of any shape the daemon does not write still counts as an agent branch.

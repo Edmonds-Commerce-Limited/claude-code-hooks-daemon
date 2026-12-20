@@ -90,7 +90,7 @@ def test_the_wip_cap_refusal_lists_the_routes(tmp_path: Path) -> None:
 
 def test_the_new_work_refusal_lists_the_routes(tmp_path: Path) -> None:
     root = init_repo(tmp_path)
-    add_open_branches(root, 11)
+    add_open_branches(root, 12)
     handler = _handler(
         root, BranchesConfig(wip=BranchWipConfig(cap=10, creation_grace=2, count_remote=False))
     )

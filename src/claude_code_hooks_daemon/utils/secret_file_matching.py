@@ -2776,6 +2776,9 @@ _QUOTE_CHARS: Final = "'\"`"
 _TOKEN_PUNCTUATION: Final = ",;:()'\"`"
 _CONTENT_PATH_PRECEDERS: Final = "/\\~$:=@"
 _LITERAL_BRACKETS: Final = "[]{}"
+#: An identifier label, then an opening bracket, then an id holding no bracket or path
+#: separator: ``error[<tool>.<rule>]`` once the closing bracket is stripped (GitHub #969).
+_DIAGNOSTIC_LABEL: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\[(?P<inner>[^\[\]/\\]+)")
 
 
 _DOTTED_WORD_ANYWHERE: Final = re.compile(r"[A-Za-z0-9_]\.[A-Za-z0-9_]")
@@ -3965,7 +3968,9 @@ def iter_protected_mentions(
         # The token as an id in source: a table row or list attaches its opening
         # bracket to the quoted literal, and an id prefix ends in a dot (GitHub #969).
         literal = core.strip(_LITERAL_BRACKETS)
-        ident = literal.rstrip(".")
+        # A compiler-style diagnostic label wraps the id: ``error[<tool>.<rule>]``.
+        label = _DIAGNOSTIC_LABEL.fullmatch(literal)
+        ident = (label.group("inner") if label else literal).rstrip(".")
         if (
             found is None
             and index is not None

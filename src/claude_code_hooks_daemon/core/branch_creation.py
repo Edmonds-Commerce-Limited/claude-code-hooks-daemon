@@ -185,6 +185,8 @@ class ReportSection:
     lines: tuple[str, ...]
     #: The exact commands that clear this blocker, as they appear in ``lines``.
     fixes: tuple[str, ...] = ()
+    #: True for the open pool's over-cap section (the one new work is judged by).
+    open_pool: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,6 +201,8 @@ class CreationReport:
     sections: tuple[ReportSection, ...] = ()
     #: The rescue proof that admitted this creation past a refusing pool, else None.
     rescued: RescueProof | None = None
+    #: The open-pool count this report judged (None when git could not be read).
+    open_count: int | None = None
 
     @property
     def blockers(self) -> tuple[ReportSection, ...]:
@@ -1016,6 +1020,9 @@ def _cap_lines(
         lines.append(f"  - {what}{suffix}  -> {action}")
     if len(ordered) > DENY_LIST_LIMIT:
         lines.append(f"  ... and {len(ordered) - DENY_LIST_LIMIT} more")
+    remote_only = _remote_only_clause(groups, config)
+    if remote_only is not None:
+        lines.append(remote_only)
     lines.append(BRANCH_LIMIT_PRINCIPLE)
     return lines, fixes
 
@@ -1652,6 +1659,72 @@ def open_work_charge(repo: Path, config: BranchesConfig, *, labels: Labels | Non
     return read_pools(repo, config, labels=labels).counts[Pool.OPEN]
 
 
+def open_refuse_at(config: BranchesConfig) -> int:
+    """The open-pool count at which creating work is refused: ``cap + creation_grace``.
+
+    The one threshold the creation report, the pool banner and ``branch-preflight`` use.
+    """
+    return config.effective_wip_cap() + config.wip.creation_grace
+
+
+@dataclass(frozen=True)
+class OpenPoolStatus:
+    """The open pool as the verdict reads it: its count against the cap and the refusal point."""
+
+    count: int
+    cap: int
+    refuse_at: int
+    #: True when the open pool refuses at all (``wip.mode: block``).
+    refuses: bool
+
+    @classmethod
+    def of_report(cls, report: CreationReport, config: BranchesConfig) -> OpenPoolStatus | None:
+        """The status of the count ``report`` judged; None when git could not be read."""
+        if report.open_count is None:
+            return None
+        return cls(
+            report.open_count,
+            config.effective_wip_cap(),
+            open_refuse_at(config),
+            config.wip.mode == "block",
+        )
+
+    def as_json(self) -> dict[str, int]:
+        """The preflight JSON form."""
+        return {"count": self.count, "cap": self.cap, "refuse_at": self.refuse_at}
+
+    def line(self) -> str:
+        """The preflight line: the open pool against the cap, and where it refuses (block mode)."""
+        line = f"Open pool: {self.count} of cap {self.cap}"
+        if self.refuses:
+            line += f" (the open pool refuses at {self.refuse_at})"
+        return line
+
+
+def _remote_only_clause(groups: Sequence[_Work], config: BranchesConfig) -> str | None:
+    """The stale-tracking-ref note when a listed branch exists only as a remote-tracking ref.
+
+    The count is read from refs offline, so a tracking ref whose branch is already gone
+    from the remote still counts; only a fetch can tell, and `git fetch --prune` clears it.
+    """
+    if not any(work.on_remote and not work.on_local for work in groups):
+        return None
+    return (
+        "Branches with no local ref are remote-tracking refs and count toward the pool; one "
+        "whose branch is already gone from the remote is stale: "
+        f"`git fetch --prune {config.remote}` removes it."
+    )
+
+
+def open_pool_over_cap(config: BranchesConfig, open_count: int) -> bool:
+    """Whether the open pool is past its cap: the condition for a merged-pool refusal.
+
+    The merged pool refuses creation only while this holds (Plan 00656 R3); the creation
+    report and the stop-hook ladder both ask it, so they never disagree (GitHub #1003).
+    """
+    return config.wip.mode != "off" and open_count > config.effective_wip_cap()
+
+
 def creation_report(
     repo: Path,
     config: BranchesConfig,
@@ -1737,7 +1810,7 @@ def creation_report(
     # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
     ledger_blind = config.wip.mode != "off" and ledger.unreadable
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
-    open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
+    open_over_cap = open_pool_over_cap(config, open_count)
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
         if new_name and config.duplicates.mode == "warn"
@@ -1783,7 +1856,7 @@ def creation_report(
         or expired_lines
         or lapsed_lines
     ):
-        return CreationReport()
+        return CreationReport(open_count=open_count)
     worktrees = worktrees_by_branch(repo)
     sections: list[ReportSection] = []
     if lapsed_lines:
@@ -1818,11 +1891,11 @@ def creation_report(
             ReportSection(
                 RuleID.BRANCH_WIP_CAP,
                 # Creation is a backstop: below cap + grace the cap only warns.
-                config.wip.mode == "block"
-                and open_count >= config.effective_wip_cap() + config.wip.creation_grace,
+                config.wip.mode == "block" and open_count >= open_refuse_at(config),
                 True,
                 tuple(lines),
                 tuple(fixes),
+                open_pool=True,
             )
         )
     if blocking:
@@ -1863,7 +1936,7 @@ def creation_report(
                 tuple(fixes),
             )
         )
-    return _with_rescue(CreationReport(tuple(sections)), rescue)
+    return _with_rescue(CreationReport(tuple(sections), open_count=open_count), rescue)
 
 
 def _with_rescue(report: CreationReport, rescue: RescueSource | None) -> CreationReport:
@@ -1882,13 +1955,15 @@ def _with_rescue(report: CreationReport, rescue: RescueSource | None) -> Creatio
             "It holds work that would otherwise be lost and is in no pool until its first "
             "new commit or the end of its rescue window."
         )
-        return CreationReport((*admitted, ReportSection(None, False, True, (note,))), outcome)
+        return CreationReport(
+            (*admitted, ReportSection(None, False, True, (note,))), outcome, report.open_count
+        )
     sections = list(report.sections)
     if outcome.check is RescueCheck.CAP:
         sections.insert(0, ReportSection(RuleID.BRANCH_RESCUE_CAP, True, True, (outcome.detail,)))
     elif outcome.lines:
         sections.append(ReportSection(None, False, True, outcome.lines))
-    return CreationReport(tuple(sections))
+    return CreationReport(tuple(sections), open_count=report.open_count)
 
 
 def creation_verdict(
@@ -1918,6 +1993,28 @@ def creation_verdict(
     return creation_report(
         repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch, rescue=rescue
     ).verdict()
+
+
+def new_work_verdict(
+    repo: Path, config: BranchesConfig, *, labels: Labels | None = None
+) -> CreationVerdict:
+    """Judge starting new work (a sub-agent dispatch, a new plan) that creates no branch name.
+
+    Only the open pool refuses it: in ``wip.mode: block`` at ``open_refuse_at`` (the cap
+    plus ``creation_grace``), the same count and threshold a branch creation and
+    ``branch-preflight`` use. The parked and merged pools, the dormancy check and the
+    ledger do not refuse new work; they judge a branch creation.
+
+    Raises:
+        RuntimeError: git could not list the refs (nothing is judged).
+    """
+    if config.wip.mode != "block":
+        return CreationVerdict("allow", ())
+    report = creation_report(repo, config, None, labels=labels, name_is_branch=False)
+    if report.open_count is None:
+        raise RuntimeError("the open pool could not be counted")
+    sections = tuple(section for section in report.sections if section.open_pool)
+    return CreationReport(sections, open_count=report.open_count).verdict()
 
 
 def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> str | None:

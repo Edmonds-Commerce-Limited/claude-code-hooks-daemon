@@ -41,6 +41,16 @@ class TestLogAndContinue:
         with pytest.raises(ValueError, match="reason"):
             log_and_continue(logging.getLogger("test.swallow"), OSError("x"), reason=reason)
 
+    def test_short_reason_still_logs_instead_of_raising(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Issue #936: raising in an except block would turn a handled failure into a crash."""
+        logger = logging.getLogger("test.swallow")
+        with caplog.at_level(logging.DEBUG, logger="test.swallow"):
+            log_and_continue(logger, OSError("disk full"), reason="CI")
+        assert len(caplog.records) == 1
+        assert "CI" in caplog.records[0].getMessage()
+
     def test_reason_is_a_required_keyword_only_parameter(self) -> None:
         parameter = inspect.signature(log_and_continue).parameters["reason"]
         assert parameter.kind is inspect.Parameter.KEYWORD_ONLY

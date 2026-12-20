@@ -27,7 +27,7 @@ Use the reason already given in an adjacent comment if there is one. Where nobod
 
 ## How to confirm
 
-Restart the daemon and start a new session: the config-problem advisory no longer lists the entries, and `hooks-daemon validate-config` (or the daemon log) shows no `has no reason` warning.
+Restart the daemon and start a new session: the config-problem advisory no longer lists the entries, and `hooks-daemon validate-config` (or the daemon log) shows no `has no reason` warning (from v3.80.12 the warning reads `has no usable reason`, and a reason under three letters or digits counts as none).
 
 ## Rollback / if this goes wrong
 

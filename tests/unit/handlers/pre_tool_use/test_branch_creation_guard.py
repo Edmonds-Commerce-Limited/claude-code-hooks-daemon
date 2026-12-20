@@ -119,10 +119,12 @@ class TestMatches:
         task = {"tool_name": "Task", "tool_input": {"isolation": "worktree"}, "cwd": str(repo)}
         assert handler.matches(task) is True
 
-    def test_plain_agent_does_not_match(
+    def test_plain_agent_is_refused_where_a_branch_creation_is(
         self, handler: BranchCreationGuardHandler, repo: Path
     ) -> None:
-        assert handler.matches(_agent(repo, prompt="x")) is False
+        """At the refusal point (this fixture's grace is 0, so the cap) new work is judged too."""
+        assert handler.matches(_bash("git switch -c fresh", repo)) is True
+        assert handler.matches(_agent(repo, prompt="x")) is True
 
     def test_other_tool_does_not_match(self, handler: BranchCreationGuardHandler) -> None:
         assert handler.matches({"tool_name": "Read", "tool_input": {}}) is False
