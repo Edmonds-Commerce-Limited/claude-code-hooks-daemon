@@ -22,6 +22,7 @@ policing:
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -195,17 +196,13 @@ class TestShippedFilesOutsideTheSourceTree:
         """The allowed tree is deliberately not resolved, so a linked-out tree fails."""
         outside = tmp_path_factory.mktemp("outside3")
         (outside / "install_version.sh").write_text("x\n")
-        for child in (shipped_root / "scripts").rglob("*"):
-            if child.is_file():
-                child.unlink()
-        for child in sorted((shipped_root / "scripts").rglob("*"), reverse=True):
-            child.rmdir()
-        (shipped_root / "scripts").rmdir()
+        shutil.rmtree(shipped_root / "scripts")
         (shipped_root / "scripts").symlink_to(outside, target_is_directory=True)
 
         verdict = check_source_citation("scripts/install_version.sh:1", daemon_root=shipped_root)
 
         assert not verdict.resolved
+        assert "resolves outside" in verdict.detail
 
     def test_the_refusal_names_the_accepted_trees(self, shipped_root: Path) -> None:
         detail = check_source_citation("app/Payroll.php:1", daemon_root=shipped_root).detail
