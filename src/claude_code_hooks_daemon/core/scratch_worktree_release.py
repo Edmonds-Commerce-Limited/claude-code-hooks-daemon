@@ -229,6 +229,13 @@ class _MergeJudge:
         return self._texts[sha]
 
     def _read_patch(self, sha: str) -> bytes | None:
+        """Read ``sha``'s diff as raw bytes, or None when git cannot show it.
+
+        This read goes through ``run_git_records``, not the runner the judge
+        was given, because that runner decodes text and would fold CRLF into
+        LF. It honours the active git deadline but not any custom environment
+        the injected runner sets.
+        """
         if self._git_dir is None:
             found = self._run("rev-parse", "--absolute-git-dir")
             if found.returncode != 0 or not found.stdout.strip():

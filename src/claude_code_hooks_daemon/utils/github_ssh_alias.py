@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shlex
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -37,6 +36,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
     run_ssh_config,
 )
+from claude_code_hooks_daemon.utils.linear_shlex import split as split_words
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,7 @@ def _plain_ssh_options(source: str, command: str) -> _SshOptions | str:
     if any(character in _SHELL_SYNTAX for character in command):
         return f"{source} holds shell syntax"
     try:
-        words = [_shell_tilde(word) for word in shlex.split(command)]
+        words = [_shell_tilde(word) for word in split_words(command)]
     except ValueError:
         return f"{source} cannot be split into words"
     problem = _ssh_on_path_problem(source, words[0])
