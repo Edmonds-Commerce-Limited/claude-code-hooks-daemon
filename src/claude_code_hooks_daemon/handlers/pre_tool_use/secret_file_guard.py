@@ -2598,10 +2598,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return None
         # A link walk that stops here is part of the same advisory, not a deny (#952).
         walk_stops: list[str] = []
-        reached = recursive_search.protected_reached(
+        reached = recursive_search.protected_reach(
             reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
         )
-        return None if reached is None else (reached[0], reached[1], _SEARCH_ROUTE)
+        if reached is None:
+            return None
+        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
+        return (reached.pattern, reached.root, route)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""

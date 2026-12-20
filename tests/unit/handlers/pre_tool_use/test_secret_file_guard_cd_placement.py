@@ -330,6 +330,22 @@ def test_an_absolute_recursive_read_after_a_cd_is_still_denied_when_the_scan_sto
     assert _decision(cap_stopped, command) is Decision.DENY
 
 
+def test_a_link_reached_read_after_a_stopped_scan_is_named_as_behind_a_link(
+    cap_stopped: Project,
+) -> None:
+    """Release v3.80.10 merge review: the budget-stop deny names the link route.
+
+    ``solo`` holds only a link to a directory outside the project that holds the
+    protected file, so ``grep -R`` reaches it behind a link below the searched root.
+    """
+    solo = cap_stopped.root / "solo"
+    solo.mkdir()
+    (solo / "d").symlink_to(cap_stopped.root.parent / "outside")
+    reason = _denial(cap_stopped, f"cd fx/$R && grep -R x {solo}")
+    assert reason is not None
+    assert "behind a link below it" in reason
+
+
 def test_a_relative_recursive_read_after_a_cd_is_warned_about_when_the_scan_stopped_on_its_cap(
     cap_stopped: Project,
 ) -> None:
