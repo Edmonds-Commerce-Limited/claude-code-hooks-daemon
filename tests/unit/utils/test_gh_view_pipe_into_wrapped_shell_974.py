@@ -126,3 +126,39 @@ def test_the_here_string_reads_its_receiver_past_the_same_wrappers(
     command: str, runs: bool
 ) -> None:
     assert feeds_a_shell(command) is runs
+
+
+# Second review of #974: a command substituted into a reader's stage inherits the
+# stage's stdin, so it runs the piped text. bash expands a substitution inside double
+# quotes too; only single quotes make it literal.
+SUBSTITUTING_STAGES = [
+    "tee >(bash)",
+    "tee >(sh) > /dev/null",
+    "cat <(bash)",
+    "grep -e x $(bash)",
+    "grep x `bash`",
+    'grep -e "$(bash)"',
+]
+
+
+@pytest.mark.parametrize("stage", SUBSTITUTING_STAGES)
+def test_a_reader_stage_carrying_a_substitution_runs_its_input(stage: str) -> None:
+    command = f"echo 'gh issue view 1' | {stage}"
+    assert feeds_a_shell(command)
+    assert GhIssueCommentsHandler().matches(_event(command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat <<< 'gh issue view 1' $(bash)", "grep x <<< 'gh issue view 1' `bash`"],
+)
+def test_a_here_string_receiver_carrying_a_substitution_runs_it(command: str) -> None:
+    assert feeds_a_shell(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo 'gh issue view 1' | grep -e '$(bash)'", "echo 'gh issue view 1' | grep '`x`'"],
+)
+def test_a_single_quoted_substitution_is_literal(command: str) -> None:
+    assert not feeds_a_shell(command)
