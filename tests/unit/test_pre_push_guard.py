@@ -572,47 +572,6 @@ class TestLinkedWorktreeWithoutOwnVenv:
         assert "landing check was skipped" in result.stderr
         assert "broken" in result.stderr
 
-
-class TestFallbackHidesTheFirstLaunchersNoVenvError:
-    """Issue #917: a push the main checkout judged must not read as a failed check."""
-
-    def test_an_allowed_push_judged_by_the_main_checkout_shows_no_venv_error(
-        self, project: Path, tmp_path: Path
-    ) -> None:
-        install_pre_push_hook(project)
-        _real_launcher(project)
-        worktree = _linked_worktree(project, tmp_path)
-        _install_launcher(worktree, _NO_VENV_LAUNCHER)
-        result = _git(worktree, "push", "origin", "topic", check=False)
-        assert result.returncode == 0, result.stderr
-        assert "no usable venv" not in result.stderr
-
-    def test_a_refused_push_judged_by_the_main_checkout_shows_no_venv_error(
-        self, project: Path, tmp_path: Path
-    ) -> None:
-        install_pre_push_hook(project)
-        _real_launcher(project)
-        worktree = _linked_worktree(project, tmp_path)
-        _install_launcher(worktree, _NO_VENV_LAUNCHER)
-        tip = _git(worktree, "rev-parse", "HEAD").stdout.strip()
-        result = _push_topic_to_main(worktree)
-        assert result.returncode != 0
-        assert tip[:7] in result.stderr
-        assert "no usable venv" not in result.stderr
-
-    def test_no_venv_in_either_checkout_still_shows_the_launchers_error(
-        self, project: Path, tmp_path: Path
-    ) -> None:
-        """When nothing judged the push, the reason it was not judged stays visible."""
-        install_pre_push_hook(project)
-        _install_launcher(project, _NO_VENV_LAUNCHER)
-        worktree = _linked_worktree(project, tmp_path)
-        _install_launcher(worktree, _NO_VENV_LAUNCHER)
-        result = _push_topic_to_main(worktree)
-        assert result.returncode == 0, result.stderr
-        assert "no usable venv" in result.stderr
-        assert "landing check was skipped" in result.stderr
-
     def test_a_hook_without_a_version_is_refreshed_with_one(self, project: Path) -> None:
         hook = project / ".git" / "hooks" / "pre-push"
         hook.write_text(_daemon_hook_text("exit 0\n"))
@@ -673,6 +632,61 @@ class TestFallbackHidesTheFirstLaunchersNoVenvError:
         result = _push_topic_to_main(worktree)
         assert result.returncode != 0
         assert "was skipped" not in result.stderr
+
+
+class TestFallbackHidesTheFirstLaunchersNoVenvError:
+    """Issue #917: a push the main checkout judged must not read as a failed check."""
+
+    def test_an_allowed_push_judged_by_the_main_checkout_shows_no_venv_error(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        result = _git(worktree, "push", "origin", "topic", check=False)
+        assert result.returncode == 0, result.stderr
+        assert "no usable venv" not in result.stderr
+
+    def test_a_refused_push_judged_by_the_main_checkout_shows_no_venv_error(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        tip = _git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = _push_topic_to_main(worktree)
+        assert result.returncode != 0
+        assert tip[:7] in result.stderr
+        assert "no usable venv" not in result.stderr
+
+    def test_no_venv_in_either_checkout_still_shows_the_launchers_error(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        """When nothing judged the push, the reason it was not judged stays visible."""
+        install_pre_push_hook(project)
+        _install_launcher(project, _NO_VENV_LAUNCHER)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        result = _push_topic_to_main(worktree)
+        assert result.returncode == 0, result.stderr
+        assert "no usable venv" in result.stderr
+        assert "landing check was skipped" in result.stderr
+
+    def test_with_no_temp_file_stderr_streams_and_the_push_still_fails_open(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """mktemp failing must never block a push: the hook falls back to streaming."""
+        install_pre_push_hook(project)
+        _install_launcher(project, _NO_VENV_LAUNCHER)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "no-such-dir"))
+        result = _push_topic_to_main(worktree)
+        assert result.returncode == 0, result.stderr
+        assert "no usable venv" in result.stderr
+        assert "landing check was skipped" in result.stderr
 
 
 class TestRepair:
