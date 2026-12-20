@@ -37,7 +37,11 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
 from claude_code_hooks_daemon.core.utils import scan_bash_write_targets
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    daemon_cli_command,
+    daemon_cli_command_for_docs,
+)
+from claude_code_hooks_daemon.utils.git_repo import is_linked_worktree
 from claude_code_hooks_daemon.utils.scratch_dir import project_dir_path
 from claude_code_hooks_daemon.utils.scratch_dir_creation import directory_creating_targets
 
@@ -89,6 +93,16 @@ def _new_entry(path: object, cwd: object) -> str | None:
         entry = PurePosixPath(*parts[: index + depth + 1])
         return None if os.path.lexists(entry) else str(entry)
     return None
+
+
+def _linked_worktree_of(entry: str) -> Path | None:
+    """The linked worktree whose scratch root holds ``entry``, else None.
+
+    ``entry`` is the normalised ``<checkout>/untracked/scratch/<name>`` that
+    :func:`_new_entry` returned, so the checkout is the part above the root.
+    """
+    checkout = Path(entry).parents[len(_ROOT_PARTS)]
+    return checkout if is_linked_worktree(checkout) else None
 
 
 def _created_directories(tool_input: object, cwd: object) -> list[str]:
@@ -156,13 +170,23 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         """Advise, or deny in ``block`` mode, naming the entry and ``scratch new``."""
         if not self.matches(hook_input):
             return GatingResult(decision=Decision.ALLOW)
-        entries = ", ".join(self._entries(hook_input))
-        command = daemon_cli_command_for_docs("scratch", "new")
+        found = self._entries(hook_input)
+        entries = ", ".join(found)
+        # The absolute wrapper: the daemon's `bin/` is gitignored, so a relative one
+        # does not exist inside a linked worktree (#1007).
+        command = daemon_cli_command("scratch", "new")
         message = (
             f"New scratch entry outside your session directory: {entries}. It has no "
             f"recorded owner, birth or purpose. Make entries with `{command} <name> "
             "--purpose '...'` (it prints the path) and write inside that."
         )
+        worktree = _linked_worktree_of(found[0]) if found else None
+        if worktree is not None:
+            # `scratch new` places the entry in the checkout its working directory is in.
+            message += (
+                f" Run it with your working directory inside {worktree}, so the entry is "
+                "made in that worktree's own scratch, not the main checkout's."
+            )
         if self._mode() == _MODE_BLOCK:
             return GatingResult(
                 decision=Decision.DENY,
