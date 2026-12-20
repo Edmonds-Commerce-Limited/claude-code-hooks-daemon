@@ -370,14 +370,15 @@ class TestItem4ExtglobBesideASizeLimit:
     """
 
     # Plan 00664 phase 2b acceptance cases: 2b judges these globs, and they then
-    # become denies again.
+    # become denies again. The two `?` forms are judged: the guard reads the `?`
+    # glob in the body a shell runs and it reaches the link to the protected file
+    # (GitHub #938; see the deny test below). The extglob group still meets the
+    # size limit first.
     @pytest.mark.parametrize(
         "command",
         [
             f"bash -O extglob -c '{_NESTED_20}'",
             "bash -O extglob -c 'cat kit/@(bin)/late' " + "{1..9}" * 7,
-            "bash -O extglob -c 'cat kit/b?n/late' " + "{1..9}" * 7,
-            f"bash -c '{_NESTED_20.replace('@(bin)', 'b?n')}'",
         ],
     )
     def test_an_extglob_word_beside_a_size_limit_is_allowed_with_an_advisory(
@@ -391,6 +392,20 @@ class TestItem4ExtglobBesideASizeLimit:
             "Write", {"file_path": str(project.root / "plan.bash"), "content": script}, project.root
         )
         # A script authored through Write is not part of the Bash doubt route: 2a leaves it denied.
+        assert decision is Decision.DENY, said
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "bash -O extglob -c 'cat kit/b?n/late' " + "{1..9}" * 7,
+            f"bash -c '{_NESTED_20.replace('@(bin)', 'b?n')}'",
+        ],
+    )
+    def test_a_question_mark_glob_that_reaches_the_link_is_denied(
+        self, project: Project, command: str
+    ) -> None:
+        """Plan 00664 2b's outcome for these two: the `?` glob is judged and reaches the link."""
+        decision, said = _said("Bash", {"command": command}, project.root)
         assert decision is Decision.DENY, said
 
     def test_a_size_limit_still_denies_a_literal_protected_path(self, project: Project) -> None:

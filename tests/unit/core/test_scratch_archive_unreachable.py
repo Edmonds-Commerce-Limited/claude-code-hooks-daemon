@@ -24,6 +24,9 @@ ALLOWED = [
     "core/merged_worktree_disposal.py",
     "core/scratch_apply.py",
     "core/scratch_deletion.py",
+    # ``scratch retire`` re-reads an entry's liveness (``entry_in_use``) just before its
+    # deletion, and deletes only through ``scratch_deletion``; no archive is touched (#858).
+    "core/scratch_retire.py",
     "daemon/cli.py",
 ]
 
