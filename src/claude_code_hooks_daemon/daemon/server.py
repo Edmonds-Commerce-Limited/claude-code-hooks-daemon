@@ -2903,6 +2903,10 @@ class HooksDaemon:
 
         if peer is not None:
             _set_peer_pid(hook_input, *peer)
+            # The legacy socket's peer is as known as the event socket's, so it
+            # gets the same session PATH stamp (and the same removal of a
+            # caller-supplied value); an unknown peer stamps nothing.
+            _stamp_session_path(hook_input, _read_peer_environ(peer))
             # Only the legacy socket passes a peer: the bash forwarder's own path.
             self._arrivals.record(ArrivalPath.FORWARDER)
 

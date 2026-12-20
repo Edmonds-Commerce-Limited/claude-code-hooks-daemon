@@ -124,7 +124,7 @@ class ClassifiesToolUnavailable(Protocol):
     """Optional capability: a strategy that can recognise its own tool as absent.
 
     ``_run_lint_command`` treats a linter as "not installed" only when
-    ``shutil.which``/workspace resolution fails to find it, or the resolved
+    ``resolve_lint_executable`` (its ``lint_search_dirs``) fails to find it, or the resolved
     executable itself raises ``FileNotFoundError``. Neither test catches a
     LAUNCHER that resolves and runs successfully but reports, in its own
     non-zero output, that the real tool behind it is missing — e.g. rustup's

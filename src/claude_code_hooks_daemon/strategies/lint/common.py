@@ -88,6 +88,40 @@ def lint_search_dirs(
     return tuple(dict.fromkeys(ordered))
 
 
+def lint_subprocess_env(
+    module_env: dict[str, str], session_path: str | None
+) -> dict[str, str] | None:
+    """The environment a lint subprocess runs with, or None to inherit the daemon's.
+
+    Whenever the session's PATH is known the subprocess gets a ``PATH`` of the
+    session's absolute entries followed by the daemon's, de-duplicated; no
+    other variable changes. It is applied whenever the session PATH is known,
+    not only when the tool itself was found there, because a launcher found on
+    the daemon's PATH can equally need an interpreter that only the session's
+    PATH holds (``#!/usr/bin/env node``, a ``java`` behind ``ktlint``), and a
+    launcher that cannot find it exits 127. Relative and empty entries are
+    dropped as in :func:`lint_search_dirs`.
+
+    Args:
+        module_env: Extra variables of the file's module context (may be empty).
+        session_path: The session's ``PATH`` as stamped on the payload, if any.
+
+    Returns:
+        The full environment mapping, or None when there is neither a module
+        environment nor a session PATH (the subprocess then inherits as before).
+    """
+    if not module_env and not session_path:
+        return None
+    env = {**os.environ, **module_env}
+    if session_path:
+        entries = [
+            *_absolute_path_entries(session_path),
+            *_absolute_path_entries(env.get("PATH", "")),
+        ]
+        env["PATH"] = os.pathsep.join(dict.fromkeys(str(entry) for entry in entries))
+    return env
+
+
 def session_path_from_hook_input(hook_input: dict[str, Any]) -> str | None:
     """The session's PATH the daemon stamped on a payload, or None when absent."""
     value = hook_input.get(HookInputField.SESSION_PATH)
@@ -213,6 +247,10 @@ def resolve_wrapped_tool(
     return result
 
 
+#: Shell exit codes for "found but cannot execute" and "command not found".
+_LAUNCHER_FAULT_EXIT_CODES: Final[frozenset[int]] = frozenset({126, 127})
+
+
 def is_findings_exit(strategy: object, returncode: int) -> bool:
     """Whether a NON-ZERO lint exit is a finding about the file.
 
@@ -220,7 +258,9 @@ def is_findings_exit(strategy: object, returncode: int) -> bool:
     so an exit that only faults an edit's check can never fail a commit. A
     strategy implementing :class:`DeclaresFindingsExitCodes` names its findings
     codes and every other code is a fault; any other strategy keeps the
-    original rule, every non-zero exit is a finding.
+    original rule, every non-zero exit is a finding, EXCEPT 126 and 127: a
+    launcher that cannot execute its payload or cannot find the interpreter it
+    needs says nothing about the file, so those are a fault, never a finding.
 
     Args:
         strategy: The strategy that owns the command, or None for none.
@@ -232,7 +272,7 @@ def is_findings_exit(strategy: object, returncode: int) -> bool:
     """
     if isinstance(strategy, DeclaresFindingsExitCodes):
         return returncode in strategy.findings_exit_codes
-    return True
+    return returncode not in _LAUNCHER_FAULT_EXIT_CODES
 
 
 def lint_tool_is_optional(strategy: object) -> bool:

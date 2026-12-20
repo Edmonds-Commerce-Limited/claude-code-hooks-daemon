@@ -28,7 +28,6 @@ to deny anything.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
 from collections.abc import Mapping
@@ -54,6 +53,7 @@ from claude_code_hooks_daemon.core.workspace import resolve_workspace
 from claude_code_hooks_daemon.strategies.lint.common import (
     build_lint_argv,
     is_findings_exit,
+    lint_subprocess_env,
     matches_skip_path,
     resolve_lint_executable,
     resolve_wrapped_tool,
@@ -409,7 +409,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                     text=True,
                     timeout=Timeout.LINT_CHECK,
                     cwd=module_context.working_dir(workspace),
-                    env=({**os.environ, **module_context.env} if module_context.env else None),
+                    env=lint_subprocess_env(module_context.env, session_path),
                 )
             )
         except (OSError, subprocess.TimeoutExpired) as exc:

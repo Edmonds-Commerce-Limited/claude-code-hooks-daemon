@@ -5,7 +5,6 @@ implementations. The handler itself has ZERO language awareness.
 """
 
 import logging
-import os
 import shlex
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
 from pathlib import Path
@@ -32,6 +31,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     build_lint_argv,
     is_findings_exit,
     lint_search_dirs,
+    lint_subprocess_env,
     lint_tool_is_optional,
     matches_skip_path,
     resolve_lint_executable,
@@ -476,7 +476,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                 text=True,
                 timeout=timeout_seconds,
                 cwd=working_dir,
-                env=({**os.environ, **module_context.env} if module_context.env else None),
+                env=lint_subprocess_env(module_context.env, session_path),
             )
 
             if result.returncode != 0:
@@ -624,8 +624,10 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         Plan 00296 Task 4.1. Only the EXTENDED tool is probed -- the built-in
         default command (``bash -n``, ``python -m py_compile``) is always
         available, so its absence is not a meaningful degradation to report.
-        Cheap: reuses `_resolve_executable`'s own filesystem checks (`is_file`/
-        `shutil.which`), no subprocess is run.
+        Cheap: reuses `_resolve_executable`'s own filesystem checks
+        (`lint_search_dirs` with `is_file` and `X_OK`), no subprocess is run.
+        The session's PATH is only known at hook time, so it is not searched
+        here; the message says so.
         """
         self._apply_language_filter()
         workspace = resolve_workspace(self._project_registry, project_root, project_root)
@@ -636,10 +638,12 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                 continue
             executable = extended.split()[0]
             if self._resolve_executable(executable, workspace.bin_dirs) is None:
+                searched = ", ".join(str(d) for d in lint_search_dirs(workspace.bin_dirs))
                 statuses.append(
                     f"lint_on_edit: {strategy.language_name} extended linter "
-                    f"'{executable}' not found at {project_root} (workspace bin dirs, "
-                    "interpreter bin, or PATH) — falls back to the built-in default "
+                    f"'{executable}' not found at {project_root} (looked in, in order: "
+                    f"{searched}; the session's own PATH is only known at hook time and "
+                    "is also searched then) — falls back to the built-in default "
                     "lint command only."
                 )
         return statuses

@@ -100,9 +100,7 @@ class TestLegacyTransport:
 
 class TestEventSocketTransport:
     @pytest.mark.anyio
-    async def test_the_handler_is_wired_to_the_stamp(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_the_handler_is_wired_to_the_stamp(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(server, "process_environ", lambda pid: ({"PATH": _PEER_PATH}, None))
         daemon, controller = _daemon()
         socket_path = Path(tempfile.mkdtemp(prefix="spt-")) / "e.sock"
