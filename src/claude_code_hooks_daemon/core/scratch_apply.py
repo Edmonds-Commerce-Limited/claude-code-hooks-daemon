@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
+    from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,9 @@ class ScratchApplyResult:
     errors: tuple[str, ...] = ()
     #: Empty session directories removed.
     empty_sessions: tuple[str, ...] = ()
+    #: ``(root label, entries removed)`` for each root judged: ``"."`` is the main checkout's
+    #: own scratch, a linked worktree is named by its directory.
+    roots: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,9 @@ class ScratchSources:
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
+    #: ``scratch retire --worktree``: object stores whose every commit the project's own
+    #: history holds are not kept back (see ``ProjectGit.release_landed_objects``).
+    release_landed_objects: bool = False
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -221,17 +228,20 @@ class ScratchSources:
         one, so the apply and daemon paths never carry a cache from one classification to
         the next.
         """
+        import dataclasses
+
         from claude_code_hooks_daemon.core.scratch_repos import ScanCache, build_project_git
         from claude_code_hooks_daemon.utils.git_repo import run_git
         from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 
-        return build_project_git(
+        project = build_project_git(
             self.repo,
             remote=self.config.branches.remote,
             default_branch=resolve_remote_default_branch(self.config.branches, self.repo),
             runner=self.git_runner or run_git,
             scan_cache=ScanCache() if scan_cache is None else scan_cache,
         )
+        return dataclasses.replace(project, release_landed_objects=self.release_landed_objects)
 
     def classify(self, sweep_root: Any, scan_cache: Any = None) -> Any:
         """One fresh classification: clock, process cwds, background records and git.
@@ -324,6 +334,59 @@ def scratch_relative_root(sources: ScratchSources, sweep_root: Any) -> tuple[Pat
     """``(resolved sweep root, its path relative to the project)``."""
     resolved = Path(sweep_root.path).resolve()
     return resolved, path_relative_to(resolved, sources.repo.resolve()).as_posix()
+
+
+def registered_worktrees(
+    repo: Path, runner: Callable[..., Any] | None = None
+) -> tuple[tuple[WorktreeRecord, ...], str]:
+    """``(records, "")`` of ``git worktree list --porcelain``, the main checkout first.
+
+    On a failed listing, ``((), why)``. The one reader both the sweep's worktree walk and the
+    worktree disposal share, so they cannot disagree about what git said.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+
+    listing = (runner or run_git)(repo, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return (), f"git worktree list failed: {listing.stderr.strip()}"
+    return parse_worktree_porcelain(listing.stdout), ""
+
+
+def linked_worktree_scratch_roots(repo: Path, config: Config) -> list[tuple[Path, Any]]:
+    """``(checkout, sweep root)`` for every OTHER registered worktree's scratch root.
+
+    Only from the main checkout (a linked worktree sweeps its own root and never
+    reaches a sibling). A worktree git marks prunable, or with no real
+    ``untracked/scratch`` directory (absent or a link), or whose root the sweep
+    refuses, is skipped; nothing is created.
+    """
+    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+
+    if not (repo / ".git").is_dir():
+        return []
+    records, failure = registered_worktrees(repo)
+    if failure:
+        logger.warning("scratch-sweep: %s", failure)
+        return []
+    roots: list[tuple[Path, Any]] = []
+    for record in records:
+        checkout = record.path
+        root = checkout / "untracked" / "scratch"
+        if record.prunable or checkout.resolve() == repo.resolve():
+            continue
+        if root.is_symlink() or not root.is_dir():
+            continue
+        sweep_root = resolve_sweep_root(
+            root,
+            project_root=checkout,
+            config=config.scratch,
+            reference_roots=tuple(config.reference_repos.roots),
+        )
+        if sweep_root.refusal:
+            logger.info("scratch-sweep: %s not swept: %s", root, sweep_root.refusal)
+            continue
+        roots.append((checkout, sweep_root))
+    return roots
 
 
 def delete_refusal(sweep_root: Any) -> str:
@@ -498,6 +561,7 @@ def apply_expired_scratch(
     budget_clock: Callable[[], float] = time.monotonic,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     git_runner: Callable[..., Any] | None = None,
+    include_worktrees: bool = True,
 ) -> ScratchApplyResult:
     """Delete the project's due scratch entries and say what happened; print nothing.
 
@@ -527,12 +591,15 @@ def apply_expired_scratch(
         budget_clock: Monotonic clock for the walk budget (tests).
         process_cwds: Replaces the process-table read (tests).
         git_runner: Replaces the git runner (tests).
+        include_worktrees: Also sweep each linked worktree's own ``untracked/scratch`` with
+            the same rules and proofs (GitHub #874). Only the main checkout reaches them.
+            Events still go to the main checkout's file.
 
     Returns:
         What was removed, skipped and refused, or the refusal.
     """
-    from claude_code_hooks_daemon.core import scratch_sweep
-    from claude_code_hooks_daemon.core.scratch_deletion import remove_empty_sessions
+    import dataclasses
+
     from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME, WalkCursor
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
     from claude_code_hooks_daemon.utils.git_repo import GitRepo
@@ -566,6 +633,64 @@ def apply_expired_scratch(
         progress=progress,
         walk_cursor=WalkCursor(get_untracked_dir(repo) / CURSOR_FILE_NAME),
     )
+    main = _apply_one_root(sources, sweep_root, say, own_session, main_root=True)
+    if main.refusal or not include_worktrees:
+        return main
+    # Each linked worktree is judged on its own: one whose classification is incomplete adds
+    # an error and never spoils the main root's result. Events and the archive store stay in
+    # the main checkout (``store_checkout``).
+    parts: list[tuple[str, ScratchApplyResult]] = [(".", main)]
+    errors = list(main.errors)
+    for checkout, wt_root in linked_worktree_scratch_roots(repo, config):
+        label = checkout.name
+        wt_sources = dataclasses.replace(
+            sources,
+            repo=checkout,
+            shared_reading=None,
+            walk_cursor=WalkCursor(get_untracked_dir(checkout) / CURSOR_FILE_NAME),
+            extra_background=(sources.background_file,),
+        )
+        part = _apply_one_root(wt_sources, wt_root, say, own_session, main_root=False)
+        if part.refusal:
+            errors.append(f"{label}: {part.refusal}")
+            continue
+        parts.append((label, part))
+    return ScratchApplyResult(
+        removed=tuple(
+            name if label == "." else f"{label}:{name}"
+            for label, part in parts
+            for name in part.removed
+        ),
+        deleted=sum(part.deleted for _label, part in parts),
+        freed_bytes=sum(part.freed_bytes for _label, part in parts),
+        skipped=tuple(
+            (name if label == "." else f"{label}:{name}", why)
+            for label, part in parts
+            for name, why in part.skipped
+        ),
+        errors=tuple(errors)
+        + tuple(f"{label}:{each}" for label, part in parts if label != "." for each in part.errors),
+        empty_sessions=tuple(
+            name if label == "." else f"{label}:{name}"
+            for label, part in parts
+            for name in part.empty_sessions
+        ),
+        roots=tuple((label, part.deleted) for label, part in parts),
+    )
+
+
+def _apply_one_root(
+    sources: ScratchSources,
+    sweep_root: Any,
+    say: Callable[[str], None],
+    own_session: str | None,
+    *,
+    main_root: bool,
+) -> ScratchApplyResult:
+    """Classify and sweep ONE root; a refusal (incomplete classification) removes nothing."""
+    from claude_code_hooks_daemon.core import scratch_sweep
+    from claude_code_hooks_daemon.core.scratch_deletion import remove_empty_sessions
+
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
     if blocking:
@@ -588,7 +713,9 @@ def apply_expired_scratch(
         )
     )
     # The report this run already made: a second classification would walk the tree again.
-    record_scratch_inventory(sources, fresh)
+    # Only the main checkout caches an inventory (it is the project's own, not a worktree's).
+    if main_root:
+        record_scratch_inventory(sources, fresh)
     return ScratchApplyResult(
         removed=result.removed,
         deleted=result.deleted,

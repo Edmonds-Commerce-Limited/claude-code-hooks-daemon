@@ -7417,6 +7417,13 @@ def run_scratch_sweep_apply_step(
     )
     for name in result.empty_sessions:
         print(f"scratch-sweep-apply: removed empty session directory {name}")
+    if result.roots:
+        print(
+            "scratch-sweep-apply: judged "
+            + ", ".join(f"{label} ({count} deleted)" for label, count in result.roots)
+        )
+    for each in result.errors:
+        print(f"scratch-sweep-apply: not swept: {each}", file=sys.stderr)
     return 0
 
 
@@ -7430,34 +7437,12 @@ def _scratch_worktree_reports(sources: "_ScratchSources", scan_cache: Any = None
     """
     import dataclasses
 
-    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
-    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+    from claude_code_hooks_daemon.core.scratch_apply import linked_worktree_scratch_roots
 
-    if not (sources.repo / ".git").is_dir():
-        return []
-    listing = run_git(sources.repo, "worktree", "list", "--porcelain")
-    if listing.returncode != 0:
-        logger.warning("scratch-sweep: git worktree list failed: %s", listing.stderr.strip())
-        return []
-    reports: list[Any] = []
-    for record in parse_worktree_porcelain(listing.stdout):
-        checkout = record.path
-        root = checkout / "untracked" / "scratch"
-        if record.prunable or checkout.resolve() == sources.repo.resolve():
-            continue
-        if root.is_symlink() or not root.is_dir():
-            continue
-        sweep_root = resolve_sweep_root(
-            root,
-            project_root=checkout,
-            config=sources.config.scratch,
-            reference_roots=tuple(sources.config.reference_repos.roots),
-        )
-        if sweep_root.refusal:
-            logger.info("scratch-sweep: %s not swept: %s", root, sweep_root.refusal)
-            continue
-        reports.append(dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache))
-    return reports
+    return [
+        dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache)
+        for checkout, sweep_root in linked_worktree_scratch_roots(sources.repo, sources.config)
+    ]
 
 
 #: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
@@ -7672,11 +7657,13 @@ def cmd_scratch_retire(
     cwd: Path | None = None,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
 ) -> int:
-    """``scratch retire <entry> [<entry> ...] [--dry-run]`` (GitHub #858).
+    """``scratch retire <entry> [...] | --worktree <path> [--dry-run]`` (GitHub #858, #596).
 
-    Removes the named entries of THIS session's own scratch directory, now, when the
-    sweep's verdict for each is DISPOSABLE; every other entry is refused with its reason.
-    One line per entry goes to stdout. The keyword parameters exist for tests.
+    With entries: removes the named entries of THIS session's own scratch directory, now,
+    when the sweep's verdict for each is DISPOSABLE; every other entry is refused with its
+    reason. With ``--worktree``: disposes of a finished linked worktree's scratch the same
+    way (:func:`_scratch_retire_worktree`). One line per entry goes to stdout. The keyword
+    parameters exist for tests.
 
     Returns:
         0 when every entry was (or, with ``--dry-run``, would be) retired; 1 when any was
@@ -7689,6 +7676,21 @@ def cmd_scratch_retire(
         find_session_dir,
     )
 
+    worktree = getattr(args, "worktree", None)
+    if bool(args.entries) == bool(worktree):
+        print(
+            "scratch retire: refused: name entries of this session's scratch, or --worktree "
+            "<path>, and not both",
+            file=sys.stderr,
+        )
+        return 1
+    if worktree:
+        return _scratch_retire_worktree(
+            args,
+            Path(worktree),
+            process_cwds,
+            (os.environ if environ is None else environ).get("CLAUDE_CODE_SESSION_ID", "").strip(),
+        )
     env = os.environ if environ is None else environ
     session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7714,6 +7716,39 @@ def cmd_scratch_retire(
     )
     for line in result.lines:
         print(f"{line.entry}: {line.text}")
+    return 1 if result.refused else 0
+
+
+def _scratch_retire_worktree(
+    args: argparse.Namespace,
+    worktree: Path,
+    process_cwds: Callable[[], Mapping[int, Path]] | None,
+    own_session: str,
+) -> int:
+    """``scratch retire --worktree <path>``: dispose of a finished worktree's scratch (GitHub #596).
+
+    Prints one line per entry (top-level ``session/entry`` names only, never a path inside
+    an entry) and, after a real run, the top of what still blocks a plain worktree removal.
+    The caller's own session directory in the worktree is kept, as is any live one.
+    """
+    from claude_code_hooks_daemon.core.scratch_worktree_dispose import dispose_worktree_scratch
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    result = dispose_worktree_scratch(
+        repo,
+        worktree,
+        dry_run=args.dry_run,
+        process_cwds=process_cwds,
+        own_session=own_session or None,
+    )
+    for line in result.lines:
+        # A refusal of the worktree itself is an error; a kept entry is a result.
+        stream = sys.stderr if line.text.startswith("refused") else sys.stdout
+        print(f"{line.entry}: {line.text}", file=stream)
+    if result.remaining:
+        # Names stop at ``untracked/scratch/<session>/<entry>``: nothing deeper is ever printed.
+        shown = sorted({"/".join(path.split("/")[:4]) for path in result.remaining})
+        print(f"still blocking a plain worktree removal: {', '.join(shown)}")
     return 1 if result.refused else 0
 
 
@@ -16608,16 +16643,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
     parser_scratch_retire = scratch_verbs.add_parser(
         "retire",
-        help="Remove finished entries of THIS session's scratch directory now, when each is "
-        "proven to hold no value; refuses and names the reason otherwise",
-        epilog="Judges each entry fresh with the sweep's verdicts (TTL ignored). Exit 0 when "
-        "every entry was retired, 1 when any was refused.",
+        help="Remove finished entries of THIS session's scratch directory now (or, with "
+        "--worktree, a finished linked worktree's scratch), when each is proven to hold no "
+        "value; refuses and names the reason otherwise",
+        epilog="Judges each entry fresh with the sweep's verdicts (TTL ignored). With --worktree "
+        "<path> it disposes of that linked worktree's own untracked/scratch so a plain "
+        "worktree remove (no force) and delete-branch can follow: credentials-looking entries "
+        "are deleted unread and named only by their top-level entry, and nested fixture "
+        "repositories go only when every commit in them is already in the project's history. "
+        "Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(
         "entries",
-        nargs="+",
+        nargs="*",
         metavar="entry",
-        help="An entry name in this session's scratch directory",
+        help="An entry name in this session's scratch directory (not with --worktree)",
+    )
+    parser_scratch_retire.add_argument(
+        "--worktree",
+        metavar="PATH",
+        default=None,
+        help="A finished linked worktree: dispose of its own untracked/scratch (no session needed)",
     )
     parser_scratch_retire.add_argument(
         "--dry-run", action="store_true", help="Judge and report; delete nothing"

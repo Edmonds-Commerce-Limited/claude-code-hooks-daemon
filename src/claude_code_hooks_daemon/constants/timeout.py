@@ -219,6 +219,11 @@ class Timeout:
     GIT_STATUS_SHORT = 0.5  # 0.5 seconds (quick git status check)
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)
+    # 30 seconds (`git fsck --connectivity-only --unreachable` of a nested repository when
+    # `scratch retire --worktree` decides whether its object store may be released). A real
+    # sized repository needs about 2 s; the 5 s GIT_CONTEXT bound made a timeout, and so a
+    # kept store, certain. Run through run_git, so an active git deadline cuts it shorter.
+    GIT_FSCK_CONNECTIVITY = 30
     GIT_FETCH_SESSION = 30  # 30 seconds (full fetch --all --prune on session start)
     # 300 seconds (the park push: git runs the repository's pre-push hook, often a QA
     # run, before sending anything, so the 30 second fetch bound killed a push whose

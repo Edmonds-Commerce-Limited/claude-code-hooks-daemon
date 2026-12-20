@@ -27,6 +27,10 @@ ALLOWED = [
     # ``scratch retire`` re-reads an entry's liveness (``entry_in_use``) just before its
     # deletion, and deletes only through ``scratch_deletion``; no archive is touched (#858).
     "core/scratch_retire.py",
+    # ``scratch retire --worktree`` re-reads liveness (``entry_in_use``) and opens a session
+    # directory (``open_dir``) before a deletion made only through ``scratch_deletion``;
+    # no archive is written or read (#596).
+    "core/scratch_worktree_dispose.py",
     "daemon/cli.py",
 ]
 

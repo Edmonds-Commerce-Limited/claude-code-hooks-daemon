@@ -169,6 +169,7 @@ class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
                 "own_session": "sess-1",
                 "budget_seconds": SCRATCH_AUTO_APPLY_SECONDS,
                 "max_inodes": SCRATCH_AUTO_APPLY_MAX_INODES,
+                "include_worktrees": False,
             }
         ]
 
