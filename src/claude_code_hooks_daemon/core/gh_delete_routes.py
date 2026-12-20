@@ -1885,8 +1885,8 @@ _PRINTERS: Final[frozenset[str]] = frozenset({"printf", "echo"})
 _STATEMENT_ENDS: Final[frozenset[str]] = frozenset({";", "&&", "||", "&"})
 #: A character the shell reads as an operator when it stands outside quotes in a word.
 _OPERATOR_CHARS: Final[frozenset[str]] = frozenset(";&|<>()")
-#: A redirect operator standing as a word of its own (an fd number before it is allowed).
-_REDIRECT_WORDS: Final[frozenset[str]] = frozenset({">", ">>", "<", ">|", "&>", "&>>"})
+#: A redirect operator standing as a word of its own, its fd numbers stripped (``2>&1`` is ``>&``).
+_REDIRECT_WORDS: Final[frozenset[str]] = frozenset({">", ">>", "<", ">|", "&>", "&>>", ">&", "<&"})
 #: What a printed argument is replaced by: one neutral word.
 _PRINTED_WORD: Final[str] = "x"
 

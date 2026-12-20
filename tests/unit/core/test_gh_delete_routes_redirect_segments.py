@@ -91,6 +91,8 @@ _BODY_FILE = "> b.md && gh issue create --title t --body-file b.md"
         "printf 'Use `xargs` to wrap'",
         'printf "Use \\`xargs\\` to wrap"',
         "printf Use\\ \\`xargs\\`",
+        "printf 'Use `xargs` to wrap' 2>&1",
+        "printf 'Use `xargs` to wrap' >&2",
     ],
 )
 def test_a_literal_backquote_in_a_body_is_no_substitution_851(printf: str) -> None:
