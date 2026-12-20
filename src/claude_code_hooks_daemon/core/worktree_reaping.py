@@ -608,6 +608,9 @@ class WorktreeState:
     #: True when the default's live tip could not be read (the remote was unreadable, or
     #: reports a commit this clone lacks): the counts are then unknown and nothing is proven.
     base_unread: bool = False
+    #: The ref the counts were judged against (#832): the last check before a removal
+    #: compares commits by patch against the same one. None when it was not read.
+    judged_base: str | None = None
 
     def verdict_in_force(self) -> CommitVerdict | None:
         """The commit verdict, unless it is a keep-rule one judged at some other tip.
@@ -703,7 +706,8 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             Problem(
                 KeepReason.UNMERGED,
                 f"commit {sha} is held only by its HEAD reflog, which is deleted with the "
-                f"worktree: run `git branch <name> {sha}` in it so a ref holds it",
+                f"worktree: run `git branch <name> {sha}` in it so a ref holds it (the branch "
+                "guard admits that as a rescue, whatever the pools hold)",
             )
         )
 
@@ -1074,7 +1078,10 @@ def collect_worktree_states(
                 )
                 verdict = None
         reflog_unheld = (
-            unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
+            unheld_reflog_commit(
+                lambda *argv, at=path: run_fn(at, *argv),
+                landed_on=[judged_base] if judged_base is not None else [],
+            )
             if entry.branch is None
             else ""
         )
@@ -1098,6 +1105,7 @@ def collect_worktree_states(
                 landed=landed,
                 commit_verdict=verdict,
                 base_unread=judged_base is None,
+                judged_base=judged_base,
             )
         )
     return tuple(states)
@@ -1231,6 +1239,7 @@ def reap_worktree(
         state.path,
         timeout=removal_budget,
         live_heads_fn=read_live,
+        landed_on=[state.judged_base] if state.judged_base is not None else [],
         covered_fn=(
             None if conceded_fn is None else lambda sha: conceded_fn(sha, state.branch) is not None
         ),

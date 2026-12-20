@@ -29,6 +29,8 @@ is only a problem when it crosses a budget:
   exceeds ~10% of one core. Measure on the *complaining* hardware.
 - **Rule 1 — never compile policy.** Handlers/strategies stay readable Python,
   unconditionally. Client-side introspectability is the product.
+  *Superseded* (kept as history) by the owner's direction, summarised as "Rust
+  where it pays, with an honest roadmap": see [Plan 00658](../Plan/00658-plugin-system-design/PLAN.md).
 - **Rule 2 — compile only policy-free layers, only on evidence** (transport
   forwarder; at most a regex engine behind declarative pattern tables), and only
   after the free Python/bash win has landed and re-measurement still shows a
@@ -99,6 +101,25 @@ shipped example config, so it runs in CI's "Performance sweeps" job. A failing r
 check fails only when both are over, as the start-up budget does. The same test plants a full config load in a
 Bash handler's `matches()` and requires the check to name it. The budget is lowered as fixes land; it is raised
 only by a decision recorded here with the new measurement.
+
+## Daemon budget (Plan 00658 Phase 1)
+
+Set by Plan 00658 Task 1.7 from the round-2 quiet-host run (load about 1 on 16 cores, main `0cae2db25`); the
+baseline rows and the method are in [BASELINE.md](BASELINE.md#plan-00658-phase-1-baseline).
+`CLAUDE/Performance/daemon-budget.json` holds the four numbers Phase 1 measures, over a separate daemon reached
+through its socket (`scripts/perf/percall_bench.py run`, then `check`):
+
+| Number            | Baseline (round 2)                                    | Budget                                     | Headroom and why                                                                                                                                                                                                           |
+| ----------------- | ----------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle memory       | 110,792 KiB VmRSS, settled                            | 131,072 KiB (128 MiB)                      | +18%. Round 1 to round 2 grew 14.8 MiB in one release window from added modules alone; the budget absorbs about one such step and then forces a decision, which is what Phase 2's idle-memory exit needs                   |
+| Per-call memory   | 0 KiB peak over pre-call (max of 900); 0 KiB growth   | 1,024 KiB per call; 2,048 KiB over the run | Measured is zero after warm-up, so the bound is absolute, not a ratio. 1 MiB clears page-granular noise and the 825 KiB a 16 KB Write scan allocates in-process (Plan 00659 §3), so only a new per-call retention trips it |
+| Per-call latency  | wall p50 and server CPU per payload (BASELINE.md)     | 1.5x baseline, rounded up, per payload     | 1.5x covers the spread between rounds on one host (CPU rose 1 to 2 ms when whole-process CPU replaced in-process CPU) and CPU-time inflation under moderate load (about 40% at load 12, Plan 00495)                        |
+| Disk I/O per call | 0 B read from the device; 205 to 614 B written (mean) | 4,096 B read, 2,048 B written (mean)       | Writes are the verdict-log append, counted in 4 KiB pages. 2 KiB is about 3x the highest mean: a second per-call append passes, a per-call file rewrite does not. One page of reads allows a cold cache                    |
+
+The Write16k payload is already over Rule 0's 100 ms (the secret-file guard's scan); its 180 ms bound pins it from
+getting worse and is lowered when that fix lands. The budget is **not gated**: a run starts a daemon and needs a quiet
+host, so it is run by hand when a change could move one of the four numbers, and recorded here. As with the other
+budgets, it is raised only by a decision recorded here with the new measurement.
 
 ## Tuning backlog
 
@@ -200,6 +221,20 @@ python scripts/perf/hot_path_bench.py run --project <worktree> --rounds 30 --jso
 python scripts/perf/hot_path_bench.py run --project <worktree> --only bash --profile bash.pstats
 py-spy record -o bash.svg -- python scripts/perf/hot_path_bench.py run --project <worktree> --only bash
 python scripts/perf/hot_path_bench.py check --project <throwaway project with the example config>
+```
+
+Daemon budget and the Phase 1 numbers (Plan 00658): `scripts/perf/` holds the tools, which share
+`perf_common.py` and run on any Python 3.11+ with the tree under test on `PYTHONPATH` (a plan worktree has no venv
+of its own; the workspace venv serves). `M` is a git checkout of the tree under test, such as a `git archive` of
+main committed into a throwaway repository under scratch; never the checkout whose daemon is serving.
+
+```bash
+PYTHONPATH=$M/src python scripts/perf/percall_bench.py run $M out/ --rounds 60 --warmup 5 \
+    --paths socket,relay,forwarder --runtime-dir /tmp/hooks-daemon-0/bench   # short private socket dir
+python scripts/perf/percall_bench.py check out/percall.json                    # against daemon-budget.json
+python scripts/perf/startup_probe.py --src $M/src --json out/startup.json --samples 7
+python scripts/perf/relay_rss.py out/relay_rss.json --samples 30
+python scripts/perf/rss_sampler.py out/live.jsonl --interval 900 --duration 43200   # read-only, live daemon
 ```
 
 The Plan 00154 harness lives in

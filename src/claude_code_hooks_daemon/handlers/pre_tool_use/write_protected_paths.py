@@ -654,6 +654,66 @@ def _strip_pathspec_magic(operand: str) -> _Pathspec:
 _GIT_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "-c", "--work-tree", "--git-dir"})
 
 
+#: Per verb, the options whose value only changes the directory the command runs in.
+#: Each is confirmed by that tool's documentation to do nothing else: `go -C dir`
+#: ("change to dir before running the command"; `--C` and `-C=dir` too), GNU make
+#: `-C dir`, `-Cdir`, `--directory=dir` and `--directory dir`.
+_WORKING_DIRECTORY_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    "go": frozenset({"-C", "--C"}),
+    "make": frozenset({"-C", "--directory"}),
+}
+
+#: go reads `-C` only as its first argument: anywhere later it is passed on to the
+#: program, so the command still runs where it was started.
+_FIRST_ARGUMENT_ONLY: Final[frozenset[str]] = frozenset({"go"})
+
+
+def _working_directory(
+    verb: str, operands: Sequence[tuple[str, str]], base: str
+) -> tuple[str, frozenset[int]]:
+    """The directory a verb's working-directory options move it to, and which
+    operand positions hold those options and their values.
+
+    A value the shell would still expand (a variable, a substitution, a
+    wildcard, `~`) cannot be followed, so it is left to be judged as an operand.
+    Only an option the tool itself reads counts: go's `-C` must come first, and
+    make reads no option after `--`. make takes `=` only in its long form:
+    `-C=dir` is the directory `=dir` to make, which the glued branch gives.
+    """
+    options = _WORKING_DIRECTORY_OPTIONS.get(verb)
+    if options is None:
+        return base, frozenset()
+    directory = base
+    consumed: set[int] = set()
+    position = 0
+    end = min(1, len(operands)) if verb in _FIRST_ARGUMENT_ONLY else len(operands)
+    while position < end:
+        word, raw = operands[position]
+        if word == "--":
+            break
+        option, equals, value = word.partition("=")
+        long_form = verb == "go" or option.startswith("--")
+        glued = verb == "make" and word.startswith("-C") and len(word) > 2
+        taken = 1
+        if option in options and equals and long_form:
+            pass
+        elif word in options and position + 1 < len(operands):
+            value, raw = operands[position + 1]
+            taken = 2
+        elif glued:
+            value = word[2:]
+        else:
+            position += 1
+            continue
+        if _UNFOLLOWABLE_CD.search(value) or _SUBSTITUTION_RE.search(raw):
+            position += taken
+            continue
+        directory = os.path.normpath(str(Path(directory) / value))
+        consumed.update(range(position, position + taken))
+        position += taken
+    return directory, frozenset(consumed)
+
+
 def _narrows_a_pathspec(command: SimpleCommand) -> bool:
     """Whether a ``git`` command names a positive pathspec besides its subcommand."""
     positives = 0
@@ -1545,7 +1605,11 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         if command.verb in READ_FILE_OPTION_VERBS:
             read_options = read_options | READ_FILE_OPTIONS
         skip_value = False
-        for operand, raw in command.file_operand_words:
+        words = command.file_operand_words
+        base, moved = _working_directory(command.verb, words, base)
+        for index, (operand, raw) in enumerate(words):
+            if index in moved:
+                continue
             if skip_value:
                 skip_value = False
                 continue

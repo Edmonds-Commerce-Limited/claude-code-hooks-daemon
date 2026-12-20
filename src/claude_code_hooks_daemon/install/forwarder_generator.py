@@ -37,7 +37,11 @@ from claude_code_hooks_daemon.constants.events import (
     relay_ineligible_bash_keys,
     wired_event_metas,
 )
-from claude_code_hooks_daemon.constants.protocol import HookInputField, RawTextReply
+from claude_code_hooks_daemon.constants.protocol import (
+    RELAY_DAEMON_ROOT_ENV,
+    HookInputField,
+    RawTextReply,
+)
 from claude_code_hooks_daemon.daemon.paths import EVENTS_DIR_LOCATION_SUFFIX, get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
@@ -62,10 +66,6 @@ REPAIR_INSTALL_VERB: Final[str] = "repair-install"
 INIT_REPAIR_HINT: Final[str] = (
     f"run .claude/hooks-daemon/bin/hooks-daemon {REPAIR_INSTALL_VERB} from the project root"
 )
-
-#: Carries the daemon root to hooks-relay. Twin of ``DAEMON_ROOT_ENV`` in
-#: relay/hooks_relay.rs.
-RELAY_DAEMON_ROOT_ENV: Final[str] = "HOOKS_DAEMON_RELAY_DAEMON_ROOT"
 
 #: Set by the relay guard when a daemon is listening but the relay binary
 #: cannot run, naming that binary; init.sh captures it into the request so the
@@ -372,6 +372,19 @@ def _events_dir_lines() -> list[str]:
     ]
 
 
+def client_timeout_ms(transport: TransportConfig, bash_key: str) -> int:
+    """The per-event client wait the forwarder guard bakes, in milliseconds.
+
+    An event with its own budget (Plan 00512: the worktree events) waits for
+    it, whatever the transport timeout says; every other event waits for
+    ``transport.timeout_seconds``. The relay-direct hook command bakes the same
+    number, so both read it here.
+    """
+    json_key = _METAS_BY_BASH_KEY[bash_key].json_key
+    event_wait = {str(e): wait for e, wait in Timeout.EVENT_CLIENT_WAIT.items()}.get(json_key, 0)
+    return max(transport.timeout_seconds, event_wait) * 1000
+
+
 def build_relay_guard_block(
     event_file_name: str,
     transport: TransportConfig,
@@ -425,12 +438,7 @@ def build_relay_guard_block(
     (:func:`_events_dir_lines`).
     """
     relay_binary = transport.relay_binary or _DEFAULT_RELAY_BINARY_BASH
-    # An event with its own budget (Plan 00512: the worktree events) waits for
-    # it, whatever the transport timeout says; every other event waits for
-    # `transport.timeout_seconds`.
-    json_key = _METAS_BY_BASH_KEY[event_file_name].json_key
-    event_wait = {str(e): wait for e, wait in Timeout.EVENT_CLIENT_WAIT.items()}.get(json_key, 0)
-    timeout_ms = max(transport.timeout_seconds, event_wait) * 1000
+    timeout_ms = client_timeout_ms(transport, event_file_name)
     # No checkout path is interpolated into the block any more (it is derived
     # from BASH_SOURCE at run time), so the only text left to escape is the
     # configured relay binary, which sits in a `${VAR:-default}` context that

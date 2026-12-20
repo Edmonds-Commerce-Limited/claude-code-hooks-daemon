@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -111,6 +112,8 @@ SCHEMA_VERSION = 1
 
 #: The ``outcome`` of a ledger line recording that git refused an appended removal.
 OUTCOME_GIT_REFUSED = "git-refused"
+#: The ``outcome`` of a ledger line recording a rescue creation (#821): no removal, no verdict.
+OUTCOME_RESCUED = "rescued"
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -119,6 +122,13 @@ _ID_BYTES = 16
 _SECONDS_PER_HOUR = 3600.0
 _SECONDS_PER_DAY = 86_400.0
 _LEDGER_MODE = 0o644
+#: The gitignored directory, under the checkout, holding a tracked ledger's side-file.
+LEDGER_SIDE_DIR = "untracked"
+#: Inserted before the ledger's suffix to name its side-file.
+LEDGER_SIDE_INFIX = ".pending"
+#: ``git ls-files --error-unmatch`` exit for a path git does not track.
+_LS_FILES_UNMATCHED = 1
+_LOG = logging.getLogger(__name__)
 _GIT_DIR_NAME = ".git"
 _HEADS = "refs/"
 _REMOTES = "refs/remotes/"
@@ -1125,6 +1135,9 @@ class RejectRoute:
     #: Whether the fetch before reading ``also_refs`` succeeded; the prompt says the
     #: refs are as last fetched when it did not.
     bases_fetched: bool = True
+    #: Empty, or why ``also_refs`` could not be read (#963): the inventory is then
+    #: measured against the local default alone, and the prompt names the failure.
+    bases_unread: str = ""
     #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
     #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
     completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
@@ -2765,9 +2778,20 @@ def _subject(
 
 
 def _measured_against(
-    default_sha: str, bases: Sequence[tuple[str, str]], *, fetched: bool = True
+    default_sha: str, bases: Sequence[tuple[str, str]], *, fetched: bool = True, unread: str = ""
 ) -> str:
-    """What the inventory was measured against, each ref named with its SHA (#908)."""
+    """What the inventory was measured against, each ref named with its SHA (#908).
+
+    ``unread`` is why the further bases could not be read (#963); the line then says
+    the local default alone was used, so work held elsewhere may be listed as own work.
+    """
+    if unread:
+        _check_quotable("bases failure", unread)
+        return (
+            f"the local default branch alone at {default_sha}: the further bases could not "
+            f"be read ({unread}), so the remote default and the integration lines were not "
+            "used and work already held on one of them may be listed as the branch's own"
+        )
     if not bases:
         return f"the default branch at {default_sha}"
     for ref, sha in bases:
@@ -2801,6 +2825,7 @@ def compose_prompt(
     evidence: str = "",
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
+    bases_unread: str = "",
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
 
@@ -2835,7 +2860,8 @@ def compose_prompt(
         f"{PROMPT_MARKER}{nonce}",
         "",
         f"You are the DEFENDER of the unmerged work on {subject.described} at tip {tip}, "
-        f"measured against {_measured_against(default_sha, bases, fetched=bases_fetched)}. "
+        "measured against "
+        f"{_measured_against(default_sha, bases, fetched=bases_fetched, unread=bases_unread)}. "
         "The session that asked for "
         f"its removal gave these reasons: {stated}",
         "",
@@ -3000,6 +3026,7 @@ def compose_decider_prompt(
     retire: bool = False,
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
+    bases_unread: str = "",
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
 
@@ -3038,7 +3065,7 @@ def compose_decider_prompt(
         "",
         f"You are vote 3, the final DECIDER on the unmerged work on {subject.described} at "
         f"tip {tip}, measured against "
-        f"{_measured_against(default_sha, bases, fetched=bases_fetched)}.",
+        f"{_measured_against(default_sha, bases, fetched=bases_fetched, unread=bases_unread)}.",
         "",
         f"Vote 1, the session that asked for its removal, gave these reasons: {stated}",
         "",
@@ -3170,6 +3197,7 @@ def issue_requests(
                 retire=retire,
                 bases=bases,
                 bases_fetched=route.bases_fetched,
+                bases_unread=route.bases_unread,
             )
         else:
             prompt = compose_prompt(
@@ -3187,6 +3215,7 @@ def issue_requests(
                 evidence=plan.evidence,
                 bases=bases,
                 bases_fetched=route.bases_fetched,
+                bases_unread=route.bases_unread,
             )
         request = RejectRequest(
             nonce=nonce,
@@ -3328,10 +3357,102 @@ class LedgerRefusal:
         )
 
 
-LedgerEntry = LedgerLine | LedgerRefusal
+@dataclass(frozen=True)
+class LedgerRescue:
+    """A branch created as a rescue, with the machine proof that admitted it (#821).
+
+    It removes nothing and consumes no verdict: the ledger is the audit trail, so a
+    rescue used to get past a pool is visible beside the removals.
+    """
+
+    branch: str
+    tip: str
+    kind: str
+    proof: str
+    rescued_at: float
+
+    @property
+    def verdict_ids(self) -> tuple[str, ...]:
+        """A rescue consumes no verdict."""
+        return ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "outcome": OUTCOME_RESCUED,
+            "branch": self.branch,
+            "tip": self.tip,
+            "kind": self.kind,
+            "proof": self.proof,
+            "rescued_at": self.rescued_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LedgerRescue:
+        _schema(data)
+        return cls(
+            branch=_str(data, "branch"),
+            tip=_str(data, "tip"),
+            kind=_str(data, "kind"),
+            proof=_str(data, "proof"),
+            rescued_at=_float(data, "rescued_at"),
+        )
+
+
+LedgerEntry = LedgerLine | LedgerRefusal | LedgerRescue
+
+
+def append_rescue(path: Path, rescue: LedgerRescue) -> None:
+    """Append a ``rescued`` line with a single ``O_APPEND`` write, then fsync."""
+    _append_payload(path, rescue.to_dict())
+
+
+def _entry_from(data: Mapping[str, Any]) -> LedgerEntry:
+    """The ledger entry one JSON object stands for, by its ``outcome``."""
+    if data.get("outcome") == OUTCOME_RESCUED:
+        return LedgerRescue.from_dict(data)
+    return LedgerRefusal.from_dict(data) if "outcome" in data else LedgerLine.from_dict(data)
+
+
+def _checkout_root(path: Path) -> Path | None:
+    """The working tree holding ``path`` (the nearest directory with a ``.git``), else None."""
+    start = path.parent
+    return next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+
+
+def _side_path(path: Path) -> Path | None:
+    """Where the daemon's own records for ``path`` go when ``path`` is tracked (#846)."""
+    root = _checkout_root(path)
+    if root is None:
+        return None
+    return root / LEDGER_SIDE_DIR / f"{path.stem}{LEDGER_SIDE_INFIX}{path.suffix}"
+
+
+def ledger_side_file(path: Path) -> Path | None:
+    """The untracked side-file the daemon appends to while git tracks ``path``, else None.
+
+    A tracked ledger changed by the daemon's own appends blocks the next ``git switch``,
+    merge or upgrade that carries another version of it (#846), so those appends go to a
+    gitignored file under the checkout's ``untracked/`` in the same record format. An
+    untracked ledger (the default), or one git cannot judge, is appended to directly.
+    """
+    side = _side_path(path)
+    if side is None or not path.parent.is_dir():
+        return None
+    listed = run_git(path.parent, "ls-files", "--error-unmatch", "--", path.name)
+    if listed.returncode == 0:
+        return side
+    if listed.returncode != _LS_FILES_UNMATCHED:
+        _LOG.warning(
+            "could not tell whether the ledger %s is tracked (%s), so it is appended to directly",
+            path,
+            listed.stderr.strip(),
+        )
+    return None
 
 
 def _append_payload(path: Path, data: Mapping[str, Any]) -> None:
+    path = ledger_side_file(path) or path
     payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3351,11 +3472,24 @@ def append_refusal(path: Path, refusal: LedgerRefusal) -> None:
 
 
 def read_ledger_entries(path: Path) -> list[LedgerEntry]:
-    """Every ledger entry in file order; a missing ledger is empty.
+    """Every ledger entry in file order, then the side-file's not already in it.
+
+    A missing ledger is empty. The side-file (:func:`ledger_side_file`) holds the
+    daemon's appends while the ledger is tracked; a record in both is read once.
 
     Strict: a line that is not JSON, not an object, missing a field or naming an
     unknown outcome raises RejectError, so a damaged ledger refuses the route.
     """
+    entries = _entries_of(path)
+    return entries + _side_only(path, entries)
+
+
+def pending_side_records(path: Path) -> int:
+    """How many side-file records the ledger at ``path`` does not hold yet."""
+    return len(_side_only(path, _entries_of(path)))
+
+
+def _entries_of(path: Path) -> list[LedgerEntry]:
     if not path.exists():
         return []
     try:
@@ -3363,6 +3497,25 @@ def read_ledger_entries(path: Path) -> list[LedgerEntry]:
     except (OSError, UnicodeDecodeError) as exc:
         raise RejectError(f"could not read the ledger {path}: {exc}") from exc
     return ledger_entries_from_text(text, str(path))
+
+
+def _side_only(path: Path, entries: Sequence[LedgerEntry]) -> list[LedgerEntry]:
+    """The side-file's entries for ``path`` that ``entries`` does not already hold."""
+    side = _side_path(path)
+    if side is None or side == path:
+        return []
+    seen = {_record_key(entry) for entry in entries}
+    extra: list[LedgerEntry] = []
+    for entry in _entries_of(side):
+        key = _record_key(entry)
+        if key not in seen:
+            seen.add(key)
+            extra.append(entry)
+    return extra
+
+
+def _record_key(entry: LedgerEntry) -> str:
+    return json.dumps(entry.to_dict(), sort_keys=True)
 
 
 def ledger_entries_from_text(text: str, source: str) -> list[LedgerEntry]:
@@ -3381,9 +3534,7 @@ def ledger_entries_from_text(text: str, source: str) -> list[LedgerEntry]:
         if not isinstance(data, dict):
             raise RejectError(f"{source} line {number} is not a JSON object")
         try:
-            entry: LedgerEntry = (
-                LedgerRefusal.from_dict(data) if "outcome" in data else LedgerLine.from_dict(data)
-            )
+            entry = _entry_from(data)
         except RejectError as exc:
             raise RejectError(f"{source} line {number}: {exc}") from exc
         entries.append(entry)

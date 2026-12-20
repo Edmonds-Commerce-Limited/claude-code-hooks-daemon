@@ -46,6 +46,11 @@ from claude_code_hooks_daemon.core.debouncer import shutdown_debouncer
 from claude_code_hooks_daemon.core.hook_result import HookResult
 from claude_code_hooks_daemon.core.input_schemas import get_input_schema
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.daemon.arrival_path import (
+    ArrivalCounter,
+    ArrivalPath,
+    classify_event_socket_peer,
+)
 from claude_code_hooks_daemon.daemon.config import DaemonConfig
 from claude_code_hooks_daemon.daemon.memory_log_handler import MemoryLogHandler
 from claude_code_hooks_daemon.daemon.paths import (
@@ -78,10 +83,11 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.log_elision import elide_record_arguments
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 from claude_code_hooks_daemon.utils.secret_redaction import (
+    REDACTED_PLACEHOLDER,
     WITHHELD_PLACEHOLDER,
     SecretWordListUnreadableError,
     get_active_secret_terms,
-    redact_text,
+    redaction_index_map,
 )
 from claude_code_hooks_daemon.utils.ssh_agent import call_bound_to_peer
 
@@ -453,13 +459,22 @@ def redacted_blocking_response(response_json: str) -> str:
     # its first 1000 characters made every such response pay for text that was
     # discarded a line later.
     #
-    # The window is the log limit plus the longest term, which is exactly
-    # enough: any term STARTING inside the limit ends inside the window, so it
-    # is redacted whole before the cut. Truncating to the limit first and
-    # redacting that would let a term straddling the boundary leave its head
-    # behind, and half a credential in a log is still a credential in a log.
+    # The window is the log limit plus the longest term: any term STARTING
+    # before the limit ends inside the window, so it is redacted whole.
+    #
+    # The log keeps the characters taken from the response before the limit,
+    # with the placeholder of each term that starts before it.
     window = BLOCKING_RESPONSE_LOG_CHARS + max(len(term) for term in terms)
-    return redact_text(response_json[:window], terms)[:BLOCKING_RESPONSE_LOG_CHARS]
+    windowed = response_json[:window]
+    # Built from the window and the constant placeholder only: the terms
+    # decide which indices are kept, never which characters are emitted.
+    source = windowed + REDACTED_PLACEHOLDER
+    kept: list[int] = []
+    for index in redaction_index_map(windowed, terms):
+        if BLOCKING_RESPONSE_LOG_CHARS <= index < len(windowed):
+            break
+        kept.append(index)
+    return "".join(source[i] for i in kept[:BLOCKING_RESPONSE_LOG_CHARS])
 
 
 def is_blocking_response(response: dict[str, Any]) -> bool:
@@ -1355,6 +1370,7 @@ class HooksDaemon:
 
     __slots__ = (
         "_active_requests",
+        "_arrivals",
         "_bound_socket_identity",
         "_deferred_startup",
         "_event_servers",
@@ -1435,6 +1451,10 @@ class HooksDaemon:
         # Wire event name -> why its per-event socket was not bound; reported
         # by the ``health`` action (Plan 00466 N24 review 2 P1).
         self._event_socket_skips: dict[str, str] = {}
+        # Judged calls by arrival path, reported by the ``health`` action
+        # (Plan 00652 Task 2.3) so a silent permanent fallback to the bash
+        # forwarder cannot hide the lost relay-direct win.
+        self._arrivals = ArrivalCounter()
         self.last_activity: float = time.time()
         self.shutdown_event = asyncio.Event()
         # Set once `start()` has finished both binding steps (legacy socket
@@ -2295,6 +2315,7 @@ class HooksDaemon:
             else:
                 peer = _peer_pid(writer)  # one SO_PEERCRED query for both stamps
                 peer_environ = _read_peer_environ(peer)  # one environ read for both
+                self._arrivals.record(classify_event_socket_peer(peer_environ))
                 _stamp_session_hostname(hook_input, writer, peer, peer_environ)
                 _stamp_teamchat_signals(hook_input, peer, peer_environ)
                 _stamp_peer_pid(hook_input, writer, peer)
@@ -2860,6 +2881,8 @@ class HooksDaemon:
 
         if peer is not None:
             _set_peer_pid(hook_input, *peer)
+            # Only the legacy socket passes a peer: the bash forwarder's own path.
+            self._arrivals.record(ArrivalPath.FORWARDER)
 
         # Plan 00158: opt-in daemon-side payload capture for dogfooding.
         self._capture_payload_best_effort(event, hook_input)
@@ -2985,7 +3008,12 @@ class HooksDaemon:
                     "stats": {"uptime_seconds": 0, "requests_processed": 0},
                     "handlers": {},
                 }
-            response = {"result": self._with_event_socket_skips(health_result)}
+            response = {
+                "result": {
+                    **self._with_event_socket_skips(health_result),
+                    "arrival_paths": self._arrivals.to_dict(),
+                }
+            }
 
         elif action == "handlers":
             if self._is_new_controller and isinstance(self.controller, Controller):

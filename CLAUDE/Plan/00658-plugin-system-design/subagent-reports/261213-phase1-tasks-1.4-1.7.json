@@ -1,0 +1,934 @@
+{
+ "report": "261213-phase1-tasks-1.4-1.7.md",
+ "tree": "main 0cae2db25 (git archive, committed into a throwaway repo with origin set, one staged .py and one staged .ts)",
+ "scripts": [
+  "evidence/phase1/spawn_trace.py",
+  "evidence/phase1/spawn_summary.py",
+  "scripts/perf/hot_path_bench.py (git_commit payload)"
+ ],
+ "in_process_trace": [
+  {
+   "payload": "post_bash_git_commit",
+   "handler": "branch-touch-recorder",
+   "spawns_cold": 4,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 9.4,
+   "child_cpu_ms_warm_median": 4.5,
+   "child_wall_ms_cold": 11.5,
+   "commands": {
+    "git rev-parse": 3,
+    "git symbolic-ref": 3,
+    "git config": 2
+   }
+  },
+  {
+   "payload": "post_bash_git_merge",
+   "handler": "branch-touch-recorder",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 4.4,
+   "child_cpu_ms_warm_median": 4.5,
+   "child_wall_ms_cold": 5.4,
+   "commands": {
+    "git rev-parse": 3,
+    "git symbolic-ref": 3
+   }
+  },
+  {
+   "payload": "post_bash_git_merge",
+   "handler": "cleanup-after-merge",
+   "spawns_cold": 5,
+   "spawns_warm_median": 5.0,
+   "child_cpu_ms_cold": 11.8,
+   "child_cpu_ms_warm_median": 11.2,
+   "child_wall_ms_cold": 14.1,
+   "commands": {
+    "git symbolic-ref": 6,
+    "git show-ref": 6,
+    "git rev-parse": 3
+   }
+  },
+  {
+   "payload": "post_bash_git_merge",
+   "handler": "daemon-sync-after-merge",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 4.5,
+   "child_cpu_ms_warm_median": 4.7,
+   "child_wall_ms_cold": 5.3,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3
+   }
+  },
+  {
+   "payload": "post_bash_git_merge",
+   "handler": "merge-qa-report",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 4.6,
+   "child_cpu_ms_warm_median": 4.8,
+   "child_wall_ms_cold": 5.4,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3
+   }
+  },
+  {
+   "payload": "post_edit_py",
+   "handler": "branch-touch-recorder",
+   "spawns_cold": 3,
+   "spawns_warm_median": 3.0,
+   "child_cpu_ms_cold": 9.9,
+   "child_cpu_ms_warm_median": 10.2,
+   "child_wall_ms_cold": 11.4,
+   "commands": {
+    "git rev-parse": 3,
+    "git check-ignore": 3,
+    "git symbolic-ref": 3
+   }
+  },
+  {
+   "payload": "post_edit_py",
+   "handler": "lint-on-edit",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 88.1,
+   "child_cpu_ms_warm_median": 87.5,
+   "child_wall_ms_cold": 82.6,
+   "commands": {
+    "python": 3,
+    "ruff": 3
+   }
+  },
+  {
+   "payload": "post_write_py",
+   "handler": "branch-touch-recorder",
+   "spawns_cold": 3,
+   "spawns_warm_median": 3.0,
+   "child_cpu_ms_cold": 10.2,
+   "child_cpu_ms_warm_median": 10.0,
+   "child_wall_ms_cold": 11.7,
+   "commands": {
+    "git rev-parse": 3,
+    "git check-ignore": 3,
+    "git symbolic-ref": 3
+   }
+  },
+  {
+   "payload": "post_write_py",
+   "handler": "lint-on-edit",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 97.3,
+   "child_cpu_ms_warm_median": 88.0,
+   "child_wall_ms_cold": 95.0,
+   "commands": {
+    "python": 3,
+    "ruff": 3
+   }
+  },
+  {
+   "payload": "post_write_ts",
+   "handler": "branch-touch-recorder",
+   "spawns_cold": 3,
+   "spawns_warm_median": 3.0,
+   "child_cpu_ms_cold": 10.0,
+   "child_cpu_ms_warm_median": 9.8,
+   "child_wall_ms_cold": 11.5,
+   "commands": {
+    "git rev-parse": 3,
+    "git check-ignore": 3,
+    "git symbolic-ref": 3
+   }
+  },
+  {
+   "payload": "pre_bash_checkout_b",
+   "handler": "branch-creation-guard",
+   "spawns_cold": 8,
+   "spawns_warm_median": 8.0,
+   "child_cpu_ms_cold": 20.9,
+   "child_cpu_ms_warm_median": 21.3,
+   "child_wall_ms_cold": 24.9,
+   "commands": {
+    "git for-each-ref": 6,
+    "git rev-parse": 6,
+    "git config": 6,
+    "git symbolic-ref": 3,
+    "git show-ref": 3
+   }
+  },
+  {
+   "payload": "pre_bash_gh_issue_create",
+   "handler": "<outside a handler: ThreadPoolExecutor-0_0>",
+   "spawns_cold": 1,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 49.2,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 56.3,
+   "commands": {
+    "git ls-files": 1
+   }
+  },
+  {
+   "payload": "pre_bash_gh_issue_create",
+   "handler": "<outside a handler: protected-file-index-build>",
+   "spawns_cold": 3,
+   "spawns_warm_median": 0.5,
+   "child_cpu_ms_cold": 50.8,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 53.8,
+   "commands": {
+    "git ls-files": 4
+   }
+  },
+  {
+   "payload": "pre_bash_gh_issue_create",
+   "handler": "issue-filing-gate",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 4.9,
+   "child_cpu_ms_warm_median": 4.8,
+   "child_wall_ms_cold": 10.7,
+   "commands": {
+    "git rev-parse": 3,
+    "git config": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "block-sensitive-content",
+   "spawns_cold": 3,
+   "spawns_warm_median": 3.0,
+   "child_cpu_ms_cold": 17.3,
+   "child_cpu_ms_warm_median": 15.8,
+   "child_wall_ms_cold": 19.3,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3,
+    "git --literal-pathspecs": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "conflict-marker-commit-gate",
+   "spawns_cold": 6,
+   "spawns_warm_median": 6.0,
+   "child_cpu_ms_cold": 43.9,
+   "child_cpu_ms_warm_median": 42.7,
+   "child_wall_ms_cold": 39.9,
+   "commands": {
+    "git rev-parse": 6,
+    "git --literal-pathspecs": 6,
+    "git diff": 3,
+    "git check-attr": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "docs-qa-commit-gate",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 8.4,
+   "child_cpu_ms_warm_median": 8.5,
+   "child_wall_ms_cold": 9.4,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "guard-config-commit-gate",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 9.7,
+   "child_cpu_ms_warm_median": 9.3,
+   "child_wall_ms_cold": 11.0,
+   "commands": {
+    "git show": 6
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "plan-qa-commit-gate",
+   "spawns_cold": 6,
+   "spawns_warm_median": 6.0,
+   "child_cpu_ms_cold": 75.8,
+   "child_cpu_ms_warm_median": 75.5,
+   "child_wall_ms_cold": 80.1,
+   "commands": {
+    "git rev-parse": 3,
+    "git ls-files": 3,
+    "git cat-file": 3,
+    "git diff": 3,
+    "git show": 3,
+    "git config": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "remote-docs-commit-gate",
+   "spawns_cold": 2,
+   "spawns_warm_median": 2.0,
+   "child_cpu_ms_cold": 10.0,
+   "child_cpu_ms_warm_median": 8.3,
+   "child_wall_ms_cold": 11.2,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "handler": "staged-lint-gate",
+   "spawns_cold": 3,
+   "spawns_warm_median": 3.0,
+   "child_cpu_ms_cold": 63.5,
+   "child_cpu_ms_warm_median": 62.9,
+   "child_wall_ms_cold": 67.1,
+   "commands": {
+    "git rev-parse": 3,
+    "git diff": 3,
+    "python": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_merge",
+   "handler": "block-ancestry-severing-merge",
+   "spawns_cold": 8,
+   "spawns_warm_median": 8.0,
+   "child_cpu_ms_cold": 18.4,
+   "child_cpu_ms_warm_median": 17.7,
+   "child_wall_ms_cold": 22.3,
+   "commands": {
+    "git rev-parse": 15,
+    "git symbolic-ref": 6,
+    "git show-ref": 3
+   }
+  },
+  {
+   "payload": "pre_bash_git_push",
+   "handler": "block-ancestry-severing-merge",
+   "spawns_cold": 15,
+   "spawns_warm_median": 15.0,
+   "child_cpu_ms_cold": 49.1,
+   "child_cpu_ms_warm_median": 50.0,
+   "child_wall_ms_cold": 56.4,
+   "commands": {
+    "git rev-parse": 18,
+    "git symbolic-ref": 12,
+    "git show-ref": 6,
+    "git config": 6,
+    "git log": 3
+   }
+  },
+  {
+   "payload": "pre_bash_ls",
+   "handler": "branch-pool-pressure-advisor",
+   "spawns_cold": 8,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 20.1,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 24.0,
+   "commands": {
+    "git for-each-ref": 2,
+    "git rev-parse": 2,
+    "git config": 2,
+    "git symbolic-ref": 1,
+    "git show-ref": 1
+   }
+  },
+  {
+   "payload": "pre_write_ts",
+   "handler": "branch-pool-pressure-advisor",
+   "spawns_cold": 8,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 19.8,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 23.5,
+   "commands": {
+    "git for-each-ref": 2,
+    "git rev-parse": 2,
+    "git config": 2,
+    "git symbolic-ref": 1,
+    "git show-ref": 1
+   }
+  },
+  {
+   "payload": "session_start_compact",
+   "handler": "branch-sweep",
+   "spawns_cold": 41,
+   "spawns_warm_median": 41.0,
+   "child_cpu_ms_cold": 101.7,
+   "child_cpu_ms_warm_median": 105.6,
+   "child_wall_ms_cold": 153.4,
+   "commands": {
+    "git rev-parse": 33,
+    "git symbolic-ref": 24,
+    "git config": 21,
+    "git show-ref": 18,
+    "git for-each-ref": 18,
+    "git worktree": 3,
+    "git ls-tree": 3,
+    "git show": 3
+   }
+  },
+  {
+   "payload": "session_start_compact",
+   "handler": "guard-config-drift",
+   "spawns_cold": 1,
+   "spawns_warm_median": 1.0,
+   "child_cpu_ms_cold": 3.8,
+   "child_cpu_ms_warm_median": 3.8,
+   "child_wall_ms_cold": 5.0,
+   "commands": {
+    "git show": 3
+   }
+  },
+  {
+   "payload": "session_start_compact",
+   "handler": "scratch-sweep",
+   "spawns_cold": 5,
+   "spawns_warm_median": 5.5,
+   "child_cpu_ms_cold": 11.7,
+   "child_cpu_ms_warm_median": 12.3,
+   "child_wall_ms_cold": 14.3,
+   "commands": {
+    "git rev-parse": 6,
+    "git worktree": 6,
+    "git symbolic-ref": 3,
+    "python": 1
+   }
+  },
+  {
+   "payload": "session_start_startup",
+   "handler": "branch-sweep",
+   "spawns_cold": 41,
+   "spawns_warm_median": 41.0,
+   "child_cpu_ms_cold": 103.9,
+   "child_cpu_ms_warm_median": 104.6,
+   "child_wall_ms_cold": 124.0,
+   "commands": {
+    "git rev-parse": 33,
+    "git symbolic-ref": 24,
+    "git config": 21,
+    "git show-ref": 18,
+    "git for-each-ref": 18,
+    "git worktree": 3,
+    "git ls-tree": 3,
+    "git show": 3
+   }
+  },
+  {
+   "payload": "session_start_startup",
+   "handler": "contract-staleness",
+   "spawns_cold": 1,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 28.8,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 29.9,
+   "commands": {
+    "claude": 1
+   }
+  },
+  {
+   "payload": "session_start_startup",
+   "handler": "guard-config-drift",
+   "spawns_cold": 1,
+   "spawns_warm_median": 1.0,
+   "child_cpu_ms_cold": 3.7,
+   "child_cpu_ms_warm_median": 3.9,
+   "child_wall_ms_cold": 4.3,
+   "commands": {
+    "git show": 3
+   }
+  },
+  {
+   "payload": "session_start_startup",
+   "handler": "relay-binary-checker",
+   "spawns_cold": 1,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 0.0,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 0.0,
+   "commands": {
+    "python": 1
+   }
+  },
+  {
+   "payload": "session_start_startup",
+   "handler": "scratch-sweep",
+   "spawns_cold": 6,
+   "spawns_warm_median": 5.0,
+   "child_cpu_ms_cold": 11.6,
+   "child_cpu_ms_warm_median": 11.7,
+   "child_wall_ms_cold": 14.0,
+   "commands": {
+    "git rev-parse": 6,
+    "git worktree": 6,
+    "git symbolic-ref": 3,
+    "python": 1
+   }
+  },
+  {
+   "payload": "stop",
+   "handler": "branch-stop-guard",
+   "spawns_cold": 27,
+   "spawns_warm_median": 20.0,
+   "child_cpu_ms_cold": 66.7,
+   "child_cpu_ms_warm_median": 48.4,
+   "child_wall_ms_cold": 79.7,
+   "commands": {
+    "git rev-parse": 17,
+    "git show-ref": 14,
+    "git for-each-ref": 12,
+    "git config": 9,
+    "git worktree": 8,
+    "git symbolic-ref": 7
+   }
+  },
+  {
+   "payload": "subagent_stop",
+   "handler": "branch-subagent-stop-guard",
+   "spawns_cold": 12,
+   "spawns_warm_median": 12.0,
+   "child_cpu_ms_cold": 29.0,
+   "child_cpu_ms_warm_median": 29.4,
+   "child_wall_ms_cold": 34.5,
+   "commands": {
+    "git show-ref": 9,
+    "git rev-parse": 9,
+    "git for-each-ref": 6,
+    "git worktree": 6,
+    "git symbolic-ref": 3,
+    "git config": 3
+   }
+  },
+  {
+   "payload": "user_prompt",
+   "handler": "<outside a handler: branch-hygiene>",
+   "spawns_cold": 1,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 2.5,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 3.5,
+   "commands": {
+    "git symbolic-ref": 1
+   }
+  },
+  {
+   "payload": "user_prompt",
+   "handler": "branch-pool-pressure-prompt",
+   "spawns_cold": 1,
+   "spawns_warm_median": 0.0,
+   "child_cpu_ms_cold": 2.4,
+   "child_cpu_ms_warm_median": 0.0,
+   "child_wall_ms_cold": 3.0,
+   "commands": {
+    "git rev-parse": 1
+   }
+  },
+  {
+   "payload": "user_prompt",
+   "handler": "git-context-injector",
+   "spawns_cold": 1,
+   "spawns_warm_median": 1.0,
+   "child_cpu_ms_cold": 76.1,
+   "child_cpu_ms_warm_median": 76.9,
+   "child_wall_ms_cold": 50.8,
+   "commands": {
+    "git status": 3
+   }
+  }
+ ],
+ "separate_daemon": [
+  {
+   "payload": "pre_bash_ls",
+   "children_cpu_ms_cold": 39.99999999999998,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 160.00000000000014,
+   "server_cpu_ms_warm_median": 10.000000000000231,
+   "wall_ms_cold": 198.9,
+   "wall_ms_warm_median": 12.4,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_git_status",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 20.000000000000018,
+   "server_cpu_ms_warm_median": 10.000000000000231,
+   "wall_ms_cold": 23.4,
+   "wall_ms_warm_median": 13.9,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_git_log",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 9.999999999999787,
+   "server_cpu_ms_warm_median": 20.000000000000018,
+   "wall_ms_cold": 14.7,
+   "wall_ms_warm_median": 14.8,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_git_commit",
+   "children_cpu_ms_cold": 219.99999999999997,
+   "children_cpu_ms_warm_median": 220.00000000000009,
+   "server_cpu_ms_cold": 1550.0000000000002,
+   "server_cpu_ms_warm_median": 1529.9999999999993,
+   "wall_ms_cold": 1768.8,
+   "wall_ms_warm_median": 1750.3,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_git_merge",
+   "children_cpu_ms_cold": 20.000000000000018,
+   "children_cpu_ms_warm_median": 20.000000000000018,
+   "server_cpu_ms_cold": 19.999999999999574,
+   "server_cpu_ms_warm_median": 20.00000000000135,
+   "wall_ms_cold": 41.4,
+   "wall_ms_warm_median": 40.2,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_git_push",
+   "children_cpu_ms_cold": 50.00000000000004,
+   "children_cpu_ms_warm_median": 50.00000000000004,
+   "server_cpu_ms_cold": 29.99999999999936,
+   "server_cpu_ms_warm_median": 30.000000000001137,
+   "wall_ms_cold": 86.1,
+   "wall_ms_warm_median": 84.9,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_checkout_b",
+   "children_cpu_ms_cold": 20.000000000000018,
+   "children_cpu_ms_warm_median": 20.000000000000018,
+   "server_cpu_ms_cold": 29.99999999999936,
+   "server_cpu_ms_warm_median": 20.00000000000135,
+   "wall_ms_cold": 45.1,
+   "wall_ms_warm_median": 43.4,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_gh_issue_view",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 9.999999999999787,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 14.8,
+   "wall_ms_warm_median": 15.6,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_gh_issue_create",
+   "children_cpu_ms_cold": 10.000000000000009,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 20.00000000000135,
+   "server_cpu_ms_warm_median": 19.999999999999574,
+   "wall_ms_cold": 24.8,
+   "wall_ms_warm_median": 24.7,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_bash_pytest",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 20.00000000000135,
+   "server_cpu_ms_warm_median": 19.999999999999574,
+   "wall_ms_cold": 15.3,
+   "wall_ms_warm_median": 15.0,
+   "verdict": "deny"
+  },
+  {
+   "payload": "pre_read",
+   "children_cpu_ms_cold": 20.000000000000018,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 9.999999999999787,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 32.9,
+   "wall_ms_warm_median": 6.1,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "pre_edit_py",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 20.00000000000135,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 15.3,
+   "wall_ms_warm_median": 10.8,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_write_py",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 1099.9999999999995,
+   "server_cpu_ms_warm_median": 580.0000000000001,
+   "wall_ms_cold": 1114.5,
+   "wall_ms_warm_median": 587.6,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "pre_write_ts",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 19.999999999999574,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 12.8,
+   "wall_ms_warm_median": 11.9,
+   "verdict": "deny"
+  },
+  {
+   "payload": "post_bash_git_status",
+   "children_cpu_ms_cold": 0.0,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 0.0,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 8.5,
+   "wall_ms_warm_median": 8.1,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "post_bash_git_commit",
+   "children_cpu_ms_cold": 10.000000000000009,
+   "children_cpu_ms_warm_median": 0.0,
+   "server_cpu_ms_cold": 9.999999999999787,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 15.3,
+   "wall_ms_warm_median": 15.0,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "post_bash_git_merge",
+   "children_cpu_ms_cold": 20.000000000000018,
+   "children_cpu_ms_warm_median": 29.999999999999805,
+   "server_cpu_ms_cold": 10.000000000001563,
+   "server_cpu_ms_warm_median": 19.999999999999574,
+   "wall_ms_cold": 41.1,
+   "wall_ms_warm_median": 41.8,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "post_write_py",
+   "children_cpu_ms_cold": 99.99999999999987,
+   "children_cpu_ms_warm_median": 100.00000000000009,
+   "server_cpu_ms_cold": 20.00000000000135,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 108.2,
+   "wall_ms_warm_median": 106.6,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "post_edit_py",
+   "children_cpu_ms_cold": 100.00000000000009,
+   "children_cpu_ms_warm_median": 100.00000000000009,
+   "server_cpu_ms_cold": 19.999999999999574,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 105.0,
+   "wall_ms_warm_median": 105.8,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "post_write_ts",
+   "children_cpu_ms_cold": 9.999999999999787,
+   "children_cpu_ms_warm_median": 9.999999999999787,
+   "server_cpu_ms_cold": 0.0,
+   "server_cpu_ms_warm_median": 9.999999999999787,
+   "wall_ms_cold": 19.3,
+   "wall_ms_warm_median": 20.6,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "user_prompt",
+   "children_cpu_ms_cold": 130.00000000000034,
+   "children_cpu_ms_warm_median": 2340.0000000000005,
+   "server_cpu_ms_cold": 160.00000000000014,
+   "server_cpu_ms_warm_median": 130.0000000000008,
+   "wall_ms_cold": 91.4,
+   "wall_ms_warm_median": 60.3,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "stop",
+   "children_cpu_ms_cold": 50.00000000000071,
+   "children_cpu_ms_warm_median": 49.999999999998934,
+   "server_cpu_ms_cold": 70.00000000000028,
+   "server_cpu_ms_warm_median": 69.99999999999851,
+   "wall_ms_cold": 3132.6,
+   "wall_ms_warm_median": 3132.7,
+   "verdict": "block"
+  },
+  {
+   "payload": "subagent_stop",
+   "children_cpu_ms_cold": 30.000000000001137,
+   "children_cpu_ms_warm_median": 29.99999999999936,
+   "server_cpu_ms_cold": 19.999999999999574,
+   "server_cpu_ms_warm_median": 19.999999999999574,
+   "wall_ms_cold": 45.6,
+   "wall_ms_warm_median": 44.0,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "session_start_startup",
+   "children_cpu_ms_cold": 109.99999999999943,
+   "children_cpu_ms_warm_median": 120.000000000001,
+   "server_cpu_ms_cold": 629.999999999999,
+   "server_cpu_ms_warm_median": 640.0000000000006,
+   "wall_ms_cold": 755.8,
+   "wall_ms_warm_median": 770.1,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "session_start_compact",
+   "children_cpu_ms_cold": 120.000000000001,
+   "children_cpu_ms_warm_median": 129.999999999999,
+   "server_cpu_ms_cold": 549.999999999999,
+   "server_cpu_ms_warm_median": 560.0000000000023,
+   "wall_ms_cold": 673.0,
+   "wall_ms_warm_median": 696.0,
+   "verdict": "allow-context"
+  }
+ ],
+ "user_prompt_rerun_with_child_log": [
+  {
+   "payload": "user_prompt",
+   "event": "UserPromptSubmit",
+   "send": 1,
+   "wall_ms": 204.16968400240876,
+   "server_cpu_ms": 269.9999999999998,
+   "children_cpu_ms": 130.00000000000006,
+   "verdict": "allow-context"
+  },
+  {
+   "payload": "user_prompt",
+   "event": "UserPromptSubmit",
+   "send": 2,
+   "wall_ms": 61.23042499530129,
+   "server_cpu_ms": 20.000000000000018,
+   "children_cpu_ms": 2340.0,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "user_prompt",
+   "event": "UserPromptSubmit",
+   "send": 3,
+   "wall_ms": 67.16729101026431,
+   "server_cpu_ms": 160.00000000000014,
+   "children_cpu_ms": 1850.0,
+   "verdict": "allow-empty"
+  },
+  {
+   "payload": "user_prompt",
+   "event": "UserPromptSubmit",
+   "send": 4,
+   "wall_ms": 70.6997059751302,
+   "server_cpu_ms": 140.0000000000001,
+   "children_cpu_ms": 2389.9999999999995,
+   "verdict": "allow-empty"
+  }
+ ],
+ "git_commit_handler_cpu_ms": {
+  "request_cpu_ms": 1791.5287199999996,
+  "request_wall_ms": 2022.1568269771524,
+  "handler_cpu_ms": {
+   "usage-pause-tool-gate": 0.5403199999999999,
+   "prevent-destructive-git": 137.33259999999999,
+   "usage-spawn-cutoff": 0.013920000000000599,
+   "block-sed-command": 0.033640000000001447,
+   "daemon-location-guard": 0.4229199999999933,
+   "require-absolute-paths": 0.004720000000013602,
+   "error-hiding-blocker": 0.007680000000009901,
+   "root-recursion-guard": 0.14516000000000528,
+   "block-artefact-publishing": 0.008360000000012802,
+   "block-secret-file-read": 2.280919999999992,
+   "block-security-antipatterns": 0.00848000000000515,
+   "block-sensitive-content": 4.621399999999998,
+   "enforce-project-containment": 0.6748000000000032,
+   "flaggable-content-channel-guard": 0.13388000000000289,
+   "issue-filing-gate": 0.014359999999991047,
+   "quarantine-artefact-read-guard": 0.28259999999999397,
+   "prevent-worktree-file-copying": 0.22316000000000003,
+   "block-curl-pipe-shell": 0.11304000000000869,
+   "block-unread-overwrite": 0.0037600000000193035,
+   "block-self-matching-process-probe": 0.007719999999988847,
+   "pipe-blocker": 0.028199999999978242,
+   "block-dangerous-permissions": 0.0172400000000017,
+   "github_auto_close_keywords": 0.054999999999999494,
+   "scratch-keep-marker-guard": 0.13799999999999923,
+   "write-protected-paths": 0.5890399999999851,
+   "block-ancestry-severing-merge": 0.3132399999999924,
+   "block-git-stash": 0.11279999999999624,
+   "scratch-cap-guard": 0.882280000000013,
+   "block-git-message-backtick": 0.0196400000000152,
+   "branch-pool-pressure-advisor": 0.31803999999999166,
+   "lock-file-edit-blocker": 0.005520000000008851,
+   "merge-to-main-approval": 0.0038400000000049506,
+   "block-pip-break-system": 0.077600000000011,
+   "host-seat-lane-guard": 0.02344000000001345,
+   "block-sudo-pip": 0.042920000000001846,
+   "host-command-guard": 0.031559999999986044,
+   "block-ask-user-question": 0.0031200000000231043,
+   "daemon-restart-verifier": 0.16799999999997373,
+   "plan-status-snapshot": 0.00716000000000605,
+   "qa-suppression-blocker": 0.006559999999988797,
+   "block-comment-changelog": 0.006239999999990697,
+   "plan-journal-guard": 0.028360000000005048,
+   "block-comment-size": 0.0054399999999954485,
+   "plan-number-helper": 0.09631999999998309,
+   "verification-result-gate": 0.12452000000001684,
+   "enforce-tdd": 0.006240000000018453,
+   "bash-safe-mode": 0.05763999999999769,
+   "remote-docs-provenance": 0.003679999999978145,
+   "remote-docs-routing": 0.0032000000000087514,
+   "enforce-lsp-usage": 0.06155999999998829,
+   "remote-docs-commit-gate": 1.9386400000000192,
+   "reference-repo-freshness": 0.15919999999999823,
+   "resume-guard": 0.003360000000007801,
+   "branch-creation-guard": 0.026279999999989645,
+   "long-running-command-guard": 0.22948000000000413,
+   "require-gh-issue-comments": 0.03004000000000895,
+   "require-gh-pr-comments": 0.020000000000020002,
+   "enforce-llm-qa": 0.0037199999999848465,
+   "advise-global-npm": 0.008159999999979295,
+   "conflict-marker-commit-gate": 4.849799999999988,
+   "installed-plugin-edit-advisor": 0.14636000000001204,
+   "plan-close-approval": 0.004360000000008801,
+   "staged-lint-gate": 3.383200000000003,
+   "plan-qa-commit-gate": 1342.5625600000003,
+   "plan-qa-edit": 0.008079999999965892,
+   "block-plan-time-estimates": 0.0037600000000193035,
+   "agent-dispatch-recorder": 0.003640000000082466,
+   "agent-isolation-advisor": 0.006240000000046209,
+   "plan-workflow-guidance": 0.005519999999981096,
+   "scratch-unowned-entry": 0.3109999999999502,
+   "docs-qa-commit-gate": 2.2241999999998985,
+   "docs-qa-edit": 0.005000000000032756,
+   "dispatch-declaration": 0.0037200000000403577,
+   "enforce-npm-commands": 0.03228000000010667,
+   "guard-config-commit-gate": 275.3083199999999,
+   "enforce-markdown-organization": 0.2787200000000656,
+   "validate-instruction-content": 0.0042000000000097515,
+   "plan-done-requires-holding-area": 0.003200000000092018,
+   "ruff-format-blocker": 0.004159999999808761,
+   "github-issue-assignment-guard": 0.008000000000008,
+   "release-merge-freeze": 0.009240000000021453,
+   "validate-websearch-year": 0.0031599999998910278,
+   "orchestrator-simulate": 0.05436000000003105,
+   "daemon-docs-guard": 0.004560000000042308,
+   "flaggable-work-advisor": 0.05067999999996964,
+   "branch-reject-dispatch-gate": 0.0035600000001245746,
+   "merge-qa-advisor": 0.01212000000005986,
+   "enforce-british-english": 0.0034399999999656927,
+   "review-round-advisor": 0.005440000000023204,
+   "spawn-rate-advisor": 0.0065200000001208736,
+   "subagent-tier-advisor": 0.003119999999912082,
+   "workflow-fanout-advisor": 0.0031200000001341266
+  }
+ },
+ "frequency_source": "/workspace/untracked/logs/hooks/verdicts.jsonl, read-only, 2026-12-12T04:43:39Z to 2026-12-13T03:55:56Z (23.2 h), 23,518 rows, 9,598 events"
+}

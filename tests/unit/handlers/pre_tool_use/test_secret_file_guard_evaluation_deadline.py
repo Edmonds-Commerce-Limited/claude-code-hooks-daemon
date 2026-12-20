@@ -257,7 +257,7 @@ def test_no_parse_step_retries_from_every_position_when_run_to_the_end(
 #: Each step that can spend the evaluation's time, and an everyday command that reaches it.
 _SLOW_STEPS: list[tuple[Any, str, str]] = [
     (recursive_search, "search_reads", "grep -R foo src"),
-    (recursive_search, "protected_reached", "grep -R foo src"),
+    (recursive_search, "protected_reach", "grep -R foo src"),
     (recursive_search, "reached_through_links", "grep -R foo a"),
     (sfm, "effective_cwds", f"{_CD} src && grep -R foo ."),
     (sfm, "find_protected_mention_detail", "grep -R foo src"),

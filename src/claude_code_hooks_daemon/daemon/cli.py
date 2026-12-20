@@ -72,10 +72,12 @@ from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
 from claude_code_hooks_daemon.core.release_authorise import (
     ReleaseAuthoriseError,
+    WithdrawLine,
     authorise,
     consume_authorisation,
     invoke_line,
     main_checkout_root,
+    withdraw,
 )
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_SWEEP_DEFAULT_MAX_INODES,
@@ -95,6 +97,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
 )
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
+from claude_code_hooks_daemon.daemon.arrival_path import forwarder_share_line
 from claude_code_hooks_daemon.daemon.enforcement import (
     enforce_single_daemon,
     live_discovered_daemon,
@@ -2144,6 +2147,9 @@ def cmd_health(args: argparse.Namespace) -> int:
     print(f"Requests processed: {stats.get('requests_processed', 0)}")
     print(f"Average latency: {stats.get('avg_processing_time_ms', 0):.2f}ms")
     print(f"Errors: {stats.get('errors', 0)}")
+    share_line = forwarder_share_line(result.get("arrival_paths", {}))
+    if share_line is not None:
+        print(share_line)
 
     total_handlers = sum(handlers.values())
     print(f"\nHandlers registered: {total_handlers}")
@@ -5030,6 +5036,9 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
         ContractStalenessHandler,
     )
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
@@ -5066,6 +5075,7 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
         on_failure_supported=on_failure_support(reader()),
+        relay_direct=relay_direct_specs_for_settings(Path(args.client)),
     )
 
     if outcome.escalated:
@@ -7846,6 +7856,7 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         read_labels,
         render_creation_report,
     )
+    from claude_code_hooks_daemon.core.branch_rescue import rescue_count_line, standing_rescues
     from claude_code_hooks_daemon.core.branch_stacks import (
         active_wip_json,
         active_wip_line,
@@ -7874,9 +7885,11 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         document = creation_report_json(report)
         document["active_wip"] = active_wip_json(held, cap)
         document["ledger_hygiene"] = hygiene_json(hygiene)
+        document["rescues"] = sorted(standing_rescues(repo, config))
         print(json.dumps(document, indent=2))
         return code
     print(active_wip_line(held, cap))
+    print(rescue_count_line(repo, config))
     for hygiene_line in hygiene_lines(hygiene):
         print(hygiene_line)
     if report.may_create:
@@ -7899,6 +7912,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.core.branch_creation import (
         LABELS_RELATIVE_PATH,
+        clear_label_park,
         clear_label_stage,
     )
     from claude_code_hooks_daemon.core.branch_park import (
@@ -7962,7 +7976,9 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         return 0
     verb = "Unparked" if args.clear else "Parked"
     print(f"{verb} {args.name} at {result.sha[:12]}.")
-    if not args.clear:
+    if args.clear:
+        clear_label_park(repo / LABELS_RELATIVE_PATH, args.name)
+    else:
         clear_label_stage(repo / LABELS_RELATIVE_PATH, args.name)
     if cleared_record is not None:
         print(f"Park record cleared: {args.name} ({cleared_record.reason})")
@@ -8365,18 +8381,40 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
 
     Advisory text only: the lookup asks whether the tracking ref resolves, and any
     answer other than yes (absent, or git failing) prints nothing. The route itself
-    re-checks every fact and fails closed.
+    re-checks every fact and fails closed. When the remote's repository cannot be named
+    here (an ssh host that cannot be judged, GitHub #909), the remote review cannot run,
+    so the route that can (a human's approval) is named instead, with the reason.
     """
+    from claude_code_hooks_daemon.core.branch_reject import RejectRefusedError
+    from claude_code_hooks_daemon.core.branch_reject_remote import configured_repository
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     tracking = f"refs/remotes/{branches.remote}/{name}^{{commit}}"
     if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
         return
-    print(
+    notice = (
         f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
-        f"with: hooks-daemon branch-reject request {name} --remote-only",
-        file=sys.stderr,
+        f"with: hooks-daemon branch-reject request {name} --remote-only"
     )
+    try:
+        configured_repository(repo, branches.remote)
+    except RejectRefusedError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "the remote host could not be proven, so the notice names the routes "
+                "that need no review instead of the branch-reject one"
+            ),
+            level=logging.INFO,
+        )
+        notice = (
+            f"{branches.remote}/{name} exists, but its remote copy cannot be reviewed here: "
+            f"{exc}. A merged copy is removed with: hooks-daemon delete-branch --remote-only "
+            f"{name}. An unmerged one needs a human's approval: hooks-daemon delete-branch "
+            f"--remote-only {name} --approval <event id> --approval-team <team>"
+        )
+    print(notice, file=sys.stderr)
 
 
 def _branch_reject_request_remote(
@@ -8968,7 +9006,7 @@ def _delete_approved_remote(
     """``delete-branch --remote-only --approval``: one unmerged published branch, on a human's line.
 
     Exactly one branch, with the approval's team. The tip comes from the thread headline
-    the human replied ``delete <branch>`` to, or from a top-level ``approve-delete`` post's
+    the human agreed to (``delete <branch>`` or a closed-list ``yes``), or from a top-level ``approve-delete`` post's
     text; ``--tip`` is optional and must match. The branch is deleted under a lease on that tip; no ref, restore line or
     archive is made.
 
@@ -10618,8 +10656,14 @@ def cmd_reconcile_settings(args: argparse.Namespace) -> int:
     else:
         settings = {}
 
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
+
     new_settings, result = reconcile_settings_hooks(
-        settings, omit_permission_surface=read_omit_permission_surface(path)
+        settings,
+        omit_permission_surface=read_omit_permission_surface(path),
+        relay_direct=relay_direct_specs_for_settings(path),
     )
 
     if check:
@@ -10998,7 +11042,8 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
             the team list live at the main checkout, shared by every worktree.
 
     Returns:
-        0 when accepted, 1 when refused (including outside a git repository).
+        0 when accepted, or when an owner's ``/release withdraw`` is recorded
+        (#768); 1 when refused (including outside a git repository).
     """
     from claude_code_hooks_daemon.config.models import Config
 
@@ -11008,15 +11053,18 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     config = Config.load_or_default(Config.project_config_path(project_root))
+    allowed_teams = tuple(config.release_authorise.teams)
     try:
         accepted = authorise(
             event_id=args.teamchat,
             team=args.team,
-            allowed_teams=tuple(config.release_authorise.teams),
+            allowed_teams=allowed_teams,
             root=project_root,
             now_ms=int(time.time() * 1000),
             requested_args=getattr(args, "args", None),
         )
+    except WithdrawLine:
+        return _record_release_withdraw(args, allowed_teams, project_root)
     except ReleaseAuthoriseError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -11027,6 +11075,29 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
         print(f"Accepted human release request {accepted.event_id} from {accepted.sender}.")
         print(f"Arguments: {' '.join(accepted.args) or '(none)'}")
         print(f"Run: {invoke}")
+    return 0
+
+
+def _record_release_withdraw(
+    args: argparse.Namespace, allowed_teams: tuple[str, ...], project_root: Path
+) -> int:
+    """Record the owner's ``/release withdraw`` that ``release-authorise`` was handed."""
+    try:
+        recorded = withdraw(
+            event_id=args.teamchat,
+            team=args.team,
+            allowed_teams=allowed_teams,
+            root=project_root,
+            now_ms=int(time.time() * 1000),
+        )
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({**recorded.as_record(), "withdrawn": True}))
+    else:
+        print(f"Recorded the /release withdraw {recorded.event_id} from {recorded.sender}.")
+        print("Every release approval sent before it is now refused, grants included.")
     return 0
 
 
@@ -11047,23 +11118,34 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
         0 when at least one plan matched, 1 when none did, 2 on operational
         errors (unresolvable project root).
     """
-    from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.plan_finder import find_plans
-    from claude_code_hooks_daemon.plans_meta import PlansMeta, find_meta_plans
+    from claude_code_hooks_daemon.plans_meta import PlansError, find_meta_plans, load_plans_meta
 
     resolved_root = resolve_tree_root(args)
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(Config.project_config_path(project_root))
-    plan_dir_rel = config.plan_workflow.directory
+    # Plan 00649: one config source for storage AND the plan directory, the clone's
+    # (its main checkout's), whichever worktree this is.
+    try:
+        meta = load_plans_meta(project_root)
+    except PlansError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    plan_dir_rel = meta.plan_dir_rel
+    if not meta.enabled:
+        # Tree storage keeps the plan folders on the branch, so the directory is the
+        # worktree's own config; the main checkout's decides only the storage mode.
+        from claude_code_hooks_daemon.config.models import Config
+
+        own_config = Config.load_or_default(Config.project_config_path(project_root))
+        plan_dir_rel = own_config.plan_workflow.directory
 
     query = " ".join(args.query) if args.query else ""
     matches = find_plans(project_root, plan_dir_rel, query, search_body=bool(args.body))
 
-    # Plan 00649: with hybrid storage, new plans live on the meta branch. Search
+    # With hybrid storage, new plans live on the meta branch. Search
     # both stores and label each match; tree mode prints exactly what it always did.
-    meta = PlansMeta.from_config(project_root, config.plan_workflow)
     if meta.enabled:
         real_worktree = meta.worktree.resolve()
         matches = [
@@ -12407,22 +12489,23 @@ def cmd_worktree_reap(
             # Plan 00657: a proven-merged worktree's leftovers are deleted, never archived.
             from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
 
-            disposal = (
-                dispose_leftovers(
-                    state.path,
-                    events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
-                    prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
-                    run_fn=git,
-                    scratch=project_scratch(repo_root),
-                )
-                if reap
-                else None
+            # #962: the dry run reads every refusal the delete reads, so both give one verdict.
+            disposal = dispose_leftovers(
+                state.path,
+                events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
+                prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
+                run_fn=git,
+                scratch=project_scratch(repo_root),
+                dry_run=not reap,
             )
-            if disposal is None:
-                print(
-                    f"OFFER   {state.name}: --reap deletes its untracked leftovers "
-                    "(permanent, never archived) and removes it"
-                )
+            if disposal.offered:
+                for line in disposal.lines:
+                    print(line)
+            elif not reap:
+                for line in disposal.lines:
+                    print(line)
+                refused += 1
+                continue
             else:
                 for line in disposal.lines:
                     print(line)
@@ -16126,8 +16209,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="EVENT_ID",
         help="With --remote-only: the questions-room line ($id) in which a declared human "
-        "of --approval-team replied `delete <branch>` to a thread whose headline names the "
-        "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
+        "of --approval-team replied `delete <branch>` to a thread whose headline (as "
+        "teamchat verify returns it) names the remote, the branch and the full 40-hex tip, "
+        "or `yes`/`approve`/`approved`/`go ahead` to one headed exactly `Delete "
+        "<remote>/<branch> at <40-hex tip>` (or posted `approve-delete <remote> "
         "<branch> <40-hex tip>`). Deletes that one unmerged published "
         "branch at exactly that tip, once, under a lease on that tip; no "
         "backup ref is made",

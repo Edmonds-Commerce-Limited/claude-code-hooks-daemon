@@ -184,6 +184,50 @@ def test_the_local_request_points_a_remote_only_branch_at_the_flag(
     assert "--remote-only" in capsys.readouterr().err
 
 
+_SCP_URL = "git@github.com:acme/widgets.git"
+
+
+def _ssh_remote(project: Path, ssh_command: str) -> None:
+    """Point the remote at an ssh URL git reaches locally, with ``core.sshCommand`` set."""
+    origin = project.parent / "origin.git"
+    _git(project, "remote", "set-url", REMOTE, _SCP_URL)
+    _git(project, "config", f"url.{origin}.insteadOf", _SCP_URL)
+    _git(project, "config", "core.sshCommand", ssh_command)
+
+
+def test_the_local_request_names_the_approval_route_when_the_ssh_host_is_unjudgeable(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub #909: a route that cannot run on this repository is not advised."""
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    _ssh_remote(project, "/opt/bin/wrapper")
+    args = argparse.Namespace(
+        project_root=project, branch="novel", format="json", remote_only=False
+    )
+    assert cmd_branch_reject_request(args) == 1
+    err = capsys.readouterr().err
+    assert "branch-reject request novel --remote-only" not in err
+    assert "core.sshCommand runs /opt/bin/wrapper, not ssh" in err
+    assert "delete-branch --remote-only novel --approval" in err
+    assert "--approval-team" in err
+
+
+def test_the_remote_request_proceeds_with_a_deploy_key_ssh_command(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GitHub #909: ``core.sshCommand = ssh -i <key> -o IdentitiesOnly=yes`` is honoured."""
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    _ssh_remote(project, "ssh -i /k/deploy_key -o IdentitiesOnly=yes")
+    _gh(monkeypatch, FakeGh([_pr(oid=_tip(project))]))
+    code, out, err = _request(project, capsys)
+    assert code == 0, err
+    assert json.loads(out)["remote"] == REMOTE
+
+
 def test_delete_without_a_verdict_is_refused(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

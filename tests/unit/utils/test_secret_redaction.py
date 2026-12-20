@@ -7,6 +7,7 @@ never surface directly — only an index into it).
 """
 
 import logging
+import random
 from collections.abc import Generator
 from contextlib import ExitStack
 from pathlib import Path
@@ -653,6 +654,64 @@ class TestProjectSecretTerms:
         )
         with pytest.raises(sr.SecretWordListUnreadableError):
             sr.project_secret_terms(tmp_path, config)
+
+
+_PARITY_RESPONSES = (
+    "plain text with nothing to hide",
+    "alpha beta alpha ALPHA Alpha",
+    "abcd and abcd",
+    "xx some-host yy some_host zz",
+    "/home/someone/project and home_someone_project",
+    "aaaa",
+    "",
+)
+_PARITY_TERM_SETS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("alpha",),
+    ("abc", "bcd"),
+    ("bcd", "abc"),
+    ("abcd", "bc"),
+    ("some-host",),
+    ("/home/someone/project",),
+    ("a",),
+    ("", "beta"),
+    ("alpha", "[REDACTED]"),
+)
+
+
+def _render(text: str, terms: tuple[str, ...]) -> str:
+    """Build the output from slices of ``text`` and the placeholder only."""
+    source = text + sr.REDACTED_PLACEHOLDER
+    return "".join(source[i] for i in sr.redaction_index_map(text, terms))
+
+
+class TestRedactionIndexMapParity:
+    """The index map must reproduce ``redact_text`` byte for byte."""
+
+    @pytest.mark.parametrize("text", _PARITY_RESPONSES)
+    @pytest.mark.parametrize("terms", _PARITY_TERM_SETS)
+    def test_matches_redact_text(self, text: str, terms: tuple[str, ...]) -> None:
+        assert _render(text, terms) == sr.redact_text(text, terms)
+
+    def test_seeded_random_cases_match_redact_text(self) -> None:
+        rng = random.Random(20261220)
+        alphabet = "abcdx-_/. \u00df\u0130\u0131\u212a[]"
+        for _ in range(500):
+            terms = tuple(
+                "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 14)))
+                for _ in range(rng.randint(0, 4))
+            )
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 120)))
+            assert _render(text, terms) == sr.redact_text(text, terms), (text, terms)
+
+    def test_term_never_appears_in_rendered_output(self) -> None:
+        rendered = _render("keep SECRET-one and secret_one", ("secret-one",))
+        assert "secret" not in rendered.lower()
+
+    def test_map_indexes_only_text_and_placeholder(self) -> None:
+        text = "an alpha here"
+        index_map = sr.redaction_index_map(text, ("alpha",))
+        assert all(0 <= i < len(text) + len(sr.REDACTED_PLACEHOLDER) for i in index_map)
 
 
 @pytest.fixture(autouse=True)

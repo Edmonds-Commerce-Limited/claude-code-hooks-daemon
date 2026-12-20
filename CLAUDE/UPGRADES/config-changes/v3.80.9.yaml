@@ -1,0 +1,32 @@
+# Drafted by the fix for issue #821 (a branch that only rescues existing work passes the pools).
+version: "3.80.9"
+date: "2026-12-19"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: branches.rescue.staged_cap
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (issue #821). How many staged-only rescues may stand at once. A rescue
+        is a branch created only to put existing work under a ref: a commit only a
+        reflog or a detached HEAD holds (no cap), or tracked changes in a detached
+        linked worktree (counted here). Default 3, minimum 1. A creation past it is
+        refused under R-BRANCH-RESCUE-CAP while a pool refuses.
+      example_yaml: |
+        branches:
+          rescue:
+            staged_cap: 3
+    - key: branches.rescue.max_age_hours
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (issue #821). How long a rescue stands. Past it, or at the branch's
+        first new commit, the branch counts as open work and branch-preflight names
+        it. Default 24, minimum 1.
+      example_yaml: |
+        branches:
+          rescue:
+            max_age_hours: 24

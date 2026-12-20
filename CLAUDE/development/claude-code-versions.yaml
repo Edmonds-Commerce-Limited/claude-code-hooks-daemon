@@ -305,7 +305,7 @@ releases:
       2026-12-17); this release reviewed 2.1.348 to 2.1.351 (FROM taken as
       v3.80.1's reviewed_through, 2.1.347; v3.80.2 was a hotfix with no
       entry; 2.1.350 and 2.1.351 carry only "Bug fixes and reliability
-      improvements"). Adopt and conflict rows are ledger N979 and N980. The
+      improvements"). Adopt and conflict rows are ledger N993 and N994. The
       hook contract is still audited at 2.1.296, so 2.1.351 is not recorded
       as the tested version.
   v3.80.4:
@@ -355,6 +355,17 @@ releases:
     review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261219-claude-code-review-v3.80.7.md
     note: >-
       The release host still runs Claude Code 2.1.353, the version v3.80.6
+      reviewed through, so FROM and TO are the same and there is nothing to
+      classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
+      not recorded as the tested version.
+  v3.80.9:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-19"
+    reviewed_through: "2.1.353"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261219-claude-code-review-v3.80.9.md
+    note: >-
+      The release host still runs Claude Code 2.1.353, the version v3.80.8
       reviewed through, so FROM and TO are the same and there is nothing to
       classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
       not recorded as the tested version.

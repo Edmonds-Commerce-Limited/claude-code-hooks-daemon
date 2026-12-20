@@ -140,6 +140,12 @@ def _normalised_exclude_paths(exclude_paths: Sequence[str] | None) -> tuple[str,
     return () if exclude_paths is None else tuple(exclude_paths)
 
 
+#: The documents a scan reads from each plan folder through the committed view: every
+#: PLAN.md, and a niggles ledger's index and write-ups (``niggle-number-unique``).
+#: A document the view does not load raises KeyError when read, by design.
+_VIEW_DOCUMENTS: frozenset[str] = frozenset({PLAN_DOC_FILENAME, "STATUS-INDEX.md", "NIGGLES.md"})
+
+
 def _committed_view(
     project_root: Path, plan_dir: Path, policy: QaPolicy, gitfacts: GitFacts
 ) -> TreeView | None:
@@ -168,7 +174,7 @@ def _committed_view(
     wanted = [
         path
         for path in listing
-        if path.rsplit("/", 1)[-1] == PLAN_DOC_FILENAME or path in index_readmes
+        if path.rsplit("/", 1)[-1] in _VIEW_DOCUMENTS or path in index_readmes
     ]
     texts = gitfacts.index_texts(listing, wanted)
     if texts is None:
@@ -187,6 +193,20 @@ def _committed_view(
         texts={project_root / path: text for path, text in texts.items()},
         empty_dirs=[directory for directory in archive_dirs if directory.is_dir()],
     )
+
+
+def _mounted_root_to_skip(project_root: Path, plan_dir: Path) -> Path | None:
+    """The meta worktree, when judging the code tree's plan directory; else ``None``.
+
+    Hybrid storage: plan QA for the mounted folders runs on the meta side, so
+    the tree side leaves out every entry that is a link into the meta worktree.
+    On the meta side the plan directory IS the meta worktree, where skipping
+    entries under it would leave nothing to judge.
+    """
+    meta = meta_worktree_for_checkout(project_root)
+    if meta is None or path_is_relative_to(plan_dir.resolve(), meta):
+        return None
+    return meta
 
 
 def _tree_and_readme(
@@ -222,16 +242,13 @@ def _tree_and_readme(
     )
     if view is None:
         view = DiskTreeView()
-    # Hybrid storage: plan QA for the mounted folders runs on the meta side, so
-    # the tree side leaves out every entry that is a link into the meta worktree.
-    meta = meta_worktree_for_checkout(project_root)
     tree = PlanTree.scan(
         plan_dir,
         completed_dir=policy.completed_dir,
         cancelled_dir=policy.cancelled_dir,
         extra_root_files=policy.extra_root_files,
         view=view,
-        skip_realpaths_under=meta,
+        skip_realpaths_under=_mounted_root_to_skip(project_root, plan_dir),
     )
     readme_path = authored_path(plan_dir, README_FILENAME)
     readme = ReadmeIndex.parse(view.read_text(readme_path)) if view.is_file(readme_path) else None

@@ -36,6 +36,8 @@ DEFAULT_BINARY = REPO_ROOT / "untracked" / "relay-build" / "hooks-relay-x86_64-u
 EXIT_CONNECT_FAIL = 10
 EXIT_TIMEOUT = 11
 EXIT_IO = 12
+EXIT_USAGE = 13
+EXIT_CONNECT_STDIN_UNREAD = 14
 
 RESPONSE_CAP_BYTES = 16 * 1024 * 1024  # SocketLimit.REQUEST_BUFFER_BYTES twin
 
@@ -97,10 +99,19 @@ class StubServer:
 
 
 def run_relay(
-    binary: str, argv: list[str], payload: bytes, timeout: float = 25.0
+    binary: str,
+    argv: list[str],
+    payload: bytes,
+    timeout: float = 25.0,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [binary, *argv], input=payload, capture_output=True, timeout=timeout, check=False
+        [binary, *argv],
+        input=payload,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+        env=env,
     )
 
 
@@ -280,7 +291,218 @@ def test_timeout_fail_open_for_non_pre_tool_use_socket(binary: str, tmp: str) ->
     assert proc.stdout == b"{}", f"stdout={proc.stdout!r}"
 
 
+# ------------------------------------------------- --event (relay-direct) mode
+
+PROC_HOSTNAME_FILE = Path("/proc/sys/kernel/hostname")
+UNTRACKED_REL = "untracked"
+EVENT_KEY = "pre-tool-use"
+
+
+def _host_suffix(raw: str) -> str:
+    """The events-dir suffix for a raw hostname: spaces to `-`, ASCII lowercase."""
+    return raw.strip().replace(" ", "-").lower()
+
+
+def _proc_host() -> str:
+    return _host_suffix(PROC_HOSTNAME_FILE.read_text(encoding="utf-8"))
+
+
+def _direct_env(root: str, **extra: str) -> dict[str, str]:
+    """A minimal environment for `--event` mode: no HOSTNAME, no events-dir pin."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CLAUDE_PROJECT_DIR": root}
+    env.update(extra)
+    return env
+
+
+def _direct_argv(script: str | None = None, *rest: str) -> list[str]:
+    argv = ["--event", EVENT_KEY, "--untracked", UNTRACKED_REL]
+    if script is not None:
+        argv += ["--fallback", script]
+    return [*argv, *rest]
+
+
+def _events_dir_for(root: str, host: str) -> str:
+    path = Path(root) / UNTRACKED_REL / f"events-{host}"
+    path.mkdir(parents=True)
+    return str(path)
+
+
+def test_event_mode_roundtrip_uses_proc_hostname(binary: str, tmp: str) -> None:
+    events = _events_dir_for(tmp, _proc_host())
+    server = StubServer(str(Path(events) / f"{EVENT_KEY}.sock"), "echo", b'{"ok":1}')
+    proc = run_relay(binary, _direct_argv(), b'{"k":1}', env=_direct_env(tmp))
+    server.join()
+    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
+    assert proc.stdout == b'{"ok":1}', f"stdout={proc.stdout!r}"
+    assert server.received == b'{"k":1}'
+
+
+def test_event_mode_proc_hostname_wins_over_hostname_env(binary: str, tmp: str) -> None:
+    """Ruling 3: /proc/sys/kernel/hostname first, then HOSTNAME."""
+    events = _events_dir_for(tmp, _proc_host())
+    server = StubServer(str(Path(events) / f"{EVENT_KEY}.sock"), "echo", b'{"ok":2}')
+    env = _direct_env(tmp, HOSTNAME="Some Other Host")
+    proc = run_relay(binary, _direct_argv(), b"{}", env=env)
+    server.join()
+    assert proc.stdout == b'{"ok":2}', f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+
+
+def test_event_mode_hostname_mismatch_falls_back(binary: str, tmp: str) -> None:
+    """The daemon bound under another name (HOSTNAME pinned there): the relay
+    finds no socket, so the call reaches the bash forwarder, never a wrong answer."""
+    other = _events_dir_for(tmp, "pinned-elsewhere")
+    StubServer(str(Path(other) / f"{EVENT_KEY}.sock"), "echo", b'{"wrong":1}')
+    script, stdin_file, _ = make_fallback_script(tmp)
+    env = _direct_env(tmp, HOSTNAME="pinned-elsewhere")
+    proc = run_relay(binary, _direct_argv(script), b'{"k":3}', env=env)
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
+    assert not Path(stdin_file).exists(), "--event mode must not exec the forwarder"
+
+
+def test_event_mode_events_dir_env_wins(binary: str, tmp: str) -> None:
+    pinned = Path(tmp) / "pinned"
+    pinned.mkdir()
+    server = StubServer(str(pinned / f"{EVENT_KEY}.sock"), "echo", b'{"ok":3}')
+    env = _direct_env(tmp, HOOKS_DAEMON_EVENTS_DIR=str(pinned))
+    proc = run_relay(binary, _direct_argv(), b"{}", env=env)
+    server.join()
+    assert proc.stdout == b'{"ok":3}', f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+
+
+def _write_location(root: str, untracked_dir: str, events_dir: str) -> None:
+    location = Path(root) / UNTRACKED_REL / f"events-{_proc_host()}.location"
+    location.parent.mkdir(parents=True, exist_ok=True)
+    location.write_text(f"{untracked_dir}\n{events_dir}\n", encoding="utf-8")
+
+
+def test_event_mode_location_file_for_this_checkout(binary: str, tmp: str) -> None:
+    short = Path(tmp) / "short"
+    short.mkdir()
+    server = StubServer(str(short / f"{EVENT_KEY}.sock"), "echo", b'{"ok":4}')
+    _write_location(tmp, str(Path(tmp) / UNTRACKED_REL), str(short))
+    proc = run_relay(binary, _direct_argv(), b"{}", env=_direct_env(tmp))
+    server.join()
+    assert proc.stdout == b'{"ok":4}', f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+
+
+def test_event_mode_location_file_for_another_checkout_is_ignored(binary: str, tmp: str) -> None:
+    short = Path(tmp) / "short"
+    short.mkdir()
+    StubServer(str(short / f"{EVENT_KEY}.sock"), "echo", b'{"wrong":2}')
+    _write_location(tmp, "/somewhere/else/untracked", str(short))
+    script, _, _ = make_fallback_script(tmp)
+    proc = run_relay(binary, _direct_argv(script), b"{}", env=_direct_env(tmp))
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
+
+
+def test_event_mode_daemon_absent_exits_14_without_running_the_forwarder(
+    binary: str, tmp: str
+) -> None:
+    """The settings command runs the forwarder once; the relay must not (Plan 00652 F1)."""
+    script, stdin_file, args_file = make_fallback_script(tmp)
+    proc = run_relay(binary, _direct_argv(script), b'{"k":5}', env=_direct_env(tmp))
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
+    assert not Path(stdin_file).exists() and not Path(args_file).exists()
+    assert b"hooks-relay: connect:" in proc.stderr, f"stderr={proc.stderr!r}"
+
+
+def test_event_mode_pre_tool_use_still_fails_closed(binary: str, tmp: str) -> None:
+    events = _events_dir_for(tmp, _proc_host())
+    StubServer(str(Path(events) / f"{EVENT_KEY}.sock"), "silent")
+    proc = run_relay(
+        binary, _direct_argv(None, "--timeout-ms", "500"), b'{"k":1}', env=_direct_env(tmp)
+    )
+    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
+    _assert_pre_tool_use_deny(proc.stdout)
+
+
+def _timeout_deny_text(binary: str, root: str, untracked_rel: str) -> str:
+    """The PreToolUse timeout deny `--event` mode prints for a checkout at `root`.
+
+    The checkout has its forwarder under `.claude/hooks/`, as an install does,
+    so the relay can tell which project it serves.
+    """
+    hooks = Path(root) / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    forwarder = hooks / "pre-tool-use"
+    forwarder.write_text("#!/bin/bash\n", encoding="utf-8")
+    events = Path(root) / untracked_rel / f"events-{_proc_host()}"
+    events.mkdir(parents=True)
+    StubServer(str(events / f"{EVENT_KEY}.sock"), "silent")
+    argv = ["--event", EVENT_KEY, "--untracked", untracked_rel]
+    argv += ["--fallback", str(forwarder), "--timeout-ms", "500"]
+    proc = run_relay(binary, argv, b'{"k":1}', env=_direct_env(root))
+    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
+    _assert_pre_tool_use_deny(proc.stdout)
+    return proc.stdout.decode("utf-8")
+
+
+def _make_launcher(path: Path) -> None:
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/bash\n", encoding="utf-8")
+    path.chmod(stat.S_IRWXU)
+
+
+def test_event_mode_deny_names_launcher_for_client_install(binary: str, tmp: str) -> None:
+    """Untracked dir `.claude/hooks-daemon/untracked`: the daemon root is its parent."""
+    root = str(Path(tmp).resolve())
+    launcher = Path(root) / ".claude" / "hooks-daemon" / "bin" / "hooks-daemon"
+    _make_launcher(launcher)
+    text = _timeout_deny_text(binary, root, ".claude/hooks-daemon/untracked")
+    assert f"run: {launcher} restart" in text, f"text={text!r}"
+
+
+def test_event_mode_deny_names_launcher_for_self_install(binary: str, tmp: str) -> None:
+    """Untracked dir `untracked` (a self-install): the daemon root is the checkout itself."""
+    root = str(Path(tmp).resolve())
+    launcher = Path(root) / "bin" / "hooks-daemon"
+    _make_launcher(launcher)
+    (Path(root) / ".claude" / "hooks-daemon").mkdir(parents=True)  # a launcher-less dir
+    text = _timeout_deny_text(binary, root, UNTRACKED_REL)
+    assert f"run: {launcher} restart" in text, f"text={text!r}"
+    assert "A human must restart" not in text, f"text={text!r}"
+
+
+def test_event_mode_usage_errors_exit_13(binary: str, tmp: str) -> None:
+    """Exit 13 is the settings command's "fall back to bash" code; stdin stays unread."""
+    cases: list[tuple[list[str], dict[str, str]]] = [
+        (["--event", EVENT_KEY], _direct_env(tmp)),  # no --untracked
+        (["--untracked", UNTRACKED_REL], _direct_env(tmp)),  # no --event
+        (_direct_argv(), {"PATH": "/usr/bin:/bin"}),  # no CLAUDE_PROJECT_DIR
+        (_direct_argv(), _direct_env("relative/root")),  # root not absolute
+        (["--event", "../escape", "--untracked", UNTRACKED_REL], _direct_env(tmp)),
+        (["--event", EVENT_KEY, "--untracked", "/abs", "--fallback", "x"], _direct_env(tmp)),
+        ([*_direct_argv(), str(Path(tmp) / "a.sock")], _direct_env(tmp)),  # socket AND --event
+    ]
+    for argv, env in cases:
+        proc = run_relay(binary, argv, b"{}", env=env)
+        assert proc.returncode == EXIT_USAGE, f"argv={argv} exit={proc.returncode}"
+        assert proc.stdout == b"", f"argv={argv} stdout={proc.stdout!r}"
+        assert b"hooks-relay: usage:" in proc.stderr, f"stderr={proc.stderr!r}"
+
+
+def test_event_mode_never_exits_126_or_127(binary: str, tmp: str) -> None:
+    """126/127 mean "the binary never ran"; a relay that ran must not use them."""
+    proc = run_relay(binary, _direct_argv(), b"{}", env=_direct_env(tmp))
+    assert proc.returncode == 10, f"exit={proc.returncode}"  # connect failed, no fallback
+
+
 TESTS: list[Callable[[str, str], None]] = [
+    test_event_mode_roundtrip_uses_proc_hostname,
+    test_event_mode_proc_hostname_wins_over_hostname_env,
+    test_event_mode_hostname_mismatch_falls_back,
+    test_event_mode_events_dir_env_wins,
+    test_event_mode_location_file_for_this_checkout,
+    test_event_mode_location_file_for_another_checkout_is_ignored,
+    test_event_mode_daemon_absent_exits_14_without_running_the_forwarder,
+    test_event_mode_pre_tool_use_still_fails_closed,
+    test_event_mode_deny_names_launcher_for_client_install,
+    test_event_mode_deny_names_launcher_for_self_install,
+    test_event_mode_usage_errors_exit_13,
+    test_event_mode_never_exits_126_or_127,
     test_happy_path_roundtrip,
     test_daemon_absent_exec_fallback,
     test_connect_fail_diagnostic_exit,

@@ -21,11 +21,16 @@ redaction pass.
 from __future__ import annotations
 
 import json
+import random
+import re
 from unittest.mock import patch
 
-from claude_code_hooks_daemon.daemon import server as server_module
+import pytest
 
-SECRET = "zzqx-nonsense-term"
+from claude_code_hooks_daemon.daemon import server as server_module
+from claude_code_hooks_daemon.utils import secret_redaction as sr
+
+REDACTION_TERM = "zzqx-nonsense-term"
 
 
 class TestIsBlockingResponse:
@@ -122,15 +127,15 @@ def test_secret_term_is_redacted_from_the_blocking_response_log() -> None:
     response = {
         "hookSpecificOutput": {
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"matched line: password = '{SECRET}'",
+            "permissionDecisionReason": f"matched line: password = '{REDACTION_TERM}'",
         }
     }
     response_json = json.dumps(response)
 
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)):
+    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)):
         logged = server_module.redacted_blocking_response(response_json)
 
-    assert SECRET not in logged
+    assert REDACTION_TERM not in logged
     assert "permissionDecision" in logged, "redaction must not destroy the diagnostic"
 
 
@@ -169,9 +174,11 @@ def test_redaction_is_skipped_when_debug_logging_is_off() -> None:
 
 
 def test_redaction_runs_when_debug_logging_is_on() -> None:
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)) as terms:
+    with patch.object(
+        server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)
+    ) as terms:
         server_module.log_blocking_response(
-            json.dumps({"decision": "block", "reason": SECRET}), debug_enabled=True
+            json.dumps({"decision": "block", "reason": REDACTION_TERM}), debug_enabled=True
         )
 
     terms.assert_called_once()
@@ -191,11 +198,13 @@ def test_only_a_bounded_window_is_redacted() -> None:
     """
     huge = "x" * 500_000
     longest = "a" * 40
-    terms = (SECRET, longest)
+    terms = (REDACTION_TERM, longest)
     expected_window = server_module.BLOCKING_RESPONSE_LOG_CHARS + len(longest)
 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
-        with patch.object(server_module, "redact_text", side_effect=lambda text, _: text) as spy:
+        with patch.object(
+            server_module, "redaction_index_map", side_effect=lambda text, _: list(range(len(text)))
+        ) as spy:
             server_module.redacted_blocking_response(huge)
 
     (passed_text, _), _ = spy.call_args
@@ -215,10 +224,147 @@ def test_redaction_happens_before_truncation() -> None:
     """
     limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
     # Place the term so it starts just inside the window and ends outside it.
-    padding = "x" * (limit - (len(SECRET) // 2))
-    response_json = padding + SECRET + "tail"
+    padding = "x" * (limit - (len(REDACTION_TERM) // 2))
+    response_json = padding + REDACTION_TERM + "tail"
 
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)):
+    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)):
         logged = server_module.redacted_blocking_response(response_json)
 
-    assert SECRET[: len(SECRET) // 2] not in logged
+    assert REDACTION_TERM[: len(REDACTION_TERM) // 2] not in logged
+
+
+def _boundary_response(offset: int, term: str) -> str:
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    return "x" * (limit - offset) + term + "tail" + term
+
+
+@pytest.mark.parametrize("terms", [(), ("alpha",), ("abc", "bcd"), ("ALPHA", "alp"), ("a",)])
+@pytest.mark.parametrize(
+    "response",
+    [
+        "",
+        "alpha Alpha ALPHA abcd alpha",
+        _boundary_response(0, "alpha"),
+        _boundary_response(2, "alpha"),
+        _boundary_response(5, "alpha"),
+        "a" * 3000,
+    ],
+)
+def test_logged_response_starts_the_whole_redacted_response(
+    response: str, terms: tuple[str, ...]
+) -> None:
+    """The log holds no term, stays within the limit, and matches the full redaction.
+
+    When no term is longer than the placeholder the log is exactly the fully
+    redacted response cut at the limit. Otherwise the log may hide more than
+    the full redaction near the limit, never less.
+    """
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    whole = sr.redact_text(response, terms)
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+        logged = server_module.redacted_blocking_response(response)
+
+    _assert_no_term_emitted(logged, terms)
+    assert len(logged) <= limit
+    if not any(len(t) > len(sr.REDACTED_PLACEHOLDER) for t in terms):
+        assert logged == whole[:limit]
+
+
+def _assert_no_term_emitted(logged: str, terms: tuple[str, ...]) -> None:
+    """No term survives in the response text the log emits.
+
+    Placeholders, including one cut short at the limit, are masked first. A
+    term that occurs inside the placeholder text cannot be told apart from it,
+    so it is not checked here.
+    """
+    placeholder = sr.REDACTED_PLACEHOLDER
+    emitted = logged.replace(placeholder, "\x00")
+    for size in range(len(placeholder) - 1, 0, -1):
+        if emitted.endswith(placeholder[:size]):
+            emitted = emitted[:-size] + "\x00"
+            break
+    for term in (t for t in terms if t and not _in_placeholder(t)):
+        assert sr.redact_text(emitted, (term,)) == emitted
+
+
+def test_a_log_that_hides_more_than_the_full_redaction_still_holds_no_term() -> None:
+    """Two overlapping long terms near the limit: the log may hide extra text, never a term."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    long_term = "Y" * 50
+    joined_term = "a" + "z" * 10 + "Y" * 5
+    response = "x" * (limit - 1) + "a" + "z" * 10 + long_term + "tail"
+    terms = (long_term, joined_term)
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+        logged = server_module.redacted_blocking_response(response)
+
+    _assert_no_term_emitted(logged, terms)
+    assert len(logged) <= limit
+
+
+def test_a_long_term_is_redacted_whole() -> None:
+    """A term longer than the placeholder is redacted whole wherever it falls."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    term = "q" * 10 + "abcdefghij" * 4
+    response = term + "x" * (limit + 30 - len(term)) + term + "tail"
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=(term,)):
+        logged = server_module.redacted_blocking_response(response)
+
+    assert not any(logged.endswith(term[:k]) for k in range(4, len(term) + 1))
+    assert term not in logged
+
+
+_ALPHABET = "abcdefghi-_/.\u00df\u0130\u0131\u212a[]"
+_FILLER = "x "
+_SEED = 20261220
+_CASES = 400
+
+
+def _random_case(rng: random.Random) -> tuple[str, tuple[str, ...]]:
+    """A response with terms overlaid at non-overlapping positions near the cut."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    terms = tuple(
+        "".join(rng.choice(_ALPHABET) for _ in range(rng.randint(1, 60)))
+        for _ in range(rng.randint(1, 4))
+    ) + ("",) * rng.randint(0, 1)
+    chars = [rng.choice(_FILLER) for _ in range(limit + 150)]
+    occupied = [False] * len(chars)
+    for _ in range(rng.randint(1, 6)):
+        term = rng.choice(terms)
+        if not term:
+            continue
+        start = rng.choice((rng.randint(0, 40), rng.randint(limit - 70, limit + 90)))
+        end = start + len(term)
+        if end > len(chars) or any(occupied[max(start - 1, 0) : end + 1]):
+            continue
+        chars[start:end] = term
+        occupied[start:end] = [True] * len(term)
+    return "".join(chars), terms
+
+
+def _in_placeholder(fragment: str) -> bool:
+    return fragment.lower() in sr.REDACTED_PLACEHOLDER.lower()
+
+
+def test_random_responses_never_end_inside_a_term() -> None:
+    """Seeded cases: no term, and no 4+ character start of one, ends the log."""
+    rng = random.Random(_SEED)
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    for _ in range(_CASES):
+        response, terms = _random_case(rng)
+        with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+            logged = server_module.redacted_blocking_response(response)
+
+        assert len(logged) <= limit
+        for term in (t for t in terms if t and not _in_placeholder(t)):
+            assert re.search(re.escape(term), logged, re.IGNORECASE) is None, (terms, response)
+            for k in range(4, len(term) + 1):
+                start = term[:k]
+                if _in_placeholder(start):
+                    continue
+                assert re.search(re.escape(start) + r"\Z", logged, re.IGNORECASE) is None, (
+                    terms,
+                    response,
+                )

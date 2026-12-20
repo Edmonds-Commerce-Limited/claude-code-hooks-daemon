@@ -42,7 +42,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)
 
-- [00659: evidence based rust roadmap](00659-evidence-based-rust-roadmap/PLAN.md) - Blocked, parked by the coordinator behind Plan 00649 (owner Q16 ruling via coordinator W9, GitHub #457: measure CPU, memory and disk I/O per tool call and per handler, then an honest verdict on Python plus Rust helpers or a staged move to Rust; Phase 1 part done, the forwarder costs about 15 ms per tool call and the secret-file content scan dominates large Writes)
+- [00658: Architecture roadmap: plugins and a Rust core](00658-plugin-system-design/PLAN.md) - In Progress, Medium (the owner's single architecture roadmap, GitHub #457, folding in Plan 00659: Phase 1 measure first, Phase 2 first-party plugins on the Composer-model design (DESIGN.md v2), Phase 3 Rust pure functions that Python handlers offload to, Phase 4 a Rust core grown from the relay, Phase 5 Python leaves the core, plugins ship as Rust; awaits the owner's Q15 rulings on Tasks 2.1 and 2.5)
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
@@ -228,6 +228,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00660: the daemon never commits CLAUDE.md](Completed/00660-claude-md-never-auto-commit/PLAN.md) - Complete at the merge of PR 665 (`b1980e792`) + the archiving commit (GitHub #648, closed: a restart's regenerated block is written uncommitted or reported stale, never auto-committed; single-branch repos still refreshed; `branches.home_commit` deprecated; live check: the main checkout's daemon restarted on main and made no commit; release note 007; follow-up question N964)
 
+- [00659: evidence based rust roadmap](Completed/00659-evidence-based-rust-roadmap/PLAN.md) - Superseded by [00658](00658-plugin-system-design/PLAN.md), the architecture roadmap, which folds it in as Phase 1 (measure) and Phases 3 to 5 (Rust); GitHub #457 and the owner's Q16 ruling; its MEASUREMENTS.md and evidence/ stay in this folder (the forwarder costs about 15 ms per tool call; the secret-file content scan dominates large Writes)
+
 - [00657: scratch and worktree size gate](Completed/00657-scratch-and-worktree-size-gate/PLAN.md) - Complete at merges of PR 642 (`caeba9e0a`) and 647 (`ad433acb4`) + the archiving commit (GitHub #632: due scratch is deleted outright, never archived; a merged worktree's untracked leftovers go with it in worktree-reap and branch-sweep; scratch-reference docs QA check; purge-archives; release note 005)
 
 - [00655: merge commit only landings](Completed/00655-merge-commit-only-landings/PLAN.md) - Complete at merges of PR 633 (`e855dcd9b`), 634 (`a24c93147`), 635 (`bfacf971f`) and 636 (`7eff0f24a`) + the archiving commit (GitHub #629: guards block squash, ff-only and cherry-pick landings, non-merge pushes and re-landed topics)
@@ -277,8 +279,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00617: park commit keeps merged branch deletable](Completed/00617-park-commit-keeps-merged-branch-deletable/PLAN.md) - Complete at merge `01a13a600` (CI 43991958722 green) + the archiving commit (a branch left with only empty park commits is classified merged by one shared `branch_park.is_park_residue`; release note 091; peer-team notice left open)
 
 - [00615: secret guard find exec and xargs reads](Completed/00615-secret-guard-find-exec-and-xargs-reads/PLAN.md) - Complete at the archiving commit (found by the 00614 review: `find -exec <reader>` and `find | xargs <reader>` over a directory holding a protected file are denied; fixed and shipped in v3.75.0 under Plan 00618 (`6301485f7` red tests, `d22224dc0` fix and corpus rows), closed here after re-running the 162 tests; release note 111)
-
-- [00614: secret guard resolves links against hook cwd](Completed/00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - Complete at the archiving commit (a relative Bash token, a directory-link grep and a glob under a directory link are judged against the hook cwd and denied; merged through Plan 00623's branch and shipped in v3.76.0; release note 007; residuals N661 and N662 open in the Plan 00474 ledger)
 
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
@@ -336,9 +336,9 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 554 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 555 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
 
-- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 89 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 

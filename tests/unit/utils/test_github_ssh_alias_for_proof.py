@@ -75,17 +75,19 @@ class TestResolvesFromTheSshConfig:
 
 
 class TestRefusesWhatItCannotJudge:
-    def test_a_set_core_ssh_command_refuses(self, repo: Path, config: Path) -> None:
-        run_git(repo, "config", "core.sshCommand", "ssh -v")
-        assert _resolve(repo, config, "github.com") == "refused: core.sshCommand is set"
+    def test_a_core_ssh_command_wrapper_refuses(self, repo: Path, config: Path) -> None:
+        run_git(repo, "config", "core.sshCommand", "/opt/bin/wrapper -v")
+        assert _resolve(repo, config, "github.com") == (
+            "refused: core.sshCommand runs /opt/bin/wrapper, not ssh"
+        )
 
     @pytest.mark.parametrize("variable", ["GIT_SSH_COMMAND", "GIT_SSH"])
-    def test_an_ssh_override_in_the_environment_refuses(
+    def test_an_ssh_wrapper_in_the_environment_refuses(
         self, repo: Path, config: Path, monkeypatch: pytest.MonkeyPatch, variable: str
     ) -> None:
-        monkeypatch.setenv(variable, "ssh")
+        monkeypatch.setenv(variable, "/opt/bin/wrapper")
         assert _resolve(repo, config, "github.com") == (
-            f"refused: {variable} is set in the environment"
+            f"refused: {variable} runs /opt/bin/wrapper, not ssh"
         )
 
     def test_an_unknown_repository_refuses(self, config: Path) -> None:

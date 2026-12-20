@@ -8,8 +8,9 @@ remote branch. The owner's ruling, every clause enforced here:
   same ``verify`` check ``human_approval_check`` uses (the line comes from its
   verifier; trust is never re-implemented). A peer's or an agent's line never counts.
 - One approval covers one remote, one branch and one FULL 40-hex tip. Two shapes name them:
-  a reply ``delete <branch>`` in a questions-room thread whose headline names the remote,
-  the branch and the tip (:func:`parse_headline`), or a top-level post
+  a reply ``delete <branch>`` or one of :data:`AGREEMENT_REPLIES` (``yes``...) in a
+  questions-room thread whose headline names the remote, the branch and the tip
+  (:func:`parse_headline`, read from the headline ``teamchat verify`` returns), or a top-level post
   ``approve-delete <remote> <branch> <tip>`` (:func:`approval_statement`). Neither text
   is kept: the bus reports a hash of the line, and that is what is compared.
 - It is used once: the event id is recorded in a ledger shared by every worktree of the
@@ -65,6 +66,13 @@ FULL_SHA: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}")
 _HEX_TOKEN: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{40}")
 _REF_TOKEN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._+@-]+/[A-Za-z0-9._/+@-]+")
 _TOKEN_EDGE: Final[str] = ".,;:!?()[]'\"`"
+#: Replies that agree to the act a thread headline names (#937). A closed list, compared
+#: whole after trimming and case-folding: any other wording, qualified or not, is refused.
+AGREEMENT_REPLIES: Final[tuple[str, ...]] = ("yes", "approve", "approved", "go ahead")
+#: The only headline an agreement reply approves: the delete question, nothing around it.
+_CANONICAL_HEADLINE: Final[re.Pattern[str]] = re.compile(
+    r"(?i:delete) [A-Za-z0-9._+@-]+/[A-Za-z0-9._/+@-]+ at [0-9a-fA-F]{40}[?.]?"
+)
 
 #: ``cite -> the bus's answer about that line``. Must never raise.
 ReadLine = Callable[[ApprovalCite], "VerifiedLine | VerifyFailure"]
@@ -199,8 +207,12 @@ def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
         raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
     named = parse_headline(answer.headline)
     if named is None:
+        # teamchat verify returns the headline the question was asked with, so a later
+        # retitle is not seen: say what was read and the form to re-ask in (#937).
         raise ApprovalRefusedError(
-            "the thread headline must name exactly one remote/branch and one full 40-hex tip"
+            "the thread headline must name exactly one remote/branch and one full 40-hex tip; "
+            f"teamchat verify returns {answer.headline!r} (the headline as first asked, not a "
+            f"retitle). Ask a new question headed `Delete {remote}/{name} at <40-hex tip>`"
         )
     headline_remote, headline_name, tip = named
     if (headline_remote, headline_name) != (remote, name):
@@ -208,8 +220,20 @@ def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
             f"the thread headline names `{headline_remote}/{headline_name}`, "
             f"not `{remote}/{name}`"
         )
-    if answer.reply_digest != reply_digest_of(f"delete {name}"):
-        raise ApprovalRefusedError(f"the reply must be exactly `delete {name}`")
+    if answer.reply_digest == reply_digest_of(f"delete {name}"):
+        return tip
+    accepted = (*AGREEMENT_REPLIES, f"delete {name}")
+    if answer.reply_digest not in {reply_digest_of(reply) for reply in accepted}:
+        allowed = ", ".join(f"`{reply}`" for reply in accepted)
+        raise ApprovalRefusedError(f"the reply must be exactly one of {allowed}")
+    # A bare agreement carries no verb of its own, so the headline must be the delete
+    # question itself: "Keep origin/x at <tip>?" answered "yes" deletes nothing.
+    if not _CANONICAL_HEADLINE.fullmatch(answer.headline.strip()):
+        raise ApprovalRefusedError(
+            f"a `yes`-style reply approves only a thread headed exactly "
+            f"`Delete {remote}/{name} at <40-hex tip>`; teamchat verify returns "
+            f"{answer.headline!r}. Reply `delete {name}`, or ask a new question in that form"
+        )
     return tip
 
 

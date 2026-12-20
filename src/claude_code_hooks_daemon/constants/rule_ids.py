@@ -88,6 +88,9 @@ class RuleID:
     #: creating a named branch in a ``branches.mode: single-branch`` repository.
     BRANCH_SINGLE_BRANCH_MODE: str = "R-BRANCH-SINGLE-BRANCH-MODE"
 
+    #: a staged-only rescue creation past ``branches.rescue.staged_cap`` standing rescues.
+    BRANCH_RESCUE_CAP: str = "R-BRANCH-RESCUE-CAP"
+
     #: creating a branch while an unmerged, unparked branch is at the dormancy block stage.
     BRANCH_DORMANT: str = "R-BRANCH-DORMANT"
 

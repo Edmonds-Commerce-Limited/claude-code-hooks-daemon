@@ -87,6 +87,14 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     sits_at_a_target_tip,
     unstarted_names,
 )
+from claude_code_hooks_daemon.core.branch_rescue import (
+    RescueCheck,
+    RescueProof,
+    RescueSource,
+    lapsed_rescues,
+    standing_rescues,
+)
+from claude_code_hooks_daemon.core.branch_rescue_record import RescueRecord
 from claude_code_hooks_daemon.core.branch_stacks import (
     LedgerCharge,
     WorkStack,
@@ -158,6 +166,8 @@ class CreationVerdict:
     decision: Decision
     lines: tuple[str, ...]
     rule_id: str | None = None
+    #: The rescue proof that admitted a creation a pool would have refused, else None.
+    rescue: RescueProof | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +197,8 @@ class CreationReport:
     """
 
     sections: tuple[ReportSection, ...] = ()
+    #: The rescue proof that admitted this creation past a refusing pool, else None.
+    rescued: RescueProof | None = None
 
     @property
     def blockers(self) -> tuple[ReportSection, ...]:
@@ -205,8 +217,8 @@ class CreationReport:
             if section.refuses:
                 return CreationVerdict("deny", lines, section.rule_id)
         if any(section.warns for section in self.sections):
-            return CreationVerdict("warn", lines)
-        return CreationVerdict("allow", lines)
+            return CreationVerdict("warn", lines, rescue=self.rescued)
+        return CreationVerdict("allow", lines, rescue=self.rescued)
 
 
 def render_creation_report(report: CreationReport) -> list[str]:
@@ -354,6 +366,20 @@ def clear_label_stage(path: Path, name: str) -> None:
     if name not in labels:
         return
     labels[name] = {**labels[name], "group": "parked", "stage": None, "stale": None}
+    _write_labels(path, labels, _REWRITE_REASON)
+
+
+def clear_label_park(path: Path, name: str) -> None:
+    """Undo the ``parked`` group :func:`clear_label_stage` staged, so an unpark shows at once.
+
+    #947: a no-commit park and its clear never move the tip, so the label would stay
+    trusted until the next SessionStart rewrites the snapshot. The group is dropped,
+    not guessed: that SessionStart writes the real one. Any other group is left alone.
+    """
+    labels = read_labels(path)
+    if labels.get(name, {}).get("group") != "parked":
+        return
+    labels[name] = {**labels[name], "group": None}
     _write_labels(path, labels, _REWRITE_REASON)
 
 
@@ -1461,6 +1487,18 @@ def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def rescued_names(refs: Sequence[_Ref], standing: Mapping[str, RescueRecord]) -> frozenset[str]:
+    """The standing rescues whose every copy, local and remote, is at the rescued commit.
+
+    A copy past that commit is new work on the name, so the rescue no longer holds it.
+    """
+    return frozenset(
+        name
+        for name, record in standing.items()
+        if all(ref.tip == record.sha for ref in refs if ref.name == name)
+    )
+
+
 def _pool_groups(
     repo: Path,
     config: BranchesConfig,
@@ -1471,10 +1509,13 @@ def _pool_groups(
     kept: frozenset[str] = frozenset(),
     holders: Sequence[str] = (),
     verdict_started: float | None = None,
+    rescued: frozenset[str] = frozenset(),
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
     ``parks`` is the park records, read once by the caller (one git config process).
+    A branch in ``rescued`` (a standing rescue, #821, every copy at the rescued commit)
+    is in no pool, its pushed copy included.
     A branch in ``kept`` (a vote-3 ``complete`` holds it, D7) is open work even when
     parked: completion work counts in the open pool until it merges.
     """
@@ -1487,7 +1528,9 @@ def _pool_groups(
             [
                 ref
                 for ref in refs
-                if is_work_branch(ref.name, config, default) and ref.name not in blocked
+                if is_work_branch(ref.name, config, default)
+                and ref.name not in blocked
+                and ref.name not in rescued
             ],
         ),
         parks,
@@ -1559,8 +1602,9 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
+    rescued = rescued_names(refs, standing_rescues(repo, config))
     for work in _pool_groups(
-        repo, config, refs, default, labels or {}, parks, kept, holders, started
+        repo, config, refs, default, labels or {}, parks, kept, holders, started, rescued
     ):
         if work.pool is not None:
             groups[work.pool].append(work)
@@ -1616,6 +1660,7 @@ def creation_report(
     labels: Labels | None = None,
     now: float | None = None,
     name_is_branch: bool = True,
+    rescue: RescueSource | None = None,
 ) -> CreationReport:
     """Every reason creating one more branch in ``repo`` would be refused or warned about.
 
@@ -1632,6 +1677,11 @@ def creation_report(
         now: The clock, for ages; defaults to the current time.
         name_is_branch: When True a ``new_name`` already in ``refs/heads`` is a
             reset or a checkout, not a creation, and has nothing to report.
+        rescue: The rescue proof for this creation (:mod:`branch_rescue`), or a function
+            that makes it, called only when a pool refuses. A proof makes every
+            refusing section non-refusing, whatever the pool, and is returned in
+            ``CreationReport.rescued``; a refusal adds the failed check, the rescue
+            command when a candidate exists, and (staged cap) the cap's own refusal.
 
     Returns:
         The report; empty when creation is unremarkable.
@@ -1667,6 +1717,12 @@ def creation_report(
         frozenset(work.keep.branch for work in kept_work),
         holders,
         started,
+        rescued_names(refs, standing_rescues(repo, config, now=moment)),
+    )
+    lapsed_lines = tuple(
+        f"Rescued branch `{name}` is past its {config.rescue.max_age_hours}h rescue window "
+        f"and now counts as open work: land or vote (merge it, or `{VOTE_REQUEST_LINE}`)."
+        for name in sorted(lapsed_rescues(repo, config, now=moment))
     )
     # A local copy of work that already exists (a pushed-first branch) adds no open work:
     # the creation is judged on the pool without it, as the merged pool is (#797).
@@ -1725,10 +1781,13 @@ def creation_report(
         or over_merged
         or kept_lines
         or expired_lines
+        or lapsed_lines
     ):
         return CreationReport()
     worktrees = worktrees_by_branch(repo)
     sections: list[ReportSection] = []
+    if lapsed_lines:
+        sections.append(ReportSection(None, False, True, lapsed_lines))
     if kept_lines:
         header = (
             "Kept branches (vote 3 answered complete): each is completion work that must end "
@@ -1804,6 +1863,31 @@ def creation_report(
                 tuple(fixes),
             )
         )
+    return _with_rescue(CreationReport(tuple(sections)), rescue)
+
+
+def _with_rescue(report: CreationReport, rescue: RescueSource | None) -> CreationReport:
+    """Apply the rescue to a report: a proof admits it, a refusal explains itself.
+
+    The rescue is only asked for when a section refuses, so the git reads behind it
+    cost nothing on a creation no pool refuses.
+    """
+    if rescue is None or report.may_create:
+        return report
+    outcome = rescue() if callable(rescue) else rescue
+    if isinstance(outcome, RescueProof):
+        admitted = tuple(replace(section, refuses=False) for section in report.sections)
+        note = (
+            f"This creation passed as a rescue ({outcome.kind.value}): {outcome.summary}. "
+            "It holds work that would otherwise be lost and is in no pool until its first "
+            "new commit or the end of its rescue window."
+        )
+        return CreationReport((*admitted, ReportSection(None, False, True, (note,))), outcome)
+    sections = list(report.sections)
+    if outcome.check is RescueCheck.CAP:
+        sections.insert(0, ReportSection(RuleID.BRANCH_RESCUE_CAP, True, True, (outcome.detail,)))
+    elif outcome.lines:
+        sections.append(ReportSection(None, False, True, outcome.lines))
     return CreationReport(tuple(sections))
 
 
@@ -1815,6 +1899,7 @@ def creation_verdict(
     labels: Labels | None = None,
     now: float | None = None,
     name_is_branch: bool = True,
+    rescue: RescueSource | None = None,
 ) -> CreationVerdict:
     """Judge creating one more branch in ``repo``: the decision on :func:`creation_report`.
 
@@ -1825,12 +1910,13 @@ def creation_verdict(
         labels: The SessionStart labels snapshot.
         now: The clock, for ages; defaults to the current time.
         name_is_branch: See :func:`creation_report`.
+        rescue: See :func:`creation_report`.
 
     Returns:
         The decision and its explanation lines.
     """
     return creation_report(
-        repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch
+        repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch, rescue=rescue
     ).verdict()
 
 

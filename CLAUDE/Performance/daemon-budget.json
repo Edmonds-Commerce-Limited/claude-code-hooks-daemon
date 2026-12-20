@@ -1,0 +1,22 @@
+{
+  "path": "socket",
+  "idle_rss_kib": 131072,
+  "per_call_peak_rss_kib": 1024,
+  "measured_rss_growth_kib": 2048,
+  "per_call_read_bytes": 4096,
+  "per_call_write_bytes": 2048,
+  "per_call_wall_p50_ms": {
+    "read": 8,
+    "edit": 14,
+    "bash": 18,
+    "write16k": 180,
+    "deny_control": 8
+  },
+  "per_call_cpu_ms": {
+    "read": 8,
+    "edit": 14,
+    "bash": 18,
+    "write16k": 180,
+    "deny_control": 7
+  }
+}

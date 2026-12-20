@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import logging
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.session_start.plan_workflow_asset_checker import (
     PlanWorkflowAssetCheckerHandler,
+    _mismatch_context,
+    _unmounted_context,
 )
 from claude_code_hooks_daemon.install.plan_workflow import DEDUPE_AGENT_NAME
 
@@ -65,6 +72,70 @@ class TestHandle:
             result = handler.handle(_session_start_input())
         assert result.decision.value == "allow"
         assert result.context == []
+
+    @staticmethod
+    def _hybrid_project(root: Path) -> None:
+        subprocess.run(
+            ["git", "init", "--quiet", str(root)], check=True, timeout=Timeout.GIT_WORKTREE
+        )
+        (root / ".claude").mkdir()
+        (root / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: hybrid\n'
+        )
+        plan_dir = root / "CLAUDE" / "Plan"
+        plan_dir.mkdir(parents=True)
+        (plan_dir / "mkplan.bash").write_text("#!/bin/bash\n")
+
+    def _context(self, root: Path) -> list[str]:
+        with patch(
+            "claude_code_hooks_daemon.handlers.session_start."
+            "plan_workflow_asset_checker.ProjectContext.project_root",
+            return_value=root,
+        ):
+            return _make_handler().handle(_session_start_input()).context
+
+    def test_advises_plans_mount_when_hybrid_and_never_mounted(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        text = "\n".join(self._context(tmp_path))
+        assert "plans mount" in text
+        assert "untracked/plan-meta" in text
+
+    def test_advises_when_the_directory_is_there_but_is_not_the_plans_worktree(
+        self, tmp_path: Path
+    ) -> None:
+        self._hybrid_project(tmp_path)
+        (tmp_path / "untracked" / "plan-meta").mkdir(parents=True)
+        assert "plans mount" in "\n".join(self._context(tmp_path))
+
+    def test_silent_when_hybrid_and_mounted(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@test.invalid", "-C", str(tmp_path)]
+        subprocess.run(
+            [*git, "commit", "--quiet", "--allow-empty", "-m", "x"],
+            check=True,
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        subprocess.run([*git, "branch", "plans"], check=True, timeout=Timeout.GIT_WORKTREE)
+        subprocess.run(
+            [
+                *git,
+                "worktree",
+                "add",
+                "--quiet",
+                str(tmp_path / "untracked" / "plan-meta"),
+                "plans",
+            ],
+            check=True,
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        assert self._context(tmp_path) == []
+
+    def test_silent_when_storage_is_tree(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        (tmp_path / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n'
+        )
+        assert self._context(tmp_path) == []
 
     def test_advises_when_mkplan_missing(self, tmp_path: Path) -> None:
         (tmp_path / "CLAUDE" / "Plan").mkdir(parents=True)  # dir exists, mkplan absent
@@ -167,3 +238,86 @@ class TestAcceptance:
     def test_returns_list(self) -> None:
         handler = PlanWorkflowAssetCheckerHandler()
         assert isinstance(handler.get_acceptance_tests(), list)
+
+
+class TestStorageMismatch:
+    """A linked worktree says hybrid but the main checkout says tree: storage follows main."""
+
+    def _setup(self, tmp_path: Path, main_storage: str, linked_storage: str) -> tuple[Path, Path]:
+        main = tmp_path / "main"
+        main.mkdir()
+        subprocess.run(
+            ["git", "init", "--quiet", str(main)], check=True, timeout=Timeout.GIT_WORKTREE
+        )
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@test.invalid", "-C", str(main)]
+        (main / ".claude").mkdir()
+        (main / "CLAUDE" / "Plan").mkdir(parents=True)
+        (main / "CLAUDE" / "Plan" / "mkplan.bash").write_text("#!/bin/bash\n")
+        config = main / ".claude" / "hooks-daemon.yaml"
+        template = 'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: {}\n'
+        config.write_text(template.format(main_storage))
+        subprocess.run([*git, "add", "-A"], check=True, timeout=Timeout.GIT_WORKTREE)
+        subprocess.run(
+            [*git, "commit", "--quiet", "-m", "x"], check=True, timeout=Timeout.GIT_WORKTREE
+        )
+        linked = tmp_path / "linked"
+        subprocess.run(
+            [*git, "worktree", "add", "--quiet", "-b", "b", str(linked)],
+            check=True,
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        (linked / ".claude" / "hooks-daemon.yaml").write_text(template.format(linked_storage))
+        return main, linked
+
+    @staticmethod
+    def _context(root: Path) -> str:
+        with patch(
+            "claude_code_hooks_daemon.handlers.session_start."
+            "plan_workflow_asset_checker.ProjectContext.project_root",
+            return_value=root,
+        ):
+            return "\n".join(_make_handler().handle(_session_start_input()).context)
+
+    def test_advises_pulling_main_when_the_worktree_says_hybrid_and_main_says_tree(
+        self, tmp_path: Path
+    ) -> None:
+        main, linked = self._setup(tmp_path, "tree", "hybrid")
+        text = self._context(linked)
+        assert str(main) in text
+        assert "tree" in text
+        assert "pull" in text
+
+    def test_silent_when_both_agree(self, tmp_path: Path) -> None:
+        _, linked = self._setup(tmp_path, "tree", "tree")
+        assert self._context(linked) == ""
+
+    def test_silent_when_main_is_hybrid_and_the_worktree_is_older(self, tmp_path: Path) -> None:
+        main, linked = self._setup(tmp_path, "hybrid", "tree")
+        (main / "untracked").mkdir()
+        assert "pull" not in self._context(linked)
+
+
+class TestUnreadableConfigIsLogged:
+    """An unreadable plan_workflow config says nothing to the user but is logged."""
+
+    _MODULE = "claude_code_hooks_daemon.handlers.session_start.plan_workflow_asset_checker"
+
+    def test_unmounted_context_logs_when_the_spec_is_unreadable(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            caplog.at_level(logging.DEBUG, logger=self._MODULE),
+            patch(f"{self._MODULE}.meta_spec_for_checkout", side_effect=ValueError("bad yaml")),
+        ):
+            assert _unmounted_context(tmp_path) == []
+        assert "bad yaml" in caplog.text
+
+    def test_mismatch_context_logs_when_the_config_is_unreadable(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            caplog.at_level(logging.DEBUG, logger=self._MODULE),
+            patch(f"{self._MODULE}.main_checkout_of", side_effect=ValueError("bad config")),
+        ):
+            assert _mismatch_context(tmp_path) == []
+        assert "bad config" in caplog.text

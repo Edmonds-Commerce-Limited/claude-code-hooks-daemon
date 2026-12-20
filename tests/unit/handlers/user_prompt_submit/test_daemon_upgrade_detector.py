@@ -23,9 +23,15 @@ Two properties matter more than any of the mechanics:
 
 from __future__ import annotations
 
+import logging
+import os
 import stat
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core import Decision
@@ -33,6 +39,7 @@ from claude_code_hooks_daemon.daemon.metadata import DaemonVenvMetadata, write_d
 from claude_code_hooks_daemon.daemon.paths import python_venv_fingerprint
 from claude_code_hooks_daemon.handlers.user_prompt_submit.daemon_upgrade_detector import (
     DaemonUpgradeDetectorHandler,
+    upgrade_lock_path,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command
 from claude_code_hooks_daemon.utils.deployed_version import INSTALLED_SOURCE_VERSION_REL_PATH
@@ -158,6 +165,58 @@ class TestReportsSourceUpgradedUnderneathTheDaemon:
         assert "1.0.0" in joined
 
 
+class TestAnUpgradeInProgressHoldsTheAdvisoryBack:
+    """#964: between the upgrade writing the new files and its own restart, the old
+    daemon still serves prompts; the upgrade's restart is the remedy, so advising a
+    restart then is noise."""
+
+    def _with_lock(self, tmp_path: Path, *, age_seconds: float | None) -> Any:
+        _write_installed_version(tmp_path / "daemon", "2.0.0")
+        handler = _handler(tmp_path / "daemon")
+        lock = tmp_path / "hooks-daemon-upgrade.lock"
+        if age_seconds is not None:
+            lock.write_text("holder\n", encoding="utf-8")
+            stamp = time.time() - age_seconds
+            os.utime(lock, (stamp, stamp))
+        handler.upgrade_lock_reader = lambda: lock
+        return handler
+
+    def test_a_live_upgrade_lock_holds_the_advisory_back(self, tmp_path: Path) -> None:
+        result = self._with_lock(tmp_path, age_seconds=5).handle(_hook_input())
+        assert result.decision == Decision.ALLOW
+        assert result.context == []
+
+    def test_a_stale_upgrade_lock_does_not(self, tmp_path: Path) -> None:
+        """An upgrade that died leaves a lock past its expiry; the old daemon is still old."""
+        result = self._with_lock(tmp_path, age_seconds=3600).handle(_hook_input())
+        assert any("DAEMON VERSION CHANGED" in line for line in result.context)
+
+    def test_a_missing_lock_is_logged_and_the_advisory_stands(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write_installed_version(tmp_path / "daemon", "2.0.0")
+        handler = _handler(tmp_path / "daemon")
+        handler.upgrade_lock_reader = lambda: tmp_path / "absent.lock"
+        with caplog.at_level(logging.DEBUG):
+            result = handler.handle(_hook_input())
+        assert any("DAEMON VERSION CHANGED" in line for line in result.context)
+        assert "no upgrade lock" in caplog.text
+
+    def test_no_upgrade_lock_reports_as_before(self, tmp_path: Path) -> None:
+        result = self._with_lock(tmp_path, age_seconds=None).handle(_hook_input())
+        assert any("DAEMON VERSION CHANGED" in line for line in result.context)
+
+    def test_the_lock_is_where_upgrade_sh_takes_it(self, tmp_path: Path) -> None:
+        """In the git common directory, shared by every worktree."""
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        assert upgrade_lock_path(tmp_path) == (tmp_path / ".git").resolve() / (
+            "hooks-daemon-upgrade.lock"
+        )
+
+    def test_outside_a_repository_the_lock_is_under_dot_claude(self, tmp_path: Path) -> None:
+        assert upgrade_lock_path(tmp_path) == tmp_path / ".claude" / "hooks-daemon-upgrade.lock"
+
+
 class TestVenvMetadataIsNotTheInstalledVersion:
     """Plan 00517 Task 2.1: metadata names the build, not the installation."""
 
@@ -240,6 +299,18 @@ class TestFailOpen:
 
         assert result.decision == Decision.ALLOW
         assert result.context == []
+
+    def test_an_unreadable_lock_location_still_reports(self, tmp_path: Path) -> None:
+        """A lock path that cannot be found means no upgrade is known: the advisory stands."""
+
+        def _raise() -> Path | None:
+            raise RuntimeError("ProjectContext not initialised")
+
+        _write_installed_version(tmp_path, "2.0.0")
+        handler = _handler(tmp_path)
+        handler.upgrade_lock_reader = _raise
+
+        assert handler.handle(_hook_input()).context != []
 
     def test_daemon_root_reader_raising_is_silent_allow(self) -> None:
         """No project context yet (e.g. mid-startup) must never block a prompt."""

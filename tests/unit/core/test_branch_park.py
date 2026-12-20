@@ -10,6 +10,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_park
 from claude_code_hooks_daemon.core.branch_creation import (
+    clear_label_park,
     clear_label_stage,
     read_labels,
     write_labels,
@@ -183,6 +184,28 @@ def test_clear_label_stage_removes_the_stage(tmp_path: Path) -> None:
     clear_label_stage(path, "a")
     assert read_labels(path)["a"]["stage"] is None
     assert read_labels(path)["a"]["group"] == "parked"
+
+
+def test_clear_label_park_undoes_a_staged_park(tmp_path: Path) -> None:
+    """#947: a no-commit park and its clear leave the tip, so the label must be undone."""
+    path = tmp_path / "labels.json"
+    write_labels(path, [{"name": "a", "group": "live", "local_tip": "1" * 40}])
+    clear_label_stage(path, "a")
+    clear_label_park(path, "a")
+    assert read_labels(path)["a"]["group"] is None
+    assert read_labels(path)["a"]["local_tip"] == "1" * 40
+
+
+def test_clear_label_park_leaves_another_group(tmp_path: Path) -> None:
+    path = tmp_path / "labels.json"
+    write_labels(path, [{"name": "a", "group": "merged"}])
+    clear_label_park(path, "a")
+    assert read_labels(path)["a"]["group"] == "merged"
+
+
+def test_clear_label_park_without_snapshot_is_a_noop(tmp_path: Path) -> None:
+    clear_label_park(tmp_path / "none.json", "a")
+    assert not (tmp_path / "none.json").exists()
 
 
 def test_clear_label_stage_without_snapshot_is_a_noop(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,12 @@ import pytest
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     USED_AUTHORISATION_FILE,
+    WITHDRAWALS_FILE,
 )
-from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
+from claude_code_hooks_daemon.core.release_branch_exemption import (
+    authorised_release_reason,
+    release_in_flight_reason,
+)
 
 NOW_MS = 1_800_000_000_000
 
@@ -130,3 +135,97 @@ class TestUsedWindowAgainstState:
         _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
         _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
         assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+
+def _withdraw(root: Path, sent_ms: int) -> None:
+    path = root / WITHDRAWALS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"sent_ms": sent_ms}) + "\n", encoding="utf-8")
+
+
+class TestWithdrawal:
+    """A ``/release withdraw`` ends the exemption an unconsumed authorisation gives."""
+
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_a_withdraw_after_the_message_removes_the_exemption(
+        self, tmp_path: Path, filename: str
+    ) -> None:
+        _write(tmp_path, filename, _window())
+        _withdraw(tmp_path, NOW_MS - 500)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_a_withdraw_before_the_message_leaves_the_exemption(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        _withdraw(tmp_path, NOW_MS - 5000)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    def test_a_grant_is_judged_by_the_send_time_of_its_message(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "grant": True, "message_sent_ms": 1})
+        _withdraw(tmp_path, NOW_MS - 500)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_an_unreadable_withdrawals_file_grants_nothing(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        (tmp_path / WITHDRAWALS_FILE).write_text("{nope\n", encoding="utf-8")
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_a_withdraw_does_not_touch_the_release_state_exemption(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.0"})
+        _withdraw(tmp_path, NOW_MS)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+
+class TestReleaseInFlight:
+    """#780: a recorded release, whatever its branch, is in flight."""
+
+    @staticmethod
+    def _repo(root: Path) -> Path:
+        for args in (
+            ["init", "-q", "-b", "main"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ):
+            subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+        return root
+
+    def test_a_state_recording_an_untagged_version_is_in_flight(self, tmp_path: Path) -> None:
+        self._repo(tmp_path)
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        reason = release_in_flight_reason(tmp_path)
+        assert reason is not None and "3.80.9" in reason
+
+    def test_a_stale_state_whose_version_is_tagged_is_not_in_flight(self, tmp_path: Path) -> None:
+        """The tag is written at Step 14, so a state left past it is a finished release."""
+        self._repo(tmp_path)
+        subprocess.run(["git", "-C", str(tmp_path), "tag", "v3.80.9"], check=True)
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        assert release_in_flight_reason(tmp_path) is None
+
+    def test_a_state_whose_tags_cannot_be_read_is_not_in_flight(self, tmp_path: Path) -> None:
+        """Outside a repository the tag lookup fails, and an unknown proves nothing."""
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        assert release_in_flight_reason(tmp_path) is None
+
+    def test_no_state_is_not_in_flight(self, tmp_path: Path) -> None:
+        assert release_in_flight_reason(tmp_path) is None
+
+    @pytest.mark.parametrize("document", [{}, {"version": "next"}, {"version": 3}, ["3.80.9"]])
+    def test_a_state_naming_no_version_is_not_in_flight(
+        self, tmp_path: Path, document: object
+    ) -> None:
+        _write(tmp_path, "untracked/release-state.json", document)
+        assert release_in_flight_reason(tmp_path) is None
+
+    def test_an_unreadable_state_is_not_in_flight(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked").mkdir()
+        (tmp_path / "untracked/release-state.json").write_text("{nope", encoding="utf-8")
+        assert release_in_flight_reason(tmp_path) is None

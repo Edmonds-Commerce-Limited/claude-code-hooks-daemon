@@ -8,6 +8,11 @@ from pathlib import Path
 import pytest
 from tests.support.git_fixtures import git_setup_timeout
 
+from claude_code_hooks_daemon.core.branch_creation import (
+    LABELS_RELATIVE_PATH,
+    read_labels,
+    write_labels,
+)
 from claude_code_hooks_daemon.core.branch_park import EXIT_PARKED_NOT_PUSHED
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_branch_park
 
@@ -72,6 +77,19 @@ def test_a_plain_park_leaves_the_tip_and_the_remote_alone(
     assert _git(project, "config", "--get", "branch.work.hooksDaemonParkedReason") == "waiting"
     assert _run(project, "work", "--clear") == 0
     assert _git(project, "rev-parse", "work") == tip
+
+
+def test_a_clear_undoes_the_parked_label_a_no_commit_park_staged(project: Path) -> None:
+    """#947: the tip never moves, so a stale `parked` label would be trusted until SessionStart."""
+    _publish(project)
+    labels = project / LABELS_RELATIVE_PATH
+    write_labels(
+        labels, [{"name": "work", "group": "live", "local_tip": _git(project, "rev-parse", "work")}]
+    )
+    assert _run(project, "work", "--reason", "waiting") == 0
+    assert read_labels(labels)["work"]["group"] == "parked"
+    assert _run(project, "work", "--clear") == 0
+    assert read_labels(labels)["work"]["group"] != "parked"
 
 
 def _run(project: Path, *argv: str) -> int:

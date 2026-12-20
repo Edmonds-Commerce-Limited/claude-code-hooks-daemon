@@ -7512,7 +7512,9 @@ so each release meets the warning and has to work out the fix.
 **Status**: ⬜ Open. Either exclude the project's own version line from the lock hash, or add the
 `repair` step to RELEASING.md Step 12.1.
 
-### N621 — WorktreeRemove removes a worktree on a fixed 30 s budget inside a fixed event budget
+### N956 — WorktreeRemove removes a worktree on a fixed 30 s budget inside a fixed event budget
+
+Renumbered from a second "N621" by N954; the code comments and the fix commits from before that cite it as "N621 (second entry)".
 
 **Source**: the `worktree add` timeout under load (host load average near 70), found by the class sweep
 for a fixed wall-clock budget on a load-scaled subprocess.
@@ -7537,7 +7539,7 @@ and the proof walks on `GIT_BRANCH_SAFETY` (120 s), both of which scale with rep
 file index build uses `INDEX_BUILD_GIT` (120 s). The detector covers only `worktree add` and `remove`, so
 none of these is flagged.
 
-**Status**: ✅ Fixed. Class: a hard failure gated on a fixed wall-clock budget for a git call whose duration follows host load or repository size, with no retry (same class as N621 and N623). Each site now runs on `scaled_timeout(<base>, <ceiling>)` with a ceiling its caller can afford, none of them inside a pinned event budget: the auto-commit `add` and `commit` (`GIT_COMMIT` to `GIT_COMMIT_MAX` 120 s), the park and keep fetches and pushes and the `branch-sweep` lease push (`GIT_FETCH_SESSION` to `GIT_FETCH_SESSION_MAX` 120 s), the branch-safety object walks (`_git` and `cherry_unique_shas` default to `GIT_BRANCH_SAFETY` scaled to `GIT_BRANCH_SAFETY_MAX` 480 s; an explicit `timeout=` is still honoured), and the protected-file index build (`INDEX_BUILD_GIT` to `INDEX_BUILD_GIT_MAX` 480 s). The entry's `GIT_BUNDLE_CREATE` recovery-bundle call does not exist in the tree, so there was nothing to wrap. The detector now also checks every `commit`, `fetch` and `push` runner call (per call, not per function); two reviewed exceptions are allowlisted with their reason, the status-line background fetch (a failure only leaves counts stale) and `plan_numbering.remote_highest_plan_number` (a failed fetch reports the remote unchecked, and its budget is pinned to `mkplan.bash`). Defence: `tests/unit/core/test_hard_failure_calls_load_scaling.py` (each call is scaled to its ceiling under a saturated host, keeps its base on an idle one) and the widened `scripts/qa/check_fixed_worktree_budget.py`. Release note 087.
+**Status**: ✅ Fixed. Class: a hard failure gated on a fixed wall-clock budget for a git call whose duration follows host load or repository size, with no retry (same class as N956 and N623). Each site now runs on `scaled_timeout(<base>, <ceiling>)` with a ceiling its caller can afford, none of them inside a pinned event budget: the auto-commit `add` and `commit` (`GIT_COMMIT` to `GIT_COMMIT_MAX` 120 s), the park and keep fetches and pushes and the `branch-sweep` lease push (`GIT_FETCH_SESSION` to `GIT_FETCH_SESSION_MAX` 120 s), the branch-safety object walks (`_git` and `cherry_unique_shas` default to `GIT_BRANCH_SAFETY` scaled to `GIT_BRANCH_SAFETY_MAX` 480 s; an explicit `timeout=` is still honoured), and the protected-file index build (`INDEX_BUILD_GIT` to `INDEX_BUILD_GIT_MAX` 480 s). The entry's `GIT_BUNDLE_CREATE` recovery-bundle call does not exist in the tree, so there was nothing to wrap. The detector now also checks every `commit`, `fetch` and `push` runner call (per call, not per function); two reviewed exceptions are allowlisted with their reason, the status-line background fetch (a failure only leaves counts stale) and `plan_numbering.remote_highest_plan_number` (a failed fetch reports the remote unchecked, and its budget is pinned to `mkplan.bash`). Defence: `tests/unit/core/test_hard_failure_calls_load_scaling.py` (each call is scaled to its ceiling under a saturated host, keeps its base on an idle one) and the widened `scripts/qa/check_fixed_worktree_budget.py`. Release note 087.
 
 **Seen once, not reproduced (CI run 43838243803, tip a562a47a9)**: seven playbook probes expected allow and got an `R-PLAN-QA-COMMIT` deny: #38, #140, #326, #349, #350, #356, #357. The branch then carried a Plan README with 31 completed rows against a window of 30 (the plan-index test failed in the same run); main already held the fix, and the re-run on the merged tip `c9b1f0291` (run 43843588719) passed all seven. The link between the over-long index and the probes was never shown, because the probes skip locally without a live daemon. If any of these seven goes red again, match it against this entry before treating it as new.
 
@@ -10932,6 +10934,26 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
 
+### N948 — `plan_number_helper` denies a subdirectory of an existing plan when the path is relative in a worktree
+
+**Source**: Plan 00658, 2026-12-11.
+
+**Evidence**:
+
+- The session's shell was in the worktree `untracked/worktrees/plugin-system-design`. Plan 00658 had been created
+  there by `mkplan.bash`, and it exists only on that branch.
+- `mkdir -p CLAUDE/Plan/00658-plugin-system-design/subagent-reports` was denied with R-PLAN-FOLDER-MKDIR.
+- The deny message quoted the command as `mkdir CLAUDE/Plan/00658-plugin-system-design`, without the subdirectory.
+- The same `mkdir -p` with the absolute worktree path was allowed.
+- So the relative path is resolved against the main checkout, where the plan does not exist, not against the
+  command's working directory. N435 is the same class in another guard.
+
+**Severity**: LOW. The deny is safe and the absolute path works, but the rule's own allowance (a path inside an
+existing plan) fails in every worktree.
+
+**Status**: ⬜ Open. Wanted: resolve the target against the command's effective working directory, as other guards do
+for a literal `cd`. Quote the full target in the deny message.
+
 ### N950 — a full branch pool can block cutting a release the owner has authorised
 
 **Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
@@ -10961,6 +10983,36 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A pause meant to free capacity disappears on ordinary bookkeeping, and the next branch creation is refused unexpectedly.
 
 **Status**: ⬜ Open. Wanted: either keep the park across commits until its expiry or an explicit unpark, or say so at commit time ("this commit ends the park on X; the open pool is now N/M").
+
+### N953 — `write_protected_paths` denies a read-only `ps` loop as a write to a path it never names
+
+**Source**: Plan 00649 worker, 11 December 2026, checking on a long full-QA run.
+
+**Evidence**: The Bash command `ps -o pid,ppid,etime,stat,cmd --ppid 119997 | cut -c1-200; for c in $(ps -o pid= --ppid 119997); do ps -o pid,etime,stat,cmd --ppid $c | cut -c1-200; done` was denied with R-WRITE-PROTECTED-PATH naming `src/claude_code_hooks_daemon/config/release_call.py`. The command writes nothing and names no file. The equivalent `ps -eo ... | awk '$2==119997'` was allowed. The cause has not been traced. The `for` loop over a command substitution, or the unquoted `$c` argument, is the likely trigger: a path resolver may be expanding or globbing a word it cannot resolve.
+
+**Severity**: MEDIUM. A false deny on a read-only command costs a turn and wrongly suggests the agent touched a file the owner maintains.
+
+**Status**: ⬜ Open. Wanted: a TDD reproduction with this exact command, then make the resolver treat an unexpandable word as no path rather than as a match.
+
+### N954 — two different niggles share the number N621, and the new check cannot see it
+
+**Source**: Plan 00649 independent review r1, 11 December 2026.
+
+**Evidence**: `NIGGLES.md` has `### N621 — a park writes four git config keys with no retry…` and `### N621 — WorktreeRemove removes a worktree on a fixed 30 s budget…`, which are different defects. `niggle-number-unique` (Plan 00649) counts only rows in the `PLAN.md` and `STATUS-INDEX.md` tables, so a duplicate that exists only in write-up headings passes. A heading-level check needs a rule for a legitimate reopen, which keeps its number (N744's reopen heading).
+
+**Severity**: LOW. Each N621 write-up is still readable, but a reference to "N621" is ambiguous.
+
+**Status**: ✅ Fixed. The second N621 write-up (WorktreeRemove) is renumbered N956, and its code citations (`constants/timeout.py`, the WorktreeRemove load-scaling test) follow; the first N621 (the park) keeps the number. `niggle-number-unique` now also counts `### N<n> —` write-up headings in `NIGGLES.md` and `PLAN.md`, and a reopen keeps its number under its own shape, `### N<n> reopened —` (N744). A scan of all 16 ledgers (820 headings) found no other duplicate. Defence: `tests/unit/plan_qa/checks/test_niggle_number_unique.py`. Release note 006.
+
+### N955 — the settings-deploy integration test gives a whole shell deploy five seconds, and times out under load
+
+**Source**: the local full QA gate for Plan 00654, 11 December 2026 (the py3.11 shard), and a rerun of the file on its own.
+
+**Evidence**: `tests/integration/test_settings_deploy_on_failure.py` runs the shell deploy against a stub `claude` with `timeout=Timeout.VALIDATION_CHECK` (5 seconds). In the gate, `test_a_supporting_version_gains_on_failure[first-install]` raised `subprocess.TimeoutExpired`. Run alone on the same loaded machine, the file failed 2 of 6, on two different cases (`test_an_unknown_version_gains_nothing[first-install]` and `[identical-file]`). Plan 00654 touches neither the test nor the scripts it runs. The same shard's 24 acceptance setup errors were all `STALE DAEMON`: the checkout's tree moved under its running daemon during the six-hour run. That is environmental, not a defect.
+
+**Severity**: LOW. A false red in a local or CI run on a busy host; the deploy itself is not shown to be slow.
+
+**Status**: ⬜ Open. Wanted: give the deploy its own timeout constant sized for a whole install step, rather than reusing the 5-second validation-probe budget.
 
 ### N957 — main's CI skips the targeted QA tier that pull requests run
 
@@ -11144,7 +11196,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Decide whether `refs/backup/*` counts toward a pool (the open pool, or a backup pool with its own cap and age), and whether the stop guard names an agent's own backup refs as work still to land. Until then, the convention is to delete each backup ref as soon as its unit becomes a pull request (Plan 00662 Task 3.5).
 
-### N979 — the UserPromptSubmit input schema does not know the `attachments` field Claude Code 2.1.348 added
+### N993 — the UserPromptSubmit input schema does not know the `attachments` field Claude Code 2.1.348 added
 
 **Source**: v3.80.3 Claude Code changelog review, 2.1.347 to 2.1.351 (RELEASING.md Step 1c; report `subagent-reports/261217-claude-code-review-v3.80.3.md`), 17 December 2026 (Plan 00474).
 
@@ -11154,7 +11206,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Read `attachments` from the payload and add it to the input schema, then decide whether any prompt handler should consider attached file paths.
 
-### N980 — R-LONG-RUNNING-SLEEP still denies a long `sleep` that Claude Code 2.1.349 now runs and backgrounds
+### N994 — R-LONG-RUNNING-SLEEP still denies a long `sleep` that Claude Code 2.1.349 now runs and backgrounds
 
 **Source**: v3.80.3 Claude Code changelog review, 2.1.347 to 2.1.351 (RELEASING.md Step 1c; report `subagent-reports/261217-claude-code-review-v3.80.3.md`), 17 December 2026 (Plan 00474).
 
@@ -11331,3 +11383,62 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00666 (one branch-finished verdict).
 
 **Status**: ⬜ Open. Wanted: read the tip once and pass it to both. Test: a call-count test that one liveness check reads the tip once.
+
+### N995 — single-branch mode treats a bare push from the default branch as exempt even when `pushRemote` sends it to another remote
+
+**Source**: value check of the orphan Plan 00654 sub-agent branch `origin/agent-a67b9dab55a1dcc5b-fa86b2d7` (tip `3ec52c37c`), 12 December 2026, before the branch is removed.
+
+**Evidence**: main's `human_approval_check` resolves a bare `git push`'s destination from `branch.<default>.remote` alone. With `branch.<default>.pushRemote=fork` set, the push goes to the fork but is judged as a push of the default branch to its own remote, so it is exempt. The orphan branch also read `pushRemote` (its `human_approval_check.py:333`, test `test_human_approval_check_single_branch.py:158`). Neither version reads `remote.pushDefault`.
+
+**Severity**: LOW. It needs an unusual git configuration, and the push still reaches only a remote the user configured.
+
+**Status**: ⬜ Open. Wanted: resolve the push destination as git does (`branch.<b>.pushRemote`, then `remote.pushDefault`, then `branch.<b>.remote`), test first. The orphan branch's test and code are recoverable from `3ec52c37c`.
+
+### N967 — single-branch mode resolves the default branch from the hook's cwd, not from a `git -C <dir>` push's directory
+
+**Source**: the same value check as N966.
+
+**Evidence**: main's `_single_branch_default` (in `human_approval_check`, around line 446) reads the default branch where the hook runs. `git -C ../other-repo push` from a checkout whose default branch differs is judged against the wrong repository's default. The orphan branch resolved it per run directory (its `human_approval_check.py:356`, tests at `:166` and `:172`).
+
+**Severity**: LOW. It needs a push into a second repository whose default branch name differs.
+
+**Status**: ⬜ Open. Wanted: resolve the default branch in the push's run directory (the same step-directory resolution other guards use), test first. Recoverable from `3ec52c37c`.
+
+### N968 — single-branch mode lets a sub-agent's ephemeral branch be pushed when a merge-approval cite is given
+
+**Source**: the same value check as N966.
+
+**Evidence**: Plan 00654's design says ephemeral sub-agent branches are never pushed, only landed by merge within their TTL. On main, pushing one is an ordinary push that an approval cite unlocks. The orphan branch refused it outright, cite or not (`pushes_ephemeral`, its `human_approval_check.py:429` and `:654`, tests at `:191` to `:204`).
+
+**Severity**: LOW. The owner has to confirm that "never pushed" is meant to be enforced, rather than being a default that a cite may override.
+
+**Status**: ⬜ Open, owner question. If enforced: port `pushes_ephemeral` as a hard refusal with its tests from `3ec52c37c`.
+
+### N969 — single-branch mode has unit tests only; the orphan branch's scratch-repo integration test was never landed
+
+**Source**: the same value check as N966.
+
+**Evidence**: the orphan branch's `tests/integration/test_single_branch_mode_scratch_repo.py` drives a real scratch repository, using the loaded config together with the registered handlers. Main's coverage of the mode is unit tests of each handler alone, so nothing checks that the config wiring reaches the handlers.
+
+**Severity**: LOW.
+
+**Status**: ⬜ Open. Wanted: port the test from `3ec52c37c` to main's function names.
+
+### N970 — `R-SECRET-BASH-MENTION` matches a whole multi-line prose argument as one path token
+
+**Source**: a teamchat send from the main thread, 12 December 2026.
+
+**Evidence**: `printf '%s' "<a 1,500-character status report>" | teamchat reply '<id>'` was denied as mentioning "a vault password file (entry 2 of 6 in the effective list)". The matched token is the entire quoted report, starting at line 1, column 14. The report names no protected path: it is prose about branches, commits, niggles and timings. The same text sent through `teamchat reply '<id>' < file` was not judged, as expected. The guard seems to treat any quoted argument as a candidate path, and to match a protected-path glob somewhere inside a long free-text string.
+
+A second seat hit it the same day: `bash -c 'printf "%s\n" "$1" | teamchat say --to "$2" --team hooks-daemon' _ '<text>' '<seat>'`, where the text was a short preamble plus the CHANGELOG 3.80.0 section, about 6,000 characters over many lines. It was denied as "a vault password file (entry 3 of 6)", with the token cut off in the deny. The text named no protected path.
+
+- Replacing glob stars and square brackets did not change the verdict.
+- Each line passed on its own as a no-op (`: '<line>'`).
+- The same text split into sections of up to about 2,000 characters, still over many lines, went through.
+- A no-op of the whole text was denied for a different reason: "where this command's paths lead could not be worked out ... a glob raised an error".
+
+So the false positive depends on length, or on lines combining, and two different protected-path entries fire.
+
+**Severity**: LOW. The fix for the sender is easy (send from a file), but the deny claims a secret was mentioned when none was, and this teaches agents to route text around the guard.
+
+**Status**: ⬜ Open. Wanted, test first: only judge a token as a path when it is shaped like one (no whitespace runs or newlines, or a path-like prefix). Or match protected globs against the token's path-shaped words rather than against the whole string, keeping every real mention, quoted or not, still denied. Reproduce with invented prose; do not put a real protected name in the test.

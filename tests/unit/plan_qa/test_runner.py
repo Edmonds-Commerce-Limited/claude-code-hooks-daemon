@@ -111,6 +111,7 @@ class TestRegistryCatalogue:
             "stats-recount",
             "structure-archive-dirs",
             "location-status-coherence",
+            "niggle-number-unique",
             # Plan-index shape (EDIT + COMMIT + SWEEP registration)
             "index-row-length",
             "index-no-log",
@@ -162,7 +163,8 @@ class TestRegistryCatalogue:
         # + plan-stats-arithmetic (Plan 00466 N13)
         # + archival-links-resolve (Plan 00408 Task 3.2b; COMMIT only by design)
         # + journal-dayfile-is-today's commit half (Plan 00543: entry files immutable)
-        assert len(by_stage[Stage.COMMIT]) == 21
+        # + niggle-number-unique (Plan 00649)
+        assert len(by_stage[Stage.COMMIT]) == 22
         # 3 sweep-only + 5 dual tree checks + 2 journal SWEEP checks (Plan 00163)
         # + index-row-length (Plan 00218) + index-no-log + 5 document-rule sweep
         # twins and the journal-dayfile-naming sweep twin (Plan 00230)
@@ -171,7 +173,8 @@ class TestRegistryCatalogue:
         # + release-blocked-plan (Plan 00419 N3)
         # + plan-link-resolves (Plan 00419 N2; SWEEP only by design)
         # + plan-stats-arithmetic (Plan 00466 N13)
-        assert len(by_stage[Stage.SWEEP]) == 23
+        # + niggle-number-unique (Plan 00649)
+        assert len(by_stage[Stage.SWEEP]) == 24
 
     def test_dual_stage_checks_share_run_function(self) -> None:
         from claude_code_hooks_daemon.plan_qa.checks import all_checks

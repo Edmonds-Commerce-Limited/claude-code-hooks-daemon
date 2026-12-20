@@ -234,9 +234,16 @@ def _verbose() -> str:
 # roots is filed under (Plan 00483 D1). It is the `read` rule plus the way out:
 # the index DISCOVERED the file, so the reason names the remedy, never the file.
 _SEARCH_ROUTE: Final[str] = "search"
+#: A recursive read that reached the protected file behind a link below its root (#927).
+_SEARCH_LINK_ROUTE: Final[str] = "search-link"
+_SEARCH_ROUTES: Final[frozenset[str]] = frozenset({_SEARCH_ROUTE, _SEARCH_LINK_ROUTE})
+#: Names the root of the command that reached the file, and how, never the file (#927).
+_ROOT_LINE: Final[str] = "Root that reached it: `{root}` (the protected file is {how})."
+_ROOT_THROUGH_LINK: Final[str] = "behind a link below it"
+_ROOT_UNDER: Final[str] = "inside it, not through a link"
 _SEARCH_REMEDY: Final[str] = (
-    "This recursive search would read a protected file under its roots. Search a "
-    "narrower subdirectory, or exclude the directory that holds it "
+    "This command reads every file under one of its roots, and that includes a protected "
+    "file. Hand the command a narrower directory, or exclude the directory that holds it "
     "(`grep -r --exclude-dir=<dir>`, `rg -g '!<dir>'`). `rg` and `ag` already skip "
     "hidden and gitignored files; `--hidden`, `-u` and `--no-ignore` make them read those. "
     "A reader that follows links (`grep -R`, `find -L`, `zip`) is also judged on what each "
@@ -496,6 +503,23 @@ def _script_not_judged(reason: str) -> str:
     )
 
 
+def _identifier_not_fully_judged(identifiers: list[str]) -> tuple[str, str, str] | None:
+    """The advisory for dotted identifiers let through while the protected-file index was unavailable.
+
+    None when there is none. Only the edited file's directory, the cwd and the
+    project root were checked for a file of that name (GitHub #969).
+    """
+    if not identifiers:
+        return None
+    return (
+        _NOT_JUDGED_PATTERN,
+        "a dotted identifier in source, because the index of protected files was not "
+        "available, so only the edited file's directory, the cwd and the project root "
+        "were checked for a file of that name",
+        _ADVISORY_ROUTE,
+    )
+
+
 def _rules_by_route() -> dict[str, Rule]:
     """The three rules, built per call so the wrapper name follows the install mode.
 
@@ -541,7 +565,7 @@ def _rules_by_route() -> dict[str, Rule]:
 _REPL_ROUTE: Final[str] = "repl"
 _TOKEN_ECHO_ROUTES: Final[frozenset[str]] = frozenset({"bash", "script", _REPL_ROUTE})
 #: The routes denied under the `read` rule beside `read` itself.
-_READ_RULE_ROUTES: Final[frozenset[str]] = frozenset({_SEARCH_ROUTE, _REPL_ROUTE})
+_READ_RULE_ROUTES: Final[frozenset[str]] = _SEARCH_ROUTES | {_REPL_ROUTE}
 #: A Code Mode script is JavaScript: the name its shell-executing calls are read by.
 _REPL_LANGUAGE_PATH: Final[str] = "code-mode-script.js"
 _REPL_CAUSE: Final[str] = (
@@ -2119,8 +2143,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return found
 
         if tool_name == ToolName.REPL:
-            repl_mention = self._repl_script_mention(tool_input, patterns, cwd)
-            return None if repl_mention is None else (*repl_mention, _REPL_ROUTE)
+            index_unavailable: list[str] = []
+            repl_mention = self._repl_script_mention(tool_input, patterns, cwd, index_unavailable)
+            if repl_mention is not None:
+                return (*repl_mention, _REPL_ROUTE)
+            return _identifier_not_fully_judged(index_unavailable)
 
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
@@ -2155,9 +2182,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._directory_reach(root, patterns)
 
         if tool_name in (ToolName.WRITE, ToolName.EDIT):
-            script_mention = self._script_content_mention(path, tool_input, patterns, cwd)
+            unavailable: list[str] = []
+            script_mention = self._script_content_mention(
+                path, tool_input, patterns, cwd, unavailable
+            )
             if script_mention is None:
-                return None
+                return _identifier_not_fully_judged(unavailable)
             return (script_mention[0], script_mention[1], "script")
         return None
 
@@ -2423,7 +2453,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
         judging = time.monotonic()
-        reached = recursive_search.protected_reached(reads, index, is_exempt=self._is_encrypted)
+        reached = recursive_search.protected_reach(reads, index, is_exempt=self._is_encrypted)
         if reached is None:
             # Finding the reads and judging them (not loading the index) share one deadline:
             # a clean verdict reached only after it passed is not trusted.
@@ -2431,7 +2461,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
                 raise TimeoutError(_TOO_SLOW_TOKEN)
             return None
-        return (reached[0], reached[1], _SEARCH_ROUTE)
+        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
+        return (reached.pattern, reached.root, route)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""
@@ -2468,8 +2499,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         tool_input: dict[str, Any],
         patterns: tuple[str, ...],
         cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """Protected mention inside authored SCRIPT content (Task 4.3), or None.
+
+        ``index_unavailable`` collects the dotted identifiers let through on the
+        thinner check made while the protected-file index was unavailable.
 
         Closes the write-then-execute route: a script that references a
         protected path cannot be authored via Write/Edit. Only the ADDED text
@@ -2546,10 +2581,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
-        return self._authored_text_mention(path, content, context, patterns, cwd)
+        return self._authored_text_mention(path, content, context, patterns, cwd, index_unavailable)
 
     def _repl_script_mention(
-        self, tool_input: object, patterns: tuple[str, ...], cwd: str | None
+        self,
+        tool_input: object,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """A protected path written in a Code Mode script's text (GitHub #913), or None.
 
@@ -2573,7 +2612,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not isinstance(code, str) or not code:
             return None
         for view in script_scan_views(code):
-            found = self._authored_text_mention(_REPL_LANGUAGE_PATH, view, "content", patterns, cwd)
+            found = self._authored_text_mention(
+                _REPL_LANGUAGE_PATH, view, "content", patterns, cwd, index_unavailable
+            )
             if found is not None:
                 return found
         for literal in read_call_literals(code):
@@ -2592,6 +2633,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         context: sfm.MentionContext,
         patterns: tuple[str, ...],
         cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """The protected mention in authored ``content`` scanned in ``context``, or None.
 
@@ -2599,6 +2641,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         ``"content"`` scan also reads (``_shell_exec_call_literals``).
         """
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        present_index = self._index(patterns) if context == "content" else None
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -2606,6 +2649,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context=context,
+                present_index=present_index,
+                index_unavailable=index_unavailable,
             )
             if whole_file_mention is None and context == "bash":
                 whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
@@ -2621,6 +2666,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context="content",
+                present_index=present_index,
+                index_unavailable=index_unavailable,
             )
         if whole_file_mention is not None:
             return whole_file_mention
@@ -2715,8 +2762,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             message += f"\n\n{cause}"
         else:
             message += f"\n\n{_class_line(pattern, self._patterns())}"
-        if route == _SEARCH_ROUTE and cause is None:
+        if route in _SEARCH_ROUTES and cause is None:
             message += f"\n{_SEARCH_REMEDY}"
+            root_line = self._root_line(hook_input, token, route)
+            if root_line is not None:
+                message += f"\n{root_line}"
         # Naming the TOKEN turns a bisection hunt into a read (Plan 00356):
         # the glob alone does not say which of a command's -- or a whole
         # file's -- many words tripped it.
@@ -2741,6 +2791,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             )
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
+
+    def _root_line(self, hook_input: dict[str, Any], root: str, route: str) -> str | None:
+        """The line naming the read root that reached a protected file (#927), or None.
+
+        Shown relative to the call's cwd when it lies under it. A root that is itself a
+        protected path is never named: naming it would name the file.
+        """
+        if not root or sfm.path_is_protected(root, self._patterns()):
+            return None
+        cwd = str(hook_input.get(HookInputField.CWD) or "")
+        shown = root
+        if cwd and (root == cwd or root.startswith(cwd.rstrip("/") + "/")):
+            shown = os.path.relpath(root, cwd)
+        how = _ROOT_THROUGH_LINK if route == _SEARCH_LINK_ROUTE else _ROOT_UNDER
+        return _ROOT_LINE.format(root=_quoted(shown), how=how)
 
     def _link_cause(self, hook_input: dict[str, Any], token: str) -> str | None:
         """Why a deny that no protected NAME caused was given: a link out of the project.

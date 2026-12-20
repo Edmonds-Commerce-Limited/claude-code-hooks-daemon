@@ -12,6 +12,7 @@ from claude_code_hooks_daemon.plan_qa.types import (
     Finding,
     Level,
     Stage,
+    plan_dir_prefix,
 )
 
 
@@ -79,3 +80,31 @@ class TestCheckSpec:
         assert spec.stage == Stage.SWEEP
         assert spec.sins == ("A1", "B2")
         assert spec.run(CheckContext(project_root=Path("/r"), plan_dir_rel="P")) == []
+
+
+class TestPlanDirPrefix:
+    """The prefix a repository-relative path carries inside the plan directory.
+
+    On the plans branch the plan directory is the worktree root (``.``), so a
+    staged path is ``00700-x/PLAN.md`` with no prefix at all (Plan 00649).
+    """
+
+    @pytest.mark.parametrize(
+        ("plan_dir_rel", "expected"),
+        [
+            ("CLAUDE/Plan", "CLAUDE/Plan/"),
+            ("CLAUDE/Plan/", "CLAUDE/Plan/"),
+            (".", ""),
+            ("./", ""),
+            ("", ""),
+            ("./docs/plans", "docs/plans/"),
+        ],
+    )
+    def test_prefix(self, plan_dir_rel: str, expected: str) -> None:
+        assert plan_dir_prefix(plan_dir_rel) == expected
+        context = CheckContext(project_root=Path("/r"), plan_dir_rel=plan_dir_rel)
+        assert context.plan_dir_prefix == expected
+
+    def test_a_root_plan_directory_matches_an_unprefixed_staged_path(self) -> None:
+        assert "00700-x/PLAN.md".startswith(plan_dir_prefix("."))
+        assert not "00700-x/PLAN.md".startswith(plan_dir_prefix("CLAUDE/Plan"))

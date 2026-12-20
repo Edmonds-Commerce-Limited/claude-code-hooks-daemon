@@ -150,7 +150,7 @@ def reject_route(
         store_root = branch_reject.main_checkout(repo) / config.state_dir
     except branch_reject.RejectError as exc:
         return None, str(exc)
-    fetched, also = measurement_refs(repo, branches, default_ref, fetch=fetch)
+    fetched, also, unread = measurement_refs(repo, branches, default_ref, fetch=fetch)
     route = branch_reject.RejectRoute(
         store=branch_reject.RejectStore(store_root),
         ledger_path=repo / config.ledger_path,
@@ -159,6 +159,7 @@ def reject_route(
         default_ref=default_ref,
         also_refs=also,
         bases_fetched=fetched,
+        bases_unread=unread,
         completion_days=branch_reject.completion_days(branches),
         open_pool=open_pool_reader(repo, branches),
     )
@@ -167,7 +168,7 @@ def reject_route(
 
 def measurement_refs(
     repo: Path, branches: BranchesConfig, default_ref: str, *, fetch: bool = True
-) -> tuple[bool, tuple[str, ...]]:
+) -> tuple[bool, tuple[str, ...], str]:
     """The refs besides the local default the vote measures against (#908), fetched first.
 
     The remote's copy of the default and every integration line, local and remote
@@ -176,6 +177,9 @@ def measurement_refs(
     longer reads as unmerged. The fetch (only with ``fetch``) is additive and bounded;
     its answer is returned so the prompt can say the refs are as last fetched when it
     failed. Without ``fetch`` the answer is False: the refs are as last fetched.
+
+    The third value is empty, or why those refs could not be read (#963): the vote is
+    then measured against the local default alone, and the prompt says so.
     """
     fetched = git_sync.fetch_all(repo) if fetch else False
     try:
@@ -184,12 +188,12 @@ def measurement_refs(
         log_and_continue(
             logger,
             exc,
-            reason="the vote then measures against the local default alone, as before #908",
+            reason="the vote then measures against the local default alone, and its prompt says so",
             level=logging.WARNING,
         )
-        return fetched, ()
+        return fetched, (), str(exc) or type(exc).__name__
     local = {default_ref, branch_ref(default_ref)}
-    return fetched, tuple(ref for ref in targets if ref not in local)
+    return fetched, tuple(ref for ref in targets if ref not in local), ""
 
 
 def file_removal(

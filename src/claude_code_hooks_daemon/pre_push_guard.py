@@ -13,6 +13,7 @@ stops a push; a crash exits 1 and an argparse error 2, so neither is mistaken fo
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import sys
@@ -27,6 +28,8 @@ from claude_code_hooks_daemon.version import __version__
 
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
+
+logger = logging.getLogger(__name__)
 
 #: The guard refused the push. Distinct from 0 (allow), 1 (a Python crash) and
 #: 2 (an argparse error or a config the guard cannot read), which all fail open.
@@ -144,6 +147,26 @@ def install_pre_push_hook(project_root: Path) -> str:
     return "installed"
 
 
+def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:
+    """Hybrid storage: publish the plans commits this push's trailers name (Plan 00649).
+
+    Never refuses the push; whatever happens is one line on stderr.
+    """
+    from claude_code_hooks_daemon.plans_link import PLAN_COMMIT_KEY, publish_stamped_plans
+    from claude_code_hooks_daemon.plans_meta import PlansError, load_plans_meta
+
+    try:
+        meta = load_plans_meta(project_root)
+        note = publish_stamped_plans(meta, lines)
+    except PlansError as exc:
+        # Never refuses the push (the landing verdict is already given): the failure is
+        # logged and told on stderr below, never swallowed.
+        logger.warning("pre-push: publishing the stamped plans commits failed: %s", exc)
+        note = f"could not check this push's {PLAN_COMMIT_KEY} trailers: {exc}"
+    if note is not None:
+        print(f"hooks-daemon pre-push: {note}", file=sys.stderr)
+
+
 def _is_daemon_hook(text: str) -> bool:
     """True when the hook's first two lines are exactly the ones the daemon writes."""
     return text.splitlines()[:2] == [_HOOK_SHEBANG, _HOOK_HEADER_LINE]
@@ -199,18 +222,20 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
         return PRE_PUSH_CANNOT_JUDGE_EXIT
     handler = AncestryPreservingMergeHandler()
     block = config.handlers.pre_tool_use.get(handler.config_key)
-    if isinstance(block, HandlerConfig) and not block.enabled:
-        return 0
-    apply_handler_options(handler, handler_options(block))
-    handler._branches = config.branches
-    handler._project_layout = ProjectLayout.from_config(config)
-    report, advisory = handler.pre_push_judgement(project_root, lines)
-    if advisory is not None:
-        print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
-    if report is None:
-        return 0
-    print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
-    return PRE_PUSH_REFUSED_EXIT
+    if not (isinstance(block, HandlerConfig) and not block.enabled):
+        apply_handler_options(handler, handler_options(block))
+        handler._branches = config.branches
+        handler._project_layout = ProjectLayout.from_config(config)
+        report, advisory = handler.pre_push_judgement(project_root, lines)
+        if advisory is not None:
+            print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
+        if report is not None:
+            print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
+            return PRE_PUSH_REFUSED_EXIT
+    # Last, and only for a push that goes ahead: the landing verdict above is
+    # already given whatever happens here, and a refused push publishes nothing.
+    _publish_stamped_plans(project_root, lines)
+    return 0
 
 
 def cmd_pre_push_guard(args: argparse.Namespace) -> int:

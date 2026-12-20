@@ -301,8 +301,10 @@ class TestRepositorySlug:
         assert slug == "evil.example.test/acme/widgets"
 
     def test_an_ssh_override_refuses_the_slug_with_its_reason(self) -> None:
-        run_git(self._repo, "config", "core.sshCommand", "ssh -v")
-        with pytest.raises(RejectRefusedError, match=r"core\.sshCommand is set.*repository"):
+        run_git(self._repo, "config", "core.sshCommand", "/opt/bin/wrapper -v")
+        with pytest.raises(
+            RejectRefusedError, match=r"core\.sshCommand runs /opt/bin/wrapper, not ssh.*repository"
+        ):
             self._slug("git@github.com-work:acme/widgets.git")
 
     def test_a_missing_ssh_refuses_the_slug_with_its_reason(

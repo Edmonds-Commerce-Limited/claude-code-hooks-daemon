@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.9] - 2026-12-19
+
+_Patch release: a branch that only rescues existing work passes every creation pool, a teamchat release grant can run until the owner withdraws it, a declared human's verified yes approves a remote branch delete, an explained stop is read from the Stop payload, and several read and write guards stop refusing harmless shapes. No breaking changes; one new config section (`branches.rescue`) with defaults, nothing to migrate; no handlers removed or renamed._
+
+### Added
+
+- A rescue predicate and record (`branches.rescue`: `staged_cap` 3, `max_age_hours` 24): a branch created only to put existing work under a ref passes the open, dormant, parked and merged pools and single-branch mode, proven from git alone; staged-only rescues are capped (R-BRANCH-RESCUE-CAP) and every rescue is recorded with its proof in the removal ledger. The stop guard and `worktree-reap` stop flagging a commit whose patch is already on the default branch (Addresses #821, #832).
+- A teamchat release grant may say `until withdrawn` and `uses unlimited`; the owner ends it with `/release withdraw`, recorded once by `release-authorise`. A dated grant is no longer capped at 7 days (Plan 00643; Addresses #768, #789).
+- Plan QA check `niggle-number-unique` blocks a commit that gives two entries in one niggles ledger the same number (Plan 00649).
+- Hybrid plan storage (`plan_workflow.storage: hybrid`): plan QA on the plans side judges the plans, `mkplan.bash` writes the index row with `hooks-daemon plans index-add`, a `commit-msg` hook adds `Plan-Commit` and `Plan-Number` trailers, `hooks-daemon plans state` prints a plan as a commit saw it, a code push publishes the plans commits it names, and a v3.79.0 `plans` branch is upgraded by the next `plans mount`. The default stays `tree` and this repository stays on it, so the hybrid code ships dormant (Plan 00649; Addresses #671).
+- `hooks-relay --event <key> --untracked <dir>` finds its own socket so a hook command can call it without the bash forwarder; this release only recognises the form in the settings merge, the validator and the permission-surface strip. `hooks-daemon health` prints the share of calls through the bash forwarder (Plan 00652).
+- `delete-branch --remote-only --approval` accepts a declared human's verified `yes`, `approve`, `approved` or `go ahead` under a thread headed `Delete <remote>/<branch> at <40-hex tip>`, and a refusal quotes the headline it read (Plan 00663; Addresses #937, #945).
+- Plan 00658 records Phase 1 measurements, perf scripts with tests and the architecture roadmap (plan only).
+
+### Changed
+
+- `auto_continue_stop` reads the Stop payload's `last_assistant_message` first, trusted only from Claude Code 2.1.339 or later, and falls back to the transcript (Addresses #948, #949).
+- An authorised release dispatches its own agents over the branch cap while `untracked/release-state.json` records a release; an isolated dispatch is still refused and the refusal names the dispatches that pass (Addresses #780).
+- `worktree-reap` reaps a released integration line's worktree once merged into the live default and out of the active-wip ledger, and the dry run reads every check `--reap` reads (Addresses #962).
+- A branch removal vote names, in the defender and decider prompts, that it measured against the local default alone and why (Addresses #963).
+- `secret_file_guard` and `quarantine_artefact_read_guard`: a tar extraction reads only its archive, a recursive-read deny names its root, a signed or punctuated commit is not a reader, a link made earlier in the command is followed only by readers that reach it, and a directory handed to a script is read (Addresses #927, #853, #931, #933).
+- Saved commits are judged by equivalence for the worktree-remove guard, `worktree-reap` and the stop guard: a patch already on the default branch or a declared line, or a clean two-parent merge of saved parents, holds nothing a removal would lose (Addresses #832).
+- Remote host proof honours a plain `ssh` override with options and refuses a changed proxy however spelled, so a deploy-key ssh command no longer blocks `branch-reject request --remote-only` (Addresses #909).
+- While the branch-removal ledger is tracked, the daemon appends to `untracked/branch-removals.pending.jsonl` instead and every reader merges both (Addresses #846).
+- The `branches.home_commit` deprecation notice appears only when a config sets the key (Addresses #782).
+- The "daemon version changed" advisory is held back while the upgrade's lock is live (Addresses #964).
+
+### Fixed
+
+- The daemon's debug log of a blocking response is built from the response text alone, so no secret term can reach it (CodeQL clear-text logging).
+- DEBUG log redaction now cuts safely.
+- `destructive_git` allows `gh alias list` and a message piped to `teamchat say`, and its refusal names the trigger it read (Addresses #757, #944).
+- `find-plan` with tree storage takes the plan directory from the worktree's own config again; the main checkout's config only decides the storage mode.
+- `branch-park --clear` of a record-only park drops the `parked` label at once (Addresses #947).
+- `write_protected_paths` reads `go -C dir` and `make -C dir` as the directory the command runs in, not as a path it removes (Addresses #950).
+- `secret_file_guard` allows a dotted identifier or id in source code that holds the protected word inside a longer identifier; it consults the project's protected-file index first, and warns instead of denying when the index is unavailable (Addresses #969).
+- `branch-sweep`'s flag tuple carries an explicit type, so mypy 2.5 accepts it (Addresses #971).
+- `plans mount` counts a v3.79.0 seed table only on its own rows, and the plan QA commit gate loads each ledger's index and write-ups.
+- `auto_continue_stop` reads the version stamp without swallowing errors.
+- `quarantine_artefact_read_guard` no longer reads the operand of `python -m MODULE ...` (for example `python3 -m pytest tests/`) as a script run over a whole tree.
+- The script-run check treats `ash`, `mksh`, `csh`, `tcsh` and `fish` as shells: `ash ./x.sh dir` is judged as a program run, and `-c` inside an option cluster (`tcsh -fc`) is an inline body.
+- `secret_file_guard` keeps denying a protected-name mention ending in a config or data extension (`config.secrets.yaml`, `app.secrets.json`) even when it sits inside source code (Addresses #969).
+- The plan-workflow asset checker and the daemon upgrade detector log (at debug level) the unreadable config or missing lock they skip, instead of swallowing it silently.
+- A commit that differs from a landed one only in whitespace is no longer called landed: the worktree-removal reason, the reaper and rescue check C require a whitespace-exact copy of the patch on a landing target, so an indentation change in Python is kept, not lost.
+- The stop guard's lost-commit warning and rescue check C drop remote-tracking landing targets the live remote does not confirm, as the removal path does.
+- A `/release withdraw` now ends the release-branch exemption an unconsumed or used authorisation gave, judged as Stage 0 judges it.
+
 ## [3.80.8] - 2026-12-19
 
 _Patch release: branch-park writes nothing onto the branch by default, a stop says unchanged branch advice once, the branch removal vote measures against the fetched default and every integration line, an `rm -rf` of a worktree is judged like `git worktree remove`, and `worktree-reap` clears links, run logs and voted-out worktrees. No breaking changes; two config defaults change (`branches.park.commit` and `branches.park.push`, now `false`), nothing to migrate; no handlers removed or renamed._

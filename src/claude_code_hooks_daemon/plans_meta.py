@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
+from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     default_remote,
@@ -37,8 +37,12 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
 )
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
 from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
-from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command, launcher_spellings
+from claude_code_hooks_daemon.utils.git_repo import (
+    is_mounted_worktree,
+    load_plan_workflow_for_checkout,
+    run_git,
+)
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -64,12 +68,42 @@ _INDEX_TEXT: Final[str] = (
     "\n"
     "## Active Plans\n"
     "\n"
-    "| Plan | Status | Description |\n"
-    "| ---- | ------ | ----------- |\n"
 )
 _ATTRIBUTES_NAME: Final[str] = ".gitattributes"
+# Every file two clones append to at once merges by union: the indexes and each
+# niggles ledger's index and write-ups (T10a). Plan QA's niggle-number-unique
+# check catches the duplicate numbers a union keeps.
 _ATTRIBUTES_TEXT: Final[str] = (
+    "/README.md merge=union\n"
+    "/Completed/README.md merge=union\n"
+    "/*-niggles-ledger-*/PLAN.md merge=union\n"
+    "/*-niggles-ledger-*/STATUS-INDEX.md merge=union\n"
+    "/*-niggles-ledger-*/NIGGLES.md merge=union\n"
+)
+# Git cannot track an empty folder, and plan QA blocks a plan root with no
+# completed-plans archive, so the archive is seeded with its own index.
+_COMPLETED_INDEX_NAME: Final[str] = "Completed/README.md"
+_COMPLETED_INDEX_TEXT: Final[str] = "# Completed Plans (plans branch)\n"
+_ACTIVE_HEADING: Final[str] = "## Active Plans"
+_ROW_PREFIX: Final[str] = "- ["
+_NEW_ROW_STATUS: Final[str] = "Not Started"
+
+# The root seed is frozen at what v3.79.0 wrote, so a branch created by any version
+# shares one root commit. The current seed above is reached by one upgrade commit,
+# made with the same fixed identity and date, so two clones that upgrade the same
+# root apart also make the same commit.
+_V1_TABLE: Final[str] = "| Plan | Status | Description |\n| ---- | ------ | ----------- |\n"
+_V1_INDEX_TEXT: Final[str] = _INDEX_TEXT + _V1_TABLE
+_V1_ATTRIBUTES_TEXT: Final[str] = (
     "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+)
+_UPGRADE_MESSAGE: Final[str] = "plans: upgrade the seed (Plan 00649)"
+_SEED_CURRENT: Final[str] = "current"
+_SEED_UPGRADED: Final[str] = "upgraded"
+_TABLE_ROWS_NOTE: Final[str] = (
+    "the index under ## Active Plans is still a table with rows (the v3.79.0 format); "
+    "rewrite each row as `- [NNNNN: Title](NNNNN-name/PLAN.md) - Status`, delete the "
+    "table header, commit, and mount again"
 )
 
 # The root commit is identical in every clone (same tree, author, committer, date and
@@ -105,6 +139,40 @@ for LAUNCHER in {_HOOK_LAUNCHERS}; do
         exit 0
     fi
 done
+exit 0
+"""
+
+
+def hook_snippet(call: str) -> str:
+    """Shell that finds this checkout's launcher and runs ``plans <call>``; safe to paste.
+
+    It ends by leaving the hook running (no ``exit``), so a project's own hook can carry it
+    anywhere. ``call`` may use the hook's own arguments (``"$1"``).
+    """
+    return f"""ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT=
+for LAUNCHER in {_HOOK_LAUNCHERS}; do
+    if [ -n "$ROOT" ] && [ -x "$LAUNCHER" ]; then
+        "$LAUNCHER" plans {call} --project-root "$ROOT" || true
+        break
+    fi
+done"""
+
+
+_STAMP_CALL: Final[str] = 'stamp "$1" --if-enabled'
+_MOUNT_CALL: Final[str] = "mount --if-enabled --quiet"
+STAMP_HOOK_SNIPPET: Final[str] = hook_snippet(_STAMP_CALL)
+MOUNT_HOOK_SNIPPET: Final[str] = hook_snippet(_MOUNT_CALL)
+
+_STAMP_HOOK_MARKER: Final[str] = "# hooks-daemon plans commit-msg"
+_STAMP_HOOK_NAME: Final[str] = "commit-msg"
+_STAMP_HOOK_TEXT: Final[str] = f"""#!/bin/sh
+{_STAMP_HOOK_MARKER} (Plan 00649): stamp Plan-Commit and Plan-Number trailers.
+# It never refuses a commit itself; a chained project hook keeps its own verdict.
+HOOK_DIR=$(dirname "$0")
+if [ -x "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" ]; then
+    "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" "$@" || exit $?
+fi
+{STAMP_HOOK_SNIPPET}
 exit 0
 """
 
@@ -166,6 +234,9 @@ class MountReport:
     linked: list[str]
     unlinked: list[str]
     hook: str
+    stamp_hook: str = ""
+    seed: str = ""
+    stamp_hook_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -178,9 +249,36 @@ class PushReport:
 
 
 def load_plans_meta(project_root: Path) -> PlansMeta:
-    """:meth:`PlansMeta.from_config` using the project's own ``plan_workflow`` config."""
-    config = Config.load_or_default(Config.project_config_path(project_root))
-    return PlansMeta.from_config(project_root, config.plan_workflow)
+    """:meth:`PlansMeta.from_config` using the clone's ``plan_workflow`` config.
+
+    The config is the MAIN checkout's, whichever worktree ``project_root`` is: the
+    storage decision and the shared meta worktree belong to the clone, and a linked
+    worktree on an older branch must not decide differently.
+
+    Raises:
+        PlansError: When the ``plan_workflow`` config cannot be read, or from
+            :meth:`PlansMeta.from_config`.
+    """
+    try:
+        config = load_plan_workflow_for_checkout(project_root)
+    except ValueError as exc:
+        raise PlansError(f"plan_workflow config cannot be read: {exc}") from exc
+    return PlansMeta.from_config(project_root, config)
+
+
+def launcher_command(meta: PlansMeta, *args: str) -> str:
+    """A copy-paste runnable ``hooks-daemon plans <args>`` for this checkout, with its project root.
+
+    The wrapper is not on ``PATH``: the first launcher spelling that exists in this
+    checkout is named by absolute path (the daemon's own helper when none does).
+    """
+    for spelling in launcher_spellings():
+        candidate = meta.project_root / spelling
+        if candidate.is_file():
+            return " ".join(
+                [str(candidate), "plans", *args, "--project-root", str(meta.project_root)]
+            )
+    return " ".join([daemon_cli_command("plans", *args), "--project-root", str(meta.project_root)])
 
 
 def _require_valid_branch_name(project_root: Path, name: str) -> None:
@@ -230,6 +328,20 @@ def _require_enabled(meta: PlansMeta) -> None:
         raise PlansError("plan_workflow.storage is 'tree': plans are not on a meta branch")
     if meta.storage == "meta_branch":
         raise PlansError("plan_workflow.storage 'meta_branch' is not implemented; use 'hybrid'")
+
+
+def _require_mounted(meta: PlansMeta) -> None:
+    """Fail fast, naming the one command to run, when this clone has no plans worktree.
+
+    A checkout whose config says ``hybrid`` but which never ran ``plans mount`` (any
+    other seat's, once the switch merges) has no worktree for the verbs to act in.
+    """
+    _require_enabled(meta)
+    if not meta.worktree.is_dir() or not _is_meta_worktree(meta):
+        raise PlansError(
+            f"the {meta.branch} worktree is not set up at {meta.worktree}; "
+            f"run: {launcher_command(meta, 'mount')}"
+        )
 
 
 @contextmanager
@@ -315,12 +427,13 @@ def _create_or_fetch_branch(meta: PlansMeta) -> bool:
 
 
 def _seed_tree(meta: PlansMeta) -> str:
-    """Write the index and attributes files into a tree, through a scratch index."""
+    """Write the v3.79.0 root seed into a tree, through a scratch index."""
     root = meta.main_checkout
     with tempfile.TemporaryDirectory(dir=_common_dir(meta)) as scratch:
         index_env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        for name, text in ((INDEX_NAME, _INDEX_TEXT), (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)):
-            source = Path(scratch) / f"blob-{name.lstrip('.')}"
+        seeds = ((INDEX_NAME, _V1_INDEX_TEXT), (_ATTRIBUTES_NAME, _V1_ATTRIBUTES_TEXT))
+        for number, (name, text) in enumerate(seeds):
+            source = Path(scratch) / f"blob-{number}"
             source.write_text(text)
             blob = _git(root, "hash-object", "-w", "--no-filters", str(source)).strip()
             _git(
@@ -345,13 +458,8 @@ def _network_timeout() -> float:
 
 
 def _is_meta_worktree(meta: PlansMeta) -> bool:
-    """True when the top level git reports at the worktree path IS that path.
-
-    The meta worktree sits inside the main checkout, so ``--is-inside-work-tree``
-    is true for any directory there; only the top level tells them apart.
-    """
-    probe = run_git(meta.worktree, "rev-parse", "--show-toplevel", timeout=_worktree_timeout())
-    return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == meta.worktree.resolve()
+    """True when the top level git reports at the worktree path IS that path."""
+    return is_mounted_worktree(meta.worktree, timeout=_worktree_timeout())
 
 
 def _is_registered(meta: PlansMeta) -> bool:
@@ -477,31 +585,56 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
     return linked, unlinked
 
 
-def _install_hook(meta: PlansMeta) -> str:
-    """Install the ``post-checkout`` re-link hook. Returns installed, present or manual.
+def _hooks_directory(meta: PlansMeta) -> tuple[Path, bool]:
+    """Git's hooks directory for this clone, and whether it is the clone's own ``<git dir>/hooks``.
+
+    The one place that decides it, for :func:`_install_hook` and for the reason it reports.
+    """
+    hooks = Path(
+        _git(
+            meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+        ).strip()
+    )
+    return hooks, hooks.resolve() == (_common_dir(meta) / "hooks").resolve()
+
+
+def _install_hook(
+    meta: PlansMeta,
+    name: str = _HOOK_NAME,
+    text: str = _HOOK_TEXT,
+    marker: str = _HOOK_MARKER,
+) -> str:
+    """Install one of the plans git hooks. Returns installed, present or manual.
 
     Installs only into this clone's own ``<git dir>/hooks``: a ``core.hooksPath`` that
     points elsewhere (a shared or global directory, or one inside the work tree, T13c)
-    is never written to. An existing ``post-checkout.local`` is never overwritten.
+    is never written to. An existing hook is moved to ``<name>.local`` and run first
+    by ours (T13a); an existing ``<name>.local`` is never overwritten.
     """
-    answer = _git(
-        meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
-    ).strip()
-    hooks = Path(answer)
-    if hooks.resolve() != (_common_dir(meta) / "hooks").resolve():
+    hooks, owned = _hooks_directory(meta)
+    if not owned:
         return "manual"
     hooks.mkdir(parents=True, exist_ok=True)
-    hook = hooks / _HOOK_NAME
+    hook = hooks / name
     if hook.exists():
-        if _HOOK_MARKER in hook.read_text(errors="replace"):
+        if marker in hook.read_text(errors="replace"):
             return "present"
-        chained = hooks / _HOOK_CHAINED_NAME
+        chained = hooks / f"{name}.local"
         if chained.exists():
             return "manual"
         hook.rename(chained)
-    hook.write_text(_HOOK_TEXT)
+    hook.write_text(text)
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return "installed"
+
+
+REASON_LOCAL_HOOK: Final[str] = "local"
+REASON_HOOKS_PATH: Final[str] = "hooks-path"
+
+
+def _manual_reason(meta: PlansMeta) -> str:
+    """Why :func:`_install_hook` answered ``manual``: a taken ``.local``, or a foreign hooks path."""
+    return REASON_HOOKS_PATH if not _hooks_directory(meta)[1] else REASON_LOCAL_HOOK
 
 
 def mount(meta: PlansMeta) -> MountReport:
@@ -517,10 +650,201 @@ def mount(meta: PlansMeta) -> MountReport:
     with _plans_lock(meta):
         created_branch = _create_or_fetch_branch(meta)
         created_worktree = _ensure_worktree(meta)
+        seed = _upgrade_seed(meta)
         _ensure_worktree_ignored(meta)
         linked, unlinked = _sync_links(meta)
         hook = _install_hook(meta)
-    return MountReport(created_branch, created_worktree, linked, unlinked, hook)
+        stamp_hook = _install_hook(meta, _STAMP_HOOK_NAME, _STAMP_HOOK_TEXT, _STAMP_HOOK_MARKER)
+        reason = _manual_reason(meta) if stamp_hook == "manual" else ""
+    return MountReport(
+        created_branch, created_worktree, linked, unlinked, hook, stamp_hook, seed, reason
+    )
+
+
+def _upgraded_index(text: str) -> tuple[str, bool]:
+    """The index with an empty v3.79.0 table removed; True when a table with rows remains.
+
+    Only the table's own rows count: the scan stops at the next heading, so a later
+    table in another section is never read as rows of this one (PR #671 review).
+    """
+    if _V1_TABLE not in text:
+        return text, False
+    before, after = text.split(_V1_TABLE, 1)
+    for line in after.splitlines():
+        if line.startswith("#"):
+            break
+        if line.startswith("|"):
+            return text, True
+    return before + after, False
+
+
+def _upgrade_seed(meta: PlansMeta) -> str:
+    """Bring the branch's seed files up to the current seed. Returns current, upgraded or manual.
+
+    Only the seed files change, in one commit with the root's fixed identity, so two
+    clones upgrading the same history make the same commit. What to change is read
+    from ``HEAD``, not the work tree, so an upgrade whose files were written but never
+    committed is finished by the next mount. An uncommitted edit to a seed file is
+    never overwritten, a v3.79.0 table that holds rows is left for a person to
+    rewrite, and a commit that fails is reported: all three answer ``manual: <why>``.
+    """
+    wanted: dict[str, str] = {}
+    committed: dict[str, str | None] = {
+        name: _committed_text(meta, name)
+        for name in (INDEX_NAME, _ATTRIBUTES_NAME, _COMPLETED_INDEX_NAME)
+    }
+    index_text = committed[INDEX_NAME]
+    table_rows = False
+    if index_text is not None:
+        new_index, table_rows = _upgraded_index(index_text)
+        if new_index != index_text:
+            wanted[INDEX_NAME] = new_index
+    attributes = committed[_ATTRIBUTES_NAME] or ""
+    missing = [
+        line for line in _ATTRIBUTES_TEXT.splitlines() if line not in attributes.splitlines()
+    ]
+    if missing:
+        separator = "" if not attributes or attributes.endswith("\n") else "\n"
+        wanted[_ATTRIBUTES_NAME] = attributes + separator + "".join(f"{line}\n" for line in missing)
+    if committed[_COMPLETED_INDEX_NAME] is None:
+        wanted[_COMPLETED_INDEX_NAME] = _COMPLETED_INDEX_TEXT
+    note = f"manual: {_TABLE_ROWS_NOTE}" if table_rows else _SEED_CURRENT
+    if not wanted:
+        return note
+    for name, text in wanted.items():
+        on_disk = _worktree_text(meta, name)
+        if on_disk not in (committed[name], text):
+            return f"manual: {name} has uncommitted edits; commit them, then mount again"
+    paths = sorted(wanted)
+    staged = run_git(
+        meta.worktree, "diff", "--cached", "--quiet", "HEAD", "--", *paths, timeout=_LOCAL_TIMEOUT
+    )
+    if staged.returncode != 0 and not _matches_staged(meta, wanted):
+        return "manual: a seed file has staged edits; commit them, then mount again"
+    for name, text in wanted.items():
+        target = meta.worktree / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    try:
+        _git(meta.worktree, "add", "--", *paths)
+        _git(
+            meta.worktree,
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            _UPGRADE_MESSAGE,
+            "--",
+            *paths,
+            env=_ROOT_ENV,
+        )
+    except PlansError as exc:
+        return f"manual: the seed upgrade was written but not committed ({exc}); mount again"
+    return note if table_rows else _SEED_UPGRADED
+
+
+def _committed_text(meta: PlansMeta, name: str) -> str | None:
+    """``name`` as ``HEAD`` of the meta worktree holds it; None when HEAD has no such file.
+
+    Raises:
+        PlansError: git failed for any other reason, which must not read as "absent".
+    """
+    if not _git(meta.worktree, "ls-tree", "--name-only", "HEAD", "--", name).strip():
+        return None
+    return _git(meta.worktree, "show", f"HEAD:{name}")
+
+
+def _matches_staged(meta: PlansMeta, wanted: Mapping[str, str]) -> bool:
+    """True when every staged seed file is HEAD's text or the upgrade's (an interrupted run)."""
+    for name, text in wanted.items():
+        result = run_git(meta.worktree, "show", f":{name}", timeout=_LOCAL_TIMEOUT)
+        staged = result.stdout if result.returncode == 0 else None
+        if staged not in (_committed_text(meta, name), text):
+            return False
+    return True
+
+
+def _worktree_text(meta: PlansMeta, name: str) -> str | None:
+    path = meta.worktree / name
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _active_rows_end(lines: list[str]) -> int | None:
+    """Where the next Active Plans row goes (after the last one), else ``None``."""
+    if _ACTIVE_HEADING not in lines:
+        return None
+    heading = lines.index(_ACTIVE_HEADING)
+    end = heading + 1
+    for position in range(heading + 1, len(lines)):
+        line = lines[position]
+        if line.startswith("## "):
+            break
+        if line.startswith(_ROW_PREFIX):
+            end = position + 1
+    if end == heading + 1 and end < len(lines) and not lines[end]:
+        end += 1
+    return end
+
+
+def _check_index_text(text: str) -> None:
+    """Raise when a new row cannot go into this index: it is still a v3.79.0 table."""
+    if _V1_TABLE not in text:
+        return
+    if _upgraded_index(text)[1]:
+        raise PlansError(_TABLE_ROWS_NOTE)
+    raise PlansError(
+        "the index still has the empty v3.79.0 table; run `hooks-daemon plans mount` to "
+        f"upgrade the plans branch (commit any edits to {INDEX_NAME} on it first)"
+    )
+
+
+def check_index(meta: PlansMeta) -> None:
+    """Raise :class:`PlansError`, saying why, when :func:`add_index_row` would refuse the index.
+
+    ``mkplan.bash`` asks before it takes a number, so a refusal leaves nothing behind.
+    """
+    _require_mounted(meta)
+    index = meta.worktree / INDEX_NAME
+    _check_index_text(index.read_text(encoding="utf-8") if index.is_file() else "")
+    # An upgrade written but not committed would otherwise ride into the plan's commit.
+    _check_index_text(_committed_text(meta, INDEX_NAME) or "")
+
+
+def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
+    """Add a new plan's row under the meta index's Active Plans; False if already there.
+
+    The row links the folder, so plan QA's index-at-birth counts it. It is
+    written, not committed: the caller commits it with the plan folder.
+
+    Raises:
+        PlansError: Storage is not ``hybrid``, ``folder_name`` is not a
+            ``NNNNN-name`` plan folder name, or the index is still a v3.79.0 table
+            (a row written above it would break the table).
+    """
+    _require_mounted(meta)
+    match = re.fullmatch(r"(\d{5})-([A-Za-z0-9][A-Za-z0-9._-]*)", folder_name)
+    if match is None:
+        raise PlansError(f"{folder_name!r} is not a plan folder name (NNNNN-name)")
+    index = meta.worktree / INDEX_NAME
+    text = index.read_text(encoding="utf-8") if index.is_file() else ""
+    if f"]({folder_name}/PLAN.md)" in text:
+        return False
+    try:
+        _check_index_text(text)
+    except PlansError as exc:
+        raise PlansError(f"cannot add {folder_name}: {exc}") from exc
+    number, slug = match.groups()
+    # The row grammar plan QA reads (`plan_qa.readme_index`); a table row is not one.
+    row = f"- [{number}: {slug.replace('-', ' ')}]({folder_name}/PLAN.md) - {_NEW_ROW_STATUS}"
+    lines = text.splitlines()
+    end = _active_rows_end(lines)
+    if end is None:
+        lines += ["", _ACTIVE_HEADING, "", row]
+    else:
+        lines.insert(end, row)
+    index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
 
 
 def _relative_paths(meta: PlansMeta, paths: Sequence[Path]) -> list[str]:
@@ -585,7 +909,7 @@ def commit_plans(meta: PlansMeta, paths: Sequence[Path], message: str) -> str | 
         PlansError: Storage is not ``hybrid``, a path is outside the meta
             worktree, or git refuses.
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     with _plans_lock(meta):
         return _commit_locked(meta, paths, message)
 
@@ -684,7 +1008,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
         PlansError: Storage is not ``hybrid``, the remote is unreachable, a merge
             conflicts (nothing is changed), or the push is rejected every attempt.
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     remote = default_remote(meta.main_checkout)
     if remote is None:
         return PushReport(False, False, "no remote configured; nothing pushed")

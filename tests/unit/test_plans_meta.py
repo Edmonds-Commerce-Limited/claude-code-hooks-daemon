@@ -22,9 +22,11 @@ from claude_code_hooks_daemon import plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.plan_finder import find_plans_in_ref
+from claude_code_hooks_daemon.plan_qa.readme_index import ReadmeIndex, ReadmeSection
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
+    add_index_row,
     commit_plans,
     find_meta_plans,
     meta_highest_number,
@@ -116,6 +118,311 @@ class TestMount:
         gitattributes = (meta.worktree / ".gitattributes").read_text()
         assert "/README.md merge=union" in gitattributes
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+
+    def test_seeds_a_tracked_completed_archive(self, project: Path) -> None:
+        """Plan QA's structure-archive-dirs blocks a plan root with no Completed/ archive.
+
+        Git cannot track an empty folder, so the archive's own index is seeded.
+        """
+        meta = _meta_for(project)
+        mount(meta)
+        tracked = _git(meta.worktree, "ls-files").stdout.split()
+        assert "Completed/README.md" in tracked
+
+    @pytest.mark.parametrize("ledger_file", ["PLAN.md", "STATUS-INDEX.md", "NIGGLES.md"])
+    def test_niggles_ledger_files_merge_by_union(self, project: Path, ledger_file: str) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        path = f"00950-niggles-ledger-twenty/{ledger_file}"
+        attribute = _git(meta.worktree, "check-attr", "merge", "--", path).stdout
+        assert attribute.strip().endswith("merge: union")
+
+
+# The v3.79.0 seed, verbatim. Every plans branch shares this root, whichever daemon
+# version first created it; a newer seed is reached by one upgrade commit on top.
+_V1_INDEX = (
+    "# Plan Index (plans branch)\n"
+    "\n"
+    "Plans created since `plan_workflow.storage: hybrid` was switched on. Older plans are\n"
+    "indexed in the plan directory's own index on the code branch; `find-plan` searches both.\n"
+    "\n"
+    "## Active Plans\n"
+    "\n"
+    "| Plan | Status | Description |\n"
+    "| ---- | ------ | ----------- |\n"
+)
+_V1_ATTRIBUTES = "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+
+
+def _old_branch(meta: PlansMeta) -> None:
+    """A plans branch exactly as v3.79.0 left it: the root seed, nothing upgraded."""
+    plans_meta._create_or_fetch_branch(meta)
+    plans_meta._ensure_worktree(meta)
+
+
+def _raw_commit(meta: PlansMeta, message: str) -> None:
+    _git(meta.worktree, "add", "-A")
+    _git(meta.worktree, "commit", "--quiet", "--no-verify", "-m", message)
+
+
+class TestUpgradedIndexReadsOnlyItsOwnTable:
+    """PR #671 review: a later table in another section is not rows of the v3.79.0 table."""
+
+    def test_an_empty_table_before_a_later_section_table_is_removed(self) -> None:
+        later = "\n## Other\n\n| A | B |\n| - | - |\n| 1 | 2 |\n"
+        text = plans_meta._V1_INDEX_TEXT + later
+
+        upgraded, has_rows = plans_meta._upgraded_index(text)
+
+        assert not has_rows
+        assert plans_meta._V1_TABLE not in upgraded
+        assert upgraded.endswith(later)
+
+    def test_a_table_with_its_own_rows_is_kept(self) -> None:
+        text = plans_meta._V1_INDEX_TEXT + "| 00001 | Active | x |\n"
+
+        assert plans_meta._upgraded_index(text) == (text, True)
+
+
+class TestSeedUpgrade:
+    """Review r1 risk 3: a branch seeded by v3.79.0 is upgraded, and every clone agrees."""
+
+    def test_the_root_commit_is_still_the_v3_79_seed(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        root = _git(project, "rev-list", "--max-parents=0", "plans").stdout.strip()
+        assert _git(project, "show", f"{root}:README.md").stdout == _V1_INDEX
+        assert _git(project, "show", f"{root}:.gitattributes").stdout == _V1_ATTRIBUTES
+        assert _git(project, "ls-tree", "--name-only", root).stdout.split() == [
+            ".gitattributes",
+            "README.md",
+        ]
+
+    def test_a_fresh_mount_upgrades_once_and_a_second_finds_it_current(self, project: Path) -> None:
+        meta = _meta_for(project)
+        assert mount(meta).seed == "upgraded"
+        assert mount(meta).seed == "current"
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "2"
+        assert "| Plan |" not in (meta.worktree / "README.md").read_text()
+
+    def test_two_clones_upgrading_apart_reach_the_same_tip(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        first = _meta_for(remote_project)
+        mount(first)
+        clone = _second_clone(remote_project, tmp_path)
+        mount(_meta_for(clone))
+        tip_a = _git(remote_project, "rev-parse", "plans").stdout
+        tip_b = _git(clone, "rev-parse", "plans").stdout
+        assert tip_a == tip_b
+
+    def test_clones_that_upgrade_on_different_parents_merge_to_one_seed(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        """Review r2 suggestion 4: two upgrade commits on different parents still converge."""
+        a = _meta_for(remote_project)
+        _old_branch(a)
+        _new_plan(a, "00002-early")
+        _raw_commit(a, "Plan 00002: made under v3.79.0")
+        _git(remote_project, "push", "--quiet", "origin", "plans")
+
+        b = _meta_for(_second_clone(remote_project, tmp_path))
+        assert mount(b).seed == "upgraded"
+        commit_plans(b, [_new_plan(b, "00004-from-b")], "Plan 00004: from b")
+        assert push_plans(b).pushed is True
+
+        _new_plan(a, "00003-from-a")
+        _raw_commit(a, "Plan 00003: made under v3.79.0")
+        assert mount(a).seed == "upgraded"
+        assert push_plans(a).pushed is True
+
+        tracked = _git(a.worktree, "ls-files").stdout.split()
+        for path in ("00002-early/PLAN.md", "00003-from-a/PLAN.md", "00004-from-b/PLAN.md"):
+            assert path in tracked
+        assert "Completed/README.md" in tracked
+        assert (a.worktree / ".gitattributes").read_text() == plans_meta._ATTRIBUTES_TEXT
+        assert "| Plan |" not in (a.worktree / "README.md").read_text()
+        assert _git(a.worktree, "status", "--porcelain").stdout == ""
+        assert mount(a).seed == "current"
+
+    def test_an_old_branch_with_a_plan_is_upgraded_and_keeps_the_plan(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        _new_plan(meta, "00002-early")
+        _raw_commit(meta, "Plan 00002: made under v3.79.0")
+        report = mount(meta)
+        assert report.seed == "upgraded"
+        tracked = _git(meta.worktree, "ls-files").stdout.split()
+        assert "00002-early/PLAN.md" in tracked
+        assert "Completed/README.md" in tracked
+        assert (meta.worktree / ".gitattributes").read_text() == plans_meta._ATTRIBUTES_TEXT
+        assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+
+    def test_a_table_holding_rows_is_left_for_a_person(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text() + "| 00002 | Not Started | early |\n")
+        _raw_commit(meta, "a row in the old table")
+        before = index.read_text()
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert "table" in report.seed
+        assert index.read_text() == before
+        assert (meta.worktree / "Completed" / "README.md").is_file()
+        with pytest.raises(PlansError, match="table"):
+            add_index_row(meta, "00003-next")
+
+    def test_an_uncommitted_seed_edit_is_never_overwritten(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text() + "work in progress\n")
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert index.read_text().endswith("work in progress\n")
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
+
+    def test_an_interrupted_upgrade_is_finished_by_the_next_mount(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review r2: files written but never committed must not read as current."""
+        meta = _meta_for(project)
+        real_git = plans_meta._git
+
+        def refuse_commit(cwd: Path, *args: str, **kwargs: Any) -> str:
+            if args and args[0] == "commit":
+                raise PlansError("git commit failed: interrupted")
+            return real_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(plans_meta, "_git", refuse_commit)
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert report.stamp_hook != ""
+        monkeypatch.setattr(plans_meta, "_git", real_git)
+        assert mount(meta).seed == "upgraded"
+        assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+        committed = _git(meta.worktree, "show", "HEAD:.gitattributes").stdout
+        assert committed == plans_meta._ATTRIBUTES_TEXT
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "2"
+
+    def test_index_check_refuses_while_the_upgrade_is_written_but_not_committed(
+        self, project: Path
+    ) -> None:
+        """Review r3 A: a pending upgrade must not ride into a plan commit."""
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text().replace(_V1_INDEX[len(plans_meta._INDEX_TEXT) :], ""))
+        assert "| Plan |" not in index.read_text()
+        with pytest.raises(PlansError, match="plans mount"):
+            plans_meta.check_index(meta)
+
+    def test_a_staged_seed_edit_is_never_committed_over(self, project: Path) -> None:
+        """Review r3 B: the work tree matches HEAD, but the index holds an edit."""
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        original = index.read_text()
+        index.write_text(original + "staged work\n")
+        _git(meta.worktree, "add", "README.md")
+        index.write_text(original)
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert "staged work" in _git(meta.worktree, "diff", "--cached").stdout
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
+
+    @pytest.mark.parametrize("failing_verb", ["ls-tree", "show"])
+    def test_a_git_failure_reading_head_is_not_taken_for_a_missing_file(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, failing_verb: str
+    ) -> None:
+        """Review r3 C, r4 1: only "no such path in HEAD" means absent; a failure raises."""
+        meta = _meta_for(project)
+        mount(meta)
+        assert plans_meta._committed_text(meta, "no-such-file") is None
+        real_run_git = plans_meta.run_git
+
+        def failing(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:1] == (failing_verb,):
+                return subprocess.CompletedProcess(list(args), 128, "", "fatal: timed out")
+            return real_run_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(plans_meta, "run_git", failing)
+        for name in ("README.md", "no-such-file"):
+            if failing_verb == "show" and name == "no-such-file":
+                continue
+            with pytest.raises(PlansError, match="timed out"):
+                plans_meta._committed_text(meta, name)
+
+    def test_index_add_on_a_branch_not_yet_upgraded_says_to_mount(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        with pytest.raises(PlansError, match="plans mount") as caught:
+            add_index_row(meta, "00003-next")
+        assert "rewrite each row" not in str(caught.value)
+
+
+class TestIndexRow:
+    """A new plan's index row on plans, written for ``mkplan.bash`` (Plan 00649).
+
+    ``mkplan.bash`` commits a new plan on plans at once, so plan QA's
+    index-at-birth sees the commit; the row must be in that same commit.
+    """
+
+    def test_adds_a_row_plan_qa_reads_under_active_plans(self, project: Path) -> None:
+        """Plan QA reads ``- [NNNNN: Title](link) - Status`` rows; a table row is not one."""
+        meta = _meta_for(project)
+        mount(meta)
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        text = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        row = "- [00700: new thing](00700-new-thing/PLAN.md) - Not Started"
+        assert row in text.splitlines()
+        parsed = ReadmeIndex.parse(text)
+        assert parsed.numbers() == frozenset({700})
+        assert parsed.rows_for(700)[0].section == ReadmeSection.ACTIVE
+
+    def test_the_seeded_index_is_one_plan_qa_reads(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        parsed = ReadmeIndex.parse((meta.worktree / plans_meta.INDEX_NAME).read_text())
+        assert parsed.table_numbers == frozenset()
+        assert "## Active Plans" in parsed.lines
+
+    def test_rows_keep_arrival_order_inside_the_section(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        index = meta.worktree / plans_meta.INDEX_NAME
+        index.write_text(index.read_text() + "\n## Completed\n\nSee Completed/README.md.\n")
+        plans_meta.add_index_row(meta, "00700-first")
+        plans_meta.add_index_row(meta, "00701-second")
+        lines = index.read_text().splitlines()
+        first = lines.index("- [00700: first](00700-first/PLAN.md) - Not Started")
+        second = lines.index("- [00701: second](00701-second/PLAN.md) - Not Started")
+        assert second == first + 1
+        assert second < lines.index("## Completed")
+
+    def test_a_folder_already_indexed_is_left_alone(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        before = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        assert plans_meta.add_index_row(meta, "00700-new-thing") is False
+        assert (meta.worktree / plans_meta.INDEX_NAME).read_text() == before
+
+    def test_an_index_with_no_active_plans_table_gets_one(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        (meta.worktree / plans_meta.INDEX_NAME).write_text("# Plan Index\n")
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        text = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        assert "## Active Plans" in text
+        assert "- [00700: new thing](00700-new-thing/PLAN.md) - Not Started" in text
+
+    def test_a_name_that_is_not_a_plan_folder_is_refused(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        with pytest.raises(PlansError, match="not a plan folder name"):
+            plans_meta.add_index_row(meta, "../escape")
 
     def test_mount_waits_for_the_plans_lock(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -310,6 +617,7 @@ class TestCommit:
         meta = _meta_for(project)
         mount(meta)
         folders = [_new_plan(meta, f"0000{n}-plan") for n in range(2, 8)]
+        before = int(_git(project, "rev-list", "--count", "plans").stdout)
         failures: list[BaseException] = []
 
         def run(folder: Path) -> None:
@@ -325,7 +633,8 @@ class TestCommit:
             thread.join()
         assert failures == []
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
-        assert int(_git(project, "rev-list", "--count", "plans").stdout) == 7
+        after = int(_git(project, "rev-list", "--count", "plans").stdout)
+        assert after == before + len(folders)
 
 
 class TestPush:
@@ -629,8 +938,8 @@ class TestMountRunsUnderTheLock:
         meta = _meta_for(project)
         held: dict[str, bool] = {}
 
-        def probe(name: str, real: Callable[[PlansMeta], Any]) -> Callable[[PlansMeta], Any]:
-            def wrapper(arg: PlansMeta) -> Any:
+        def probe(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+            def wrapper(arg: PlansMeta, *rest: Any) -> Any:
                 with (project / ".git" / "hooksdaemon-plans.lock").open("a") as handle:
                     try:
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -639,7 +948,7 @@ class TestMountRunsUnderTheLock:
                     else:
                         held[name] = False
                         fcntl.flock(handle, fcntl.LOCK_UN)
-                return real(arg)
+                return real(arg, *rest)
 
             return wrapper
 

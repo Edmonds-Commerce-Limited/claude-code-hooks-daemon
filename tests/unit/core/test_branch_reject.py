@@ -224,6 +224,12 @@ def _problems(
     )
 
 
+def _committed_append(ledger: Path, line: LedgerLine) -> None:
+    """A record appended to the tracked ledger by hand, in the daemon's record format."""
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line.to_dict(), sort_keys=True) + "\n")
+
+
 def _ledger_line(branch: str = "feat", removed_at: float = NOW) -> LedgerLine:
     return LedgerLine(
         branch=branch,
@@ -1050,11 +1056,13 @@ class TestLedgerMerge:
         append_ledger(ledger, _ledger_line(branch="seed"))
         _git(root, "add", "-A")
         _git(root, "commit", "-q", "-m", "seed")
+        # Once tracked, the daemon's own appends go to the side-file (#846); what reaches
+        # the tracked ledger is a person's committed append, which is what must union-merge.
         _git(root, "switch", "-q", "-c", "a")
-        append_ledger(ledger, _ledger_line(branch="from-a"))
+        _committed_append(ledger, _ledger_line(branch="from-a"))
         _git(root, "commit", "-q", "-am", "a")
         _git(root, "switch", "-q", "main")
-        append_ledger(ledger, _ledger_line(branch="from-main"))
+        _committed_append(ledger, _ledger_line(branch="from-main"))
         _git(root, "commit", "-q", "-am", "main")
         _git(root, "merge", "-q", "--no-edit", "a")
         assert {line.branch for line in read_ledger(ledger)} == {"seed", "from-a", "from-main"}

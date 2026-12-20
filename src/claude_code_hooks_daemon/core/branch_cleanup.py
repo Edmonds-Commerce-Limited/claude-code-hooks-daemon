@@ -157,7 +157,7 @@ def sweep_clean_command(*, remote: bool = False, apply: bool = True) -> str:
     remote copy, so the one command clears that copy too. ``apply`` (the default)
     adds ``--apply``, without which ``--clean`` only previews.
     """
-    flags = ("--clean", "--remote") if remote else ("--clean",)
+    flags: tuple[str, ...] = ("--clean", "--remote") if remote else ("--clean",)
     if apply:
         flags = (*flags, "--apply")
     return daemon_cli_command_for_docs("branch-sweep", *flags)

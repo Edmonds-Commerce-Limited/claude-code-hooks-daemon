@@ -32,7 +32,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     mark_origin,
     prune_sparing_other_side,
 )
-from claude_code_hooks_daemon.utils.git_repo import GitResult, run_git
+from claude_code_hooks_daemon.utils.git_repo import GitResult, run_git, run_git_records
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
@@ -55,6 +55,12 @@ LockReader = Callable[[Path], bool]
 
 #: Reflog commits handed to one ``rev-list`` (40-64 bytes each, far below the argument limit).
 _REFLOG_BATCH: Final[int] = 500
+#: Unheld reflog commits compared by patch before the next one is reported unread.
+PATCH_COMPARISONS: Final[int] = 50
+
+#: Nested unsaved merges followed before a merge is called not saved (fails closed).
+_MERGE_DEPTH: Final[int] = 20
+_TWO_PARENTS: Final[int] = 2
 
 _HEADS: Final[str] = "refs/heads/"
 _REMOTES: Final[str] = "refs/remotes/"
@@ -72,13 +78,14 @@ UNREADABLE_HOLD: Final[str] = "could not be checked for release ({what} failed):
 UNHELD_HEAD_HOLD: Final[str] = (
     "is detached at {sha}, which no ref holds (a ref private to the worktree, such as "
     "refs/worktree/* or refs/bisect/*, is deleted with it), so removing it would lose that commit: "
-    "run `git branch <name> {sha}` in it so a ref holds it, and the scratch sweep then "
-    "releases it"
+    "run `git branch <name> {sha}` in it so a ref holds it (the branch guard admits that as "
+    "a rescue, whatever the pools hold), and the scratch sweep then releases it"
 )
 REFLOG_HOLD: Final[str] = (
     "has commits only its own HEAD reflog holds (first {sha}), and the reflog is deleted "
-    "with its record: run `git branch <name> {sha}` in it so a ref holds them, and the "
-    "scratch sweep then releases it"
+    "with its record: run `git branch <name> {sha}` in it so a ref holds them (the branch "
+    "guard admits that as a rescue, whatever the pools hold), and the scratch sweep then "
+    "releases it"
 )
 LOCKED_HOLD: Final[str] = (
     "is locked by git (`git worktree lock`): run `git worktree unlock` on it and the "
@@ -104,16 +111,236 @@ POINTER_HOLD: Final[str] = (
 )
 
 
-def unheld_reflog_commit(run: ReflogGit) -> str | None:
+def unheld_reflog_commit(run: ReflogGit, landed_on: Sequence[str] = ()) -> str | None:
     """The newest commit only the worktree's HEAD reflog holds, "" when none, None if unreadable.
 
     The reflog is deleted with the worktree's record, so such a commit goes with it. The
     scratch sweep's release and ``worktree-reap`` (#677) both ask this one question.
+
+    ``landed_on`` are refs (the default branch, declared integration lines) whose patches
+    count as saved work: a commit patch-equivalent to one on any of them is not reported
+    (#832). A commit whose patch cannot be compared is reported, never assumed saved.
     """
-    return _reflog_scan(run)[0]
+    return _reflog_scan(run, landed_on=landed_on)[0]
 
 
-def _reflog_scan(run: ReflogGit, not_holders: Sequence[str] = ()) -> tuple[str | None, str]:
+def unlanded_commits(
+    run: ReflogGit, tip: str, candidates: Sequence[str], targets: Sequence[str]
+) -> list[str] | None:
+    """The ``candidates`` of ``tip`` whose patch no ref in ``targets`` carries; None if unread.
+
+    Patch-equivalence starts as git's own (``log --cherry-pick``: patch-ids from the
+    merge-base) but git's patch-ids ignore whitespace, which Python makes meaningful, so
+    a commit counts as landed only when a target commit also carries its whitespace-exact
+    diff (an unreadable or over-long comparison is not landed). A cherry-pick or a rebase
+    of the same change counts as landed. A merge commit is
+    saved when it has exactly two parents, each saved (reachable from a target, patch
+    landed, or itself a saved merge), and its tree is the one ``git merge-tree
+    --write-tree`` makes of those parents: a clean automatic merge adds nothing of its
+    own. A conflicted or octopus merge is never saved. With no ``targets`` nothing is
+    landed.
+    """
+    if not candidates or not targets:
+        return list(candidates)
+    merges = run("rev-list", "--no-walk", "--merges", *candidates)
+    if merges.returncode != 0:
+        return None
+    merge_set = set(merges.stdout.split())
+    unlanded_patches: list[set[str]] = []
+    for target in targets:
+        listed = run(
+            "log",
+            "--cherry-pick",
+            "--right-only",
+            "--no-merges",
+            "--format=%H",
+            f"{target}...{tip}",
+        )
+        if listed.returncode != 0:
+            return None
+        unlanded_patches.append(set(listed.stdout.split()))
+    judge = _MergeJudge(run, targets, unlanded_patches)
+    unlanded: list[str] = []
+    for sha in candidates:
+        saved = judge.merge_saved(sha) if sha in merge_set else judge.patch_saved(sha)
+        if saved is None:
+            return None
+        if not saved:
+            unlanded.append(sha)
+    return unlanded
+
+
+class _MergeJudge:
+    """Whether a commit is saved on a landing target, memoised over one comparison."""
+
+    def __init__(
+        self, run: ReflogGit, targets: Sequence[str], unlanded_patches: list[set[str]]
+    ) -> None:
+        self._run = run
+        self._targets = targets
+        self._unlanded_patches = unlanded_patches
+        self._memo: dict[str, bool | None] = {}
+        self._texts: dict[str, bytes | None] = {}
+        self._git_dir: Path | None = None
+
+    def patch_saved(self, sha: str) -> bool:
+        """Whether a non-merge commit is saved, whitespace included, on some target.
+
+        ``--cherry-pick`` ignores whitespace, so its verdict is only a first filter: a
+        commit it calls landed must also have a whitespace-exact twin on that target.
+        """
+        return any(
+            sha not in unlanded and self._exact_on(target, sha)
+            for target, unlanded in zip(self._targets, self._unlanded_patches, strict=True)
+        )
+
+    def _exact_on(self, target: str, sha: str) -> bool:
+        """Whether ``target`` reaches ``sha`` or carries a commit with its exact patch text."""
+        range_ = f"{target}...{sha}"
+        mine = self._equivalent(range_, "--right-only")
+        if mine is None:
+            return False
+        if sha not in mine:
+            # Not marked equivalent to anything, so it is saved only if the target reaches it.
+            return self._run("merge-base", "--is-ancestor", sha, target).returncode == 0
+        twins = self._equivalent(range_, "--left-only")
+        if twins is None or len(twins) > PATCH_COMPARISONS:
+            return False
+        wanted = self._patch_text(sha)
+        return wanted is not None and any(self._patch_text(twin) == wanted for twin in twins)
+
+    def _equivalent(self, range_: str, side: str) -> list[str] | None:
+        """The commits ``--cherry-mark`` marks patch-equivalent on one side; None if unread."""
+        listed = self._run("log", "--cherry-mark", side, "--no-merges", "--format=%m %H", range_)
+        if listed.returncode != 0:
+            return None
+        return [line[2:].strip() for line in listed.stdout.splitlines() if line.startswith("= ")]
+
+    def _patch_text(self, sha: str) -> bytes | None:
+        """The commit's diff minus the blob-id and line-number headers; None if unread.
+
+        What git's ``patch-id --verbatim`` hashes (file headers and every hunk line,
+        whitespace untouched), so equal text is the same patch byte for byte. It is read
+        as BYTES: the runner decodes text, which folds ``\\r\\n`` into ``\\n``, and a line
+        ending is content. Git reads it from the git directory the runner works in.
+        """
+        if sha not in self._texts:
+            self._texts[sha] = self._read_patch(sha)
+        return self._texts[sha]
+
+    def _read_patch(self, sha: str) -> bytes | None:
+        """Read ``sha``'s diff as raw bytes, or None when git cannot show it.
+
+        This read goes through ``run_git_records``, not the runner the judge
+        was given, because that runner decodes text and would fold CRLF into
+        LF. It honours the active git deadline but not any custom environment
+        the injected runner sets.
+        """
+        if self._git_dir is None:
+            found = self._run("rev-parse", "--absolute-git-dir")
+            if found.returncode != 0 or not found.stdout.strip():
+                return None
+            self._git_dir = Path(found.stdout.strip())
+        chunks: list[bytes] = []
+        status = run_git_records(
+            self._git_dir,
+            "show",
+            "--format=",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            sha,
+            on_record=chunks.append,
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        if status != 0:
+            return None
+        lines = b"\0".join(chunks).split(b"\n")
+        return b"\n".join(line for line in lines if not line.startswith((b"index ", b"@@")))
+
+    def merge_saved(self, sha: str, depth: int = 0) -> bool | None:
+        """Whether merge ``sha`` is a clean two-parent merge of saved parents; None if unread."""
+        if sha not in self._memo:
+            self._memo[sha] = self._judge_merge(sha, depth)
+        return self._memo[sha]
+
+    def _judge_merge(self, sha: str, depth: int) -> bool | None:
+        if depth > _MERGE_DEPTH:
+            return False
+        listed = self._run("rev-list", "--parents", "-n", "1", sha)
+        if listed.returncode != 0:
+            return None
+        parents = listed.stdout.split()[1:]
+        if len(parents) != _TWO_PARENTS:
+            return False
+        for parent in parents:
+            saved = self._parent_saved(parent, depth)
+            if not saved:
+                return saved
+        made = self._run("merge-tree", "--write-tree", *parents)
+        if made.returncode == 1:
+            return False
+        if made.returncode != 0:
+            return None
+        own = self._run("rev-parse", f"{sha}^{{tree}}")
+        if own.returncode != 0:
+            return None
+        return made.stdout.split("\n", 1)[0].strip() == own.stdout.strip()
+
+    def _parent_saved(self, parent: str, depth: int) -> bool | None:
+        for target in self._targets:
+            held = self._run("merge-base", "--is-ancestor", parent, target)
+            if held.returncode == 0:
+                return True
+            if held.returncode != 1:
+                return None
+        # A parent's own history no target reaches is judged with it: a landed patch on
+        # the parent saves nothing beneath it.
+        walked = self._run(
+            "rev-list", f"--max-count={PATCH_COMPARISONS + 1}", parent, "--not", *self._targets
+        )
+        if walked.returncode != 0:
+            return None
+        chain = walked.stdout.split()
+        if len(chain) > PATCH_COMPARISONS:
+            return False
+        merges = self._run("rev-list", "--no-walk", "--merges", *chain)
+        if merges.returncode != 0:
+            return None
+        merge_set = set(merges.stdout.split())
+        for sha in chain:
+            saved = self.merge_saved(sha, depth + 1) if sha in merge_set else self.patch_saved(sha)
+            if not saved:
+                return saved
+        return True
+
+
+def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str]) -> str | None:
+    """The first of ``lost`` (newest first) no ``landed_on`` ref carries; "" when all are landed.
+
+    None when a comparison could not be read. The comparison is ONE :func:`unlanded_commits`
+    call over the newest commit's history, so its cost does not grow with ``lost``. A
+    commit outside that history's first ``PATCH_COMPARISONS``, or one the walk does not
+    reach, is reported, never assumed saved.
+    """
+    if not landed_on:
+        return lost[0]
+    newest = lost[0]
+    walked = run("rev-list", f"--max-count={PATCH_COMPARISONS}", newest)
+    if walked.returncode != 0:
+        return None
+    reachable = set(walked.stdout.split())
+    chain = [sha for sha in lost if sha in reachable]
+    unlanded = unlanded_commits(run, newest, chain, landed_on)
+    if unlanded is None:
+        return None
+    at_risk = set(unlanded) | {sha for sha in lost if sha not in reachable}
+    return next((sha for sha in lost if sha in at_risk), "")
+
+
+def _reflog_scan(
+    run: ReflogGit, not_holders: Sequence[str] = (), landed_on: Sequence[str] = ()
+) -> tuple[str | None, str]:
     """:func:`unheld_reflog_commit`'s answer, and which read failed when it is None.
 
     ``not_holders`` are full ref names that do not count as holders.
@@ -131,7 +358,11 @@ def _reflog_scan(run: ReflogGit, not_holders: Sequence[str] = ()) -> tuple[str |
         if lost is None:
             return None, "rev-list of the HEAD reflog"
         if lost:
-            return lost[0], ""
+            found = _first_unlanded(run, lost, landed_on)
+            if found is None:
+                return None, "patch comparison of the HEAD reflog"
+            if found:
+                return found, ""
     return "", ""
 
 

@@ -74,6 +74,8 @@ logger = logging.getLogger(__name__)
 _ICON = "🌿"
 #: The per-session record of the branch report a session last saw (#391).
 _TOLD_STATE_KIND = "branch_sweep_told"
+#: The per-session record of the pending side-file count a session last saw (#846).
+_LEDGER_SIDE_STATE_KIND = "ledger_side_told"
 _SOURCE_FIELD = "source"
 #: SessionStart sources that drop the conversation's context: what it was told is gone.
 _CONTEXT_LOST_SOURCES = frozenset({"compact", "clear"})
@@ -137,6 +139,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
             *self._branch_lines(hook_input),
             *self._worktree_lines(hook_input),
             *self._reject_digest_lines(),
+            *self._ledger_side_lines(hook_input),
             *self._claude_md_notice_lines(),
         ]
         return AdvisoryResult(decision=Decision.ALLOW, context=context)
@@ -229,6 +232,51 @@ class BranchSweepHandler(SessionStartHandlerBase):
             f"{len(digest.refusals)} git refusal(s) and {len(digest.keeps)} keep verdict(s) "
             f"not yet digested; review them with `{command}`"
         ]
+
+    def _ledger_side_lines(self, hook_input: dict[str, Any]) -> list[str]:
+        """The removal records waiting in a tracked ledger's side-file (#846), once per change.
+
+        Said again only when the count changes or the context was lost (compact, clear),
+        under the same per-session record as the branch report (#391).
+        """
+        from claude_code_hooks_daemon.core.branch_reject import (
+            RejectError,
+            ledger_side_file,
+            main_checkout,
+            pending_side_records,
+        )
+
+        try:
+            ledger = main_checkout(self._get_project_root()) / self._branches.reject.ledger_path
+            pending = pending_side_records(ledger)
+        except RejectError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the pending side-file count is advisory; the removal count names damage",
+                level=logging.DEBUG,
+            )
+            return []
+        if pending == 0:
+            return []
+        side = ledger_side_file(ledger)
+        where = f"`{side}`" if side is not None else "the side-file"
+        line = (
+            f"{_REJECT_ICON}  BRANCH REMOVAL LEDGER: {pending} record(s) the daemon wrote "
+            f"while `{self._branches.reject.ledger_path}` is tracked wait in {where}, so a "
+            "removal never dirties the tracked file; append them to it in a commit of your "
+            "own when convenient (a record in both is read once)."
+        )
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        untracked = self._untracked()
+        if not isinstance(session_id, str) or not session_id or untracked is None:
+            return [line]
+        path = state_path(untracked, session_id, _LEDGER_SIDE_STATE_KIND, "main")
+        context_lost = hook_input.get(_SOURCE_FIELD) in _CONTEXT_LOST_SOURCES
+        if not context_lost and read_state(path).get("pending") == pending:
+            return []
+        write_state(path, {"pending": pending})
+        return [line]
 
     def _claude_md_notice_lines(self) -> list[str]:
         """The CLAUDE.md block notices, fresh for this SessionStart; empty when none or unreadable."""

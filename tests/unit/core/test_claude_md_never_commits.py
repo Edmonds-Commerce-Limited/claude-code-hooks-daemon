@@ -441,6 +441,30 @@ class TestHomeCommitIsDeprecated:
         assert "home_commit" in caplog.text
         assert "deprecated" in caplog.text
 
+    def test_a_config_merged_with_the_defaults_logs_nothing(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#782: the defaults dump carried home_commit, so every merged config 'set' it."""
+        from claude_code_hooks_daemon.config.loader import ConfigLoader
+        from claude_code_hooks_daemon.config.models import Config
+
+        merged = ConfigLoader.merge_with_defaults({"version": Config().version})
+        assert "home_commit" not in merged.get("branches", {})
+        with caplog.at_level(logging.WARNING):
+            Config.model_validate(merged)
+        assert "home_commit" not in caplog.text
+
+    def test_a_project_that_sets_it_is_still_told_after_the_merge(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from claude_code_hooks_daemon.config.loader import ConfigLoader
+        from claude_code_hooks_daemon.config.models import Config
+
+        raw = {"version": Config().version, "branches": {"home_commit": False}}
+        with caplog.at_level(logging.WARNING):
+            Config.model_validate(ConfigLoader.merge_with_defaults(raw))
+        assert "home_commit is deprecated" in caplog.text
+
     def test_two_loads_log_the_deprecation_once(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

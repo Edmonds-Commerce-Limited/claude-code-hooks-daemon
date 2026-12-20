@@ -53,8 +53,23 @@ def uncontained_tips(
     Raises:
         ContainmentUnknown: When git fails or times out; nothing is then proven.
     """
+    printed = set(unreached_commits(repo, tips, excluded_refs, namespaces))
+    return frozenset(tip for tip in tips if tip in printed)
+
+
+def unreached_commits(
+    repo: Path,
+    tips: Sequence[str],
+    excluded_refs: Collection[str],
+    namespaces: Sequence[str] = ALL_HOLDERS,
+) -> list[str]:
+    """Every commit reachable from ``tips`` that no ref outside ``excluded_refs`` reaches.
+
+    Raises:
+        ContainmentUnknown: When git fails or times out; nothing is then proven.
+    """
     if not tips:
-        return frozenset()
+        return []
     listing = run_git(
         repo,
         "rev-list",
@@ -64,8 +79,7 @@ def uncontained_tips(
     )
     if listing.returncode != 0:
         raise ContainmentUnknown(f"git rev-list failed: {listing.stderr.strip()}")
-    printed = set(listing.stdout.split())
-    return frozenset(tip for tip in tips if tip in printed)
+    return listing.stdout.split()
 
 
 def lost_commit_count(

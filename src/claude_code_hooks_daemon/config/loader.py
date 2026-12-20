@@ -10,6 +10,11 @@ from claude_code_hooks_daemon.config.models import PROJECT_CONFIG_FILE_NAMES
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey
 
+#: The branches section of the config, and its deprecated key (#782) kept out of the
+#: defaults so a merge never makes a project look as if it set it.
+_BRANCHES_SECTION = "branches"
+_DEPRECATED_BRANCHES_KEY = "home_commit"
+
 
 class ConfigLoader:
     """Load and parse hook daemon configuration files.
@@ -123,6 +128,10 @@ class ConfigLoader:
 
         default: dict[str, Any] = Config().model_dump(mode="json", exclude_none=True)
         default.pop(ConfigKey.PLUGINS, None)
+        # #782: a deprecated key in the defaults is merged into every project's config,
+        # where validation reads it as set and prints its deprecation notice for a key
+        # the project never wrote. The model's own default still applies when absent.
+        default.get(_BRANCHES_SECTION, {}).pop(_DEPRECATED_BRANCHES_KEY, None)
         return default
 
     @staticmethod

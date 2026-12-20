@@ -33,11 +33,14 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.constants.events import wired_event_metas
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.install.settings_merge import ESCALATION_EXIT_CODE
 from claude_code_hooks_daemon.utils.hook_registration import (
     HOOK_EVENTS_IN_SETTINGS,
+    RelayDirectSpec,
     build_hook_registration,
+    relay_direct_hook_command,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -319,6 +322,112 @@ class TestARealMergeThroughTheShell:
         )
         assert result.returncode == ESCALATION_EXIT_CODE
         assert target.read_text() == "{ not json"
+
+
+_LAYOUT_UNTRACKED = {
+    "client": ".claude/hooks-daemon/untracked",
+    "self": "untracked",
+}
+_RELAY_ELIGIBLE = {m.bash_key for m in wired_event_metas() if m.relay_eligible}
+_DIFFERS = "differs from the daemon's"
+
+
+def _relay_form_json(untracked: str, *, only: set[str] | None = None) -> str:
+    """The shipped settings with the daemon's commands in the relay-direct form."""
+    settings = json.loads(_shipped_json())
+    spec = RelayDirectSpec(untracked_dir=untracked, timeout_ms=30000)
+    for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
+        if bash_key in _RELAY_ELIGIBLE and (only is None or bash_key in only):
+            settings["hooks"][json_key][0]["hooks"][0]["command"] = relay_direct_hook_command(
+                bash_key, spec
+            )
+    return json.dumps(settings, indent=2) + "\n"
+
+
+@pytest.mark.parametrize("layout", sorted(_LAYOUT_UNTRACKED))
+class TestTheRelayFormMatchesTheTemplate:
+    """After the flip a project's file holds the relay form; the template stays bash."""
+
+    def test_the_bash_form_still_matches(self, tmp_path: Path, layout: str) -> None:
+        out, _ = _run(
+            tmp_path, client=_shipped_json(), daemon=_shipped_json(), venv_python=sys.executable
+        )
+        assert _DIFFERS not in out
+        assert _backups(tmp_path) == []
+
+    def test_the_relay_form_for_every_event_matches(self, tmp_path: Path, layout: str) -> None:
+        out, _ = _run(
+            tmp_path,
+            client=_relay_form_json(_LAYOUT_UNTRACKED[layout]),
+            daemon=_shipped_json(),
+            venv_python=sys.executable,
+        )
+        assert _DIFFERS not in out
+        assert "WARNING" not in out
+        assert _backups(tmp_path) == []
+
+    def test_a_mix_of_the_two_forms_matches(self, tmp_path: Path, layout: str) -> None:
+        out, _ = _run(
+            tmp_path,
+            client=_relay_form_json(
+                _LAYOUT_UNTRACKED[layout], only={"pre-tool-use", "session-start"}
+            ),
+            daemon=_shipped_json(),
+            venv_python=sys.executable,
+        )
+        assert _DIFFERS not in out
+        assert _backups(tmp_path) == []
+
+    def test_a_genuine_user_difference_still_warns_and_backs_up(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        client = json.loads(_relay_form_json(_LAYOUT_UNTRACKED[layout]))
+        client["permissions"]["deny"].append("Bash(rm:*)")
+        out, _ = _run(
+            tmp_path,
+            client=json.dumps(client),
+            daemon=_shipped_json(),
+            venv_python=sys.executable,
+        )
+        assert _DIFFERS in out
+        assert len(_backups(tmp_path)) == 1
+
+    def test_a_foreign_command_still_warns_and_backs_up(self, tmp_path: Path, layout: str) -> None:
+        client = json.loads(_relay_form_json(_LAYOUT_UNTRACKED[layout]))
+        client["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "my-own-script"
+        out, _ = _run(
+            tmp_path,
+            client=json.dumps(client),
+            daemon=_shipped_json(),
+            venv_python=sys.executable,
+        )
+        assert _DIFFERS in out
+        assert len(_backups(tmp_path)) == 1
+
+    def test_a_missing_event_still_warns(self, tmp_path: Path, layout: str) -> None:
+        client = json.loads(_relay_form_json(_LAYOUT_UNTRACKED[layout]))
+        del client["hooks"]["Notification"]
+        out, _ = _run(
+            tmp_path,
+            client=json.dumps(client),
+            daemon=_shipped_json(),
+            venv_python=sys.executable,
+        )
+        assert _DIFFERS in out
+
+    def test_without_an_interpreter_the_relay_form_counts_as_different(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        """The semantic check needs Python; absent it the old verdict stands, and nothing is lost."""
+        result, target = _invoke(
+            tmp_path,
+            client=_relay_form_json(_LAYOUT_UNTRACKED[layout]),
+            daemon=_shipped_json(),
+            venv_python="",
+        )
+        assert _DIFFERS in result.stdout
+        assert result.returncode == ESCALATION_EXIT_CODE
+        assert target.read_text() == _relay_form_json(_LAYOUT_UNTRACKED[layout])
 
 
 class TestEveryCallSiteUsesIt:
