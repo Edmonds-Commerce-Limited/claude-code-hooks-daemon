@@ -90,7 +90,7 @@ from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
@@ -2035,7 +2035,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 logger.info("secret_file_guard: the literal re-check ran out of time")
                 reached = self._indexed_reach(command, cwd)
                 if reached is not None:
-                    return (reached, reached, "bash")
+                    return reached
                 return (_NOT_JUDGED_PATTERN, reason, _RECHECK_TIMED_OUT_ROUTE)
             except Exception as exc:
                 log_and_continue(
@@ -2049,20 +2049,22 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return (literal, literal, "bash")
             reached = self._indexed_reach(command, cwd)
             if reached is not None:
-                return (reached, reached, "bash")
+                return reached
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
 
-    def _indexed_reach(self, command: str, cwd: str | None) -> str | None:
+    def _indexed_reach(self, command: str, cwd: str | None) -> tuple[str, str, str] | None:
         """A protected file the index places under an operand, with no walk (GitHub #994 review).
 
         A scan that gave up is a doubt, but a directory, glob or recursive search the
-        in-memory index knows holds a protected file is a known reach, so it is denied.
+        in-memory index knows holds a protected file is a known reach, so it is denied,
+        on the search route: its remedy and root line fit a read of a tree.
         """
         index = self._index(self._patterns())
         if index is None:
             return None
         try:
-            return lexical_reach(command, cwd, index, is_exempt=self._is_encrypted)
+            found = lexical_reach_from(command, cwd, index, is_exempt=self._is_encrypted)
+            return None if found is None else (found.pattern, found.root, _SEARCH_ROUTE)
         except Exception as exc:
             log_and_continue(
                 logger,

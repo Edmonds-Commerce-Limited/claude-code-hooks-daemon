@@ -158,6 +158,23 @@ class TestAKnownReachUnderASpentDeadline:
         assert _bash(handler, command, project_with_artefact).decision == Decision.DENY
 
     @pytest.mark.parametrize(
+        "command", ["python3 -m pytest CLAUDE/Plan", "python3 -c 'print(1)' CLAUDE/Plan"]
+    )
+    def test_what_the_full_evaluation_allows_is_never_denied_after_a_stop(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        project_with_artefact: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        command: str,
+    ) -> None:
+        """A module run hands its operands to no script (#911): allowed in time, so warned spent."""
+        assert _bash(handler, command, project_with_artefact).decision == Decision.ALLOW
+        lengthen_deadlines(monkeypatch, _SPENT)
+        result = _bash(handler, command, project_with_artefact)
+        assert result.decision == Decision.ALLOW
+        assert _ADVISORY in result.context[0]
+
+    @pytest.mark.parametrize(
         "command", ["grep -R needle sub", "cat sub/*", "bash scripts/run.sh sub"]
     )
     def test_a_directory_with_no_artefact_warns(

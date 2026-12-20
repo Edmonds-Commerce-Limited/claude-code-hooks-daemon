@@ -15,7 +15,7 @@ import pytest
 from tests.indexed_project import index_project
 
 from claude_code_hooks_daemon.utils import protected_file_index
-from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach, lexical_reach_from
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex
 
 _PATTERNS = ("*-opus-security-DETAIL*",)
@@ -57,6 +57,11 @@ def project(tmp_path: Path) -> tuple[Path, ProtectedFileIndex]:
         "cp -r CLAUDE/Plan copy",
         "cp -a CLAUDE copy",
         "bin/tool CLAUDE/Plan",
+        "(grep -r raw CLAUDE/Plan)",
+        "{ grep -r raw CLAUDE/Plan; }",
+        "! grep -r raw CLAUDE",
+        "python3 tools/x.py CLAUDE/Plan",
+        "source tools/env.sh CLAUDE",
     ],
 )
 def test_a_reach_the_index_answers_is_found(
@@ -79,6 +84,14 @@ def test_a_reach_the_index_answers_is_found(
         "ls -R CLAUDE",
         "mv CLAUDE/Plan elsewhere",
         "timeout 5 ls CLAUDE",
+        # The give-up re-check never denies what the full evaluation allows (#994 review):
+        # a module run or an inline body hands its operands to no script (GitHub #911).
+        "python3 -m pytest CLAUDE/Plan",
+        "python3 -Im pytest CLAUDE",
+        "python3 -c 'print(1)' CLAUDE/Plan",
+        "bash -c 'echo hi' CLAUDE",
+        "node -e '1' CLAUDE",
+        "cd - && grep -r raw .",
         "cd sub && grep -r needle .",
         'grep -r raw "$DIR"',
         "grep -r raw $(pwd)/sub",
@@ -110,6 +123,16 @@ def test_a_cd_that_cannot_be_placed_leaves_later_relative_words_unplaced(
     root, index = project
     assert lexical_reach('cd "$D" && grep -r raw .', str(root), index) is None
     assert lexical_reach(f'cd "$D" && grep -r raw {root}/CLAUDE', str(root), index) == _PATTERNS[0]
+
+
+def test_the_reach_names_the_root_it_was_read_from(
+    project: tuple[Path, ProtectedFileIndex],
+) -> None:
+    root, index = project
+    found = lexical_reach_from("grep -r raw CLAUDE", str(root), index)
+    assert found is not None
+    assert found.pattern == _PATTERNS[0]
+    assert found.root == str(root / "CLAUDE")
 
 
 def test_an_unsplittable_segment_is_skipped_not_raised(
