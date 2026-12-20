@@ -208,6 +208,7 @@ class _MergeJudge:
         if wanted is None or paths.returncode != 0 or not paths.stdout.split():
             return False
         listed = self._run(
+            "--literal-pathspecs",
             "log",
             "--no-merges",
             f"--max-count={PATCH_COMPARISONS}",
@@ -275,6 +276,9 @@ class _MergeJudge:
             "--no-renames",
             "--no-color",
             "--no-ext-diff",
+            # Without it a binary file's diff is only "Binary files ... differ", the same
+            # text for every change to that path, so any two would read as twins (#832).
+            "--binary",
             sha,
             on_record=chunks.append,
             timeout=Timeout.GIT_WORKTREE,
