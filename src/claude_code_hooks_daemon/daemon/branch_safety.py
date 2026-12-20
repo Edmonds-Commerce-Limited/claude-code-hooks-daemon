@@ -939,6 +939,12 @@ def classify_branch(
     # live remote holder for a typed local delete. A branch checked out in a worktree
     # was refused above, so the holder path never takes one.
     listing: RemoteRefs | None = None
+    # A typed route (a caller that offers a remote) proves against the LIVE tip of the
+    # default: the tracking ref as last fetched may be stale. A failed read refuses.
+    if remote_listing is not None:
+        listing = resolve_source(remote_listing)
+    # Asked once, for the decision and for the refusal's wording alike (GitHub #1004).
+    withheld = _own_copy_withheld(repo, name) if listing is not None else None
     decide = partial(
         _local_decision,
         repo,
@@ -949,11 +955,8 @@ def classify_branch(
         batch={name, *other_candidates},
         refusals=keep_rules,
         ignore_checkouts=ignore_worktree,
+        own_copy_withheld=withheld,
     )
-    # A typed route (a caller that offers a remote) proves against the LIVE tip of the
-    # default: the tracking ref as last fetched may be stale. A failed read refuses.
-    if remote_listing is not None:
-        listing = resolve_source(remote_listing)
     decision = decide(listing)
     if decision.allowed and decision.proof == "default":
         # Ancestry settles SAFETY. It does not settle which flag git will accept:
@@ -1020,7 +1023,7 @@ def classify_branch(
             f"is not merged into {', '.join(bases)}: "
             f"{decision.refusal or 'no holder proves it'}"
             f"{_remote_unchecked_note(listing)}"
-            f"{_own_copy_note(own_copy, exact=exact_copy)}"
+            f"{_own_copy_note(own_copy, exact=exact_copy, withheld=withheld)}"
         ),
         with_content=content_tier,
         own_remote_copy=own_copy,
@@ -1052,12 +1055,53 @@ def _own_remote_copy(repo: Path, name: str, tip: str, listing: RemoteRefs | None
     return f"{listing.remote}/{name}"
 
 
-def _own_copy_note(own_copy: str, *, exact: bool) -> str:
-    """The sentence saying why a live own remote copy that is AHEAD of the tip proves nothing.
+def _own_copy_withheld(repo: Path, name: str) -> str | None:
+    """Why ``name``'s own remote copy may not prove a local delete, or None when it may.
 
-    Empty for no copy, and for a copy at exactly the tip (which proves the delete, so any
-    refusal then has another cause the refusal text already gives).
+    An agent branch goes to the no-value vote (GitHub #817): the harness's ``agent-``
+    name, a creator record, or a creator record that could not be read, which counts as
+    one so an unproven branch is never deleted.
     """
+    if name.startswith(branch_records.AGENT_BRANCH_PREFIX):
+        return (
+            f"{name} carries the harness's {branch_records.AGENT_BRANCH_PREFIX} name, so it is "
+            "an agent branch, which goes to the no-value vote"
+        )
+    try:
+        recorded = branch_records.has_creator_record(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"the creator record of {name} could not be read, so it counts as an agent "
+            "branch and its own remote copy does not prove a local delete",
+        )
+        return (
+            f"the creator record of {name} could not be read ({exc}), so it counts as an "
+            "agent branch, which goes to the no-value vote; retry once git is responsive"
+        )
+    if recorded:
+        return (
+            f"{name} has a creator record (a sub-agent's branch), so it is an agent branch, "
+            "which goes to the no-value vote"
+        )
+    return None
+
+
+def _own_copy_note(own_copy: str, *, exact: bool, withheld: str | None = None) -> str:
+    """The sentence saying why a live own remote copy did not prove the delete.
+
+    A copy AHEAD of the tip proves nothing. A copy at exactly the tip proves the delete
+    unless ``withheld`` says why it may not (GitHub #1004), and the note names that reason
+    so a later stop is never the only reason a refusal gives. Empty for no copy, and for
+    a copy at exactly the tip that was allowed to prove (any refusal then has another
+    cause the refusal text already gives).
+    """
+    if own_copy and exact and withheld is not None:
+        return (
+            f"; its own remote copy {own_copy} is at exactly this tip but did not prove "
+            f"the delete: {withheld}"
+        )
     if not own_copy or exact:
         return ""
     return (
@@ -1133,13 +1177,15 @@ def _local_decision(
     batch: Collection[str],
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    own_copy_withheld: str | None = None,
 ) -> DeleteDecision:
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
     ``listing`` None means the caller read no remote: the decision reads the live
     default itself and refuses when it cannot. The branch's own live remote copy proves a
-    local delete only when a listing was offered (the typed route) and the branch is not an
-    agent branch (GitHub #817).
+    local delete only when a listing was offered (the typed route) and
+    ``own_copy_withheld`` (:func:`_own_copy_withheld`, an agent branch) gives no reason it
+    may not (GitHub #817, #1004).
     """
     heads: dict[str, str] | None = None
     remote = "origin"
@@ -1177,9 +1223,7 @@ def _local_decision(
         # An agent branch goes to the no-value vote, so its own remote copy must not prove
         # it for delete-branch, branch-reject request or the sub-agent-stop filing alike
         # (GitHub #817).
-        own_copy_proves=(
-            listing is not None and not branch_records.is_agent_branch_fail_closed(repo, name)
-        ),
+        own_copy_proves=listing is not None and own_copy_withheld is None,
     )[name]
 
 
