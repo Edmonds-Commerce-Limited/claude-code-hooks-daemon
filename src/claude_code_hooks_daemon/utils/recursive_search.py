@@ -68,11 +68,13 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
+    IncompleteScanOnBudgetError,
     ReadRootDeadlineError,
     UncertainReadRootError,
     fails_closed,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
+    BUDGET_SCAN_STOPS,
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
     LINK_DIRECTORY_CAP,
@@ -622,6 +624,21 @@ EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
 _TOKEN_PREVIEW: Final[int] = 60
 
 
+class BudgetStoppedSearchError(IncompleteScanOnBudgetError):
+    """A reader followed a move whose link scan stopped only on time or size.
+
+    Raised by :func:`search_reads` once every read in the command is found, and
+    carrying them in ``reads``: the stopped scan leaves a relative root unplaced,
+    but a root it does not depend on (an absolute one) is still judged, so the
+    caller denies a read that reaches a protected file before it warns (guard
+    branch review of GitHub #958).
+    """
+
+    def __init__(self, detail: str, why: str, reads: list[Read]) -> None:
+        super().__init__(detail, why)
+        self.reads = reads
+
+
 @dataclass
 class _Evaluation:
     """One :func:`search_reads` call's deadline, and the text it already split."""
@@ -723,12 +740,16 @@ def _operand_bound_search_reads(command: str, cwd: str | None) -> list[Read]:
         _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
-    if not any(read.glob for read in reads):
-        return reads
-    default_expansion = default_glob_semantics(command)
-    return [
-        replace(read, default_expansion=default_expansion) if read.glob else read for read in reads
-    ]
+    if any(read.glob for read in reads):
+        default_expansion = default_glob_semantics(command)
+        reads = [
+            replace(read, default_expansion=default_expansion) if read.glob else read
+            for read in reads
+        ]
+    if tracker.budget_stop is not None:
+        detail, why = tracker.budget_stop
+        raise BudgetStoppedSearchError(detail, why, reads)
+    return reads
 
 
 def _marked_physical(reads: list[Read], places: Sequence[str]) -> list[Read]:
@@ -753,17 +774,23 @@ def _at_or_below(path: str, place: str) -> bool:
 
 @fails_closed
 def protected_reached(
-    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    *,
+    is_exempt: ExemptHook | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, searched root)`` when one of ``reads`` reaches a protected file in ``index``.
 
     ``is_exempt`` skips a protected file the caller confirmed safe to read. A read
     that follows links is also judged on what lies behind each link below its root
-    (Plan 00613: a worktree's seeded links into the main checkout). A raise while
+    (Plan 00613: a worktree's seeded links into the main checkout). A link walk that
+    stops before judging every link is handed to ``on_stopped`` and the other reads
+    are still judged (GitHub #952); with no ``on_stopped`` it fails closed. A raise while
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
     every caller denies: a read that could not be judged is never allowed.
     """
-    reach = protected_reach(reads, index, is_exempt=is_exempt)
+    reach = protected_reach(reads, index, is_exempt=is_exempt, on_stopped=on_stopped)
     return None if reach is None else (reach.pattern, reach.root)
 
 
@@ -781,7 +808,11 @@ class Reach:
 
 
 def protected_reach(
-    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    *,
+    is_exempt: ExemptHook | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> Reach | None:
     """:func:`protected_reached`, saying also whether a link was followed to the file."""
     for read in reads:
@@ -798,7 +829,9 @@ def protected_reach(
         if read.follows is LinkFollow.NONE:
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
-        hit = reached_through_links(root, read.follows, index, is_exempt=is_exempt)
+        hit = reached_through_links(
+            root, read.follows, index, is_exempt=is_exempt, on_stopped=on_stopped
+        )
         if hit is not None:
             return Reach(hit, root, True)
     return None
@@ -1621,6 +1654,10 @@ class _SearchCwds:
     cdpath: bool = False
     # A computed move's link scan did not finish: a later reader is denied (review D2).
     unscanned: bool = False
+    # Why each scan that left it unscanned stopped (GitHub #958: only time or size warns).
+    unscanned_causes: list[str] = field(default_factory=list)
+    # A reader ran after a scan stopped on time or size: what it says, and why the scan stopped.
+    budget_stop: tuple[str, str] | None = None
     # The whole command, for what a move's spelling depends on (git's top level).
     command: str = ""
     # The directory links a computed move's scan found: a later reader may pass through one.
@@ -1653,6 +1690,7 @@ class _SearchCwds:
         scan = scan_project_links(root) if root else None
         if scan is not None and not scan.complete:
             self.unscanned = True
+            self.unscanned_causes.append(scan.reason)
         if scan is not None:
             self.computed_links.extend(scan.value.directory_links)
         if scan is not None and scan.value.named is not None:
@@ -2049,12 +2087,27 @@ def _command_reads(
         # started stays a base, so a move read twice never loses the real one.
         here = tuple(dict.fromkeys((*here, *current)))
     head = posixpath.basename(words[0])
+    placed_only = False
     if tracker.unscanned and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         # Review D2: the reader may run from a directory the unfinished scan never reached.
-        raise IncompleteScanError(
-            "a computed directory change's link scan stopped before it finished"
-        )
-    if tracker.computed_links and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+        detail = "a computed directory change's link scan stopped before it finished"
+        causes = tracker.unscanned_causes
+        if not (causes and all(cause in BUDGET_SCAN_STOPS for cause in causes)):
+            raise IncompleteScanError(detail)
+        # GitHub #958: a scan stopped on time or size only is the guard unable to judge
+        # where this reader runs, so its relative roots and the stand-in roots for them
+        # are left to the advisory. An absolute root does not depend on the move and is
+        # still found, so a read of a protected tree is judged (guard-branch review).
+        if tracker.budget_stop is None:
+            tracker.budget_stop = (detail, causes[0])
+        placed_only = True
+        here = ()
+    if (
+        tracker.computed_links
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
         # Round 6 class sweep: after a computed move the shell may sit above a directory
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.
         for link in dict.fromkeys(tracker.computed_links):
@@ -2064,7 +2117,14 @@ def _command_reads(
             raise UncertainReadRootError(
                 tracker.unplaceable, "a reader runs after a move the guard cannot place"
             )
-    if tracker.lost and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+    if (
+        tracker.lost
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
+        # After a budget stop only an absolute root is judged: the stand-in roots below
+        # (the project root and each place a move could land) stand for a relative one.
         yield Read(_EVERYTHING, view=TreeView.ALL)
         # A directory link out of the project is under no indexed file: each place a
         # move could have reached, the links among them, is read as a root too.
