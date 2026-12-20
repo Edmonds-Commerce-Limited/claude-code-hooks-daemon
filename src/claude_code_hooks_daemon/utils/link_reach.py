@@ -72,8 +72,9 @@ class _Stopped(Exception):
 class _OutOfBudget(_Stopped):
     """The judgement ran past its deadline or a cap: only time or size stopped it.
 
-    The one stop an ``on_stopped`` listener is told of (GitHub #952): every other
-    stop (no link index, a target that cannot be stat-ed or listed) fails closed.
+    The one stop an ``on_stopped`` listener is told of (GitHub #952), including a link
+    index that is not available (GitHub #994): every other stop (a target that cannot
+    be stat-ed or listed) fails closed.
     """
 
 
@@ -144,7 +145,9 @@ class _Links:
             # project's links are judged, and only the link index lists them all.
             indexed = self._index_links()
             if indexed is None:
-                raise _Stopped("the project's link index is not available")
+                # GitHub #994, owner rule 41: an index still building, or past its size or
+                # time cap, is a budget stop; the caller warns, and a real link still denies.
+                raise _OutOfBudget("the project's link index is not available")
             return list(indexed)
         return self._walk(lexical)
 
