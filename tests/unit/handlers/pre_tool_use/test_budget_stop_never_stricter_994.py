@@ -116,9 +116,9 @@ def _verdicts(
 
 
 def _assert_never_stricter(in_time: Decision, spent: Decision, command: str) -> None:
-    assert not (spent is Decision.DENY and in_time is not Decision.DENY), (
-        f"{command!r}: allowed in time but denied with the deadline spent"
-    )
+    assert not (
+        spent is Decision.DENY and in_time is not Decision.DENY
+    ), f"{command!r}: allowed in time but denied with the deadline spent"
 
 
 class TestTheQuarantineGuard:
