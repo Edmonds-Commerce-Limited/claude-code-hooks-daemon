@@ -1,7 +1,7 @@
 # Callout: guard fixtures have one sanctioned route, and a dropped context test has a direct check
 
 **Plan**: none (GitHub #1000)
-**Audience**: agents running the acceptance playbook
+**Audience**: operators
 
 **`hooks-daemon acceptance-fixture setup|cleanup <N|title>`** performs one acceptance test's declared setup or cleanup. It names the test by its number in the generated playbook or by its exact title. Use it when the guard under test refuses its own fixture through the Bash tool. `secret_file_guard`'s vault probes are the case that needed it: they write a file at a protected name, which the guard denies. It is not a way around the guard:
 
