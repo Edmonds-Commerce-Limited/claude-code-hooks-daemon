@@ -198,16 +198,38 @@ tester follows it and names no machine's root when rendered.
 - **In the repository, not `/tmp`.** `project_containment` denies a write
   outside the repository root. A deny probe whose handler has regressed then
   leaves its file somewhere gitignored and disposable.
+
 - **Not `untracked/scratch/`.** That directory is where agents are told to
   put working notes. When the two shared it, an exclusion written for the
   notes (`lint_on_edit.options.exclude_paths`) also covered the lint
   fixtures, and eight DENY probes stopped matching their own input
   (Plan 00422 N2 and N11).
+
 - **The harness enforces the boundary.** `playbook_harness.vet_probe_commands`
   refuses any `setup_commands` or `cleanup_commands` that acts outside
   `untracked/acceptance/`.
   `test_no_probe_acts_on_the_human_scratch_directory` fails if any block's
   command, payload, setup or cleanup names `untracked/scratch/`.
+
+- **A fixture the guard itself refuses: `hooks-daemon acceptance-fixture`.**
+  Some setups are denied through the Bash tool by the guard under test:
+  `secret_file_guard`'s vault probes write a file whose name matches a
+  protected glob. `hooks-daemon acceptance-fixture setup <N|title>` (and
+  `cleanup` after) is the ONE sanctioned route for such a fixture. It is not
+  a way around the guard:
+
+  - it takes only a phase and a test, by its playbook number or its exact
+    title, and the commands and content come from that block alone;
+  - it runs only the shapes `vet_probe_commands` accepts, as plain
+    filesystem operations with no shell;
+  - it refuses `..`, any path outside `untracked/acceptance/`, and a symlink
+    anywhere below the project root;
+  - it vets every command before the first one runs.
+
+  Never reach the fixture another way (an interpreter, a different
+  redirect): going around a refusal with another tool is the defect, even
+  when the file is harmless.
+
 - **Never exclude the acceptance root from a guard.** A probe that cannot be
   denied proves nothing. `tests/integration/test_acceptance_contract.py`
   drives every declared probe against this project's real config and fails

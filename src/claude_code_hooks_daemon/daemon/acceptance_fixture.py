@@ -46,17 +46,25 @@ class FixtureRefusedError(Exception):
     """The fixture was not performed; the message says why and nothing was changed."""
 
 
-def find_block(blocks: Sequence[dict[str, Any]], title: str) -> dict[str, Any]:
-    """The one playbook block whose title is exactly ``title``.
+def find_block(blocks: Sequence[dict[str, Any]], test: str) -> dict[str, Any]:
+    """The one playbook block that ``test`` names: its playbook number, or its exact title.
+
+    The number is the one the generated playbook shows (``#### Test N``); it moves
+    when a handler is added, so the title is the stable choice in a script.
 
     Raises:
-        FixtureRefusedError: No block, or more than one, carries that title.
+        FixtureRefusedError: No block, or more than one, matches.
     """
-    found = [block for block in blocks if block.get("title") == title]
+    if test.isdigit():
+        found = [block for block in blocks if block.get("test_number") == int(test)]
+        named = f"numbered {test}"
+    else:
+        found = [block for block in blocks if block.get("title") == test]
+        named = f"titled {test!r}"
     if not found:
-        raise FixtureRefusedError(f"no acceptance test is titled {title!r}")
+        raise FixtureRefusedError(f"no acceptance test is {named}")
     if len(found) > 1:
-        raise FixtureRefusedError(f"{len(found)} acceptance tests are titled {title!r}")
+        raise FixtureRefusedError(f"{len(found)} acceptance tests are {named}")
     return found[0]
 
 
