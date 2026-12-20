@@ -39,7 +39,9 @@ time each took the next free number from the same `main` and collided on it
 order bought nothing. Two open pull requests that pick the same slug meet as
 an ordinary add/add conflict, which is a reason to make the slug specific.
 A name that already carries a three-digit prefix from before this rule stays
-valid until the release folds it in.
+valid until the release folds it in. Never name a callout `readme.md`, in any
+case: only the exact `README.md` is set apart, so a lowercase one would be
+folded in as a callout.
 
 ## File structure (mandatory schema)
 

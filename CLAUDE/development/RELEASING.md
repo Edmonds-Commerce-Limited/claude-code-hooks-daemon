@@ -881,7 +881,7 @@ upgrade guide so the provenance of each sentence survives:
 
 ```bash
 mkdir -p "CLAUDE/UPGRADES/v{MAJOR}/v{PREV}-to-v{NEW}/release-notes"
-for callout in $(git ls-files 'CLAUDE/UPGRADES/UNRELEASED/release-notes/*.md' \
+for callout in $(git ls-files ':(glob)CLAUDE/UPGRADES/UNRELEASED/release-notes/*.md' \
     ':!CLAUDE/UPGRADES/UNRELEASED/release-notes/README.md'); do
   git mv "$callout" "CLAUDE/UPGRADES/v{MAJOR}/v{PREV}-to-v{NEW}/release-notes/"
 done
