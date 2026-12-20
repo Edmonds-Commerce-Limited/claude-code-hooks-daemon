@@ -6755,6 +6755,15 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
                             directory_links.append(entry.path)
                     elif _entry_may_be_directory(entry):
                         queue.append(entry.path)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            # GitHub #994: removed (or replaced by a file) since it was queued; it holds
+            # no link and no `cd` lands in it, so the scan is not stopped by it.
+            log_and_continue(
+                logger,
+                exc,
+                reason="a directory removed while the link scan walked it holds no link",
+                level=logging.DEBUG,
+            )
         except OSError as exc:
             log_and_continue(
                 logger,
