@@ -2648,6 +2648,7 @@ _MODULE_SHAPED: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _QUOTE_CHARS: Final = "'\"`"
 _TOKEN_PUNCTUATION: Final = ",;:()'\"`"
 _CONTENT_PATH_PRECEDERS: Final = "/\\~$:=@"
+_LITERAL_BRACKETS: Final = "[]{}"
 
 
 _DOTTED_WORD_ANYWHERE: Final = re.compile(r"[A-Za-z0-9_]\.[A-Za-z0-9_]")
@@ -3455,6 +3456,39 @@ def _is_config_extension(part: str) -> bool:
     )
 
 
+# What precedes a string literal that is a path: the opening of a file-open or
+# path-building call (any earlier arguments on the line allowed), a `"./" +`
+# prefix, or a `/` path join. Common call shapes only; obfuscation is not chased.
+_PATH_CALL_BEFORE_LITERAL: Final = re.compile(
+    r"(?:"
+    r"(?<![\w.])open|\bos\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Stat|Lstat|Remove|Mkdir)"
+    r"|\bioutil\.(?:ReadFile|WriteFile)|\b(?:Pure(?:Posix|Windows)?)?(?:Posix|Windows)?Path"
+    r"|\b(?:os\.path|posixpath|ntpath|filepath|path)\.[Jj]oin|\bpath\.resolve|\.joinpath"
+    r"|\b(?:read|write|append)File(?:Sync)?|\bcreate(?:Read|Write)Stream"
+    r"|\b(?:exists|stat|lstat|unlink|readdir|mkdir|rm|access)Sync"
+    r"|\bFile(?:InputStream|OutputStream|Reader|Writer)?"
+    r")\(\s*(?:[^\n]*,\s*)?$"
+    r"|[\"'`]\./[\"'`]\s*\+\s*$"
+    r"|/\s*$"
+)
+
+
+def _is_path_call_argument(command: str, token: str) -> bool:
+    """Whether ``token`` is a whole string literal handed to a file-open or path-building call."""
+    for match in re.finditer(re.escape(token), command):
+        start, end = match.span()
+        if (
+            start == 0
+            or not _is_quote(command[start - 1])
+            or command[end : end + 1] != command[start - 1]
+        ):
+            continue
+        line_start = command.rfind("\n", 0, start) + 1
+        if _PATH_CALL_BEFORE_LITERAL.search(command[line_start : start - 1]) is not None:
+            return True
+    return False
+
+
 def _is_source_identifier(token: str, pattern: str) -> bool:
     """Whether ``token``, matched by ``pattern`` in authored source, is a dotted identifier.
 
@@ -3727,6 +3761,10 @@ def iter_protected_mentions(
             dots_hidden=dots_hidden,
         )
         core = word.strip(_TOKEN_PUNCTUATION)
+        # The token as an id in source: a table row or list attaches its opening
+        # bracket to the quoted literal, and an id prefix ends in a dot (GitHub #969).
+        literal = core.strip(_LITERAL_BRACKETS)
+        ident = literal.rstrip(".")
         if (
             found is None
             and index is not None
@@ -3766,13 +3804,14 @@ def iter_protected_mentions(
         if (
             found is not None
             and context == "content"
-            and _is_source_identifier(core, found)
+            and _is_source_identifier(ident, found)
+            and not _is_path_call_argument(command, literal)
             and not _names_a_present_file(
-                core, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
+                ident, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
             )
         ):
             if present_index is None and index_unavailable is not None:
-                index_unavailable.append(core)
+                index_unavailable.append(ident)
             return None
         if (
             found is not None
