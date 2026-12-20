@@ -337,7 +337,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             )
             placed = self._budget_stopped_reach(stop)
             if placed is not None:
-                return (placed, placed)
+                return placed
             return self._literal_finding_or_advisory(
                 hook_input, _BUDGET_STOP_REASON.format(why=_stop_why(stop))
             )
@@ -423,15 +423,30 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             )
             return None
 
-    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> str | None:
-        """The artefact glob a read the stop left placed reaches (an absolute root), else None."""
+    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> tuple[str, str] | None:
+        """``(glob, detail)`` when a read the stop left placed reaches an artefact, else None.
+
+        A placed read whose own link walk failed closed is a give-up deny that says why
+        (GitHub #998), never a bare glob.
+        """
         if not isinstance(stop, recursive_search.BudgetStoppedSearchError) or not stop.reads:
             return None
         index = self._index(self._effective_globs())
         if index is None:
             return None
-        reached = recursive_search.protected_reached(stop.reads, index, on_stopped=_ignore_stop)
-        return None if reached is None else reached[0]
+        failed: list[str] = []
+        reached = recursive_search.protected_reached(
+            stop.reads, index, on_stopped=_ignore_stop, on_fail_closed=failed.append
+        )
+        if reached is None:
+            return None
+        if failed:
+            finding = fail_closed_finding(
+                self._effective_globs(), _LinkWalkFailedClosedError(failed[0]).reason
+            )
+            if finding is not None:
+                return finding
+        return (reached[0], reached[0])
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
