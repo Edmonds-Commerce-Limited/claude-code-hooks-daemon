@@ -59,11 +59,15 @@ _STRING_RUNNERS = frozenset(
         "mawk",
     }
 )
-#: A command that feeds text to a shell on stdin (`... | bash`) or by a here-string
-#: runs a quoted `gh ...` it carries, so no quoted mention in it is read as text.
-_FEEDS_A_SHELL = re.compile(
-    r"\|\s*(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:\S*/)?(?:ba|z|da|k|fi)?sh\b|<<<"
-)
+_HERE_STRING = "<<<"
+_PIPE = "|"
+#: Privilege wrappers whose leading `-x` option words are skipped to reach the program.
+_ELEVATORS = frozenset({"sudo", "doas"})
+_OPTION_PREFIX = "-"
+_PATH_SEPARATOR = "/"
+#: A shell name at the start of a word or of a path component: `bash`, `sh;`, `/bin/zsh`.
+#: No repetition, so matching is linear in the word.
+_SHELL_NAME_START = re.compile(r"(?:ba|z|da|k|fi)?sh\b")
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
@@ -108,7 +112,7 @@ def uncommented_view_segment(command: str, noun: str) -> str | None:
     Returned from the `gh` word on, as it appears in the command-position view.
     """
     pattern = _view_pattern(noun)
-    quoted_is_text = _FEEDS_A_SHELL.search(command) is None
+    quoted_is_text = not feeds_a_shell(command)
     for segment in command_position_code_segments(command):
         for match in pattern.finditer(segment):
             if quoted_is_text and _inside_quoted_word(segment, match.start()):
@@ -117,6 +121,30 @@ def uncommented_view_segment(command: str, noun: str) -> str | None:
             if not _asks_for_comments(view):
                 return view
     return None
+
+
+def feeds_a_shell(command: str) -> bool:
+    """Whether ``command`` feeds text to a shell on stdin (`... | bash`) or by a here-string.
+
+    Such a command runs a quoted `gh ...` it carries, so no quoted mention in it is read
+    as text. After each `|` the first word is the program, past a `sudo`/`doas` and its
+    leading option words; it names a shell when the word, or a component of its path,
+    starts with a shell name. One pass over the words, so the time is linear.
+    """
+    if _HERE_STRING in command:
+        return True
+    for piece in command.split(_PIPE)[1:]:
+        words = piece.split()
+        at = 0
+        if words and words[0] in _ELEVATORS:
+            at = 1
+            while at < len(words) and words[at].startswith(_OPTION_PREFIX) and len(words[at]) > 1:
+                at += 1
+        if at < len(words) and any(
+            _SHELL_NAME_START.match(part) for part in words[at].split(_PATH_SEPARATOR)
+        ):
+            return True
+    return False
 
 
 def _inside_quoted_word(segment: str, position: int) -> bool:
