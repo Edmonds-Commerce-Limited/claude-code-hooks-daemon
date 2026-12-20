@@ -444,6 +444,14 @@ slip is found):
 what it adds, and anything the seat must configure. A seat does not detect a
 moved branch by itself, so an unannounced push is invisible to it.
 
+**Before a merge into a release line that adds or changes a callout** (an RC
+or a `release/X.Y.Z` integration line listed in `branches.integration_lines`):
+run `tests/integration/test_pending_release_notes_holding_area.py` on the
+merged tree, and merge only when it passes. QA CI runs only for `main`, so a
+merge pushed to a release line runs no CI. A callout the release cannot fold in
+(an `**Audience**` outside the closed set, say) would otherwise surface only at
+the cut, which runs this same test.
+
 **Installing on a client seat** uses the guarded unreleased install in
 `scripts/upgrade.sh`:
 
