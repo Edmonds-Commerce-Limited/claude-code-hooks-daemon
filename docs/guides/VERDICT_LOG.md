@@ -43,6 +43,19 @@ One JSON object per line:
 | `mode`       | Derived from `verdict`: `"block"` for deny/ask/defer (a defer is a postponement, not a refusal, but it still stops this call from proceeding), `"advisory"` otherwise. This is NOT each handler's own configured block/warn option (no generic way to read that) — it is what actually happened on this call. |
 | `overridden` | `true` only on the synthetic escape-hatch record (see below); `false` on every normal per-handler entry.                                                                                                                                                                                                      |
 
+### Why a deny did not judge the call: `cause` and `exc`
+
+Every line also carries `cause` and `exc`, both `null` on an ordinary verdict.
+They are set when a deny did not judge the call on its merits:
+
+- `cause` is one fixed label, never free text: `handler-exception` (a safety
+  guard raised and the chain denied in its place), `not-judged-in-time`,
+  `input-too-large` or `word-placement-unresolved`;
+- `exc` is the exception's class name, never its message.
+
+When the daemon CLI is itself refused, a plain file read of this log still
+shows a deny's cause. The daemon writes no other log file.
+
 ### Every matched handler gets its OWN verdict, not the chain's merged one
 
 A dispatch can match several handlers. The daemon's most-restrictive-wins
