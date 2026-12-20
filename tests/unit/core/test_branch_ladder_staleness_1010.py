@@ -165,12 +165,13 @@ class TestAStaleMergedBranchUnderTheCap:
         assert pressure.refuses
         assert pressure.stale == ("done",)
 
-    def test_is_held_while_the_open_pool_is_within_its_cap(self, repo: Path) -> None:
+    def test_stays_silent_while_the_open_pool_is_within_its_cap(self, repo: Path) -> None:
+        # A merged branch is stale from day 0, so a held pool must not escalate on it:
+        # creation goes ahead, and every repository with a merged branch would be warned.
         labels = self._stale_label(_merged(repo, "done"))
         config = _config(wip_cap=5)
+        assert creation_verdict(repo, config, "fresh", labels=labels).decision != "deny"
 
-        pressure = _pressure(repo, config, Pool.MERGED, labels)
+        reading = try_pool_pressures(repo, config, labels)
 
-        assert pressure.level == LadderLevel.BLOCK
-        assert not pressure.refuses
-        assert pressure.held_by_open_pool
+        assert [p for p in reading.pressures if p.pool == Pool.MERGED] == []
