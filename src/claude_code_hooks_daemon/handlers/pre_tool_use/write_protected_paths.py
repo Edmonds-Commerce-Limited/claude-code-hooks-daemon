@@ -350,6 +350,8 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
 GIT_SCAN_JUDGED_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"rm", "mv"})
 _GIT: Final[str] = "git"
+#: A text that may hold a command substitution, and so has a second view to judge.
+_HOLDS_SUBSTITUTION: Final[re.Pattern[str]] = re.compile(r"\$\(|`")
 _EVAL: Final[str] = "eval"
 
 #: Every command this handler has a rule for; behind a wrapper it does not
@@ -1181,7 +1183,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             text = command if run is None else run
             pathspecs.update(
                 operand
-                for found in simple_commands(text, known_verbs=_KNOWN_VERBS)
+                for found in simple_commands(text, known_verbs=_KNOWN_VERBS, lift=False)
                 if found.verb == _GIT
                 for operand, _raw in found.file_operand_words
             )
@@ -1221,12 +1223,20 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         IS. A command that names a listed path and is not known to only read is
         denied, whatever wraps it. Code handed to a shell is read as commands.
         """
-        commands = simple_commands(text, known_verbs=_KNOWN_VERBS)
-        for command in commands:
-            glob = self._command_verdict(command, commands, where, depth, judged)
+        # Two views, refused if EITHER refuses: the text split as written (what was
+        # always judged), and the one that reads each closed substitution as a word
+        # so the operands after it are seen (#982). The second only ever adds.
+        views = [False, True] if _HOLDS_SUBSTITUTION.search(text) else [False]
+        for lift in views:
+            commands = simple_commands(text, known_verbs=_KNOWN_VERBS, lift=lift)
+            for command in commands:
+                glob = self._command_verdict(command, commands, where, depth, judged)
+                if glob is not None:
+                    return glob
+            glob = self._read_loop_violation(commands, where)
             if glob is not None:
                 return glob
-        return self._read_loop_violation(commands, where)
+        return None
 
     def _command_verdict(
         self,

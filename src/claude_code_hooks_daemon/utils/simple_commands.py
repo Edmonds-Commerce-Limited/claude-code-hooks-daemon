@@ -365,7 +365,9 @@ def command_verb_index(words: list[str], known: frozenset[str]) -> int:
     return _verb_index(words, known)
 
 
-def simple_commands(command: str, *, known_verbs: frozenset[str]) -> list[SimpleCommand]:
+def simple_commands(
+    command: str, *, known_verbs: frozenset[str], lift: bool = True
+) -> list[SimpleCommand]:
     """Every simple command ``command`` runs.
 
     Args:
@@ -373,13 +375,18 @@ def simple_commands(command: str, *, known_verbs: frozenset[str]) -> list[Simple
         known_verbs: Commands the caller has a rule for. Behind a wrapper this
             module does not know the grammar of, the first later word naming one
             of them is taken to be the command the wrapper runs.
+        lift: Read each closed command substitution as one opaque word with its
+            body as commands of their own. False splits at the substitution
+            as written, so a caller can judge both views.
 
     Returns:
         The commands in order. A part that only sets variables runs nothing and
         is not returned. A quoted-delimiter heredoc body fed to a data sink is
         data, not commands; one fed to a shell is read as commands.
     """
-    text = lift_substitutions(strip_quoted_heredoc_bodies(command))
+    text = strip_quoted_heredoc_bodies(command)
+    if lift:
+        text = lift_substitutions(text)
     known = known_variables(command)
     found: list[SimpleCommand] = []
     segments = [
@@ -415,6 +422,10 @@ _SUBSTITUTION_WORD: Final[str] = "__substitution__"
 _MAX_LIFTED_SUBSTITUTIONS: Final[int] = 256
 
 
+#: Deepest nesting of substitutions that is lifted; past it nothing is lifted.
+_MAX_LIFT_DEPTH: Final[int] = 32
+
+
 def lift_substitutions(text: str) -> str:
     """``text`` with each closed ``$(...)`` and backtick pair made one opaque word.
 
@@ -422,14 +433,34 @@ def lift_substitutions(text: str) -> str:
     ``rm $``, ``echo x`` and a command named ``kit/file``, so the operand after
     the substitution was never judged as one (#982). The outer command keeps its
     words, and each body follows on a line of its own, so it is read as commands
-    too. A substitution whose end cannot be found is left as written.
+    too. A substitution whose end cannot be found is left as written, and so is
+    everything after it. Past :data:`_MAX_LIFT_DEPTH` levels, or
+    :data:`_MAX_LIFTED_SUBSTITUTIONS` substitutions, ``text`` comes back unchanged.
+
+    This is an extra view: a caller judges it IN ADDITION to the unlifted split,
+    never instead of it, because the placeholder hides what a body would print.
     """
+    budget = [_MAX_LIFTED_SUBSTITUTIONS]
+    lines: list[str] = []
+    pending: list[tuple[str, int]] = [(text, 0)]
+    while pending:
+        current, depth = pending.pop(0)
+        outer, bodies = _lift_one_level(current, budget)
+        lines.append(outer)
+        if bodies and depth >= _MAX_LIFT_DEPTH:
+            return text
+        pending.extend((body, depth + 1) for body in bodies)
+    return "\n".join(lines) if len(lines) > 1 else text
+
+
+def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
+    """``text`` with its outermost closed substitutions made words, and their bodies."""
     bodies: list[str] = []
     outer: list[str] = []
     index = copied = 0
     quote = ""
     length = len(text)
-    while index < length and len(bodies) < _MAX_LIFTED_SUBSTITUTIONS:
+    while index < length and budget[0] > 0:
         char = text[index]
         if char == "\\" and quote != "'":
             index += 2
@@ -437,24 +468,29 @@ def lift_substitutions(text: str) -> str:
         if char in "'\"" and quote in ("", char):
             quote = "" if quote else char
         elif quote != "'" and char == "$" and text.startswith("(", index + 1):
-            end = None if text.startswith("(", index + 2) else substitution_end(text, index + 1)
-            if end is not None:
-                outer.extend((text[copied:index], _SUBSTITUTION_WORD))
-                bodies.append(text[index + 2 : end - 1])
-                index = copied = end
+            if text.startswith("(", index + 2):
+                index += 1
                 continue
+            end = substitution_end(text, index + 1)
+            if end is None:
+                break
+            outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+            bodies.append(text[index + 2 : end - 1])
+            budget[0] -= 1
+            index = copied = end
+            continue
         elif quote != "'" and char == "`":
             end = _closing_backtick(text, index)
-            if end is not None:
-                outer.extend((text[copied:index], _SUBSTITUTION_WORD))
-                bodies.append(text[index + 1 : end])
-                index = copied = end + 1
-                continue
+            if end is None:
+                break
+            outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+            bodies.append(text[index + 1 : end])
+            budget[0] -= 1
+            index = copied = end + 1
+            continue
         index += 1
-    if not bodies:
-        return text
     outer.append(text[copied:])
-    return "\n".join(["".join(outer), *(lift_substitutions(body) for body in bodies)])
+    return "".join(outer), bodies
 
 
 def _closing_backtick(text: str, start: int) -> int | None:

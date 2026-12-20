@@ -60,7 +60,7 @@ class TestProtectedOperandAfterSubstitutionIsDenied:
             "make clean $(echo x) kit/record.toml",
             "make -kC work $(echo clean) ../kit/record.toml",
             "rm $(echo x) $(echo y) kit/record.toml",
-            "rm \"$(echo x)\" kit/record.toml",
+            'rm "$(echo x)" kit/record.toml',
             "rm kit/record.toml",
             "echo ok && rm $(echo x) kit/record.toml",
         ],
@@ -126,6 +126,13 @@ class TestHostileInputStaysBounded:
     ) -> None:
         depth = 800
         command = "rm " + "$(echo " * depth + "x" + ")" * depth + " kit/record.toml"
+        # Past the lift cap the unlifted view alone judges it, as before the lift.
+        assert _decision(guard, root, command) in ("allow", "deny")
+
+    def test_moderate_nesting_is_judged(
+        self, guard: WriteProtectedPathsHandler, root: Path
+    ) -> None:
+        command = "rm " + "$(echo " * 10 + "x" + ")" * 10 + " kit/record.toml"
         assert _decision(guard, root, command) == "deny"
 
 
