@@ -187,6 +187,8 @@ class CleanupReport:
         skipped: ``"<name>: <reason>"`` for every branch left alone.
         commands: Commands to run by hand (advice, restore lines, remote deletes).
         deleted_remote: Remote branches removed, as ``<remote>/<name>``.
+        deleted_orphan_refs: Local remote-tracking refs no configured remote owns,
+            removed locally only (full ref names; nothing is pushed).
         remaining: Branches proven for deletion that this run did not delete
             (``<name>``, or ``<remote>/<name>`` for a remote copy).
         stopped: Why a bulk run ended early (interrupt or failed batch), else None.
