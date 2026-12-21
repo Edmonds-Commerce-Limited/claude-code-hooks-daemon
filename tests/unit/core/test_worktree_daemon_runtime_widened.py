@@ -119,42 +119,71 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _assets(found: dict[str, str] | None) -> object:
-    """A stand-in for ``_published_assets`` answering ``found`` for any tag."""
-    return lambda _worktree, _tag: found
+_BODY = "# Release v3.80.9 - A\n\nNotes\n"
 
 
-def _artifacts(worktree: Path, *extra: tuple[str, bytes]) -> Path:
+def _assets(found: dict[str, str] | None, body: str = _BODY) -> object:
+    """A stand-in for ``_published_release``: ``found`` as its assets, or no release."""
+    release = None if found is None else worktree_daemon_runtime._Release(body=body, assets=found)
+    return lambda _worktree, _tag: release
+
+
+def _artifacts(worktree: Path, *extra: tuple[str, bytes], body: str = _BODY) -> Path:
     folder = worktree / "untracked" / "release-artifacts"
     folder.mkdir(parents=True)
-    (folder / "github-release-body.md").write_text("# Release v3.80.9 - A\n", encoding="utf-8")
+    (folder / "github-release-body.md").write_text(body, encoding="utf-8")
     for name, data in extra:
         (folder / name).write_bytes(data)
     return folder
 
 
 class TestTheReleaseCheck:
-    def test_a_published_release_gives_its_asset_digests(
+    def test_a_published_release_gives_its_body_and_asset_digests(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         asset = {"name": "upgrade.sh", "digest": _digest(b"x")}
-        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.9", "isDraft": False, "assets": [asset]})
-        found = worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9")
-        assert found == {"upgrade.sh": _digest(b"x")}
+        shown = {"tagName": "v3.80.9", "isDraft": False, "body": _BODY, "assets": [asset]}
+        _fake_gh(tmp_path, monkeypatch, shown)
+        found = worktree_daemon_runtime._published_release(tmp_path, "v3.80.9")
+        assert found == worktree_daemon_runtime._Release(
+            body=_BODY, assets={"upgrade.sh": _digest(b"x")}
+        )
 
     def test_a_draft_does_not_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.9", "isDraft": True, "assets": []})
-        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
+        shown = {"tagName": "v3.80.9", "isDraft": True, "body": _BODY, "assets": []}
+        _fake_gh(tmp_path, monkeypatch, shown)
+        assert worktree_daemon_runtime._published_release(tmp_path, "v3.80.9") is None
 
     def test_another_tag_does_not_count(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.8", "isDraft": False, "assets": []})
-        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
+        shown = {"tagName": "v3.80.8", "isDraft": False, "body": _BODY, "assets": []}
+        _fake_gh(tmp_path, monkeypatch, shown)
+        assert worktree_daemon_runtime._published_release(tmp_path, "v3.80.9") is None
 
     def test_no_gh_does_not_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
-        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
+        assert worktree_daemon_runtime._published_release(tmp_path, "v3.80.9") is None
+
+
+class TestTheLocalBodyMustBeThePublishedOne:
+    """Review F1 on 92a380ab6: an edit awaiting ``gh release edit`` is the only copy."""
+
+    def test_a_body_edited_after_publishing_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets({}))
+        worktree = _self_install_worktree(tmp_path)
+        _artifacts(worktree, body=_BODY + "\nA corrected note not yet published.\n")
+        assert removal_blockers(worktree)
+
+    def test_trailing_blanks_and_line_endings_do_not_count_as_an_edit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets({}))
+        worktree = _self_install_worktree(tmp_path)
+        _artifacts(worktree, body=_BODY.replace("\n", "  \r\n") + "\n\n")
+        assert removal_blockers(worktree) == ()
 
 
 _NAMED = [
@@ -231,11 +260,11 @@ class TestTheWidenedNamesAreRegenerable:
     ) -> None:
         asked: list[str] = []
 
-        def published(_worktree: Path, tag: str) -> dict[str, str]:
+        def published(_worktree: Path, tag: str) -> worktree_daemon_runtime._Release:
             asked.append(tag)
-            return {}
+            return worktree_daemon_runtime._Release(body=_BODY, assets={})
 
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", published)
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", published)
         worktree = _self_install_worktree(tmp_path)
         _artifacts(worktree)
         assert removal_blockers(worktree) == ()
@@ -245,7 +274,7 @@ class TestTheWidenedNamesAreRegenerable:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         found = {"upgrade.sh": _digest(b"#!/bin/sh\n"), "SHA256SUMS": _digest(b"sums")}
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(found))
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets(found))
         worktree = _self_install_worktree(tmp_path)
         _artifacts(worktree, ("upgrade.sh", b"#!/bin/sh\n"))
         assert removal_blockers(worktree) == ()
@@ -356,7 +385,7 @@ class TestWhatTheWideningStillKeeps:
     def test_an_unpublished_release_body_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(None))
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets(None))
         worktree = _self_install_worktree(tmp_path)
         _artifacts(worktree)
         assert removal_blockers(worktree)
@@ -364,7 +393,7 @@ class TestWhatTheWideningStillKeeps:
     def test_a_release_body_naming_no_version_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets({}))
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets({}))
         worktree = _self_install_worktree(tmp_path)
         folder = _artifacts(worktree)
         (folder / "github-release-body.md").write_text("Draft notes\n", encoding="utf-8")
@@ -373,7 +402,7 @@ class TestWhatTheWideningStillKeeps:
     def test_a_file_that_is_no_asset_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets({}))
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets({}))
         worktree = _self_install_worktree(tmp_path)
         _artifacts(worktree, ("draft.md", b"x\n"))
         assert removal_blockers(worktree)
@@ -382,7 +411,7 @@ class TestWhatTheWideningStillKeeps:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         found = {"upgrade.sh": _digest(b"published\n")}
-        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(found))
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_release", _assets(found))
         worktree = _self_install_worktree(tmp_path)
         _artifacts(worktree, ("upgrade.sh", b"edited locally\n"))
         assert removal_blockers(worktree)

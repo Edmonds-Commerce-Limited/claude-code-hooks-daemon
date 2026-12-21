@@ -24,7 +24,8 @@ The N3 ruling, from three stuck release worktrees:
 - ``untracked/lsp-venv`` as a link whose realpath is a direct ``untracked/venv-*`` child
   of the same worktree (R1; only the link goes);
 - ``untracked/release-artifacts/`` holding ``github-release-body.md``, once the release
-  its first line names is published on GitHub, and otherwise only that release's assets
+  its first line names is published on GitHub with that same body (trailing blanks
+  aside), and otherwise only that release's assets
   with an equal GitHub sha256 digest (R2). This needs the network, and an answer it
   cannot get keeps the entry;
 - ``untracked/agent-reports/`` whose every file is byte-identical to a blob already in
@@ -49,6 +50,7 @@ import re
 import socket
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
@@ -114,8 +116,8 @@ _RELEASE_ARTIFACTS: Final[str] = "release-artifacts"
 _RELEASE_BODY: Final[str] = "github-release-body.md"
 #: The first line of a release body names its release: ``# Release v3.80.11 - Title``.
 _RELEASE_HEADING: Final[re.Pattern[str]] = re.compile(r"^# Release (v\d+\.\d+\.\d+)(?:\s|$)")
-#: The longest first line read from a release body.
-_HEADING_BYTES: Final[int] = 512
+#: The longest release body compared; a longer file is kept unread past this.
+_BODY_BYTES: Final[int] = 1 << 20
 _GH: Final[str] = "gh"
 #: GitHub's asset digest form, and the read size when hashing a file to compare.
 _SHA256_PREFIX: Final[str] = "sha256:"
@@ -275,15 +277,19 @@ def _published_artifacts(worktree: Path, target: Path) -> bool:
 
 
 def _published_body(worktree: Path, body: Path) -> bool:
-    """A release body whose first line names a release GitHub has published."""
+    """A release body that IS the body of the release its first line names."""
     return body.is_file() and _body_release_assets(worktree, body) is not None
 
 
 def _body_release_assets(worktree: Path, body: Path) -> dict[str, str] | None:
-    """The asset digests of the published release the body's heading names, else None."""
+    """The asset digests of the published release the body is, else None.
+
+    The local body must equal the published one (trailing blanks aside): a body edited
+    after publishing, waiting for ``gh release edit``, is the only copy of that edit.
+    """
     try:
         with body.open("r", encoding="utf-8", errors="replace") as handle:
-            heading = handle.readline(_HEADING_BYTES)
+            local = handle.read(_BODY_BYTES + 1)
     except OSError as exc:
         log_and_continue(
             logger,
@@ -291,8 +297,19 @@ def _body_release_assets(worktree: Path, body: Path) -> dict[str, str] | None:
             reason=f"worktree_daemon_runtime: {body} could not be read, so it is kept",
         )
         return None
-    named = _RELEASE_HEADING.match(heading)
-    return None if named is None else _published_assets(worktree, named.group(1))
+    named = _RELEASE_HEADING.match(local)
+    if named is None or len(local) > _BODY_BYTES:
+        return None
+    release = _published_release(worktree, named.group(1))
+    if release is None or _normalised(release.body) != _normalised(local):
+        return None
+    return release.assets
+
+
+def _normalised(text: str) -> str:
+    """``text`` with line endings unified and trailing blanks dropped, per line and at the end."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    return "\n".join(line.rstrip() for line in lines).rstrip()
 
 
 def _sha256_of(path: Path) -> str | None:
@@ -311,15 +328,23 @@ def _sha256_of(path: Path) -> str | None:
     return f"{_SHA256_PREFIX}{digest.hexdigest()}"
 
 
-def _published_assets(worktree: Path, tag: str) -> dict[str, str] | None:
-    """``{asset name: "sha256:<hex>"}`` of the published release ``tag``, else None.
+@dataclass(frozen=True)
+class _Release:
+    """A published release: its body, and ``{asset name: "sha256:<hex>"}``."""
+
+    body: str
+    assets: dict[str, str]
+
+
+def _published_release(worktree: Path, tag: str) -> _Release | None:
+    """The published release ``tag``, else None.
 
     This needs the network (``gh release view``). A release that is missing, still a
     draft, or cannot be checked at all gives None, so the entry stays (fails closed).
     """
     try:
         shown = subprocess.run(
-            [_GH, "release", "view", tag, "--json", "tagName,isDraft,assets"],
+            [_GH, "release", "view", tag, "--json", "tagName,isDraft,body,assets"],
             cwd=worktree,
             capture_output=True,
             text=True,
@@ -349,13 +374,15 @@ def _published_assets(worktree: Path, tag: str) -> dict[str, str] | None:
     if release.get("isDraft") is not False:
         return None
     assets = release.get("assets")
-    if not isinstance(assets, list):
+    body = release.get("body")
+    if not isinstance(assets, list) or not isinstance(body, str):
         return None
-    return {
+    digests = {
         str(a.get("name")): str(a.get("digest"))
         for a in assets
         if isinstance(a, dict) and a.get("name") and a.get("digest")
     }
+    return _Release(body=body, assets=digests)
 
 
 def _venv_link(worktree: Path, link: Path) -> bool:
