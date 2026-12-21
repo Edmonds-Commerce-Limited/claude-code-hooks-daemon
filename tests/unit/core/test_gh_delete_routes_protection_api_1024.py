@@ -58,6 +58,13 @@ _STILL_JUDGED = [
     "gh api -X DELETE repos/O/R/rulesets/5/history",
     "gh api -X DELETE repos/O/R/RuleSets/5",
     "gh api -X DELETE repos/O/R/branches/main/protection/required_linear_history",
+    # A percent-encoded segment is still refused, whether or not GitHub's router
+    # decodes it (seat .2's review nit).
+    "gh api -X DELETE repos/O/R/rule%73ets/5",
+    "gh api -X DELETE repos/O/R/%72ulesets/5",
+    "gh api -X DELETE orgs/O/rule%73ets/5",
+    "gh api -X DELETE repos/O/R/branches/main/prot%65ction",
+    "gh api -X DELETE repos/O/R/branches/main/protection%2Frequired_signatures",
     # `timeout` is read through only for a call that cannot touch a ref.
     "timeout 30 gh pr merge 5 --delete-branch",
     "timeout 30 gh api -X DELETE repos/O/R/git/refs/heads/x",
