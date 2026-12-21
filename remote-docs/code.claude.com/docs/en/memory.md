@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-20T15:49:12.421323+00:00'
+fetched_at: '2026-12-21T16:15:44.343553+00:00'
 fidelity: converted
-source_sha256: 227b7c4908fffc1e91bd659df6cb17112bb2593f110b53b70278752e19410dc9
+source_sha256: 03c3e8f51ccfd98ba3c7f3a5e8ebd8340de232e48f9d44e6cb939a2c7921493f
 licence: unreviewed
-stale_after: '2027-03-20'
+stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -239,7 +239,9 @@ paths:
 
 A path-scoped rule loads when Claude uses the Read, Write, or Edit tool on a matching file. It also loads when Claude views a matching file with a Bash command that [counts as a read](https://code.claude.com/docs/en/tools-reference.md#edit-tool-behavior), such as `cat` or `head` on a single file.
 
-Each pattern is relative to the rule's base directory:
+If Claude changes a matching file with a shell command such as `sed -i`, the path-scoped rule doesn't load. To give Claude the rule's instructions for those changes too, put the instructions in a rule that [loads when a session starts](#set-up-rules).
+
+Each pattern in `paths` is relative to the rule's base directory:
 
 * **Project rules**: the directory that contains the rule's `.claude` folder
 * **[User-level rules](#user-level-rules)**: the session's [primary working directory](https://code.claude.com/docs/en/permissions.md#working-directories)

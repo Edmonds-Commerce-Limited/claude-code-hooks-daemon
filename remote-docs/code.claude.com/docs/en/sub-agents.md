@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/sub-agents.md
-fetched_at: '2026-12-20T15:49:19.574288+00:00'
+fetched_at: '2026-12-21T16:15:58.650077+00:00'
 fidelity: converted
-source_sha256: 83365c08279bb13f386308d6272da8fba8529b3490b5b99db6248dc644d5ba32
+source_sha256: 3562ea5459c3921aae3f828fe8bf134f305e53d7ca5c1218c552c48469ad402d
 licence: unreviewed
-stale_after: '2027-03-20'
+stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -92,7 +92,7 @@ Explore and Plan start without your CLAUDE.md files and the git status snapshot 
 > | :- | :- | :- |
 > | claude | None of its own; follows the [model order](#choose-a-model) when Claude spawns it as a subagent | When a task doesn't fit a more specialized agent. A catch-all with every tool [available to subagents](#available-tools). Also the default agent for a dispatched [background session](https://code.claude.com/docs/en/agent-view.md); [which permission mode it starts in](https://code.claude.com/docs/en/agent-view.md#permission-mode-model-and-effort) depends on how the session was started |
 > | statusline-setup | Sonnet | When you run `/statusline` to configure your status line |
-> | claude-code-guide | Haiku | When you ask questions about Claude Code features |
+> | claude-code-guide | Haiku. The agent can switch if the [default Haiku](https://code.claude.com/docs/en/model-config.md#model-aliases) isn't available in your cloud provider account or [LLM gateway](https://code.claude.com/docs/en/llm-gateway) and you haven't [pinned one](https://code.claude.com/docs/en/model-config.md#pin-models-for-third-party-deployments). It can then use the [`CLAUDE_CODE_SUBAGENT_MODEL`](#choose-a-model) variable's value, or else your conversation's model | When you ask questions about Claude Code features |
 > | web-fetch | Haiku, or the model of the conversation that starts it [when it can't use Haiku](https://code.claude.com/docs/en/tools-reference.md#which-model-the-web-fetch-subagent-runs-on) | When Claude reads a web page in a [session that uses this subagent](https://code.claude.com/docs/en/tools-reference.md#web-fetch-subagent) |
 
 Built-in subagents are registered by default in interactive sessions. You can restrict them with a deny rule or an environment variable:
@@ -1132,18 +1132,18 @@ In the terminal, Claude Code shows nested subagents as a tree in the subagent pa
 
 ### Concurrent subagent limit
 
-By default, at least 20 subagents can run at once in a session. At the limit, spawning another with the Agent tool fails with `Concurrent subagent limit reached`, and the error tells Claude not to retry. Spawning succeeds again when the running count drops below the limit.
+Claude Code limits how many subagents Claude can run at once in a session. From v2.1.349, the default on your machine depends on its memory:
 
-To change the limit, set [`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`](https://code.claude.com/docs/en/env-vars) to any positive whole number. Requires Claude Code v2.1.217 or later. Sessions with [ultracode](https://code.claude.com/docs/en/model-config.md#adjust-effort-level) active are exempt from the limit.
+* **More than 4 GB**: 64 subagents
+* **4 GB or less**: 32 subagents
 
-The limit blocks only subagents Claude spawns with the Agent tool, but other runs occupy the same slots:
+If you see `Concurrent subagent limit reached`, Claude can start more subagents after running ones finish. To change the limit, set [`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`](https://code.claude.com/docs/en/env-vars) to a positive whole number.
 
-* An in-session fork you start with [`/subtask`](#fork-the-current-conversation) takes a slot while it runs and is never blocked by the limit.
-* [Resuming a subagent](#resume-subagents) that already finished takes a fresh slot without checking the limit, so resumes can push the running count past it.
+Some runs work differently:
 
-Agents that other features run, such as [workflow](https://code.claude.com/docs/en/workflows.md) agents and [agent team](https://code.claude.com/docs/en/agent-teams.md) teammates, follow their own limits instead.
-
-There's no limit on the total number of subagents Claude can spawn over a session.
+* **[`/subtask`](#fork-the-current-conversation) forks and [resumed subagents](#resume-subagents)**: count toward the limit but aren't blocked by it
+* **[Ultracode](https://code.claude.com/docs/en/model-config.md#adjust-effort-level) sessions**: exempt from the limit
+* **[Workflow](https://code.claude.com/docs/en/workflows.md) agents and [agent team](https://code.claude.com/docs/en/agent-teams.md) teammates**: don't count toward the limit
 
 ### Manage subagent context
 

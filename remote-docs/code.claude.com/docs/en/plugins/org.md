@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/org
-fetched_at: '2026-12-20T15:49:17.020364+00:00'
+fetched_at: '2026-12-21T16:15:54.359597+00:00'
 fidelity: converted
-source_sha256: 6bd239ab6634e5db5d9b7be312fc6a26827223c0d2216239a57552ee3e4d9cdf
+source_sha256: 9bd64c74408a1e1cfea1cbed56f013bfb8a3e40194ab95a20f8cd3651bc53eab
 licence: unreviewed
-stale_after: '2027-03-20'
+stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -182,7 +182,9 @@ For the common lockdown, which allows the official marketplace and your own, see
 Both lists apply before anything downloads and again at session start:
 
 * **Before a download**: the lists apply when a user adds a marketplace and on every install, update, refresh, and auto-update.
-* **At session start**: the lists apply again to plugins that are already installed, so an installed plugin whose marketplace source no longer matches doesn't load. `/plugin` lists it with `Marketplace "<name>" is not in the allowed marketplace list` or `Marketplace "<name>" is blocked by enterprise policy`.
+* **At session start**: Claude Code checks installed marketplace plugins again. When a list stops one from loading, `/plugin` shows an error such as one of these:
+  * `Marketplace "<name>" is not in the allowed marketplace list`
+  * `Marketplace "<name>" is blocked by enterprise policy`
 
 Where the two lists are enforced depends on where you set them:
 
