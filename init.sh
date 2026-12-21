@@ -3427,7 +3427,14 @@ _hooks_daemon_in_worktree() {
         return 0
     fi
     [[ "$_HOOKS_DAEMON_RAW_SELF_INSTALL" == "true" ]] || return 1
-    _hd_main="$(_hooks_daemon_linked_worktree_main "$(dirname "$PROJECT_PATH")")" || return 1
+    # Walk up to the first .git with builtins only: a .git directory is a plain or
+    # main checkout and needs no git call, so the dogfood main checkout pays none.
+    local _hd_dir="${PROJECT_PATH%/*}"
+    while [[ -n "$_hd_dir" && ! -e "$_hd_dir/.git" ]]; do
+        _hd_dir="${_hd_dir%/*}"
+    done
+    [[ -n "$_hd_dir" && -f "$_hd_dir/.git" ]] || return 1
+    _hd_main="$(_hooks_daemon_linked_worktree_main "$_hd_dir")" || return 1
     _HOOKS_DAEMON_LINKED_WORKTREE_MAIN="$_hd_main"
     _HOOKS_DAEMON_LINKED_WORKTREE_NESTED=true
     return 0

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A linked git worktree, or a clone of the daemon placed inside one, never builds a venv or starts a daemon: the hooks give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
+- A linked git worktree, or a clone of the daemon placed inside one, never builds a venv, starts a daemon or talks to one an older version left there. The hooks skip the relay and give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there with exit 5, so the pre-push check falls back to the main checkout. A Claude session launched with a worktree of the daemon's own repository as its project therefore runs without the daemon's guards (fail open, with advice to run from the main checkout), where it used to start its own daemon; sub-agents in worktrees keep the main checkout's guards. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
 
 ## [3.80.13] - 2026-12-21
 
