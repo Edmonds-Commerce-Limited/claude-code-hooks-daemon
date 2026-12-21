@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/sub-agents.md
-fetched_at: '2026-12-21T16:15:58.650077+00:00'
+fetched_at: '2026-12-21T21:38:36.249228+00:00'
 fidelity: converted
-source_sha256: 3562ea5459c3921aae3f828fe8bf134f305e53d7ca5c1218c552c48469ad402d
+source_sha256: 02a5dfd79e92ad89f6c24b9409ac5580075fe1861dcf4522565e7ee8419e03c5
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -714,8 +714,8 @@ When memory is enabled:
 ##### Persistent memory tips
 
 * `project` is the recommended default scope. It makes subagent knowledge shareable via version control.
-* Ask the subagent to consult its memory before starting work: "Review this PR, and check your memory for patterns you've seen before."
-* Ask the subagent to update its memory after completing a task: "Now that you're done, save what you learned to your memory."
+* [@-mention the subagent](#invoke-subagents-explicitly) and ask it to consult its memory before starting work: `@agent-code-reviewer Review this PR, and check your memory for patterns you've seen before.`
+* In the prompt that starts the task, ask the subagent to update its memory: `@agent-code-reviewer Review this PR, then save what you learned to your memory.`
 * Include memory instructions directly in the subagent's markdown file so it proactively maintains its own knowledge base:
 
   ```markdown theme={null}

@@ -1,8 +1,8 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-21T16:16:06.304109+00:00'
+fetched_at: '2026-12-21T21:38:42.010730+00:00'
 fidelity: converted
-source_sha256: 7a2ab6178482c9daa4eae0e9ec9e12f60a48460f4c951e5ed201b305c3616920
+source_sha256: 54e83cbc57ae2457ee61e74c0ff45ea252e1740bfb7bf6c94533841fe99634fc
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (text)
@@ -20119,6 +20119,11 @@ declare module 'claude-code' {
    * `bg-user-message` and `text-user-message` for the person's, and
    * `bg-assistant-message` and `text-assistant-message` for Claude's. A message's
    * own rule in `ThemeStyle` wins over them, and any rule may name them.
+   *
+   * It also reads `bg-title-bar`, the color of the title bar in a floating window that
+   * shows the session. The app draws it as a tint, as strong as the titles stay readable on.
+   * The main window doesn't use it. A color that the person gives the window, or its
+   * project's color, wins over it, and in split view the first session's is used.
    */
   export type ThemeColorInputs = {
       [token: string]: `#${string}`;
