@@ -140,15 +140,22 @@ _hooks_daemon_refuse_linked_worktree() {
 # daemon there (`restart`) or need one; the main checkout's wrapper serves the
 # repository. A client install's root is .claude/hooks-daemon, whose parent is
 # the project's .claude/, so the second check covers a client worktree too.
-_hooks_daemon_refuse_linked_worktree "bin/hooks-daemon" "$DAEMON_DIR"
-if _nested_main="$(_hooks_daemon_linked_worktree_main "$(dirname "$DAEMON_DIR")")"; then
+# Exit 5, this wrapper's "cannot serve from here" code, not the block's 1: the
+# git pre-push hook hands a launcher's exit 5 to the main checkout's launcher,
+# which then judges the worktree's push; any other code skips the check.
+_worktree_where=""
+if _worktree_main="$(_hooks_daemon_linked_worktree_main "$DAEMON_DIR")"; then
+    _worktree_where="$DAEMON_DIR is a worktree of the main checkout $_worktree_main."
+elif _worktree_main="$(_hooks_daemon_linked_worktree_main "$(dirname "$DAEMON_DIR")")"; then
+    _worktree_where="$DAEMON_DIR is a clone inside a worktree of the main checkout $_worktree_main."
+fi
+if [ -n "$_worktree_where" ]; then
     printf '%s\n' \
         "REFUSED: bin/hooks-daemon does not run in a linked git worktree." \
-        "  $DAEMON_DIR is a clone inside a worktree of the main checkout $_nested_main." \
+        "  $_worktree_where" \
         "  A daemon is never provisioned or installed inside a worktree. Use the main" \
-        "  checkout's wrapper ($_nested_main/bin/hooks-daemon), or clone outside any" \
-        "  worktree. Nothing was changed." >&2
-    exit 1
+        "  checkout's wrapper ($_worktree_main/bin/hooks-daemon). Nothing was changed." >&2
+    exit 5
 fi
 
 RESOLVE_LIB="$DAEMON_DIR/scripts/lib/resolve_venv.sh"

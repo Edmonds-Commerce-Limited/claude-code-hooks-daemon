@@ -116,6 +116,11 @@ def test_a_clone_inside_a_linked_worktree_builds_nothing(main: Path, tmp_path: P
     assert str(main.resolve()) in result.stdout
 
 
+#: The wrapper's "cannot serve from here" code. The git pre-push hook passes a
+#: launcher's exit 5 on to the main checkout's launcher; any other code skips its check.
+CANNOT_SERVE_HERE: Final[int] = 5
+
+
 def _wrapper(checkout: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run the checkout's own ``bin/hooks-daemon`` with ``args``."""
     return _run([str(checkout / "bin" / "hooks-daemon"), *args], checkout)
@@ -131,7 +136,7 @@ def test_the_main_checkout_wrapper_repair_reaches_the_driver(main: Path, tmp_pat
 def test_the_wrapper_refuses_in_a_linked_worktree(main: Path, tmp_path: Path, verb: str) -> None:
     worktree = _add_worktree(main)
     result = _wrapper(worktree, verb)
-    assert result.returncode != 0
+    assert result.returncode == CANNOT_SERVE_HERE
     assert REFUSED in result.stderr, result.stderr
     assert str(main.resolve()) in result.stderr
     assert _driver_calls(tmp_path) == ""
@@ -145,7 +150,7 @@ def test_the_wrapper_refuses_in_a_clone_inside_a_linked_worktree(
     nested.parent.mkdir(parents=True)
     subprocess.run([GIT, "clone", "--quiet", str(main), str(nested)], check=True)
     result = _wrapper(nested, "repair")
-    assert result.returncode != 0
+    assert result.returncode == CANNOT_SERVE_HERE
     assert REFUSED in result.stderr, result.stderr
     assert str(main.resolve()) in result.stderr
     assert _driver_calls(tmp_path) == ""
