@@ -261,6 +261,16 @@
       "min_claude_code_version": null
     },
     {
+      "id": "G3-11",
+      "group": "G3",
+      "statement": "A path-scoped rule does not load when Claude changes a matching file only through a shell command (such as `sed -i`); a rule that must cover such changes has to load at session start.",
+      "anchor": {
+        "heading": "path-specific-rules",
+        "quote": "If Claude changes a matching file with a shell command such as `sed -i`, the path-scoped rule doesn't load."
+      },
+      "min_claude_code_version": null
+    },
+    {
       "id": "G4-01",
       "group": "G4",
       "statement": "The size target is under 200 lines per CLAUDE.md file; longer files consume more context and reduce adherence.",
