@@ -29,6 +29,7 @@ from pathlib import Path
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.clean_merge import is_clean_merge
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_config_write import (
@@ -1272,11 +1273,7 @@ def _require_only_clean_merges(
             continue
         if len(parents) != 2:
             raise BranchParkError(f"{own}, and {short} is not a two-parent merge to prove")
-        made = run_git(
-            repo, "merge-tree", "--write-tree", parents[0], parents[1], timeout=Timeout.GIT_CONTEXT
-        )
-        tree = _tree_of(repo, sha)
-        if made.returncode != 0 or tree is None or made.stdout.split()[:1] != [tree]:
+        if not is_clean_merge(repo, sha, tuple(parents)):
             raise BranchParkError(
                 f"{own}, and {short} is not a clean merge of its parents (its tree is not "
                 "what git makes of them), so it may hold work of its own"

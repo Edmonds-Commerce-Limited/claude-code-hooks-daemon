@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.utils.clean_merge import is_clean_merge, merge_parents
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     HEADS_PREFIX,
@@ -113,6 +114,8 @@ class DeleteDecision:
             checked-out branch; wording only, never a proof.
         proof_blocked: True when a proof was found but a keep rule (a live, locked or
             unclean worktree) still refuses: the commits are not the problem.
+        rebuilt_merges: For a ``superseded`` proof that rests on merges alone, those
+            merges: each is exactly a clean re-merge of parents the default holds (#806).
     """
 
     name: str
@@ -131,9 +134,15 @@ class DeleteDecision:
     remaining: tuple[str, ...] = ()
     held_by: tuple[str, ...] = ()
     proof_blocked: bool = False
+    rebuilt_merges: tuple[str, ...] = ()
 
     def proof_detail(self) -> str:
         """The proof in words, naming the ref(s) that hold the work (for a log or a report)."""
+        if self.proof == "superseded" and self.rebuilt_merges:
+            return (
+                f"every commit of {self.name} the default lacks is a merge rebuilt exactly "
+                f"from parents held by {', '.join(self.holders)}"
+            )
         if self.proof == "superseded":
             return (
                 f"every commit of {self.name} is patch-equivalent to a commit held by "
@@ -746,6 +755,7 @@ def _decide_one(
             tip,
             holders=held.labels,
             holder_anchors={b: tracking[f"{prefix}{b}"] for b in held.branches},
+            rebuilt_merges=held.rebuilt,
         )
         decision = finish(decision)
         logger.info("branch delete decision: %s", decision.proof_detail())
@@ -1009,10 +1019,15 @@ class SupersededOutOfTime(Exception):
 
 @dataclass(frozen=True)
 class _Held:
-    """The surviving refs that hold a branch's work: ``branches`` (bare names) and all labels."""
+    """The surviving refs that hold a branch's work: ``branches`` (bare names) and all labels.
+
+    ``rebuilt`` names the merge commits held because each is exactly a clean re-merge of
+    parents the default holds (#806); empty for a patch-equivalence proof.
+    """
 
     branches: tuple[str, ...]
     labels: tuple[str, ...]
+    rebuilt: tuple[str, ...] = ()
 
 
 def read_live_tags(
@@ -1059,6 +1074,24 @@ def _rev_list(repo: Path, *args: str) -> set[str] | None:
     """The commits ``git rev-list <args>`` names; None when git fails."""
     done = run_git(repo, "rev-list", *args, timeout=Timeout.GIT_CONTEXT)
     return set(done.stdout.split()) if done.returncode == 0 else None
+
+
+def _all_rebuilt(repo: Path, merges: Collection[str], default_ref: str) -> bool:
+    """Whether every one of ``merges`` is a clean merge of parents the default holds.
+
+    Such a merge holds nothing a person wrote (:func:`is_clean_merge`), so the default,
+    which holds both parents, holds every line of it (#806). Anything else (a parent the
+    default lacks, or a merge that is not clean) is not shown here and goes to the search.
+    """
+    return bool(merges) and all(_rebuilt_on(repo, merge, default_ref) for merge in merges)
+
+
+def _rebuilt_on(repo: Path, merge: str, default_ref: str) -> bool:
+    """Whether ``merge`` is exactly the clean merge of parents ``default_ref`` holds."""
+    parents = merge_parents(repo, merge)
+    if parents is None or not all(_is_ancestor(repo, p, default_ref) for p in parents):
+        return False
+    return is_clean_merge(repo, merge, parents)
 
 
 def _shares_history(repo: Path, tip: str, default_ref: str) -> bool:
@@ -1271,6 +1304,9 @@ def _search_holders(
         (h for h in live_tips if h not in skipped and live_tips[h] == tracking.get(f"{prefix}{h}")),
         key=lambda h: (h != default, h),
     )
+    if not unique and default in names and _all_rebuilt(repo, merges, default_ref):
+        # #806: nothing but merges the default's own commits rebuild exactly; no search.
+        return _Held((default,), (f"{config.remote}/{default}",), tuple(sorted(merges)))
     candidates: list[tuple[str, str, str | None]] = [
         (f"{prefix}{h}", f"{config.remote}/{h}", h) for h in names
     ]
