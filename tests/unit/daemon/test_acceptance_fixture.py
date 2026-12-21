@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants.paths import ProjectPath
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.daemon.acceptance_fixture import (
     FixtureRefusedError,
     find_block,
@@ -294,7 +295,7 @@ class TestAWriteNeverLandsInAnExistingInode:
 
         worker = threading.Thread(target=attempt, daemon=True)
         worker.start()
-        worker.join(timeout=5)
+        worker.join(timeout=Timeout.FILE_LOCK)
         if worker.is_alive():
             # Unblock the stuck open so the daemon thread can finish, then fail.
             reader = os.open(_acceptance(project) / "p", os.O_RDONLY | os.O_NONBLOCK)

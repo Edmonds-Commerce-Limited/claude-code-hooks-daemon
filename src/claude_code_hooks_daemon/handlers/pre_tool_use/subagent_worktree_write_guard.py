@@ -102,6 +102,10 @@ from claude_code_hooks_daemon.utils.git_checkouts import (
     enclosing_checkout,
 )
 from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
+from claude_code_hooks_daemon.utils.path_containment import (
+    path_is_relative_to,
+    path_relative_to,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -160,11 +164,13 @@ def _in_shared_untracked(checkout: Checkout, cwd: str, target: str) -> bool:
     """
     resolved = (Path(cwd) / target).resolve(strict=False)
     try:
-        relative = PurePosixPath(resolved.relative_to(Path(checkout.root).resolve()).as_posix())
+        relative = PurePosixPath(
+            path_relative_to(resolved, Path(checkout.root).resolve()).as_posix()
+        )
     except ValueError:
         return False
     return any(
-        relative.is_relative_to(shared) and relative != shared for shared in _SHARED_UNTRACKED
+        path_is_relative_to(relative, shared) and relative != shared for shared in _SHARED_UNTRACKED
     )
 
 

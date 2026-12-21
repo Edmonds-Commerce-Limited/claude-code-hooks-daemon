@@ -28,6 +28,7 @@ module is the one sanctioned route for such a fixture, and it is narrow on purpo
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import shutil
 import stat
@@ -41,6 +42,10 @@ from claude_code_hooks_daemon.daemon.playbook_harness import (
     RefusedCommands,
     vet_probe_commands,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+
+logger = logging.getLogger(__name__)
 
 #: The phases a block declares commands for, and the block key holding each.
 PHASE_KEYS: Final[dict[str, str]] = {"setup": "setup_commands", "cleanup": "cleanup_commands"}
@@ -118,17 +123,19 @@ def _refuse_unsafe_path(path: Path, root: Path, project_root: Path) -> None:
     if ".." in path.parts:
         raise FixtureRefusedError(f"the fixture path {path} climbs with '..'")
     try:
-        path.relative_to(root)
-        below = path.relative_to(project_root)
+        path_relative_to(path, root)
+        below = path_relative_to(path, project_root)
     except ValueError as exc:
         raise FixtureRefusedError(f"the fixture path {path} is outside {root}") from exc
     current = project_root
     for part in below.parts:
         current = current / part
+        if not os.path.lexists(current):
+            # Nothing below a missing component can be a link. One that appears
+            # after this look is caught by _perform's O_NOFOLLOW opens.
+            return
         try:
             mode = os.lstat(current).st_mode
-        except FileNotFoundError:
-            return
         except OSError as exc:
             raise FixtureRefusedError(
                 f"the fixture path {current} cannot be checked: {exc}"
@@ -144,7 +151,7 @@ def _perform(action: FixtureAction, project_root: Path) -> str:
     ``O_NOFOLLOW``, and the effect is made relative to the last one, so a link
     swapped in after ``_refuse_unsafe_path`` looked is refused, not followed.
     """
-    *parents, name = action.path.relative_to(project_root).parts
+    *parents, name = path_relative_to(action.path, project_root).parts
     try:
         if action.kind == "mkdir":
             os.close(_open_dirs(project_root, (*parents, name), create=True))
@@ -199,7 +206,13 @@ def _write(directory: int, name: str, content: str) -> None:
     try:
         try:
             mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"fixture target {name} does not exist yet, so it is created fresh",
+                level=logging.DEBUG,
+            )
             mode = None
         if mode is not None:
             if stat.S_ISLNK(mode):
@@ -216,15 +229,13 @@ def _write(directory: int, name: str, content: str) -> None:
 
 def _remove(project_root: Path, parents: Sequence[str], name: str) -> None:
     """Remove a file or a directory tree; a missing path is already removed."""
-    try:
-        directory = _open_dirs(project_root, parents, create=False)
-    except FileNotFoundError:
+    if not os.path.lexists(project_root.joinpath(*parents)):
         return
+    directory = _open_dirs(project_root, parents, create=False)
     try:
-        try:
-            mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
-        except FileNotFoundError:
+        if name not in os.listdir(directory):
             return
+        mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
         if stat.S_ISLNK(mode):
             raise FixtureRefusedError(f"the fixture path runs through a symlink: {name}")
         if stat.S_ISDIR(mode):

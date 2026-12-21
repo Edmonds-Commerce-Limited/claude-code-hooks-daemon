@@ -1356,10 +1356,10 @@ def _batch_holder(
             reason=f"no time left to name the in-run holder of {name}; refusal unworded",
             level=logging.DEBUG,
         )
-        return None
-    if held is None:
-        return None
-    return next((b for b in held.branches if b in batch), None)
+        holders: tuple[str, ...] = ()
+    else:
+        holders = held.branches if held is not None else ()
+    return next((b for b in holders if b in batch), None)
 
 
 def _batch_holder_reason(name: str, holder: str) -> str:
