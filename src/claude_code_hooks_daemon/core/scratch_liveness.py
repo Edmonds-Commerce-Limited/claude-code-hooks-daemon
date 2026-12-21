@@ -1129,14 +1129,26 @@ _RETIRE_STATEMENT = re.compile(
 )
 
 
+#: A file redirection's target: ``>f``, ``>>f``, ``2>f``, ``&>f``, ``>|f``, ``<f``. A
+#: descriptor duplication (``2>&1``) names no file and is not matched.
+_REDIRECT_TARGET = re.compile(r"(?:\d*|&)(?:>>?\|?|<)\s*(?!&)([^\s;&|<>]+)")
+
+
 def without_retire_statements(command: str) -> str:
     """``command`` with every statement that runs ``scratch retire`` removed (#1017).
 
     A retire's own background record names the entry it retires; that is not a use
     of the entry. Every other statement of the command is kept, so a command that
-    also tails, writes or tests inside the entry still holds it.
+    also tails, writes or tests inside the entry still holds it. A retire
+    statement's own redirection targets are kept too: a retire writing its output
+    into the entry is using it.
     """
-    kept = [part for part in _STATEMENT_BREAK.split(command) if not _RETIRE_STATEMENT.match(part)]
+    kept: list[str] = []
+    for part in _STATEMENT_BREAK.split(command):
+        if not _RETIRE_STATEMENT.match(part):
+            kept.append(part)
+            continue
+        kept.extend(f"> {target}" for target in _REDIRECT_TARGET.findall(part))
     return " ; ".join(kept)
 
 
