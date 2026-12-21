@@ -46,6 +46,8 @@ SKILL_INSTALL_SH: Final[Path] = (
 DEPLOYED_SKILL_INSTALL_SH: Final[Path] = (
     REPO_ROOT / ".claude" / "skills" / "hooks-daemon" / "scripts" / "install.sh"
 )
+#: The CLI wrapper refuses every verb in a worktree (GitHub #1020).
+WRAPPER: Final[Path] = REPO_ROOT / "bin" / "hooks-daemon"
 CARRIERS: Final[tuple[Path, ...]] = (
     PROVISION_SH,
     INSTALL_SH,
@@ -53,6 +55,7 @@ CARRIERS: Final[tuple[Path, ...]] = (
     INIT_SH,
     SKILL_INSTALL_SH,
     DEPLOYED_SKILL_INSTALL_SH,
+    WRAPPER,
 )
 
 BEGIN: Final[str] = "# BEGIN linked-worktree-guard"
