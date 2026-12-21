@@ -1,0 +1,25 @@
+# Added at the v3.80.13 release documentation review (Step 7): issues #999 and
+# #977 changed what the installed Worktree core document and install guides
+# assert, which a project's own docs are likely to repeat.
+version: "3.80.13"
+
+truth_changes:
+  - topic: daemon-cli
+    was: >
+      The daemon writes its log to `untracked/daemon-<hostname>.log` (a
+      worktree's daemon to its own copy), and `CLAUDE_HOOKS_LOG_PATH` sets
+      that file's path.
+    now: >
+      The daemon writes no log file and nothing reads
+      `CLAUDE_HOOKS_LOG_PATH`. Read live logs with `hooks-daemon logs`; the
+      cause of a fail-closed deny is in `verdicts.jsonl`'s `cause` and `exc`
+      fields.
+
+  - topic: install-and-upgrade
+    was: >
+      Install and upgrade exit 0 when the relay binary step fails, and only a
+      printed banner says the relay was not provisioned.
+    now: >
+      Install and upgrade exit 4 when the relay binary step fails, as
+      provision does. Exit 4 means "installed, relay not provisioned": the
+      rest of the run is done and nothing is rolled back.
