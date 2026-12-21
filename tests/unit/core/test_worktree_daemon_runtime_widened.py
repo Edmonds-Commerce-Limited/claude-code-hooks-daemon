@@ -15,7 +15,10 @@ git repository, a symlink, client projects, and ``scratch/``.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -86,30 +89,72 @@ def _shim(worktree: Path, target: str) -> None:
     link.symlink_to(target)
 
 
-def _fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str) -> None:
-    """A ``gh`` on PATH that prints ``output`` for any release view."""
+def _fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: object) -> None:
+    """A ``gh`` on PATH that prints ``release`` as JSON for any release view."""
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
+    (bin_dir / "release.json").write_text(json.dumps(release), encoding="utf-8")
     script = bin_dir / "gh"
-    script.write_text(f"#!/bin/sh\nprintf '{output}'\n", encoding="utf-8")
+    script.write_text(f"#!/bin/sh\ncat '{bin_dir / 'release.json'}'\n", encoding="utf-8")
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30
+    ).stdout
+
+
+def _merge_saved_copy(tmp_path: Path, data: bytes) -> None:
+    """The main checkout files ``data`` on main, and origin/main holds it."""
+    repo = tmp_path / "repo"
+    (repo / "saved.md").write_bytes(data)
+    _git(repo, "add", "saved.md")
+    _git(repo, "commit", "-q", "-m", "file the report")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+
+
+def _digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _assets(found: dict[str, str] | None) -> object:
+    """A stand-in for ``_published_assets`` answering ``found`` for any tag."""
+    return lambda _worktree, _tag: found
+
+
+def _artifacts(worktree: Path, *extra: tuple[str, bytes]) -> Path:
+    folder = worktree / "untracked" / "release-artifacts"
+    folder.mkdir(parents=True)
+    (folder / "github-release-body.md").write_text("# Release v3.80.9 - A\n", encoding="utf-8")
+    for name, data in extra:
+        (folder / name).write_bytes(data)
+    return folder
+
+
 class TestTheReleaseCheck:
-    def test_a_published_release_counts(
+    def test_a_published_release_gives_its_asset_digests(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _fake_gh(tmp_path, monkeypatch, "v3.80.11\\nfalse\\n")
-        assert worktree_daemon_runtime._release_published(tmp_path, "v3.80.11")
+        asset = {"name": "upgrade.sh", "digest": _digest(b"x")}
+        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.9", "isDraft": False, "assets": [asset]})
+        found = worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9")
+        assert found == {"upgrade.sh": _digest(b"x")}
 
     def test_a_draft_does_not_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        _fake_gh(tmp_path, monkeypatch, "v3.80.11\\ntrue\\n")
-        assert not worktree_daemon_runtime._release_published(tmp_path, "v3.80.11")
+        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.9", "isDraft": True, "assets": []})
+        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
+
+    def test_another_tag_does_not_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_gh(tmp_path, monkeypatch, {"tagName": "v3.80.8", "isDraft": False, "assets": []})
+        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
 
     def test_no_gh_does_not_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
-        assert not worktree_daemon_runtime._release_published(tmp_path, "v3.80.11")
+        assert worktree_daemon_runtime._published_assets(tmp_path, "v3.80.9") is None
 
 
 _NAMED = [
@@ -186,17 +231,39 @@ class TestTheWidenedNamesAreRegenerable:
     ) -> None:
         asked: list[str] = []
 
-        def published(_worktree: Path, tag: str) -> bool:
+        def published(_worktree: Path, tag: str) -> dict[str, str]:
             asked.append(tag)
-            return True
+            return {}
 
-        monkeypatch.setattr(worktree_daemon_runtime, "_release_published", published)
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", published)
         worktree = _self_install_worktree(tmp_path)
-        body = worktree / "untracked" / "release-artifacts" / "github-release-body.md"
-        body.parent.mkdir(parents=True)
-        body.write_text("# Release v3.80.11 - A Title\n\nBody\n", encoding="utf-8")
+        _artifacts(worktree)
         assert removal_blockers(worktree) == ()
-        assert asked == ["v3.80.11"]
+        assert asked == ["v3.80.9"]
+
+    def test_published_assets_beside_the_body_do_not_keep_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = {"upgrade.sh": _digest(b"#!/bin/sh\n"), "SHA256SUMS": _digest(b"sums")}
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(found))
+        worktree = _self_install_worktree(tmp_path)
+        _artifacts(worktree, ("upgrade.sh", b"#!/bin/sh\n"))
+        assert removal_blockers(worktree) == ()
+
+    def test_lsp_venv_linked_to_its_sibling_venv_does_not_keep_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        venv = _put(worktree, "untracked/venv-workspace_x-py313-ee75a947/")
+        (worktree / "untracked" / "lsp-venv").symlink_to(venv.name)
+        assert removal_blockers(worktree) == ()
+        assert venv.is_dir()
+
+    def test_a_report_saved_in_a_merged_line_does_not_keep_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        _merge_saved_copy(tmp_path, b"# review\nfindings\n")
+        report = worktree / "untracked" / "agent-reports" / "review.md"
+        report.parent.mkdir(parents=True)
+        report.write_bytes(b"# review\nfindings\n")
+        assert removal_blockers(worktree) == ()
 
 
 class TestWhatTheWideningStillKeeps:
@@ -289,32 +356,75 @@ class TestWhatTheWideningStillKeeps:
     def test_an_unpublished_release_body_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_release_published", lambda _w, _t: False)
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(None))
         worktree = _self_install_worktree(tmp_path)
-        body = worktree / "untracked" / "release-artifacts" / "github-release-body.md"
-        body.parent.mkdir(parents=True)
-        body.write_text("# Release v3.80.11 - A Title\n", encoding="utf-8")
+        _artifacts(worktree)
         assert removal_blockers(worktree)
 
     def test_a_release_body_naming_no_version_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_release_published", lambda _w, _t: True)
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets({}))
         worktree = _self_install_worktree(tmp_path)
-        body = worktree / "untracked" / "release-artifacts" / "github-release-body.md"
-        body.parent.mkdir(parents=True)
-        body.write_text("Draft notes\n", encoding="utf-8")
+        folder = _artifacts(worktree)
+        (folder / "github-release-body.md").write_text("Draft notes\n", encoding="utf-8")
         assert removal_blockers(worktree)
 
-    def test_release_artifacts_holding_more_than_the_body_keeps_it(
+    def test_a_file_that_is_no_asset_keeps_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(worktree_daemon_runtime, "_release_published", lambda _w, _t: True)
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets({}))
         worktree = _self_install_worktree(tmp_path)
-        body = worktree / "untracked" / "release-artifacts" / "github-release-body.md"
-        body.parent.mkdir(parents=True)
-        body.write_text("# Release v3.80.11 - A Title\n", encoding="utf-8")
-        (body.parent / "draft.md").write_text("x\n", encoding="utf-8")
+        _artifacts(worktree, ("draft.md", b"x\n"))
+        assert removal_blockers(worktree)
+
+    def test_an_asset_whose_digest_differs_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = {"upgrade.sh": _digest(b"published\n")}
+        monkeypatch.setattr(worktree_daemon_runtime, "_published_assets", _assets(found))
+        worktree = _self_install_worktree(tmp_path)
+        _artifacts(worktree, ("upgrade.sh", b"edited locally\n"))
+        assert removal_blockers(worktree)
+
+    def test_lsp_venv_linked_out_of_the_worktree_keeps_it(self, tmp_path: Path) -> None:
+        outside = tmp_path / "outside" / "venv-elsewhere-py313"
+        outside.mkdir(parents=True)
+        worktree = _self_install_worktree(tmp_path)
+        (worktree / "untracked").mkdir()
+        (worktree / "untracked" / "lsp-venv").symlink_to(outside)
+        assert removal_blockers(worktree)
+
+    def test_lsp_venv_linked_to_a_sibling_that_is_no_venv_keeps_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        _put(worktree, "untracked/notes/")
+        (worktree / "untracked" / "lsp-venv").symlink_to("notes")
+        assert removal_blockers(worktree)
+
+    def test_another_named_store_as_a_link_keeps_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        venv = _put(worktree, "untracked/venv-workspace_x-py313-ee75a947/")
+        (worktree / "untracked" / "qa").symlink_to(venv.name)
+        assert removal_blockers(worktree)
+
+    def test_a_report_with_no_merged_copy_keeps_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        _merge_saved_copy(tmp_path, b"# review\nfindings\n")
+        report = worktree / "untracked" / "agent-reports" / "review.md"
+        report.parent.mkdir(parents=True)
+        report.write_bytes(b"# review\nfindings, edited after filing\n")
+        assert removal_blockers(worktree)
+
+    def test_a_report_only_on_an_unmerged_branch_keeps_it(self, tmp_path: Path) -> None:
+        worktree = _self_install_worktree(tmp_path)
+        _git(tmp_path / "repo", "update-ref", "refs/remotes/origin/main", "main")
+        report = worktree / "untracked" / "agent-reports" / "review.md"
+        report.parent.mkdir(parents=True)
+        report.write_bytes(b"# only here\n")
+        (worktree / "filed.md").write_bytes(b"# only here\n")
+        _git(worktree, "add", "filed.md")
+        _git(worktree, "commit", "-q", "-m", "filed on the topic only")
+        _git(worktree, "update-ref", "refs/remotes/origin/topic", "HEAD")
         assert removal_blockers(worktree)
 
     def test_a_widened_name_in_a_client_project_keeps_it(self, tmp_path: Path) -> None:

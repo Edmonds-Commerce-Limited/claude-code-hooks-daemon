@@ -21,8 +21,14 @@ The N3 ruling, from three stuck release worktrees:
   ``.venv-bootstrap-*`` log and result, ``events-*.location``, and the named cache and
   log files in :data:`_UNTRACKED_FILES`;
 - ``untracked/tools/`` holding only downloaded ``shellcheck-*`` tools;
-- ``untracked/release-artifacts/`` holding only ``github-release-body.md``, once the
-  release its first line names is published on GitHub;
+- ``untracked/lsp-venv`` as a link whose realpath is a direct ``untracked/venv-*`` child
+  of the same worktree (R1; only the link goes);
+- ``untracked/release-artifacts/`` holding ``github-release-body.md``, once the release
+  its first line names is published on GitHub, and otherwise only that release's assets
+  with an equal GitHub sha256 digest (R2). This needs the network, and an answer it
+  cannot get keeps the entry;
+- ``untracked/agent-reports/`` whose every file is byte-identical to a blob already in
+  ``origin/main`` or an ``origin/release/*`` line, so a saved copy exists;
 - ``untracked/relay-repair/`` holding only ``<key>.log``, ``<key>.state``,
   ``repair.lock`` and ``state.lock``, while no process holds either lock (a non-blocking
   ``flock`` attempt on each, released at once, is how that is checked).
@@ -35,6 +41,8 @@ it is a socket a process still listens on, or when anything about it cannot be r
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import logging
 import os
 import re
@@ -109,6 +117,17 @@ _RELEASE_HEADING: Final[re.Pattern[str]] = re.compile(r"^# Release (v\d+\.\d+\.\
 #: The longest first line read from a release body.
 _HEADING_BYTES: Final[int] = 512
 _GH: Final[str] = "gh"
+#: GitHub's asset digest form, and the read size when hashing a file to compare.
+_SHA256_PREFIX: Final[str] = "sha256:"
+_HASH_BLOCK: Final[int] = 1 << 16
+#: ``untracked/lsp-venv`` may be a link, but only to a sibling ``venv-*`` (R1 ruling).
+_LSP_VENV_ENTRY: Final[str] = "untracked/lsp-venv"
+_VENV_GLOB: Final[str] = "venv-*"
+#: Agent reports count once saved in a merged line: these refs' trees.
+_AGENT_REPORTS: Final[str] = "agent-reports"
+_MERGED_LINES: Final[tuple[str, ...]] = ("refs/remotes/origin/main", "refs/remotes/origin/release/")
+#: ``ls-tree`` rows read ``<mode> <type> <object>\t<path>``.
+_LS_TREE_OBJECT: Final[int] = 2
 _RELAY_REPAIR: Final[str] = "relay-repair"
 _RELAY_LOCKS: Final[frozenset[str]] = frozenset({"repair.lock", "state.lock"})
 _RELAY_KEYED: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{16}\.(?:log|state)$")
@@ -136,7 +155,7 @@ def is_daemon_runtime(worktree: Path, entry: str) -> bool:
         return False
     target = worktree / entry.rstrip("/")
     if target.is_symlink():
-        return False
+        return entry.rstrip("/") == _LSP_VENV_ENTRY and _venv_link(worktree, target)
     return judge(worktree, target)
 
 
@@ -176,8 +195,9 @@ def _judge_under_untracked(parts: list[str], *, is_dir: bool) -> _Judge | None:
             return _plain_dir
         return {
             _TOOLS: _tools_only,
-            _RELEASE_ARTIFACTS: _published_body_only,
+            _RELEASE_ARTIFACTS: _published_artifacts,
             _RELAY_REPAIR: _idle_relay_repair,
+            _AGENT_REPORTS: _saved_reports,
         }.get(name)
     if not any(fnmatchcase(name, p) for p in _UNTRACKED_FILES):
         return None
@@ -235,18 +255,32 @@ def _tools_only(_worktree: Path, target: Path) -> bool:
     )
 
 
-def _published_body_only(worktree: Path, target: Path) -> bool:
-    """``untracked/release-artifacts/`` holding only a release body already published."""
+def _published_artifacts(worktree: Path, target: Path) -> bool:
+    """``untracked/release-artifacts/`` holding a published body and that release's assets.
+
+    Every other file must be an asset of the release the body's heading names, with the
+    same name and a GitHub sha256 digest equal to the file's own (R2 ruling).
+    """
     children = _children(target)
-    if children is None or [c.name for c in children] != [_RELEASE_BODY]:
+    if children is None or not all(_is_real_file(c) for c in children):
         return False
-    return _is_real_file(children[0]) and _published_body(worktree, Path(children[0].path))
+    if _RELEASE_BODY not in {c.name for c in children}:
+        return False
+    assets = _body_release_assets(worktree, target / _RELEASE_BODY)
+    if assets is None:
+        return False
+    return all(
+        c.name == _RELEASE_BODY or assets.get(c.name) == _sha256_of(Path(c.path)) for c in children
+    )
 
 
 def _published_body(worktree: Path, body: Path) -> bool:
     """A release body whose first line names a release GitHub has published."""
-    if not body.is_file():
-        return False
+    return body.is_file() and _body_release_assets(worktree, body) is not None
+
+
+def _body_release_assets(worktree: Path, body: Path) -> dict[str, str] | None:
+    """The asset digests of the published release the body's heading names, else None."""
     try:
         with body.open("r", encoding="utf-8", errors="replace") as handle:
             heading = handle.readline(_HEADING_BYTES)
@@ -256,16 +290,36 @@ def _published_body(worktree: Path, body: Path) -> bool:
             exc,
             reason=f"worktree_daemon_runtime: {body} could not be read, so it is kept",
         )
-        return False
+        return None
     named = _RELEASE_HEADING.match(heading)
-    return named is not None and _release_published(worktree, named.group(1))
+    return None if named is None else _published_assets(worktree, named.group(1))
 
 
-def _release_published(worktree: Path, tag: str) -> bool:
-    """Whether GitHub holds a published release ``tag`` for the worktree's repository."""
+def _sha256_of(path: Path) -> str | None:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(_HASH_BLOCK), b""):
+                digest.update(block)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {path} could not be hashed, so it is kept",
+        )
+        return None
+    return f"{_SHA256_PREFIX}{digest.hexdigest()}"
+
+
+def _published_assets(worktree: Path, tag: str) -> dict[str, str] | None:
+    """``{asset name: "sha256:<hex>"}`` of the published release ``tag``, else None.
+
+    This needs the network (``gh release view``). A release that is missing, still a
+    draft, or cannot be checked at all gives None, so the entry stays (fails closed).
+    """
     try:
         shown = subprocess.run(
-            [_GH, "release", "view", tag, "--json", "tagName,isDraft", "--jq", ".tagName,.isDraft"],
+            [_GH, "release", "view", tag, "--json", "tagName,isDraft,assets"],
             cwd=worktree,
             capture_output=True,
             text=True,
@@ -278,8 +332,85 @@ def _release_published(worktree: Path, tag: str) -> bool:
             exc,
             reason=f"worktree_daemon_runtime: release {tag} could not be checked, so it is kept",
         )
+        return None
+    if shown.returncode != 0:
+        return None
+    try:
+        release = json.loads(shown.stdout)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: release {tag} gave no JSON, so it is kept",
+        )
+        return None
+    if not isinstance(release, dict) or release.get("tagName") != tag:
+        return None
+    if release.get("isDraft") is not False:
+        return None
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return None
+    return {
+        str(a.get("name")): str(a.get("digest"))
+        for a in assets
+        if isinstance(a, dict) and a.get("name") and a.get("digest")
+    }
+
+
+def _venv_link(worktree: Path, link: Path) -> bool:
+    """``untracked/lsp-venv`` as a link to a direct ``untracked/venv-*`` child (R1 ruling).
+
+    Only the link is removed; a link anywhere else keeps the worktree.
+    """
+    resolved = Path(os.path.realpath(link))
+    home = Path(os.path.realpath(worktree / _UNTRACKED))
+    return (
+        resolved.parent == home
+        and fnmatchcase(resolved.name, _VENV_GLOB)
+        and resolved.is_dir()
+        and not resolved.is_symlink()
+    )
+
+
+def _saved_reports(worktree: Path, target: Path) -> bool:
+    """``untracked/agent-reports/`` whose every file is saved in a merged line.
+
+    A file counts as saved when a byte-identical blob (``git hash-object``) is in the
+    tree of ``origin/main`` or an ``origin/release/*`` line. A directory or a link
+    inside keeps it, as does anything git cannot answer.
+    """
+    children = _children(target)
+    if not children or not all(_is_real_file(c) for c in children):
         return False
-    return shown.returncode == 0 and shown.stdout.split() == [tag, "false"]
+    merged = _merged_blobs(worktree)
+    if merged is None:
+        return False
+    for child in children:
+        hashed = run_git(worktree, "hash-object", "--", child.path, timeout=Timeout.GIT_CONTEXT)
+        if hashed.returncode != 0 or hashed.stdout.strip() not in merged:
+            return False
+    return True
+
+
+def _merged_blobs(worktree: Path) -> frozenset[str] | None:
+    """Every blob in the trees of the merged lines, or None when git cannot list them."""
+    lines = run_git(
+        worktree, "for-each-ref", "--format=%(refname)", *_MERGED_LINES, timeout=Timeout.GIT_CONTEXT
+    )
+    if lines.returncode != 0:
+        return None
+    blobs: set[str] = set()
+    for ref in lines.stdout.split():
+        tree = run_git(worktree, "ls-tree", "-r", ref, timeout=Timeout.GIT_CONTEXT)
+        if tree.returncode != 0:
+            return None
+        blobs.update(
+            row.split("\t", 1)[0].split()[_LS_TREE_OBJECT]
+            for row in tree.stdout.splitlines()
+            if row
+        )
+    return frozenset(blobs)
 
 
 def _idle_relay_repair(_worktree: Path, target: Path) -> bool:
