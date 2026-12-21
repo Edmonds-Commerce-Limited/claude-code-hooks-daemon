@@ -1,12 +1,31 @@
-"""The daemon runtime files a self-install worktree may lose on removal (GitHub #1006).
+"""The regenerable files a self-install worktree may lose on removal (GitHub #1006).
 
 Owner rule Q44: the daemon's runtime files in a worktree are regenerable and should never
-exist; #1020 stops a worktree from making new ones. The coordinator's ruling B names
-which ones count, directly under ``untracked/`` of a worktree of the daemon's own
-repository: venvs (``venv-*``), locks, sockets, pid files, the interpreter and exec-bit
-caches, ``bin/`` and ``docs-qa/``. The list widens only on evidence, one named entry at
-a time: an unnamed store (a spend ledger, a repair note) may be the only copy of
-something.
+exist; #1020 stops a worktree from making new ones. The coordinator names which entries
+count, in a linked worktree of the daemon's own repository, one named entry at a time and
+only on evidence: an unnamed store (a spend ledger, a repair note, an agent report) may be
+the only copy of something.
+
+Ruling B, directly under ``untracked/``: venvs (``venv-*``), locks, sockets, pid files, the
+interpreter and exec-bit caches, ``bin/`` and ``docs-qa/``.
+
+The N3 ruling, from three stuck release worktrees:
+
+- lint and test caches: ``.mypy_cache/``, ``.pytest_cache/``, ``.ruff_cache/`` at the
+  root, and any ``__pycache__/`` outside ``untracked/`` holding only compiled files;
+- ``src/*.egg-info/``;
+- ``.claude/hooks-daemon/`` holding only ``bin/hooks-daemon``, a link that resolves to
+  the worktree's own tracked ``bin/hooks-daemon`` (removing the link never touches it);
+- under ``untracked/``: ``lsp-venv``, ``relay-build``, ``qa``, ``logs``, the caches
+  ``branch-inventory`` and ``sweep-cache``, the generated ``truth-changes``, the
+  ``.venv-bootstrap-*`` log and result, ``events-*.location``, and the named cache and
+  log files in :data:`_UNTRACKED_FILES`;
+- ``untracked/tools/`` holding only downloaded ``shellcheck-*`` tools;
+- ``untracked/release-artifacts/`` holding only ``github-release-body.md``, once the
+  release its first line names is published on GitHub;
+- ``untracked/relay-repair/`` holding only ``<key>.log``, ``<key>.state``,
+  ``repair.lock`` and ``state.lock``, while no process holds either lock (a non-blocking
+  ``flock`` attempt on each, released at once, is how that is checked).
 
 An entry is still kept, whatever its name, when it is a symlink, when it is a directory
 holding a git repository anywhere beneath it (its commits may exist nowhere else), when
@@ -15,32 +34,89 @@ it is a socket a process still listens on, or when anything about it cannot be r
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
+import re
 import socket
+import subprocess
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.daemon.install_layout import is_self_install_mode
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 logger = logging.getLogger(__name__)
+
+#: Judges one named entry: ``(worktree, target) -> regenerable``.
+_Judge = Callable[[Path, Path], bool]
 
 _UNTRACKED: Final[str] = "untracked"
 #: An entry directly under ``untracked/`` splits into exactly these many path parts.
 _DIRECT_CHILD_PARTS: Final[int] = 2
-#: Directory names directly under ``untracked/`` (ruling B).
-_RUNTIME_DIRS: Final[tuple[str, ...]] = ("venv-*", "bin", "docs-qa")
-#: File names directly under ``untracked/`` (ruling B).
-_RUNTIME_FILES: Final[tuple[str, ...]] = (
+#: An entry one level below a store under ``untracked/``.
+_GRANDCHILD_PARTS: Final[int] = 3
+#: Directory names directly under ``untracked/`` (ruling B, then N3).
+_UNTRACKED_DIRS: Final[tuple[str, ...]] = (
+    "venv-*",
+    "bin",
+    "docs-qa",
+    "lsp-venv",
+    "relay-build",
+    "qa",
+    "logs",
+    "branch-inventory",
+    "sweep-cache",
+    "truth-changes",
+)
+#: File names directly under ``untracked/`` (ruling B, then N3).
+_UNTRACKED_FILES: Final[tuple[str, ...]] = (
     "*.lock",
     "*.pid",
     "*.sock",
     ".python-cmd-cache",
     ".exec-bit-checked",
+    ".venv-bootstrap-*.log",
+    ".venv-bootstrap-*.result",
+    "events-*.location",
+    "cleanup_status.json",
+    ".protected-paths.snapshot",
+    "stop-events.jsonl",
+    "contract_staleness_cache.json",
+    "gitignore_safety_cache.json",
+    "version_check_cache.json",
+    "reference-repos.json",
+    "forge-settings.json",
+    "secret_file_absence_told.sha256",
 )
 _SOCKET_GLOB: Final[str] = "*.sock"
+#: Lint and test caches at the worktree root (N3).
+_ROOT_CACHE_DIRS: Final[tuple[str, ...]] = (".mypy_cache", ".pytest_cache", ".ruff_cache")
+_PYCACHE: Final[str] = "__pycache__"
+_COMPILED_GLOB: Final[str] = "*.pyc"
+_SRC: Final[str] = "src"
+_EGG_INFO_GLOB: Final[str] = "*.egg-info"
+_TOOLS: Final[str] = "tools"
+_TOOL_GLOB: Final[str] = "shellcheck-*"
+_RELEASE_ARTIFACTS: Final[str] = "release-artifacts"
+_RELEASE_BODY: Final[str] = "github-release-body.md"
+#: The first line of a release body names its release: ``# Release v3.80.11 - Title``.
+_RELEASE_HEADING: Final[re.Pattern[str]] = re.compile(r"^# Release (v\d+\.\d+\.\d+)(?:\s|$)")
+#: The longest first line read from a release body.
+_HEADING_BYTES: Final[int] = 512
+_GH: Final[str] = "gh"
+_RELAY_REPAIR: Final[str] = "relay-repair"
+_RELAY_LOCKS: Final[frozenset[str]] = frozenset({"repair.lock", "state.lock"})
+_RELAY_KEYED: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{16}\.(?:log|state)$")
+#: The self-install shim directory, and the one link it may hold.
+_SHIM_ENTRY: Final[str] = ".claude/hooks-daemon/"
+_SHIM_BIN: Final[str] = "bin"
+_SHIM_NAME: Final[str] = "hooks-daemon"
+_SHIM_TARGET: Final[str] = "bin/hooks-daemon"
 #: The kernel's table of bound Unix sockets, one per line, the path last (Linux).
 _UNIX_SOCKET_TABLE: Path = Path("/proc/net/unix")
 #: Its columns before the path: Num RefCount Protocol Flags Type St Inode.
@@ -51,27 +127,224 @@ _GIT_NAME: Final[str] = ".git"
 
 
 def is_daemon_runtime(worktree: Path, entry: str) -> bool:
-    """Whether ``entry`` (as ``git ls-files --directory`` lists it) is a named runtime file.
+    """Whether ``entry`` (as ``git ls-files --directory`` lists it) is a named regenerable.
 
     ``entry`` is relative to ``worktree``; a directory ends in ``/``.
     """
-    parts = entry.rstrip("/").split("/")
-    if len(parts) != _DIRECT_CHILD_PARTS or parts[0] != _UNTRACKED:
+    judge = _judge_for(entry)
+    if judge is None or not is_self_install_mode(worktree):
         return False
-    name = parts[1]
-    is_dir = entry.endswith("/")
-    if not any(fnmatchcase(name, p) for p in (_RUNTIME_DIRS if is_dir else _RUNTIME_FILES)):
-        return False
-    if not is_self_install_mode(worktree):
-        return False
-    target = worktree / _UNTRACKED / name
+    target = worktree / entry.rstrip("/")
     if target.is_symlink():
         return False
+    return judge(worktree, target)
+
+
+def _judge_for(entry: str) -> _Judge | None:
+    """The check a named entry must pass, or None when the entry is not named."""
+    is_dir = entry.endswith("/")
+    parts = entry.rstrip("/").split("/")
+    if parts[0] == _UNTRACKED:
+        return _judge_under_untracked(parts[1:], is_dir=is_dir)
+    if not is_dir:
+        return None
+    if len(parts) == 1 and parts[0] in _ROOT_CACHE_DIRS:
+        return _plain_dir
+    if (
+        len(parts) == _DIRECT_CHILD_PARTS
+        and parts[0] == _SRC
+        and fnmatchcase(parts[1], _EGG_INFO_GLOB)
+    ):
+        return _plain_dir
+    if parts[-1] == _PYCACHE:
+        return _compiled_only
+    if entry == _SHIM_ENTRY:
+        return _shim_only
+    return None
+
+
+def _judge_under_untracked(parts: list[str], *, is_dir: bool) -> _Judge | None:
+    if len(parts) == _DIRECT_CHILD_PARTS and parts[0] == _TOOLS:
+        return _plain_dir if is_dir and fnmatchcase(parts[1], _TOOL_GLOB) else None
+    if len(parts) == _DIRECT_CHILD_PARTS and parts[0] == _RELEASE_ARTIFACTS:
+        return _published_body if not is_dir and parts[1] == _RELEASE_BODY else None
+    if len(parts) != 1:
+        return None
+    name = parts[0]
     if is_dir:
-        return target.is_dir() and not _holds_repository(target)
-    if fnmatchcase(name, _SOCKET_GLOB):
-        return not _listened_on(target)
+        if any(fnmatchcase(name, p) for p in _UNTRACKED_DIRS):
+            return _plain_dir
+        return {
+            _TOOLS: _tools_only,
+            _RELEASE_ARTIFACTS: _published_body_only,
+            _RELAY_REPAIR: _idle_relay_repair,
+        }.get(name)
+    if not any(fnmatchcase(name, p) for p in _UNTRACKED_FILES):
+        return None
+    return _stale_socket if fnmatchcase(name, _SOCKET_GLOB) else _plain_file
+
+
+def _plain_dir(_worktree: Path, target: Path) -> bool:
+    return target.is_dir() and not _holds_repository(target)
+
+
+def _plain_file(_worktree: Path, target: Path) -> bool:
     return target.is_file()
+
+
+def _stale_socket(_worktree: Path, target: Path) -> bool:
+    return not _listened_on(target)
+
+
+def _children(directory: Path) -> list[os.DirEntry[str]] | None:
+    """The entries of ``directory``, or None when it cannot be read."""
+    try:
+        with os.scandir(directory) as listing:
+            return list(listing)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {directory} could not be read, so it is kept",
+        )
+        return None
+
+
+def _is_real_file(child: os.DirEntry[str]) -> bool:
+    return child.is_file(follow_symlinks=False)
+
+
+def _compiled_only(_worktree: Path, target: Path) -> bool:
+    """A ``__pycache__`` holding only compiled files, none of them a link."""
+    children = _children(target)
+    return children is not None and all(
+        _is_real_file(c) and fnmatchcase(c.name, _COMPILED_GLOB) for c in children
+    )
+
+
+def _tools_only(_worktree: Path, target: Path) -> bool:
+    """``untracked/tools/`` holding only downloaded ``shellcheck-*`` tools."""
+    children = _children(target)
+    if not children:
+        return False
+    return all(
+        fnmatchcase(c.name, _TOOL_GLOB)
+        and not c.is_symlink()
+        and (_is_real_file(c) or _plain_dir(_worktree, Path(c.path)))
+        for c in children
+    )
+
+
+def _published_body_only(worktree: Path, target: Path) -> bool:
+    """``untracked/release-artifacts/`` holding only a release body already published."""
+    children = _children(target)
+    if children is None or [c.name for c in children] != [_RELEASE_BODY]:
+        return False
+    return _is_real_file(children[0]) and _published_body(worktree, Path(children[0].path))
+
+
+def _published_body(worktree: Path, body: Path) -> bool:
+    """A release body whose first line names a release GitHub has published."""
+    if not body.is_file():
+        return False
+    try:
+        with body.open("r", encoding="utf-8", errors="replace") as handle:
+            heading = handle.readline(_HEADING_BYTES)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {body} could not be read, so it is kept",
+        )
+        return False
+    named = _RELEASE_HEADING.match(heading)
+    return named is not None and _release_published(worktree, named.group(1))
+
+
+def _release_published(worktree: Path, tag: str) -> bool:
+    """Whether GitHub holds a published release ``tag`` for the worktree's repository."""
+    try:
+        shown = subprocess.run(
+            [_GH, "release", "view", tag, "--json", "tagName,isDraft", "--jq", ".tagName,.isDraft"],
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            timeout=Timeout.GIT_CONTEXT,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: release {tag} could not be checked, so it is kept",
+        )
+        return False
+    return shown.returncode == 0 and shown.stdout.split() == [tag, "false"]
+
+
+def _idle_relay_repair(_worktree: Path, target: Path) -> bool:
+    """``relay-repair/`` holding only its own files, with neither lock held."""
+    children = _children(target)
+    if children is None:
+        return False
+    for child in children:
+        if not _is_real_file(child):
+            return False
+        if child.name not in _RELAY_LOCKS and not _RELAY_KEYED.match(child.name):
+            return False
+    return not any(_lock_held(Path(c.path)) for c in children if c.name in _RELAY_LOCKS)
+
+
+def _lock_held(lock: Path) -> bool:
+    """Whether a process holds ``lock`` (``flock``); a lock that cannot be tried is held.
+
+    A non-blocking exclusive attempt on a read-only handle, released at once.
+    """
+    try:
+        with lock.open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except BlockingIOError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {lock} is held, so relay-repair is kept",
+            level=logging.DEBUG,
+        )
+        return True
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {lock} could not be tried, so it is kept",
+        )
+        return True
+    return False
+
+
+def _shim_only(worktree: Path, target: Path) -> bool:
+    """``.claude/hooks-daemon/`` holding only the link to the worktree's own wrapper.
+
+    The link must resolve to the worktree's tracked ``bin/hooks-daemon``; a link out of
+    the worktree, or anything else in the directory, keeps it.
+    """
+    top = _children(target)
+    if top is None or [c.name for c in top] != [_SHIM_BIN] or top[0].is_symlink():
+        return False
+    if not top[0].is_dir(follow_symlinks=False):
+        return False
+    inner = _children(Path(top[0].path))
+    if inner is None or [c.name for c in inner] != [_SHIM_NAME] or not inner[0].is_symlink():
+        return False
+    wrapper = worktree / _SHIM_TARGET
+    if wrapper.is_symlink() or not wrapper.is_file():
+        return False
+    if os.path.realpath(inner[0].path) != os.path.realpath(wrapper):
+        return False
+    tracked = run_git(
+        worktree, "ls-files", "--error-unmatch", "--", _SHIM_TARGET, timeout=Timeout.GIT_CONTEXT
+    )
+    return tracked.returncode == 0
 
 
 def _holds_repository(root: Path) -> bool:
