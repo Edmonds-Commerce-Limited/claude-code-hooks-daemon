@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In a checkout whose path is too long for a Unix socket, a hook given only `CLAUDE_HOOKS_SOCKET_PATH` for the live daemon no longer reports "Hooks daemon not running". The daemon keeps its socket and PID file in the runtime directory, and the hook now looks for the PID file there too, as it already did with no override. An explicit `CLAUDE_HOOKS_PID_PATH`, and a PID path short enough to stay in the checkout, are kept as before (Addresses #1022).
+
 - R-GIT-PUSH-DELETE-REMOTE no longer refuses a `gh api` call that changes a setting and moves no ref (Addresses #1024; related: #851, #729, #757). That covers:
 
   - a branch's protection or one of its documented sub-paths (`required_status_checks`, `/contexts`, `required_pull_request_reviews`, `required_signatures`, `enforce_admins`, `restrictions` and its `apps`, `teams` and `users`);
