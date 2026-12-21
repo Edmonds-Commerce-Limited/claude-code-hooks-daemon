@@ -46,8 +46,8 @@ default lacks, or a plain commit beside the merge.
   `branch_park`'s #1012 check, which ran the same `merge-tree` comparison inline);
   `_all_rebuilt` in `core/branch_delete_decision.py` runs it before the holder search, and
   `DeleteDecision.rebuilt_merges` carries the wording.
-- [ ] ⬜ **Task 1.3**: Independent read-only review by seat .2 (Opus-class), with notes in
-  this plan's journal.
+- [x] ✅ **Task 1.3**: Independent read-only review by seat .2 (Opus 5.5): OK after F1;
+  F1-F3 done, notes in this plan's journal.
 
 ## Success Criteria
 
@@ -59,4 +59,5 @@ default lacks, or a plain commit beside the merge.
 
 ## Delivery & Milestones
 
-- Fix commit on `fix/806-rebuilt-merge-proof`.
+- Fix 67369ed09 and review follow-up 6f6e2eba2 on `fix/806-rebuilt-merge-proof`, merged
+  into `release/3.80.14` as 2df6602c2.
