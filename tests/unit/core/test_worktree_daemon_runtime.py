@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import worktree_daemon_runtime
 from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
 from tests.unit.core.test_removal_gate_keeps_all_but_expired_scratch import (
     _git_identity,
@@ -155,3 +156,27 @@ class TestWhatStillKeepsTheWorktree:
             assert removal_blockers(worktree)
         finally:
             server.close()
+
+    def test_judging_a_live_socket_never_connects_to_it(self, tmp_path: Path) -> None:
+        """A connection would reach a live daemon as an empty request it warns about."""
+        worktree = _self_install_worktree(tmp_path)
+        path = worktree / "untracked" / "daemon-aa05b13129ba.sock"
+        path.parent.mkdir(parents=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(str(path))
+            server.listen(1)
+            server.setblocking(False)
+            removal_blockers(worktree)
+            with pytest.raises(BlockingIOError):
+                server.accept()
+        finally:
+            server.close()
+
+    def test_a_socket_table_that_cannot_be_read_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(worktree_daemon_runtime, "_UNIX_SOCKET_TABLE", tmp_path / "absent")
+        worktree = _self_install_worktree(tmp_path)
+        _stale_socket(worktree / "untracked" / "daemon-aa05b13129ba.sock")
+        assert removal_blockers(worktree)

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-import socket
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
@@ -41,8 +40,10 @@ _RUNTIME_FILES: Final[tuple[str, ...]] = (
     ".exec-bit-checked",
 )
 _SOCKET_GLOB: Final[str] = "*.sock"
-#: How long a listening daemon has to accept the liveness probe.
-_SOCKET_PROBE_SECONDS: Final[float] = 0.5
+#: The kernel's table of bound Unix sockets, one per line, the path last (Linux).
+_UNIX_SOCKET_TABLE: Path = Path("/proc/net/unix")
+#: Its columns before the path: Num RefCount Protocol Flags Type St Inode.
+_TABLE_PATH_COLUMN: Final[int] = 7
 _GIT_NAME: Final[str] = ".git"
 
 
@@ -90,29 +91,21 @@ def _holds_repository(root: Path) -> bool:
 
 
 def _listened_on(path: Path) -> bool:
-    """Whether a process accepts connections on the socket at ``path``.
+    """Whether a process still holds the socket at ``path`` bound.
 
-    Only a refused connection proves nobody listens; any other failure counts as live.
+    Read from the kernel's table of bound Unix sockets, never by connecting: a
+    connection would reach a live daemon as an empty request it logs a warning about.
+    A table that cannot be read counts as live, so the socket is kept.
     """
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(_SOCKET_PROBE_SECONDS)
     try:
-        probe.connect(str(path))
-    except ConnectionRefusedError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"worktree_daemon_runtime: nothing listens on {path}, so it is stale",
-            level=logging.DEBUG,
-        )
-        return False
+        table = _UNIX_SOCKET_TABLE.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"worktree_daemon_runtime: {path} could not be probed, so it is kept",
+            reason=f"worktree_daemon_runtime: no socket table, so {path} is kept",
         )
         return True
-    finally:
-        probe.close()
-    return True
+    wanted = str(path)
+    rows = (line.split(maxsplit=_TABLE_PATH_COLUMN) for line in table.splitlines()[1:])
+    return any(len(row) > _TABLE_PATH_COLUMN and row[-1] == wanted for row in rows)
