@@ -1244,12 +1244,16 @@ def _superseded(
 
     ``git cherry`` skips merge commits, so a merge among the unique commits is covered
     only when it is itself an ancestor of a holder: its content is then held exactly. A
-    merge commit no holder contains refuses, whatever its parents' commits match.
+    merge commit no holder contains refuses, whatever its parents' commits match, with
+    one exception, checked before any search and in either scope (#806): when every
+    unique commit is a merge that :func:`_all_rebuilt` shows is a clean merge of two
+    parents the live remote default holds, the default holds every line, and it alone
+    is the holder.
 
     A remote delete counts only the patch-equivalents (``-``): a commit an ordinary work
     branch merely contains is not a proof for it (only the default, a declared line or a
     ``release/*`` branch holds by ancestry, see :func:`_holder_allowed`), so there a
-    merge commit never counts and refuses.
+    merge commit counts only through that rebuilt-merge exception.
 
     The whole search runs inside :func:`git_deadline` (``deadline`` is an absolute reading of
     ``clock``): each git call is cut by what remains. A search the deadline cut short raises

@@ -15,8 +15,13 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_delete_decision
-from claude_code_hooks_daemon.core.branch_delete_decision import Scope
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    Scope,
+    decide_deletions,
+    live_heads,
+)
 from tests.unit.core.test_branch_delete_decision import World, git
 
 
@@ -87,6 +92,51 @@ def test_a_merge_of_a_parent_main_lacks_is_not_held(world: World, scope: Scope) 
     verdict = world.decide(["ci/topic"], scope)["ci/topic"]
     assert not verdict.allowed
     assert verdict.unproven
+
+
+@pytest.mark.parametrize("scope", [Scope.LOCAL, Scope.REMOTE])
+def test_a_rebuilt_merge_is_not_held_by_a_stale_default(world: World, scope: Scope) -> None:
+    """The live default moved since the last fetch: the tracking copy proves nothing."""
+    _ci_merge(world)
+    git(world.work, "fetch", "origin", "--prune")
+    git(world.root, "clone", str(world.origin), str(world.other))
+    world.commit("moved.txt", cwd=world.other)
+    git(world.other, "push", "origin", "main")
+    config = BranchesConfig()
+    verdict = decide_deletions(
+        world.work,
+        config,
+        "main",
+        ["ci/topic"],
+        scope=scope,
+        live_tips=live_heads(world.work, config.remote),
+        live_check=lambda _branch, _tree: None,
+        refusals=(),
+    )["ci/topic"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_criss_cross_merge_rebuilt_from_parents_on_main_is_held(world: World) -> None:
+    """Two merge bases: git merge and merge-tree build the same virtual base."""
+    world.branch("one", "main", "one.txt")
+    world.branch("two", "main", "two.txt")
+    git(world.work, "checkout", "-b", "x1", "one")
+    git(world.work, "merge", "--no-ff", "-m", "x1", "two")
+    git(world.work, "checkout", "-b", "x2", "two")
+    git(world.work, "merge", "--no-ff", "-m", "x2", "one")
+    git(world.work, "checkout", "-b", "ci/topic", "x1")
+    git(world.work, "merge", "--no-ff", "-m", "criss-cross ci merge", "x2")
+    git(world.work, "push", "-u", "origin", "ci/topic")
+    git(world.work, "checkout", "main")
+    git(world.work, "merge", "--no-ff", "-m", "land x1", "x1")
+    git(world.work, "merge", "--no-ff", "-m", "land x2", "x2")
+    git(world.work, "push", "origin", "main")
+    merge_bases = git(world.work, "merge-base", "--all", "x1", "x2").split()
+    assert len(merge_bases) == 2
+    verdict = world.decide(["ci/topic"], Scope.REMOTE)["ci/topic"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.rebuilt_merges
 
 
 def test_a_plain_commit_beside_the_merge_is_not_held(world: World) -> None:
