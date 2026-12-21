@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -20,7 +20,11 @@ from pydantic import ValidationError
 import claude_code_hooks_daemon.core.chain as chain_module
 from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.constants.tags import HandlerTag
-from claude_code_hooks_daemon.core.bounded_dispatch import DispatchSaturated, DispatchTimeout
+from claude_code_hooks_daemon.core.bounded_dispatch import (
+    BoundedDispatcher,
+    DispatchSaturated,
+    DispatchTimeout,
+)
 from claude_code_hooks_daemon.core.chain import CHAIN_VERDICT_HANDLER, HandlerChain, HandlerVerdict
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.daemon.verdict_log import build_verdict_lines
@@ -116,7 +120,9 @@ class TestAChainLevelDenyRecordsItsCause:
     @pytest.mark.parametrize("outcome", [DispatchTimeout(waited=0.0), DispatchSaturated()])
     def test_a_dispatch_that_never_returned(self, outcome: object) -> None:
         executed = _guarded_chain().execute(
-            {"tool_name": "Bash"}, deadline_seconds=5.0, dispatcher=_GivesUp(outcome)
+            {"tool_name": "Bash"},
+            deadline_seconds=5.0,
+            dispatcher=cast("BoundedDispatcher[object]", _GivesUp(outcome)),
         )
         assert executed.result.decision == Decision.DENY
         [verdict] = executed.decisions

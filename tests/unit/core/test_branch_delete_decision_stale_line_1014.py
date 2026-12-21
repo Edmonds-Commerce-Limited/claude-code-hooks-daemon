@@ -11,6 +11,7 @@ Wording only: the verdict stays a refusal.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -126,14 +127,14 @@ class TestTheScanSpendsOnlyLeftoverTime:
         scanned_after: list[int] = []
         real_decide, real_scan = bdd._decide_one, bdd._stale_holder
 
-        def decide(*args: object, **kwargs: object) -> DeleteDecision:
+        def decide(*args: Any, **kwargs: Any) -> DeleteDecision:
             verdict = real_decide(*args, **kwargs)  # type-checked by the real signature
             decided.append(verdict.name)
             if expire_after_verdicts and len(decided) == 2:
                 now[0] = 1e9
             return verdict
 
-        def scan(*args: object, **kwargs: object) -> object:
+        def scan(*args: Any, **kwargs: Any) -> object:
             scanned_after.append(len(decided))
             return real_scan(*args, **kwargs)
 
