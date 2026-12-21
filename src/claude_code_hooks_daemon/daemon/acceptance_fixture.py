@@ -229,12 +229,12 @@ def _write(directory: int, name: str, content: str) -> None:
 
 def _remove(project_root: Path, parents: Sequence[str], name: str) -> None:
     """Remove a file or a directory tree; a missing path is already removed."""
-    if not os.path.lexists(project_root.joinpath(*parents)):
+    # A missing path is already removed. One that vanishes after this look fails
+    # the descriptor opens below, and _perform reports that as a refusal.
+    if not os.path.lexists(project_root.joinpath(*parents, name)):
         return
     directory = _open_dirs(project_root, parents, create=False)
     try:
-        if name not in os.listdir(directory):
-            return
         mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
         if stat.S_ISLNK(mode):
             raise FixtureRefusedError(f"the fixture path runs through a symlink: {name}")
