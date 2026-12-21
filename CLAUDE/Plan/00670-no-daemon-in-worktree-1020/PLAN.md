@@ -57,7 +57,7 @@ waits on a coordinator ruling. It reverses the pinned O10 test class
 
 ### Phase 2: Runtime files are regenerable (part b, #1006)
 
-- [ ] ⬜ **Task 2.1**: Coordinator ruling on the O10 test class, then TDD.
+- [x] ✅ **Task 2.1**: Coordinator ruling on the O10 test class, then TDD.
 
 ## Success Criteria
 
