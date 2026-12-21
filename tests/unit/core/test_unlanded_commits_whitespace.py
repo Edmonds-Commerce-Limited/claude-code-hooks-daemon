@@ -137,8 +137,23 @@ def _answering(real: Callable[..., GitResult], word: str, stdout: str) -> Callab
     return run
 
 
+def _exact_route_only(real: Callable[..., GitResult]) -> Callable[..., GitResult]:
+    """A runner whose #832 history read fails, so only the merge-base comparison can save.
+
+    ``_cherry_picked`` lands a real whitespace-exact twin on main, which the bounded
+    history read finds on its own; a failed read there is not saved, by design.
+    """
+    return _failing(real, "log", f"--max-count={PATCH_COMPARISONS}")
+
+
 def _many() -> str:
     return "".join(f"= {index:040x}\n" for index in range(1, PATCH_COMPARISONS + 2))
+
+
+def test_the_merge_base_route_alone_saves_a_real_cherry_pick(repo: Path) -> None:
+    """Control for the tests below: closing the history read does not by itself unsave."""
+    side = _cherry_picked(repo)
+    assert unlanded_commits(_exact_route_only(_run(repo)), side, [side], [_MAIN]) == []
 
 
 @pytest.mark.parametrize(
@@ -152,7 +167,7 @@ def _many() -> str:
 )
 def test_a_failed_exactness_read_is_not_landed(repo: Path, failing: tuple[str, ...]) -> None:
     side = _cherry_picked(repo)
-    run = _failing(_run(repo), *failing)
+    run = _failing(_exact_route_only(_run(repo)), *failing)
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
 
 
@@ -164,21 +179,21 @@ def test_a_failed_patch_read_is_not_landed(repo: Path, monkeypatch: pytest.Monke
 
 def test_more_equivalents_than_the_comparison_cap_is_not_landed(repo: Path) -> None:
     side = _cherry_picked(repo)
-    run = _answering(_run(repo), "--left-only", _many())
+    run = _answering(_exact_route_only(_run(repo)), "--left-only", _many())
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
 
 
 def test_a_long_equivalent_list_that_omits_the_commit_does_not_reach_it(repo: Path) -> None:
     """Over the cap and not marked: neither 'reached' nor compared, so not landed."""
     side = _cherry_picked(repo)
-    run = _answering(_run(repo), "--right-only", _many())
+    run = _answering(_exact_route_only(_run(repo)), "--right-only", _many())
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
 
 
 def test_a_commit_not_marked_equivalent_and_not_an_ancestor_is_not_landed(repo: Path) -> None:
     """The first filter says landed, the marked list says nothing: only reachability saves it."""
     side = _cherry_picked(repo)
-    run = _answering(_run(repo), "--right-only", "")
+    run = _answering(_exact_route_only(_run(repo)), "--right-only", "")
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
 
 

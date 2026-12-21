@@ -468,7 +468,10 @@ class TestReviewFindings:
         removal = remove_handed_over(repo, config, "main", found, now=LATER)
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat-a") != ""
-        assert any("feat-a" in line and "live" in line for line in removal.kept)
+        assert any(
+            "feat-a" in line and "develop no longer exists on origin" in line
+            for line in removal.kept
+        )
 
     def test_a_force_pushed_holder_keeps_the_local_branch(self, repo: Path, tmp_path: Path) -> None:
         _commit_on(repo, "feat-a", "main", "a")

@@ -32,6 +32,9 @@ rules:
   - path_glob: "src/claude_code_hooks_daemon/**/*.md"
     tests: [tests/unit/test_messages_suggest_no_refused_forms.py]
     why: it checks no shipped message or guidance document suggests a refused form
+  - path_glob: "src/claude_code_hooks_daemon/install/templates/**/*.md"
+    tests: [tests/unit/install/test_templates_no_relative_links_916.py]
+    why: it checks no installed template document carries a relative link that dies once installed (GitHub #916)
   - path_glob: ".claude/skills/**/*.md"
     tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
     why: it checks no deployed skill doc names a concrete checkout path
