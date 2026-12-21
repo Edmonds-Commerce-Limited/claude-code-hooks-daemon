@@ -40,6 +40,13 @@ _HOOKS_DAEMON_NEEDS_PROVISION=false
 # a linked git worktree (GitHub issue #597): no daemon is ever provisioned there,
 # so the advice names the main checkout whose install serves the repository.
 _HOOKS_DAEMON_LINKED_WORKTREE_MAIN=""
+# Set by _hooks_daemon_in_worktree when the checkout is not itself a worktree but
+# a clone placed inside one (GitHub #1020); it changes one line of the advice.
+_HOOKS_DAEMON_LINKED_WORKTREE_NESTED=false
+# True when this checkout is a raw clone of the daemon's own repository, which
+# roots its daemon at itself (Plan 00488); only such a clone is checked for
+# sitting inside a linked worktree, so no other hook pays for that git call.
+_HOOKS_DAEMON_RAW_SELF_INSTALL=false
 _HOOKS_DAEMON_UNPROVISIONED_MODE="warn"
 _HOOKS_DAEMON_UNPROVISIONED_MODE_NOTE=""
 _HOOKS_DAEMON_STATUS_DOWN_TEXT=""
@@ -1545,11 +1552,16 @@ $_hd_venv_missing_remedy")
     elif [[ "$_HOOKS_DAEMON_NOT_INSTALLED" == "true" && -n "$_HOOKS_DAEMON_LINKED_WORKTREE_MAIN" ]]; then
         # NOT INSTALLED in a linked git worktree (GitHub issue #597): provision,
         # install and upgrade all refuse here, so neither is suggested. The
-        # worktree's hooks come from the main checkout's install.
+        # worktree's hooks come from the main checkout's install. A clone placed
+        # inside a worktree is refused the same way (GitHub #1020).
+        local _hd_where="is a linked git worktree"
+        if [[ "$_HOOKS_DAEMON_LINKED_WORKTREE_NESTED" == "true" ]]; then
+            _hd_where="is a clone inside a linked git worktree"
+        fi
         context_msg=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' \
             "HOOKS DAEMON: Not active in this linked git worktree" \
             "" \
-            "This checkout is a linked git worktree of the main checkout $_HOOKS_DAEMON_LINKED_WORKTREE_MAIN." \
+            "This checkout $_hd_where of the main checkout $_HOOKS_DAEMON_LINKED_WORKTREE_MAIN." \
             "Checkout: $_hooks_daemon_checkout" \
             "A worktree's hooks come from the main checkout's install; no daemon is provisioned or installed inside a worktree, and the provision, install and upgrade scripts refuse to run here." \
             "" \
@@ -1974,6 +1986,7 @@ _is_raw_self_install_clone() {
 # file would have, so it reaches the venv self-heal with no manual step.
 if [[ -z "${HOOKS_DAEMON_ROOT_DIR:-}" ]] && _is_raw_self_install_clone; then
     HOOKS_DAEMON_ROOT_DIR="$PROJECT_PATH"
+    _HOOKS_DAEMON_RAW_SELF_INSTALL=true
 fi
 HOOKS_DAEMON_ROOT_DIR="${HOOKS_DAEMON_ROOT_DIR:-$PROJECT_PATH/.claude/hooks-daemon}"
 
@@ -3396,6 +3409,31 @@ _hooks_daemon_refuse_linked_worktree() {
 # END linked-worktree-guard
 
 #
+# _hooks_daemon_in_worktree() - Must this checkout run without a daemon? (GitHub #1020)
+#
+# True for a linked git worktree (its .git is a file; the git check then rules
+# out a submodule), and for a raw clone of the daemon's own repository placed
+# inside one (the owner's rule: cloning the daemon into a worktree is blocked
+# too). A clone inside the MAIN checkout, such as the release gate's scratch
+# clone, is not inside a worktree and keeps its daemon. Sets
+# _HOOKS_DAEMON_LINKED_WORKTREE_MAIN, and _HOOKS_DAEMON_LINKED_WORKTREE_NESTED
+# for a nested clone.
+#
+_hooks_daemon_in_worktree() {
+    local _hd_main
+    if [[ -f "$PROJECT_PATH/.git" ]] &&
+        _hd_main="$(_hooks_daemon_linked_worktree_main "$PROJECT_PATH")"; then
+        _HOOKS_DAEMON_LINKED_WORKTREE_MAIN="$_hd_main"
+        return 0
+    fi
+    [[ "$_HOOKS_DAEMON_RAW_SELF_INSTALL" == "true" ]] || return 1
+    _hd_main="$(_hooks_daemon_linked_worktree_main "$(dirname "$PROJECT_PATH")")" || return 1
+    _HOOKS_DAEMON_LINKED_WORKTREE_MAIN="$_hd_main"
+    _HOOKS_DAEMON_LINKED_WORKTREE_NESTED=true
+    return 0
+}
+
+#
 # _detect_needs_provision() - Is this a fresh clone that provision can build?
 #
 # Plan 00477. Called only once NOT_INSTALLED is established (no daemon running,
@@ -3659,6 +3697,15 @@ ensure_daemon() {
     # would answer the call the relay has already failed with an allow.
     if [[ -n "$_HOOKS_DAEMON_RELAY_FAILED" ]]; then
         return 0
+    fi
+
+    # GitHub #1020: a worktree never talks to, starts or builds a daemon, not
+    # even one an older version left running there. Before every other step,
+    # so neither start_daemon nor _venv_self_heal can run.
+    if _hooks_daemon_in_worktree; then
+        _HOOKS_DAEMON_NOT_INSTALLED=true
+        _HOOKS_DAEMON_STATUS_DOWN_TEXT="⚠️ HOOKS DAEMON INACTIVE IN THIS WORKTREE - hooks come from the main checkout: $_HOOKS_DAEMON_LINKED_WORKTREE_MAIN"
+        return 1
     fi
 
     local running=0
