@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A linked git worktree, or a clone of the daemon placed inside one, never builds a venv or starts a daemon: the hooks give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
+
 ## [3.80.13] - 2026-12-21
 
 _Patch release: `scratch retire` judges its own session first and no longer counts its own command as a user, install and upgrade exit 4 when the relay step fails, `verdicts.jsonl` and `stop-events.jsonl` record why a deny or stop went the way it did, the Stop path's git budgets follow host load, and a run of branch-hygiene and guard fixes lands. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._

@@ -23,12 +23,14 @@ import pytest
 from tests.integration.test_init_sh_needs_provision import _fresh_clone
 from tests.integration.test_linked_worktree_refusal import (
     GIT,
+    REFUSED,
     REPO_ROOT,
     WORKTREE_HEADLINE,
     _add_worktree,
     _commit_all,
     _git,
     _hook,
+    _run,
 )
 
 DRIVER_LOG: Final[str] = "driver-calls.log"
@@ -54,6 +56,10 @@ def _self_install_clone(tmp_path: Path) -> Path:
     (scripts / "venv_bootstrap.sh").write_text(
         f'#!/bin/bash\nprintf "%s %s\\n" "$1" "$2" >> "{log}"\nprintf "state=started\\n"\n'
     )
+    (project / "bin").mkdir()
+    wrapper = project / "bin" / "hooks-daemon"
+    wrapper.write_text((REPO_ROOT / "bin" / "hooks-daemon").read_text())
+    wrapper.chmod(0o755)
     (project / "install.py").write_text("")
     (project / "pyproject.toml").write_text('[project]\nname = "claude-code-hooks-daemon"\n')
     _commit_all(project)
@@ -108,6 +114,41 @@ def test_a_clone_inside_a_linked_worktree_builds_nothing(main: Path, tmp_path: P
     assert _driver_calls(tmp_path) == ""
     assert WORKTREE_HEADLINE in result.stdout
     assert str(main.resolve()) in result.stdout
+
+
+def _wrapper(checkout: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the checkout's own ``bin/hooks-daemon`` with ``args``."""
+    return _run([str(checkout / "bin" / "hooks-daemon"), *args], checkout)
+
+
+def test_the_main_checkout_wrapper_repair_reaches_the_driver(main: Path, tmp_path: Path) -> None:
+    """Control: repair with no venv builds one through the clone's own driver."""
+    _wrapper(main, "repair")
+    assert str(main) in _driver_calls(tmp_path)
+
+
+@pytest.mark.parametrize("verb", ["repair", "restart", "status"])
+def test_the_wrapper_refuses_in_a_linked_worktree(main: Path, tmp_path: Path, verb: str) -> None:
+    worktree = _add_worktree(main)
+    result = _wrapper(worktree, verb)
+    assert result.returncode != 0
+    assert REFUSED in result.stderr, result.stderr
+    assert str(main.resolve()) in result.stderr
+    assert _driver_calls(tmp_path) == ""
+
+
+def test_the_wrapper_refuses_in_a_clone_inside_a_linked_worktree(
+    main: Path, tmp_path: Path
+) -> None:
+    worktree = _add_worktree(main)
+    nested = worktree / "untracked" / "scratch" / "clone"
+    nested.parent.mkdir(parents=True)
+    subprocess.run([GIT, "clone", "--quiet", str(main), str(nested)], check=True)
+    result = _wrapper(nested, "repair")
+    assert result.returncode != 0
+    assert REFUSED in result.stderr, result.stderr
+    assert str(main.resolve()) in result.stderr
+    assert _driver_calls(tmp_path) == ""
 
 
 def test_a_clone_inside_the_main_checkout_still_reaches_the_driver(
