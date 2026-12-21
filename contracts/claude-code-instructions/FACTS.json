@@ -271,6 +271,16 @@
       "min_claude_code_version": null
     },
     {
+      "id": "G3-12",
+      "group": "G3",
+      "statement": "A subdirectory's .claude/rules/ files load on demand, like that subdirectory's CLAUDE.md, not at launch.",
+      "anchor": {
+        "heading": "set-up-rules",
+        "quote": "A subdirectory's `.claude/rules/` files load [on demand](#how-claude-md-files-load), like that subdirectory's CLAUDE.md."
+      },
+      "min_claude_code_version": null
+    },
+    {
       "id": "G4-01",
       "group": "G4",
       "statement": "The size target is under 200 lines per CLAUDE.md file; longer files consume more context and reduce adherence.",
@@ -333,10 +343,10 @@
     {
       "id": "G5-02",
       "group": "G5",
-      "statement": "Nested CLAUDE.md files and path-scoped rules are not re-injected after /compact; they load again on demand.",
+      "statement": "Nested CLAUDE.md files, a subdirectory's .claude/rules/ files and path-scoped rules are not re-injected after /compact; they load again on demand.",
       "anchor": {
         "heading": "instructions-seem-lost-after-compact",
-        "quote": "Nested CLAUDE.md files in subdirectories and rules with"
+        "quote": "load again on demand, and so do a subdirectory's CLAUDE.md and `.claude/rules/` files."
       },
       "min_claude_code_version": null
     },
