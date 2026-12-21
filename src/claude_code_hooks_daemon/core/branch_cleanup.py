@@ -24,7 +24,7 @@ import os
 import shlex
 import stat
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -61,6 +61,11 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
+from claude_code_hooks_daemon.core.orphan_remote_refs import (
+    OrphanRef,
+    delete_orphans,
+    find_orphans,
+)
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     RemoteProof,
     branch_name,
@@ -1699,8 +1704,14 @@ def clean_sweep(
             if inventory.records[name].remote_tip is not None
             and inventory.records[name].cleanup_state in REMOTE_CLEAN_STATES
         ]
+    # GitHub #1025: refs no configured remote owns are local refs; only --remote names them.
+    orphans = find_orphans(repo, remote=config.remote, default=default) if remote else None
+    if orphans is not None:
+        skipped += list(orphans.kept)
     apply_command = sweep_clean_command(remote=remote)
     if dry_run:
+        if orphans is not None:
+            commands += [_orphan_preview(o, f"{config.remote}/{default}") for o in orphans.proven]
         proven_by = {
             name: _line_name(config.remote, remote_holders.get(name), default)
             for name in remote_tips
@@ -1715,10 +1726,11 @@ def clean_sweep(
                 advice = remote_delete_advice(repo, config, default, name)
                 if advice is not None and name not in remote_tips:
                     commands.append(advice)
+        has_orphans = orphans is not None and bool(orphans.proven)
         return CleanupReport(
             skipped=tuple(skipped),
             commands=tuple(commands),
-            next_command=apply_command if proven or remote_tips else None,
+            next_command=apply_command if proven or remote_tips or has_orphans else None,
         )
 
     plan = _BulkPlan(
@@ -1733,7 +1745,28 @@ def clean_sweep(
         untracked=untracked_dir,
         proofs={name: proofs[name] for name in proven if name in proofs},
     )
-    return _apply_in_batches(plan, sorted({*proven, *remote_tips}), skipped, apply_command)
+    report = _apply_in_batches(plan, sorted({*proven, *remote_tips}), skipped, apply_command)
+    if orphans is None or not orphans.proven or report.stopped is not None:
+        return report
+    removed, failed = delete_orphans(repo, orphans.proven)
+    return replace(
+        report,
+        deleted_remote=report.deleted_remote
+        + tuple(ref.removeprefix(_REMOTE_REFS) for ref in removed),
+        skipped=report.skipped + failed,
+    )
+
+
+_REMOTE_REFS: Final = "refs/remotes/"
+
+
+def _orphan_preview(orphan: OrphanRef, holder: str) -> str:
+    if orphan.symbolic:
+        return f"would delete the symbolic ref {orphan.ref} (no configured remote owns it)"
+    return (
+        f"would delete {orphan.ref} (tip {orphan.tip[:_TIP_PREVIEW]}, no configured remote "
+        f"owns it, held by {holder})"
+    )
 
 
 #: Leading hex digits of a tip shown in the preview.

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `delete-branch` proves a branch whose only commits off the default are clean merges of parents the default holds (a `ci/<topic>` merge later replaced by another merge of the same topic) without the patch-equivalence search that ran out of time on it; a merge carrying its own change still refuses (Plan 00669; Addresses #806).
+- `branch-sweep --clean --remote` removes a remote-tracking ref that no configured remote owns (left by a removed remote) when the default branch's tracking ref holds its tip, by compare-and-swap on the tip it proved; a symbolic one is removed without touching its target, and any other is kept with its reason. Such refs had no route before (Addresses #1025).
 
 ## [3.80.13] - 2026-12-21
 
