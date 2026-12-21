@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.orphan_remote_refs import delete_orphans, find_orphans
 
 _GIT = "git"
@@ -21,7 +22,11 @@ _GIT = "git"
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        [_GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30
+        [_GIT, "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=Timeout.GIT_WORKTREE,
     ).stdout.strip()
 
 
@@ -61,7 +66,7 @@ def _ref_exists(repo: Path, ref: str) -> bool:
         subprocess.run(
             [_GIT, "-C", str(repo), "show-ref", "--verify", "--quiet", ref],
             check=False,
-            timeout=30,
+            timeout=Timeout.GIT_WORKTREE,
         ).returncode
         == 0
     )

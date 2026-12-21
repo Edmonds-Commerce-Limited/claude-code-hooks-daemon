@@ -48,7 +48,6 @@ import logging
 import os
 import re
 import socket
-import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -59,6 +58,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.daemon.install_layout import is_self_install_mode
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError, make_gh_runner
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +118,6 @@ _RELEASE_BODY: Final[str] = "github-release-body.md"
 _RELEASE_HEADING: Final[re.Pattern[str]] = re.compile(r"^# Release (v\d+\.\d+\.\d+)(?:\s|$)")
 #: The longest release body compared; a longer file is kept unread past this.
 _BODY_BYTES: Final[int] = 1 << 20
-_GH: Final[str] = "gh"
 #: GitHub's asset digest form, and the read size when hashing a file to compare.
 _SHA256_PREFIX: Final[str] = "sha256:"
 _HASH_BLOCK: Final[int] = 1 << 16
@@ -342,26 +341,18 @@ def _published_release(worktree: Path, tag: str) -> _Release | None:
     This needs the network (``gh release view``). A release that is missing, still a
     draft, or cannot be checked at all gives None, so the entry stays (fails closed).
     """
+    run_gh = make_gh_runner(timeout=Timeout.GIT_CONTEXT, cwd=worktree)
     try:
-        shown = subprocess.run(
-            [_GH, "release", "view", tag, "--json", "tagName,isDraft,body,assets"],
-            cwd=worktree,
-            capture_output=True,
-            text=True,
-            timeout=Timeout.GIT_CONTEXT,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        shown = run_gh(["release", "view", tag, "--json", "tagName,isDraft,body,assets"])
+    except GhError as exc:
         log_and_continue(
             logger,
             exc,
             reason=f"worktree_daemon_runtime: release {tag} could not be checked, so it is kept",
         )
         return None
-    if shown.returncode != 0:
-        return None
     try:
-        release = json.loads(shown.stdout)
+        release = json.loads(shown)
     except ValueError as exc:
         log_and_continue(
             logger,
