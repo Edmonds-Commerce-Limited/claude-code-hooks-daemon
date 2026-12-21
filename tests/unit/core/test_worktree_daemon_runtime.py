@@ -173,10 +173,46 @@ class TestWhatStillKeepsTheWorktree:
         finally:
             server.close()
 
-    def test_a_socket_table_that_cannot_be_read_keeps_it(
+    def test_a_daemon_the_table_cannot_see_still_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another network namespace's daemon is missing from this table; a connect finds it."""
+        empty = tmp_path / "unix-table"
+        empty.write_text("Num RefCount Protocol Flags Type St Inode Path\n", encoding="utf-8")
+        monkeypatch.setattr(worktree_daemon_runtime, "_UNIX_SOCKET_TABLE", empty)
+        worktree = _self_install_worktree(tmp_path)
+        path = worktree / "untracked" / "daemon-aa05b13129ba.sock"
+        path.parent.mkdir(parents=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(str(path))
+            server.listen(1)
+            assert removal_blockers(worktree)
+        finally:
+            server.close()
+
+    def test_a_socket_bound_through_another_spelling_keeps_it(self, tmp_path: Path) -> None:
+        """The table lists only the bind-time spelling, so the fallback probe finds it.
+
+        That probe reaches the daemon as one empty request: the price of never deleting
+        a live daemon's socket.
+        """
+        worktree = _self_install_worktree(tmp_path)
+        (worktree / "untracked").mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(worktree, target_is_directory=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(str(alias / "untracked" / "daemon-aa05b13129ba.sock"))
+            server.listen(1)
+            assert removal_blockers(worktree)
+        finally:
+            server.close()
+
+    def test_an_unreadable_table_falls_back_to_the_probe(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(worktree_daemon_runtime, "_UNIX_SOCKET_TABLE", tmp_path / "absent")
         worktree = _self_install_worktree(tmp_path)
         _stale_socket(worktree / "untracked" / "daemon-aa05b13129ba.sock")
-        assert removal_blockers(worktree)
+        assert removal_blockers(worktree) == ()

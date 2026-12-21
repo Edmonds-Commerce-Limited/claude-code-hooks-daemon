@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
@@ -44,6 +45,8 @@ _SOCKET_GLOB: Final[str] = "*.sock"
 _UNIX_SOCKET_TABLE: Path = Path("/proc/net/unix")
 #: Its columns before the path: Num RefCount Protocol Flags Type St Inode.
 _TABLE_PATH_COLUMN: Final[int] = 7
+#: How long a listening daemon the table cannot see has to accept the fallback probe.
+_SOCKET_PROBE_SECONDS: Final[float] = 0.5
 _GIT_NAME: Final[str] = ".git"
 
 
@@ -91,21 +94,55 @@ def _holds_repository(root: Path) -> bool:
 
 
 def _listened_on(path: Path) -> bool:
-    """Whether a process still holds the socket at ``path`` bound.
+    """Whether a process still holds the socket at ``path``.
 
-    Read from the kernel's table of bound Unix sockets, never by connecting: a
-    connection would reach a live daemon as an empty request it logs a warning about.
-    A table that cannot be read counts as live, so the socket is kept.
+    The kernel's table of bound Unix sockets answers first, with no connection: a
+    connection reaches a live daemon as an empty request it logs a warning about. A
+    miss there proves nothing (the table shows only this network namespace, and only
+    the spelling the path was bound by), so a miss falls back to connecting, where
+    only a refused connection proves nobody listens and every other answer is live.
     """
+    if _in_socket_table(path):
+        return True
+    return _accepts_connection(path)
+
+
+def _in_socket_table(path: Path) -> bool:
     try:
         table = _UNIX_SOCKET_TABLE.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"worktree_daemon_runtime: no socket table, so {path} is kept",
+            reason=f"worktree_daemon_runtime: no socket table, so {path} is probed",
+            level=logging.DEBUG,
+        )
+        return False
+    spellings = {str(path), os.path.realpath(path)}
+    rows = (line.split(maxsplit=_TABLE_PATH_COLUMN) for line in table.splitlines()[1:])
+    return any(len(row) > _TABLE_PATH_COLUMN and row[-1] in spellings for row in rows)
+
+
+def _accepts_connection(path: Path) -> bool:
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(_SOCKET_PROBE_SECONDS)
+    try:
+        probe.connect(str(path))
+    except ConnectionRefusedError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: nothing listens on {path}, so it is stale",
+            level=logging.DEBUG,
+        )
+        return False
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_daemon_runtime: {path} could not be probed, so it is kept",
         )
         return True
-    wanted = str(path)
-    rows = (line.split(maxsplit=_TABLE_PATH_COLUMN) for line in table.splitlines()[1:])
-    return any(len(row) > _TABLE_PATH_COLUMN and row[-1] == wanted for row in rows)
+    finally:
+        probe.close()
+    return True
