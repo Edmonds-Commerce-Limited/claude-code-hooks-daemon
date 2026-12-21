@@ -141,6 +141,8 @@ class TestOwnBackgroundRecord:
             "pytest --basetemp={entry} && bin/hooks-daemon scratch retire {entry}",
             "bin/hooks-daemon scratch retire other | tee {entry}/log.txt",
             "echo scratch retire {entry}",
+            "bin/hooks-daemon scratch retire {entry} > {entry}/out.txt 2>&1",
+            "bin/hooks-daemon scratch retire {entry} 2>{entry}/err.txt",
         ],
     )
     def test_a_record_that_also_uses_the_entry_still_holds_it(
