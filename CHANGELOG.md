@@ -10,7 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A linked git worktree, or a clone of the daemon placed inside one, never builds a venv, starts a daemon or talks to one an older version left there. The hooks skip the relay and give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there with exit 5, so the pre-push check falls back to the main checkout. A Claude session launched with a worktree of the daemon's own repository as its project therefore runs without the daemon's guards (fail open, with advice to run from the main checkout), where it used to start its own daemon; sub-agents in worktrees keep the main checkout's guards. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
+
 - In a linked worktree of the daemon's own repository, the removal gate (`worktree-reap`, `branch-sweep --clean`) treats these daemon runtime entries directly under `untracked/` as regenerable and deletes them with the worktree: `venv-*/`, `bin/`, `docs-qa/`, `*.lock`, `*.pid`, `*.sock` (only when no process holds it bound) and the interpreter and exec-bit caches. Anything a person put in `untracked/bin/` there is now deleted on removal. An entry that is a symlink or holds a git repository is still kept, as are every other name (spend ledger, cache sidecar, repair notes), everything outside `untracked/`, scratch, and every client project (Plan 00670; Addresses #1006).
+
+- The same gate now also deletes, in those worktrees only:
+
+  - the lint and test caches (`.mypy_cache/`, `.pytest_cache/` and `.ruff_cache/` at the root, and any `__pycache__/` outside `untracked/` holding only compiled files);
+  - `src/*.egg-info/`;
+  - `.claude/hooks-daemon/` when it holds only the `bin/hooks-daemon` link to the worktree's own tracked wrapper;
+  - under `untracked/`: `lsp-venv` (a directory, or a link to a sibling `venv-*`), `relay-build/`, `qa/`, `logs/`, `branch-inventory/`, `sweep-cache/`, `truth-changes/`, `stop-events.jsonl`, `cleanup_status.json`, the `.venv-bootstrap-*` log and result, `events-*.location`, and the named cache files;
+  - `tools/` holding only `shellcheck-*`;
+  - `relay-repair/` holding only its own state, log and lock files while neither lock is held;
+  - `release-artifacts/` when its body is the published body of the release it names and every other file is an asset of that release with the same GitHub sha256 digest (this asks GitHub, and keeps the entry when it cannot);
+  - `agent-reports/` when each file is byte-identical to a blob already on `origin/main` or an `origin/release/*` line.
+
+  Anything a person put in `untracked/logs/`, `qa/` or the other named directories (incident logs, for example) is now deleted on removal (Addresses #1006).
 
 ### Fixed
 

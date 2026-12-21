@@ -103,9 +103,12 @@ class TestWhatStillKeepsTheWorktree:
         [
             "untracked/cache-sidecar/",
             "untracked/spend-ledger/",
+            # relay-repair/ holding a file it never writes stays a blocker (N3 ruling).
             "untracked/relay-repair/",
-            "untracked/cleanup_status.json",
-            "untracked/lsp-venv/",
+            # cleanup_status.json and lsp-venv/ were named by the N3 ruling; these
+            # unnamed stores take their place.
+            "untracked/agent-reports/",
+            "untracked/notes.json",
             "untracked/notes.md",
         ],
     )
