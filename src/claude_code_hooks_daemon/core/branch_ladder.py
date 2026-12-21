@@ -189,6 +189,10 @@ class PoolPressure:
     refuses: bool = True
     #: A ``block`` merged pool that does not refuse yet: the open pool is within its cap.
     held_by_open_pool: bool = False
+    #: The pool's stale members (a park past its max age, a merged branch neither
+    #: deleted nor kept). In ``block`` mode one stale member puts the pool at the block
+    #: level whatever its count, as the creation report refuses on it (GitHub #1010).
+    stale: tuple[str, ...] = ()
 
 
 def _pool_section_mode_and_ladder(
@@ -231,8 +235,14 @@ def try_pool_pressures(repo: Path, config: BranchesConfig, labels: Labels) -> Po
             # The guard's own count: a stack of dependent branches counts once.
             count = reading.counts[pool]
             level = ladder_level(count, base, thresholds)
+            held = pool == Pool.MERGED and mode == "block" and not open_over
+            stale = reading.stale.get(pool, ())
+            # A stale member refuses creation whatever the count, as in the creation
+            # report; a held merged pool refuses nothing, so its staleness says nothing
+            # (a merged branch is stale from day 0 until it is kept or deleted).
+            if stale and mode == "block" and not held:
+                level = LadderLevel.BLOCK
             if level != LadderLevel.NONE:
-                held = pool == Pool.MERGED and mode == "block" and not open_over
                 found.append(
                     PoolPressure(
                         pool,
@@ -242,6 +252,7 @@ def try_pool_pressures(repo: Path, config: BranchesConfig, labels: Labels) -> Po
                         tuple(work),
                         refuses=mode == "block" and not held,
                         held_by_open_pool=held,
+                        stale=stale,
                     )
                 )
     except Exception as exc:  # advisory only: no failure of the read may become a deny
@@ -279,9 +290,19 @@ _AT_LIMIT_HELD: Final[str] = (
 )
 
 
+_STALE_REFUSING: Final[str] = "HOLDS A STALE BRANCH (a new branch is refused)"
+
+
+def _under_cap_but_stale(pressure: PoolPressure) -> bool:
+    """At the block level only because a stale member refuses: the count is under the cap."""
+    return bool(pressure.stale) and pressure.refuses and pressure.count < pressure.base
+
+
 def _headline(pressure: PoolPressure) -> str:
     if pressure.level != LadderLevel.BLOCK:
         return _HEADLINES[pressure.level]
+    if _under_cap_but_stale(pressure):
+        return _STALE_REFUSING
     if pressure.refuses:
         return _AT_LIMIT_REFUSING
     return _AT_LIMIT_HELD if pressure.held_by_open_pool else _AT_LIMIT_WARNING_ONLY
@@ -296,6 +317,10 @@ def _first_to_close(pressure: PoolPressure) -> WorkGroup:
     At warn the cheapest to close comes first, as the deny list orders them.
     """
     work = pressure.work
+    # A stale member is what refuses creation, so it is the one to close first.
+    stale = [w for w in work if w.name in pressure.stale]
+    if stale:
+        return min(stale, key=lambda w: (w.committed, w.name))
     if pressure.level >= LadderLevel.STRONG:
         return min(work, key=lambda w: (w.committed, w.name))
     return min(work, key=lambda w: (work_rank(w), w.committed, w.name))
@@ -341,9 +366,15 @@ def pressure_lines(pressure: PoolPressure, *, now: float) -> list[str]:
     )
     first = _first_to_close(pressure)
     age = max(0, int((now - first.committed) // _SECONDS_PER_DAY))
+    if _under_cap_but_stale(pressure):
+        detail = (
+            f"holds {len(pressure.stale)} stale of {pressure.count} ({pressure.count} of "
+            f"{pressure.base}: one stale branch refuses whatever the count)."
+        )
+    else:
+        detail = f"holds {pressure.count} of {pressure.base} ({percent}% of {point})."
     lines = [
-        f"{_ICON}  BRANCH POOL {_headline(pressure)}: the {pressure.pool.value} pool "
-        f"holds {pressure.count} of {pressure.base} ({percent}% of {point}).",
+        f"{_ICON}  BRANCH POOL {_headline(pressure)}: the {pressure.pool.value} pool {detail}",
         f"  Finish or remove first: {first.name} ({age}d old) -> {_command(pressure, first)}",
     ]
     if pressure.level >= LadderLevel.STRONG:

@@ -933,6 +933,13 @@ _hooks_daemon_refuse_linked_worktree "upgrade" "$PROJECT_ROOT"
 # unattended run only ever installs the next release by the standard route.
 _NEEDS_HUMAN_EXIT=5
 _LOCK_HELD_EXIT=75
+# Layer 2 upgraded but its relay binary step failed: exit 4 AND this mark in the
+# status file this script names (HOOKS_DAEMON_RELAY_STATUS_FILE). An exit 4 without
+# the mark is a stop from an older release's Layer 2, whose gate exits 4 for an
+# approval. Mirror RELAY_STEP_FAILED_EXIT_CODE and RELAY_STEP_FAILED_MARK in
+# scripts/install/relay_provision.sh.
+_RELAY_STEP_FAILED_EXIT=4
+_RELAY_STEP_FAILED_MARK=relay-step-failed
 _needs_human() {
     echo "NEEDS-HUMAN: $1" >&2
     echo "Nothing was changed. An unattended run does not go on from here; a person has to decide." >&2
@@ -1675,6 +1682,10 @@ _HANDOFF_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hooks_daemon_upgrade_handoff_XXXXXX")
 HOOKS_DAEMON_UPGRADE_HANDOFF="$_HANDOFF_DIR/handoff"
 (umask 077 && printf '%s %s\n' "$$" "$_PREVIOUS_REF" > "$HOOKS_DAEMON_UPGRADE_HANDOFF")
 export HOOKS_DAEMON_UPGRADE_HANDOFF
+# GitHub #977: where Layer 2 records a failed relay binary step before it exits 4
+# (see _RELAY_STEP_FAILED_MARK). In the private directory, so the EXIT trap removes it.
+HOOKS_DAEMON_RELAY_STATUS_FILE="$_HANDOFF_DIR/relay-status"
+export HOOKS_DAEMON_RELAY_STATUS_FILE
 # review2 MAJOR 1 (residual): `bash "$LAYER2_SCRIPT"` used to resolve `bash`
 # from the caller's own PATH, so a caller able to plant a fake `bash` ahead
 # of the real one controlled what interpreted Layer 2 before its own
@@ -1716,6 +1727,7 @@ if [ -f "$_ENV_SANITISE_SH" ]; then
         _LAYER2_ENV_ALLOWLIST=(
             "PATH=$(_gate_trusted_path)"
             "HOOKS_DAEMON_UPGRADE_HANDOFF=$HOOKS_DAEMON_UPGRADE_HANDOFF"
+            "HOOKS_DAEMON_RELAY_STATUS_FILE=$HOOKS_DAEMON_RELAY_STATUS_FILE"
             "UPGRADE_FLAGS=$UPGRADE_FLAGS"
         )
         _LAYER2_KEPT_NAMES=(
@@ -1744,11 +1756,11 @@ if [ -f "$_ENV_SANITISE_SH" ]; then
             HOOKS_DAEMON_VENV_LOCK_TIMEOUT HOOKS_DAEMON_VENV_LOCK_STALE_SECONDS
             HOOKS_DAEMON_VENV_LOCK_HEARTBEAT_SECONDS HOOKS_DAEMON_VENV_LOCK_BACKEND
             HOOKS_DAEMON_SKIP_VENV_BOOTSTRAP CI VERBOSE
-            # The daemon Layer 2 restarts reads these for its socket, PID and
-            # log paths and its logging: without them it listens where the
-            # hooks never look.
+            # The daemon Layer 2 restarts reads these for its socket and PID
+            # paths and its logging: without them it listens where the hooks
+            # never look.
             HOSTNAME XDG_RUNTIME_DIR HOOKS_DAEMON_ROOT_DIR HOOKS_DAEMON_MODE
-            CLAUDE_HOOKS_SOCKET_PATH CLAUDE_HOOKS_PID_PATH CLAUDE_HOOKS_LOG_PATH
+            CLAUDE_HOOKS_SOCKET_PATH CLAUDE_HOOKS_PID_PATH
             HOOKS_DAEMON_EVENTS_DIR HOOKS_DAEMON_LOG_LEVEL
             HOOKS_DAEMON_INPUT_VALIDATION HOOKS_DAEMON_VALIDATION_STRICT
         )
@@ -1795,6 +1807,16 @@ fi
 # so neither a signal to this process nor its outright death frees the lock
 # under a running Layer 2.
 _upgrade_lock_run_writer "${_LAYER2_LAUNCH[@]}" "$LAYER2_SCRIPT" "${_LAYER2_ARGS[@]}" || LAYER2_EXIT=$?
+# A marked exit 4 is an upgrade that happened with a failed relay binary step
+# (GitHub #977): nothing was rolled back, so it is not a failed attempt. Layer 1
+# carries on (records cleared, metadata emitted) and ends with the same 4.
+_LAYER1_FINAL_EXIT=0
+if [ "$LAYER2_EXIT" -eq "$_RELAY_STEP_FAILED_EXIT" ] \
+    && [ -f "$HOOKS_DAEMON_RELAY_STATUS_FILE" ] \
+    && [ "$(< "$HOOKS_DAEMON_RELAY_STATUS_FILE")" = "$_RELAY_STEP_FAILED_MARK" ]; then
+    _LAYER1_FINAL_EXIT="$LAYER2_EXIT"
+    LAYER2_EXIT=0
+fi
 if [ "$LAYER2_EXIT" -ne 0 ]; then
     # Exit 0 is success; 3 is the reading stop (a person confirms and re-runs);
     # 75 is a held lock. Anything else an unattended run ends with is
@@ -2262,4 +2284,5 @@ printf 'config_diff_summary=%s\n' "$_metadata_config_summary"
 printf 'handler_changes=%s\n' "$_metadata_handler_changes"
 printf 'UPGRADE_METADATA>>>\n'
 
-exit 0
+# 0, or 4 when Layer 2's relay binary step failed (GitHub #977).
+exit "$_LAYER1_FINAL_EXIT"

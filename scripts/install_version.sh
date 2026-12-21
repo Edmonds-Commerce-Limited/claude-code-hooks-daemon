@@ -828,5 +828,6 @@ echo "  Status:   $DAEMON_DIR/bin/hooks-daemon status"
 echo "  Restart:  $DAEMON_DIR/bin/hooks-daemon restart"
 echo ""
 
-report_relay_provision_failure
+# Exits 4 when the relay binary step failed (GitHub #977).
+exit_on_relay_step_failure
 exit 0

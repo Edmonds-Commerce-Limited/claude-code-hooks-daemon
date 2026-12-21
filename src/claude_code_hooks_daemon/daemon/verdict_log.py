@@ -9,7 +9,12 @@ handler?") is answerable only by anecdote.
 
 This module writes ``verdicts.jsonl``, one line per handler decision:
 ``{ts, session, agent, event, tool, handler, verdict, rule, mode, overridden,
-synthetic}``.
+synthetic, cause, exc}``.
+
+``cause`` and ``exc`` (GitHub #999) say why a fail-closed deny did not judge the
+call: a ``DenyCause`` label and an exception class name, both null otherwise.
+They are metadata like the rest, never a message, so a seat whose daemon CLI is
+refused can read a deny's cause with a plain file read.
 
 ``agent`` is the payload's ``agent_id``, or ``null`` for the main thread.
 Sub-agents share their parent's ``session``, so without it a line cannot say
@@ -99,6 +104,12 @@ _MODE_ADVISORY = "advisory"
 # a real Decision member, so it cannot be confused with an actual handler
 # decision when the verdict-mix report groups by this field.
 _OVERRIDE_VERDICT = "override"
+
+# GitHub #999: why a fail-closed deny did not judge the call (a ``DenyCause``
+# label) and the exception class behind it. Written on every line, null when
+# there is none, so a line from before the fields existed is told apart.
+_CAUSE_FIELD = "cause"
+_EXC_FIELD = "exc"
 
 # tool_input keys that carry human/agent-authored text where an escape-hatch
 # marker plausibly appears: Bash commands, and Write/Edit file content.
@@ -196,6 +207,9 @@ def build_verdict_lines(
             "mode": _mode_for(decision.decision),
             "overridden": False,
             VERDICT_SYNTHETIC_FIELD: synthetic,
+            # GitHub #999: a declared label and a bare class name, never a message.
+            _CAUSE_FIELD: None if decision.cause is None else decision.cause.value,
+            _EXC_FIELD: decision.exc,
         }
         for decision in decisions
     ]
@@ -214,6 +228,8 @@ def build_verdict_lines(
                 "mode": None,
                 "overridden": True,
                 VERDICT_SYNTHETIC_FIELD: synthetic,
+                _CAUSE_FIELD: None,
+                _EXC_FIELD: None,
             }
         )
 
@@ -251,6 +267,8 @@ def append_handler_note(
         "mode": _MODE_ADVISORY,
         "overridden": False,
         VERDICT_SYNTHETIC_FIELD: None,
+        _CAUSE_FIELD: None,
+        _EXC_FIELD: None,
         "detail": detail,
     }
     make_private_dir(log_dir)

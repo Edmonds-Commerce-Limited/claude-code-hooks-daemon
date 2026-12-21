@@ -77,9 +77,10 @@ def _batch_holder(tmp_path: Path, deadline: float) -> str | None:
 
 
 class TestBatchHolderOutOfTime:
-    def test_running_out_mid_search_names_no_holder_and_logs_it(
+    def test_running_out_mid_search_names_no_holder_and_logs_it_quietly(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """The miss is recorded at DEBUG: a louder record prints a traceback (#811)."""
         caplog.set_level(logging.DEBUG)
         with (
             patch.object(branch_delete_decision, "_holder", return_value=None),
@@ -87,8 +88,13 @@ class TestBatchHolderOutOfTime:
         ):
             found = _batch_holder(tmp_path, deadline=10.0)
         assert found is None
-        warned = _warnings(caplog, "branch_delete_decision")
-        assert warned and "feature/x" in warned[0].getMessage()
+        assert _warnings(caplog, "branch_delete_decision") == []
+        logged = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.DEBUG and r.name.startswith(_CORE + "branch_delete_decision")
+        ]
+        assert logged and "feature/x" in logged[0].getMessage()
 
     def test_a_spent_deadline_skips_the_search_quietly(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

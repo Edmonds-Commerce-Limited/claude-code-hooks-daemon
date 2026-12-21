@@ -12,6 +12,7 @@ item matters is scope, and scope is the human's call.
 
 from __future__ import annotations
 
+import re
 import subprocess  # nosec B404 - imported for CompletedProcess/SubprocessError types only; nothing is spawned here
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -65,6 +66,12 @@ _CALLOUT_SUFFIX: Final[str] = ".md"
 # Where this repository's plans leave their callouts, relative to the repo root
 # (`CLAUDE/UPGRADES/UNRELEASED/README.md` names the holding-area shapes).
 PENDING_RELEASE_NOTES_DIR: Final[Path] = Path("CLAUDE/UPGRADES/UNRELEASED/release-notes")
+# A callout is named by its kebab-case slug alone, starting with a letter, so no PR
+# picks a number another open PR can pick too (GitHub #929). A name that already
+# carries a three-digit ordinal stays valid until the release that folds it in.
+CALLOUT_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:\d{3}-)?[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.md"
+)
 
 RunGit = Callable[..., "subprocess.CompletedProcess[str]"]
 CiLookup = Callable[[str], "CiRunState | None"]

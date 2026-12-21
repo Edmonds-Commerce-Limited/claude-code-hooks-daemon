@@ -491,7 +491,7 @@ If you encounter issues during upgrade:
 1. **Check daemon logs**:
 
    ```bash
-   cat .claude/hooks-daemon/untracked/venv/daemon.log
+   .claude/hooks-daemon/bin/hooks-daemon logs
    ```
 
 2. **Try rollback** (see "Rollback Instructions" above)

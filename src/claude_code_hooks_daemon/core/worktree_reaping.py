@@ -50,7 +50,7 @@ import logging
 import os
 import shlex
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
@@ -973,8 +973,13 @@ def collect_worktree_states(
     landed_tip_fn: LandedTipFn | None = None,
     live_heads_fn: LiveHeadsFn | None = None,
     conceded_fn: ConcededFn | None = None,
+    only: Collection[str] = (),
 ) -> tuple[WorktreeState, ...]:
     """Read each agent worktree's state from git, `/proc` and the filesystem.
+
+    ``only`` limits the run to worktrees whose directory name or branch is in it (empty
+    means all); any other worktree is skipped before a single git read or proof is made
+    for it (#943). Choosing among the kept ones stays with the caller.
 
     ``landed_fn`` (see :func:`landed_proof_fn`) is asked only for a branch with
     commits ahead of the base or patches git cherry cannot find; None asks nothing.
@@ -1011,7 +1016,11 @@ def collect_worktree_states(
     # One /proc scan serves every worktree in this run, not one per worktree.
     process_cwds = process_cwds_fn()
 
-    entries = _worktree_entries(classified, repo_root)
+    entries = tuple(
+        entry
+        for entry in _worktree_entries(classified, repo_root)
+        if not only or entry.path.name in only or entry.branch in only
+    )
     judged_base: str | None = base_branch
     if any(entry.side is WorktreeSide.LIVE for entry in entries):
         judged_base = live_base_ref(

@@ -113,14 +113,32 @@ upgrade() {
         bash "$UPGRADE_SH" --project-root "$DUMMY_ROOT" --skip-config-optimisation "$@" \
         > "$log" 2>&1 || rc=$?
     cat "$log"
-    if [ "$rc" -eq 0 ]; then
+    if upgraded "$rc" "$log"; then
         return 0
     fi
     digest="$(grep -o -- '--skip-reading-confirmation=[0-9a-f]\+' "$log" | tail -n 1)" \
         || fail "upgrade exited $rc without a reading-confirmation digest"
     printf 'NOTE pre-deploy gate asked for the reading confirmation; re-running with %s\n' "$digest" >&2
+    rc=0
     HOOKS_DAEMON_UPGRADE_BASE_URL="file:///nonexistent-upgrade-base" \
-        bash "$UPGRADE_SH" --project-root "$DUMMY_ROOT" --skip-config-optimisation "$digest" "$@"
+        bash "$UPGRADE_SH" --project-root "$DUMMY_ROOT" --skip-config-optimisation "$digest" "$@" \
+        > "$log" 2>&1 || rc=$?
+    cat "$log"
+    upgraded "$rc" "$log" || fail "upgrade exited $rc after the reading confirmation"
+}
+
+# upgraded <rc> <log> - Did the upgrade complete? Exit 0, or exit 4 with the line a
+# failed relay binary step prints: completed with the relay not provisioned (GitHub
+# #977), as on an unreleased tree that has no published relay asset.
+upgraded() {
+    if [ "$1" -eq 0 ]; then
+        return 0
+    fi
+    if [ "$1" -eq 4 ] && grep -q 'because the relay binary step failed' "$2"; then
+        printf 'NOTE upgrade completed; relay binary not provisioned (exit 4)\n' >&2
+        return 0
+    fi
+    return 1
 }
 
 commit_on_branch() {

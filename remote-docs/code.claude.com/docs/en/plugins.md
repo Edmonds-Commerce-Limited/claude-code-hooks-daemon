@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins.md
-fetched_at: '2026-12-20T15:49:18.127201+00:00'
+fetched_at: '2026-12-21T16:15:56.561667+00:00'
 fidelity: converted
-source_sha256: d402b146fa5ff6c80572e9ab6272dca58ea60b18f8e870b4ec0dcfc4a7d423e3
+source_sha256: ce15832f2e0cfcfc124e0ca601b8efd592420662b9a1c41d75a279426c24b4f3
 licence: unreviewed
-stale_after: '2027-03-20'
+stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -132,7 +132,7 @@ A cloud session, including one in the browser at claude.ai/code, doesn't load th
 
 ## Next steps
 
-Most people start by installing a plugin from Anthropic's official marketplace, which Claude Code adds the first time you start an interactive terminal session. Run `/plugin` in a terminal session to browse it, or follow [Install and manage plugins](https://code.claude.com/docs/en/plugins/install.md), which also covers the desktop app and VS Code. To see what's in that marketplace before you open Claude Code, browse [Claude Marketplace](https://claude.com/marketplace/plugins) on the web.
+Start by [installing a plugin](https://code.claude.com/docs/en/plugins/install.md) from Anthropic's official marketplace, which Claude Code adds the first time you start an interactive terminal session. To see what's available, run `/plugin` in a terminal session or browse [Claude Marketplace](https://claude.com/marketplace/plugins) on the web.
 
 To build your own, [Create a plugin](https://code.claude.com/docs/en/plugins/create.md) starts with an empty directory and ends with a working plugin.
 

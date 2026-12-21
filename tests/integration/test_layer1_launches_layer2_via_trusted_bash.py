@@ -98,7 +98,6 @@ _KEPT_OPERATOR_SETTINGS = {
     "XDG_RUNTIME_DIR": "/run/user/4242",
     "CLAUDE_HOOKS_SOCKET_PATH": "/run/hooks/daemon.sock",
     "CLAUDE_HOOKS_PID_PATH": "/run/hooks/daemon.pid",
-    "CLAUDE_HOOKS_LOG_PATH": "/run/hooks/daemon.log",
     "HOOKS_DAEMON_MODE": "default",
     "HOOKS_DAEMON_EVENTS_DIR": "/run/hooks/events",
     "HOOKS_DAEMON_LOG_LEVEL": "DEBUG",
@@ -118,6 +117,8 @@ _DROPPED_SETTINGS = {
     "HOOKS_DAEMON_CONTAINERENV_PATH": "/tmp/fake-containerenv",
     "PIP_INDEX_URL": "https://example.invalid/simple",
     "PIP_CONFIG_FILE": "/tmp/pip.conf",
+    # The daemon writes no log file, so this setting has no reader.
+    "CLAUDE_HOOKS_LOG_PATH": "/run/hooks/daemon.log",
 }
 
 _STUB_LAYER2 = _STUB_LAYER2.replace(

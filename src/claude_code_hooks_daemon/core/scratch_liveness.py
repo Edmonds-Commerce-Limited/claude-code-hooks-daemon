@@ -77,6 +77,13 @@ class LivenessInputs:
     finished_quiet_seconds: float | None = None
     #: Unreadable processes of other users, skipped (``ProcessCwdReading.skipped_other_users``).
     skipped_other_users: int = 0
+    #: ``scratch retire`` only: the processes waiting on it (its ancestors), whose command
+    #: line and environment naming an entry do not hold it (#1017). Their working
+    #: directories and open files still do.
+    own_tree: frozenset[int] = frozenset()
+    #: ``scratch retire`` only: a background command's own ``scratch retire`` statements
+    #: are not a use of the entry they retire (#1017); the rest of the command still is.
+    retiring: bool = False
 
     @cached_property
     def cwd_index(self) -> PathIndex:
@@ -1107,6 +1114,44 @@ def session_hold_reasons(
     return tuple(reasons)
 
 
+#: Where one shell statement ends: ``;``, ``&&``, ``||``, a newline, a pipe, or a single
+#: ``&``. A ``&`` or ``|`` that is part of a redirection (``2>&1``, ``&>f``, ``>|f``) is not.
+_STATEMENT_BREAK = re.compile(r"&&|\|\||;|\n|(?<![>&<])\|(?!\|)|(?<![>&<|])&(?![>&])")
+
+#: A statement that runs the daemon's ``scratch retire``: optional ``NAME=value`` words and
+#: command wrappers, then a ``hooks-daemon`` wrapper (any path) or the CLI module. A
+#: statement that only MENTIONS it (``echo scratch retire x``) does not match.
+_RETIRE_STATEMENT = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"(?:(?:timeout|nice|nohup|env|command|exec|time|stdbuf|ionice)(?:\s+-{1,2}\S+)*(?:\s+\d+\S*)?\s+)*"
+    r"(?:\S*/)?(?:hooks-daemon|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
+    r"\s+scratch\s+retire\b"
+)
+
+
+#: A file redirection's target: ``>f``, ``>>f``, ``2>f``, ``&>f``, ``>|f``, ``<f``. A
+#: descriptor duplication (``2>&1``) names no file and is not matched.
+_REDIRECT_TARGET = re.compile(r"(?:\d*|&)(?:>>?\|?|<)\s*(?!&)([^\s;&|<>]+)")
+
+
+def without_retire_statements(command: str) -> str:
+    """``command`` with every statement that runs ``scratch retire`` removed (#1017).
+
+    A retire's own background record names the entry it retires; that is not a use
+    of the entry. Every other statement of the command is kept, so a command that
+    also tails, writes or tests inside the entry still holds it. A retire
+    statement's own redirection targets are kept too: a retire writing its output
+    into the entry is using it.
+    """
+    kept: list[str] = []
+    for part in _STATEMENT_BREAK.split(command):
+        if not _RETIRE_STATEMENT.match(part):
+            kept.append(part)
+            continue
+        kept.extend(f"> {target}" for target in _REDIRECT_TARGET.findall(part))
+    return " ; ".join(kept)
+
+
 def entry_liveness(
     entry: Path,
     *,
@@ -1137,6 +1182,8 @@ def entry_liveness(
     needles = [str(entry)] + ([relative] if relative else [])
     root = checkout_root(str(entry), relative)
     for pid, text in sorted(inputs.process_texts.items()):
+        if pid in inputs.own_tree:
+            continue
         process_cwd = inputs.cwds.get(pid)
         if any(command_names_path(text, needle, root=root, cwd=process_cwd) for needle in needles):
             reasons.append(f"process {pid} names the entry in its command line or environment")
@@ -1144,14 +1191,19 @@ def entry_liveness(
     if inputs.background.error:
         reasons.append(f"background-process records could not be read ({inputs.background.error})")
     else:
+        commands = inputs.background.commands
+        finished = inputs.background.finished
+        if inputs.retiring:
+            commands = tuple(without_retire_statements(command) for command in commands)
+            finished = tuple(without_retire_statements(command) for command in finished)
         if any(
             command_names_path(command, needle, root=root)
-            for command in inputs.background.commands
+            for command in commands
             for needle in needles
         ):
             reasons.append("a tracked background command names the entry")
         if (
-            finished_commands_name(inputs.background.finished, entry, relative)
+            finished_commands_name(finished, entry, relative)
             and not finished_released(inputs, idle_seconds)
             and "a tracked background command names the entry" not in reasons
         ):
@@ -1191,4 +1243,5 @@ __all__ = [
     "read_process_cwds",
     "session_hold_reasons",
     "text_names_session",
+    "without_retire_statements",
 ]

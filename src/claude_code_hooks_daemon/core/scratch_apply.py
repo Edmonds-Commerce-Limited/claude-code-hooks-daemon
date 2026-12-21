@@ -102,6 +102,10 @@ class ScratchSources:
     #: own liveness (including a waiting process's open file or cwd inside the entry) and
     #: every other rung of the verdict still apply.
     retiring: bool = False
+    #: ``scratch retire``: the caller's session directory's name. The classification walks
+    #: it first and on budgets of its own, so other sessions spending the shared budget
+    #: cannot leave it unjudged (GitHub #975). None: every entry shares the budget.
+    priority_session: str | None = None
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
@@ -275,14 +279,20 @@ class ScratchSources:
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
             finished_quiet_seconds=self.config.scratch.finished_quiet_seconds,
+            own_tree=self.waiting_pids(),
+            retiring=self.retiring,
         )
+
+        def fresh_budget() -> WalkBudget:
+            return WalkBudget(
+                seconds=self.budget_seconds, max_inodes=self.max_inodes, clock=self.budget_clock
+            )
+
         return scratch_sweep.run_sweep(
             sweep_root,
             config=self.config.scratch,
             now=now,
-            budget=WalkBudget(
-                seconds=self.budget_seconds, max_inodes=self.max_inodes, clock=self.budget_clock
-            ),
+            budget=fresh_budget(),
             inputs=inputs,
             project_root=self.repo,
             project_git=self.project_git(scan_cache),
@@ -293,6 +303,8 @@ class ScratchSources:
             resume_from=resume_from,
             progress=self.progress,
             ignore_pids=self.waiting_pids(),
+            priority_session=self.priority_session,
+            priority_budget=None if self.priority_session is None else fresh_budget,
         )
 
 

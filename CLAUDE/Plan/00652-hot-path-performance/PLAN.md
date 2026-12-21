@@ -214,6 +214,9 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
     design as requirements R1 to R4 with their required tests. Re-review of the amended design: PASS WITH EDITS
     ([report](subagent-reports/261212-security-review-4-amended-design.md)); its edits E1 to E5 are applied. The
     implementation follows the guard fix and lands after v3.80.0.
+  - [x] ✅ C9 (the constant-factor trim) landed for GitHub #1001 in v3.80.13: a listing's shape is checked when it is
+    made, not on every verify, and the loop is leaner. About 15% off a whole verify, held to a differential test
+    against a fresh walk (`tests/unit/utils/test_link_index_verify_cost_1001.py`). C1 and C2 are planned for v3.80.14.
 
 ### Phase 3: Re-baseline
 

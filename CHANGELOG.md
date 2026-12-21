@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.13] - 2026-12-21
+
+_Patch release: `scratch retire` judges its own session first and no longer counts its own command as a user, install and upgrade exit 4 when the relay step fails, `verdicts.jsonl` and `stop-events.jsonl` record why a deny or stop went the way it did, the Stop path's git budgets follow host load, and a run of branch-hygiene and guard fixes lands. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
+
+### Added
+
+- `hooks-daemon acceptance-fixture setup|cleanup <N|title>` performs one built-in acceptance test's declared fixture as plain filesystem operations; the playbook prints a direct `probe` check for every SessionStart and UserPromptSubmit context test (Addresses #1000).
+- `verdicts.jsonl` lines carry `cause` and `exc`, recording why a fail-closed deny did not judge the call; the chain's own denies are recorded under `chain` (Addresses #999).
+- `stop-events.jsonl` lines record which route judged a stop (`route`, `payload_present`, `client_version`, prefix flags) (Addresses #948).
+
+### Changed
+
+- `scratch retire` walks the caller's session first, on budgets of its own (Addresses #975).
+- `scratch retire` ignores its waiting processes' command lines and its own background `scratch retire` statements when judging an entry in use; a redirect of its output into the entry still holds it (Addresses #1017).
+- Install and upgrade exit 4 when the relay binary step fails; the upgrade script tells that from an older target's gate stop (Addresses #977).
+- The Stop path's git budgets lengthen with host load, and the worktree line names its own budget when it runs out (Addresses #767).
+- The link index verify checks each listing's shape once, when it is made (Plan 00652; Addresses #1001).
+- `review_round_advisor` keys a review on the dispatch declaration, not the first plan it cites (Addresses #1002).
+- The stop-hook branch ladder names a `block` pool that refuses creation because of a stale member (Addresses #1010).
+- The duplicate-branch hint never offers a branch that cannot land more work (Addresses #1011).
+- `branch-park --superseded-by` accepts a ref in the branch's own history when every extra commit is a clean two-parent merge or a no-op (Addresses #1012).
+- A branch refusal names a holder whose local copy is stale since the last fetch (Addresses #1014).
+- A sub-agent in a linked worktree may write the main checkout's `untracked/scratch/` and `untracked/agent-reports/`; the scratch fix line names the wrapper by absolute path (Addresses #328, #1007).
+- The goal ledger retires a plan the default branch has finished while the checkout is behind it (Addresses #1008).
+- Pending release-note callouts are named by slug alone (Addresses #929).
+- The daemon log path nothing wrote, and `CLAUDE_HOOKS_LOG_PATH`, are removed from code and docs (Addresses #999).
+
+### Fixed
+
+- `destructive_git` no longer reads a printed body that names a wrapper as a remote branch delete (Addresses #851).
+- A here-string fed to a data receiver is data for the `gh` view comment guards (Addresses #1013).
+- `worktree_file_copy` no longer reads a quoted path through an `install`, `cp` or `mv` directory as that command (Addresses #1009).
+- `branch-sweep --clean --remote` keeps a remote branch a local branch is ahead of (Addresses #995).
+- A reflog-only commit whose patch the default branch already carries is counted as saved (Addresses #832).
+- Running out of time while wording a refusal logs at debug instead of printing a traceback; `worktree-reap --only` reads no other worktree (Addresses #811, #943).
+- `branch-reject request` shows a control character in a commit subject escaped instead of refusing (Addresses #1016).
+- The installed `PlanWorkflow.core.md` names `PlanJournalling.md` as text instead of a dead relative link (Addresses #916).
+
 ## [3.80.12] - 2026-12-20
 
 _Patch release: worktree scratch can be disposed so a finished worktree can be removed, lint tools are found on the hook process's PATH, mkplan stops falling back silently, one open-pool count and threshold now serves the branch guard, branch-preflight and the banner, and a run of guard fixes (`write_protected_paths`, `secret_file_guard`, the quarantine guard, `delete-branch`, the pre-push hook) lands. No breaking changes; one handler key added (`handlers.session_start.pre_push_hook_gap_checker`, on by default) and none removed or renamed; no handlers removed or renamed._

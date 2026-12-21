@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.constants.tags import HandlerTag
 from claude_code_hooks_daemon.core.chain import HandlerChain
@@ -97,7 +98,11 @@ class TestChainRecordsTheRuleId:
 
         assert executed.result.decision == Decision.DENY
         assert executed.handlers_executed == ["h"]
-        assert executed.decisions == []
+        # No half-recorded match: the one verdict is the crash, with no rule (GitHub #999).
+        [verdict] = executed.decisions
+        assert (verdict.handler, verdict.decision, verdict.rule) == ("h", Decision.DENY, None)
+        assert verdict.cause is DenyCause.HANDLER_EXCEPTION
+        assert verdict.exc == "RuntimeError"
 
     def test_an_allow_from_a_single_rule_handler_records_none(self) -> None:
         handler = _Handler("h", HookResult.allow(), [_rule("R-ONLY")])

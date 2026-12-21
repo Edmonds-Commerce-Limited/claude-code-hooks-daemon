@@ -18,7 +18,6 @@ from claude_code_hooks_daemon.daemon.paths import (
     cleanup_pid_file,
     cleanup_socket,
     cleanup_socket_discovery_file,
-    get_log_path,
     get_pid_path,
     get_project_hash,
     get_project_name,
@@ -301,40 +300,6 @@ class TestUtilityFunctions(unittest.TestCase):
 
         # Root directory returns empty string (edge case)
         self.assertIsInstance(name, str)
-
-    def test_get_log_path_format(self):
-        """Test get_log_path follows expected format."""
-        project_dir = Path("/home/dev/my-project")
-        log_path = get_log_path(project_dir)
-
-        # Should be in project's untracked directory
-        self.assertIn(".claude/hooks-daemon/untracked", str(log_path))
-
-        # Should have .log extension (may include hostname suffix: daemon-laptop.log)
-        self.assertTrue(str(log_path).endswith(".log"))
-        self.assertIn("daemon", log_path.name)
-
-        # Should be under the project directory
-        self.assertTrue(str(log_path).startswith("/home/dev/my-project/"))
-
-    def test_get_log_path_consistent(self):
-        """Test get_log_path returns same path for same project."""
-        project_dir = Path("/home/dev/my-project")
-
-        log1 = get_log_path(project_dir)
-        log2 = get_log_path(project_dir)
-
-        self.assertEqual(log1, log2)
-
-    def test_get_log_path_accepts_string(self):
-        """Test get_log_path accepts string paths."""
-        project_str = "/home/dev/my-project"
-        project_path = Path(project_str)
-
-        log_from_str = get_log_path(project_str)
-        log_from_path = get_log_path(project_path)
-
-        self.assertEqual(log_from_str, log_from_path)
 
 
 class TestPIDFileOperations(unittest.TestCase):
@@ -750,12 +715,6 @@ class TestHostnameIsolation(unittest.TestCase):
             pid_path = get_pid_path("/workspace")
             self.assertTrue(str(pid_path).endswith("daemon-container123.pid"))
 
-    def test_log_path_uses_raw_hostname(self):
-        """Test log path uses raw hostname as suffix."""
-        with patch.dict(os.environ, {"HOSTNAME": "webserver"}):
-            log_path = get_log_path("/workspace")
-            self.assertTrue(str(log_path).endswith("daemon-webserver.log"))
-
     def test_env_var_override_takes_precedence(self):
         """Test env var overrides hostname-based suffix."""
         with patch.dict(
@@ -1000,25 +959,6 @@ class TestSocketPathLengthFallback(unittest.TestCase):
                 self.assertTrue(str(pid_path).startswith(xdg_dir))
                 self.assertIn(f"hooks-daemon-{project_hash}", str(pid_path))
                 self.assertTrue(str(pid_path).endswith(".pid"))
-
-    def test_log_path_follows_socket_fallback(self):
-        """get_log_path uses same fallback logic for long paths."""
-        deep_path = "/home/user/projects/client/" + "a" * 80 + "/deep-nested-project"
-        with tempfile.TemporaryDirectory() as xdg_dir:
-            env = {
-                "HOSTNAME": "h",
-                "XDG_RUNTIME_DIR": xdg_dir,
-            }
-            with patch.dict(os.environ, env, clear=False):
-                os.environ.pop("CLAUDE_HOOKS_LOG_PATH", None)
-
-                log_path = get_log_path(deep_path)
-                project_hash = get_project_hash(deep_path)
-
-                # Should fallback to XDG dir
-                self.assertTrue(str(log_path).startswith(xdg_dir))
-                self.assertIn(f"hooks-daemon-{project_hash}", str(log_path))
-                self.assertTrue(str(log_path).endswith(".log"))
 
     def test_env_override_is_fitted_to_the_length_limit(self):
         """An over-limit CLAUDE_HOOKS_SOCKET_PATH can never be bound (Plan 00628):

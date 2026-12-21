@@ -12,6 +12,7 @@ Provides:
 - config: Show loaded configuration
 - init-config: Generate configuration template
 - generate-playbook: Generate acceptance test playbook from handler definitions
+- acceptance-fixture: Perform one acceptance test's declared setup or cleanup
 - generate-docs: Generate .claude/HOOKS-DAEMON.md from live config and handler metadata
 - regenerate-docs: Force-regenerate HOOKS-DAEMON.md AND the CLAUDE.md <hooksdaemon> block
 - repair: Repair broken venv (runs uv sync)
@@ -275,6 +276,7 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.daemon.branch_safety import BranchClassification, DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
     from claude_code_hooks_daemon.daemon.docs_generator import CollectedHandler, DocsGenerator
+    from claude_code_hooks_daemon.daemon.playbook_generator import PlaybookGenerator
     from claude_code_hooks_daemon.daemon.project_handler_health import (
         ProjectHandlerHealthState,
     )
@@ -4533,35 +4535,7 @@ def cmd_generate_playbook(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        # Load configuration
-        config = Config.load(config_path)
-
-        # Create handler registry and discover handlers
-        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
-
-        registry = HandlerRegistry()
-        registry.discover()
-
-        # Load plugin handlers
-        from claude_code_hooks_daemon.plugins.loader import PluginLoader
-
-        plugins = PluginLoader.load_from_plugins_config(config.plugins, project_path)
-
-        # Create playbook generator
-        from claude_code_hooks_daemon.daemon.cli_acceptance_tests import get_cli_acceptance_tests
-        from claude_code_hooks_daemon.daemon.playbook_generator import PlaybookGenerator
-
-        # Convert HandlersConfig to dictionary
-        handlers_dict = config.handlers.model_dump()
-
-        generator = PlaybookGenerator(
-            config=handlers_dict,
-            registry=registry,
-            plugins=plugins,
-            project_handlers=_load_project_handlers(config, project_path),
-            cli_acceptance_tests=get_cli_acceptance_tests(),
-            pseudo_events=config.pseudo_events or None,
-        )
+        generator = _build_playbook_generator(Config.load(config_path), project_path)
 
         # Get command-line arguments
         include_disabled = getattr(args, "include_disabled", False)
@@ -4591,6 +4565,67 @@ def cmd_generate_playbook(args: argparse.Namespace) -> int:
         logger.exception("Failed to generate playbook")
         print(f"ERROR: Failed to generate playbook: {e}", file=sys.stderr)
         return 1
+
+
+def _build_playbook_generator(config: Config, project_path: Path) -> "PlaybookGenerator":
+    """The generator behind ``generate-playbook``, shared with ``acceptance-fixture``.
+
+    One construction, so the block ``acceptance-fixture`` performs is the block the
+    playbook a release runs shows, with the same numbering and the same sources.
+    """
+    from claude_code_hooks_daemon.daemon.cli_acceptance_tests import get_cli_acceptance_tests
+    from claude_code_hooks_daemon.daemon.playbook_generator import PlaybookGenerator
+    from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
+    from claude_code_hooks_daemon.plugins.loader import PluginLoader
+
+    registry = HandlerRegistry()
+    registry.discover()
+    return PlaybookGenerator(
+        config=config.handlers.model_dump(),
+        registry=registry,
+        plugins=PluginLoader.load_from_plugins_config(config.plugins, project_path),
+        project_handlers=_load_project_handlers(config, project_path),
+        cli_acceptance_tests=get_cli_acceptance_tests(),
+        pseudo_events=config.pseudo_events or None,
+    )
+
+
+def cmd_acceptance_fixture(args: argparse.Namespace) -> int:
+    """Perform one acceptance test's declared setup or cleanup (GitHub #1000).
+
+    The sanctioned route for a guard fixture the guard refuses through Bash. The
+    command line names only a phase and a test; what is written comes from the
+    playbook block, through ``acceptance_fixture.run_fixture``'s checks.
+
+    Returns:
+        0 when every action ran, 1 when the fixture was refused or failed.
+    """
+    from claude_code_hooks_daemon.daemon.acceptance_fixture import (
+        FixtureRefusedError,
+        find_block,
+        run_fixture,
+    )
+
+    try:
+        project_path = get_project_path(getattr(args, "project_root", None))
+    except SystemExit:
+        return 1
+    config_path = project_path / ".claude" / "hooks-daemon.yaml"
+    if not config_path.exists():
+        print(f"No configuration file found at: {config_path}", file=sys.stderr)
+        return 1
+    generator = _build_playbook_generator(Config.load(config_path), project_path)
+    blocks = generator.generate_json(include_disabled=getattr(args, "include_disabled", False))
+    try:
+        block = find_block(blocks, args.test)
+        done = run_fixture(block, args.phase, project_path)
+    except FixtureRefusedError as exc:
+        print(f"acceptance-fixture: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"acceptance-fixture: {args.phase} of {block.get('title')!r}:")
+    for path in done:
+        print(f"  {path}")
+    return 0
 
 
 def _build_docs_generator(
@@ -12439,6 +12474,7 @@ def cmd_worktree_reap(
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
             ),
+            only=only,
         )
 
     states = collect()
@@ -13927,7 +13963,6 @@ _BUG_REPORT_ENV_VARS = (
     "HOSTNAME",
     "CLAUDE_HOOKS_SOCKET_PATH",
     "CLAUDE_HOOKS_PID_PATH",
-    "CLAUDE_HOOKS_LOG_PATH",
     "HOOKS_DAEMON_ROOT_DIR",
     "HOOKS_DAEMON_MODE",
     "VIRTUAL_ENV",
@@ -14815,6 +14850,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter tests by handler name substring (json format only)",
     )
     parser_gen_playbook.set_defaults(func=cmd_generate_playbook)
+
+    # acceptance-fixture command (GitHub #1000)
+    parser_fixture = subparsers.add_parser(
+        "acceptance-fixture",
+        help=(
+            "Perform an acceptance test's declared setup or cleanup: the sanctioned route "
+            "for a guard fixture the guard refuses through Bash"
+        ),
+    )
+    parser_fixture.add_argument("phase", choices=["setup", "cleanup"])
+    parser_fixture.add_argument(
+        "test", help="the test's number in the generated playbook, or its exact title"
+    )
+    parser_fixture.add_argument(
+        "--include-disabled",
+        action="store_true",
+        help="number the tests as generate-playbook --include-disabled does",
+    )
+    parser_fixture.set_defaults(func=cmd_acceptance_fixture)
 
     # generate-docs command
     parser_gen_docs = subparsers.add_parser(
@@ -16632,9 +16686,14 @@ def build_parser() -> argparse.ArgumentParser:
     scratch_verbs = parser_scratch.add_subparsers(dest="scratch_verb", required=True)
     parser_scratch_new = scratch_verbs.add_parser(
         "new",
-        help="Make a recorded entry in this session's scratch directory and print its path",
+        help=(
+            "Make a recorded entry in this session's scratch directory and print its path. "
+            "The entry is always a DIRECTORY, whatever its name: write files inside it"
+        ),
     )
-    parser_scratch_new.add_argument("name", help="One path segment: [A-Za-z0-9._+@~-]")
+    parser_scratch_new.add_argument(
+        "name", help="One path segment: [A-Za-z0-9._+@~-]; names the directory made"
+    )
     parser_scratch_new.add_argument(
         "--purpose", default=None, help="What the entry is for (feeds the filing proposal)"
     )

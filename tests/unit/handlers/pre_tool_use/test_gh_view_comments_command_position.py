@@ -138,7 +138,8 @@ class TestGhViewCommandPosition:
         noun, handler = noun_handler
         view = f"gh {noun} view"
         result = handler.handle(_bash(f"{view} 2 --json=title"))
-        assert f"{view} 2 --json=title,comments" in result.reason
+        # #1013: the body is added too, as the message asks for both.
+        assert f"{view} 2 --json=title,body,comments" in result.reason
 
     def test_handle_keeps_quoted_jq_pipe_in_suggestion(self, noun_handler: tuple[str, Any]) -> None:
         noun, handler = noun_handler

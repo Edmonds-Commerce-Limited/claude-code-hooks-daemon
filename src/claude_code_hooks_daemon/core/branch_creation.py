@@ -1256,6 +1256,86 @@ def _duplicates(new_name: str, groups: list[_Work], remote: str) -> list[_Work]:
     return sorted(found, key=lambda work: -work.committed)
 
 
+def _merges_onto_an_older_tip(
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    works: Sequence[_Work],
+) -> set[str]:
+    """Names of ``works`` whose every tip is a merge onto an OLDER tip of the default.
+
+    Such a branch (a ci/ merge that failed CI after the line moved on) cannot land
+    more work: a further merge on it has the old merge as its first parent, not the
+    line's current tip (GitHub #1011). A tip is that shape when its first parent is
+    on the line but is not a current tip of it, AND it brings in a parent that is not
+    on the line, AND no current tip of the line is already inside it. A branch that
+    merged the line into its own work brings in only line commits, which is how a
+    long-lived branch that landed part of its work and then synced is told apart. A
+    git failure finds none, which leaves the general hint, and that already names a
+    fresh branch.
+    """
+    wanted = _default_targets(config, refs, default)
+    targets = {ref.refname: ref.tip for ref in refs if ref.refname in wanted}
+    tips = sorted({tip for work in works for tip in work.tips})
+    if not targets or not tips:
+        return set()
+    timeout = branch_metadata_timeout()
+    listing = run_git(repo, "rev-list", "--no-walk=unsorted", "--parents", *tips, timeout=timeout)
+    if listing.returncode != 0:
+        logger.info("branch_creation: tip parents unreadable: %s", listing.stderr.strip())
+        return set()
+    known: dict[tuple[str, str], bool] = {}
+
+    def on_line(commit: str) -> bool:
+        """``commit`` is held by a current tip of the line (cached).
+
+        A failed ``merge-base`` (exit 128) reads as "not on the line". For the first
+        parent that fails safe (not stuck); for a later parent it leans to "stuck".
+        Either way only the hint's wording changes, never a verdict.
+        """
+        for target in targets:
+            if (commit, target) not in known:
+                found = run_git(
+                    repo, "merge-base", "--is-ancestor", commit, target, timeout=timeout
+                )
+                known[(commit, target)] = found.returncode == 0
+            if known[(commit, target)]:
+                return True
+        return False
+
+    def stuck(line: str) -> bool:
+        tip, *parents = line.split()
+        if len(parents) < 2 or parents[0] in targets.values():
+            return False
+        if not on_line(parents[0]) or all(on_line(parent) for parent in parents[1:]):
+            return False
+        # The literal test: the line's current tip is not already inside the branch.
+        return not any(
+            run_git(repo, "merge-base", "--is-ancestor", current, tip, timeout=timeout).returncode
+            == 0
+            for current in set(targets.values())
+        )
+
+    stuck_tips = {line.split()[0] for line in listing.stdout.splitlines() if stuck(line)}
+    return {work.name for work in works if work.tips and work.tips <= stuck_tips}
+
+
+def _duplicate_line(detail: str, default: str | None, stuck: bool) -> str:
+    """The hint for one same-named branch: a possibility, never the only route (#1011)."""
+    if stuck:
+        line = default or "the default branch"
+        return (
+            f"A branch named like this one exists: {detail} -- its tip is a merge onto an "
+            f"older tip of {line}, so a further merge on it would not sit on {line}'s "
+            "current tip: open a fresh branch for this work."
+        )
+    return (
+        f"A branch for this work may already exist: {detail} -- continue there if it can "
+        "still take the work, or open a fresh branch where it cannot."
+    )
+
+
 # --- the verdict ----------------------------------------------------------------------
 
 
@@ -1590,6 +1670,10 @@ class PoolsReading:
     counts: dict[Pool, int]
     #: The open pool's streams, stacked branches grouped.
     open_stacks: tuple[WorkStack, ...] = ()
+    #: The stale members of the parked and merged pools, by the creation report's own
+    #: tests (:func:`_stale_parked`, :func:`_stale_merged`): either refuses creation in
+    #: ``block`` mode whatever the pool's count (GitHub #1010).
+    stale: dict[Pool, tuple[str, ...]] = field(default_factory=dict)
 
 
 def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = None) -> PoolsReading:
@@ -1624,15 +1708,19 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     }
     # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
     # as it is in the sweep's inventory (see work_pools).
-    counts[Pool.MERGED] = sum(
-        1
-        for work in _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
-        if not set(work.names) & ledger.names
-    )
+    moment = time.time()
+    counted_merged = _without_standing_keeps(repo, config, groups[Pool.MERGED], moment)
+    counts[Pool.MERGED] = sum(1 for work in counted_merged if not set(work.names) & ledger.names)
     counts[Pool.OPEN] = charge_streams(
         stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
     )
-    return PoolsReading(groups, counts, stacks)
+    stale = {
+        Pool.PARKED: tuple(
+            work.name for work in _stale_parked(groups[Pool.PARKED], config, moment)
+        ),
+        Pool.MERGED: tuple(work.name for work in _stale_merged(counted_merged)),
+    }
+    return PoolsReading(groups, counts, stacks, stale)
 
 
 def work_pools(
@@ -1870,10 +1958,11 @@ def creation_report(
     if expired_lines:
         sections.append(ReportSection(None, False, True, expired_lines))
     if duplicates:
+        shown = duplicates[:DUPLICATE_LIST_LIMIT]
+        stuck = _merges_onto_an_older_tip(repo, config, refs, default, shown)
         duplicate_lines = tuple(
-            f"A branch for this work may already exist: {_detail(work, moment, worktrees)}"
-            " -- continue there instead of opening another."
-            for work in duplicates[:DUPLICATE_LIST_LIMIT]
+            _duplicate_line(_detail(work, moment, worktrees), default, work.name in stuck)
+            for work in shown
         )
         sections.append(ReportSection(None, False, True, duplicate_lines))
     if ledger_blind:

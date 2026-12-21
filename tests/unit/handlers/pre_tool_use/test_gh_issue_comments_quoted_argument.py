@@ -39,10 +39,19 @@ QUOTED_MENTIONS = [
     "grep -rn 'gh {n} view' docs",
     "echo 'try gh {n} view 5 --json body,comments' | cat",
     "grep -rn 'gh {n} view' docs | sort",
+    # #1013: a here-string is data for the command it feeds, like a quoted argument.
+    "teamchat reply x <<< 'see gh {n} view 701 --json title. thanks'",
+    'teamchat reply x <<< "see gh {n} view 701 --json title. thanks"',
 ]
 
 REAL_VIEWS = [
     "gh {n} view 7",
+    # #1013: a here-string fed to a shell is still run.
+    "bash <<< 'gh {n} view 7'",
+    "teamchat reply x <<< 'y'; bash <<< 'gh {n} view 7'",
+    "source /dev/stdin <<< 'gh {n} view 7'",
+    "setsid bash <<< 'gh {n} view 7'",
+    "busybox sh <<< 'gh {n} view 7'",
     "gh {n} view 7 --repo o/r --json title,body",
     "cd /tmp && gh {n} view 7",
     "true; gh {n} view 7",

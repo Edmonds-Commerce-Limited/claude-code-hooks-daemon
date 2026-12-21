@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
@@ -331,6 +332,7 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
                     "Name literal paths, or delegate any review of flagged content to the "
                     "quarantine subagent (hooks-daemon-opus-security)."
                 ),
+                cause=DenyCause.WORD_PLACEMENT_UNRESOLVED,
             )
 
         if shape_label == _UNPLACED_LABEL:

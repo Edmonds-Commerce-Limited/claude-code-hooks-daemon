@@ -91,6 +91,58 @@ def _event_type_label(handler: object, default: str) -> str:
 #: marks those tests VERIFIED_BY_LOAD rather than asking the tester to look.
 _OBSERVABLE_CONTEXT_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PostToolUse"})
 
+#: The minimal payload a probe needs to stand for each event, for the events a
+#: bare payload can drive (GitHub #1000). PostToolUse needs a real tool call, so it
+#: is absent and its context tests get no direct check.
+_DIRECT_PROBE_PAYLOADS: dict[str, dict[str, str]] = {
+    "SessionStart": {"source": "startup"},
+    "UserPromptSubmit": {"prompt": "acceptance direct check"},
+}
+
+
+def direct_probe_command(
+    handler_class_name: str, event_type: str, test: AcceptanceTest
+) -> str | None:
+    """The ``probe --only`` command that runs a context test's handler alone, or None.
+
+    The session's own chain can stop at its dispatch budget and drop the output
+    of every handler that had not finished (GitHub #1000), so an OBSERVABLE test
+    may have nothing to observe. This command runs the one handler, outside that
+    chain. ``--only`` takes the config key, so it is derived from the class name.
+    """
+    payload = _DIRECT_PROBE_PAYLOADS.get(event_type)
+    if test.test_type.value != "context" or payload is None:
+        return None
+    from claude_code_hooks_daemon.handlers.registry import handler_config_key
+
+    return daemon_cli_command(
+        "probe",
+        event_type,
+        "--json",
+        f"'{json.dumps(payload)}'",
+        "--only",
+        handler_config_key(handler_class_name),
+    )
+
+
+def _direct_probe_block(
+    handler_class_name: str, event_type: str, test: AcceptanceTest
+) -> list[str]:
+    """The markdown for a test's direct check, or nothing when it has none."""
+    command = direct_probe_command(handler_class_name, event_type, test)
+    if command is None:
+        return []
+    return [
+        "**Direct check** (when the session-start notice says this handler did not finish):",
+        "```bash",
+        command,
+        "```",
+        "PASS when it prints `probe_only:` naming this handler and any expected pattern "
+        "matches its response. An empty response is a pass for a handler that found "
+        "nothing to report.",
+        "",
+    ]
+
 
 def _tool_payload_block(test: AcceptanceTest) -> list[str]:
     """Render the declared tool call for a test whose command is prose.
@@ -517,6 +569,7 @@ class PlaybookGenerator:
                     "required_tools": test.required_tools,
                     "tools_available": all(shutil.which(t) for t in (test.required_tools or [])),
                     "requires_llm_commands": test.requires_llm_commands,
+                    "direct_probe": direct_probe_command(handler_name, event_type, test),
                     # Mirrors "tools_available" for the requires_llm_commands
                     # precondition -- True (vacuously) when the test never
                     # declared it, exactly like tools_available on an empty
@@ -752,6 +805,12 @@ class PlaybookGenerator:
             "3. Verify you see the expected messages (e.g., 'SessionStart hook system active')"
         )
         lines.append("4. No commands needed - just verify messages visible")
+        lines.append(
+            "5. A message missing while the session's context carries a `did not finish:` "
+            "notice naming the handler (`... (their output is dropped)`) is not a FAIL: the "
+            "chain stopped at its dispatch budget before that handler answered. Run the "
+            "test's **Direct check** instead and judge it by that."
+        )
         lines.append("")
         lines.append("**For VERIFIED_BY_LOAD tests (Context - Untriggerable):**")
         lines.append("1. Skip these tests entirely")
@@ -835,6 +894,7 @@ class PlaybookGenerator:
                     for pattern in test.expected_message_patterns:
                         lines.append(f"- `{pattern}`")
                     lines.append("")
+                lines.extend(_direct_probe_block(handler_name, event_type, test))
 
                 # Safety notes (if any)
                 if test.safety_notes:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -194,6 +194,37 @@ class WorktreeReading:
     incomplete: bool
     #: True when the remote could not be read, so no worktree was proven merged.
     remote_unread: bool = False
+    #: True when the remote read came back unread with this read's budget already spent:
+    #: the deadline cut the listing short, so the remote itself is not known to fail.
+    remote_out_of_time: bool = False
+
+
+class _TimedLiveReads:
+    """:class:`LiveReads` that also notes whether a remote's read was cut by the deadline (#767).
+
+    Judged at the read itself, not later: a remote that fails fast and in time keeps
+    the blame even when a later read of this run runs the budget out.
+    """
+
+    def __init__(self, inner: LiveReads, out_of_time: Callable[[], bool]) -> None:
+        self._inner = inner
+        self._out_of_time = out_of_time
+        self._asked: set[str] = set()
+        self.cut = False
+
+    def __call__(self, remote: str) -> Mapping[str, str] | None:
+        """``remote``'s branch tips now, or None, as :class:`LiveReads` answers."""
+        first = remote not in self._asked
+        self._asked.add(remote)
+        heads = self._inner(remote)
+        if heads is None and first and self._out_of_time():
+            self.cut = True
+        return heads
+
+    @property
+    def unread(self) -> bool:
+        """True when any remote asked about could not be read."""
+        return self._inner.unread
 
 
 @dataclass
@@ -274,7 +305,10 @@ def collect_verdicts(
     if judged is None:
         return WorktreeReading((), out_of_time)
     return WorktreeReading(
-        tuple(judged.found), out_of_time or judged.stopped, remote_unread=judged.remote_unread
+        tuple(judged.found),
+        out_of_time or judged.stopped,
+        remote_unread=judged.remote_unread,
+        remote_out_of_time=judged.remote_out_of_time,
     )
 
 
@@ -285,6 +319,7 @@ class _Judged:
     found: list[WorktreeVerdict]
     stopped: bool = False
     remote_unread: bool = False
+    remote_out_of_time: bool = False
 
 
 def _judge_all(
@@ -318,7 +353,7 @@ def _judge_all(
     # The hook is bound by a time budget, so the remote is listed ONCE for the whole run
     # with a short timeout and the map is shared by the counts and every branch proof; a
     # remote that cannot be read proves nothing.
-    live = LiveReads(repo, timeout=Timeout.GIT_HOOK_LS_REMOTE)
+    live = _TimedLiveReads(LiveReads(repo, timeout=Timeout.GIT_HOOK_LS_REMOTE), out_of_time)
     proof_base = proof_base_ref(repo, base, remote=config.remote, run_fn=budgeted)
     # The run also shares the decision module's own cache, so no other live read in it
     # can make a second listing.
@@ -335,6 +370,7 @@ def _judge_all(
             live_heads_fn=live,
         )
     judged.remote_unread = live.unread
+    judged.remote_out_of_time = live.cut
     holds = agent_ownership.read_running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)
     regenerable = config.cleanup_after_merge.regenerable
@@ -364,6 +400,8 @@ def worktree_summary_lines(
     budget_seconds: float,
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
+    run_fn: RunGit = run_git,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[str]:
     """The session-start and stop lines: worktrees counted by verdict, and what clears them."""
     try:
@@ -371,8 +409,10 @@ def worktree_summary_lines(
             repo,
             config,
             budget_seconds=budget_seconds,
+            run_fn=run_fn,
             process_cwds_fn=process_cwds_fn,
             age_fn=age_fn,
+            clock=clock,
         )
     except Exception as exc:  # advisory lines must never break a hook
         log_and_continue(
@@ -385,7 +425,15 @@ def worktree_summary_lines(
         count_verdicts(reading.verdicts, incomplete=reading.incomplete),
         reap_command=daemon_cli_command_for_docs("worktree-reap", "--reap"),
     )
-    if reading.remote_unread:
+    if reading.remote_unread and reading.remote_out_of_time:
+        # The listing runs inside this read's budget (git_deadline), so a listing the
+        # deadline cut says nothing about the remote itself (#767).
+        lines.append(
+            f"Worktrees: remote unread (this read's {budget_seconds:g}s time budget ran out "
+            f"before `git ls-remote {config.remote}` answered, which says nothing about the "
+            "remote itself), so none is proven merged or removable."
+        )
+    elif reading.remote_unread:
         lines.append(
             f"Worktrees: remote unread (`git ls-remote {config.remote}` failed or timed out), "
             "so none is proven merged or removable."

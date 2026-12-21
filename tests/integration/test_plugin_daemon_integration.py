@@ -836,6 +836,6 @@ plugins:
 
     # NOTE: Removed test_daemon_logs_plugin_loading_status
     # The daemon uses in-memory logging (MemoryLogHandler) by design.
-    # It does NOT write logs to disk files - get_log_path() exists but is unused.
+    # It does NOT write logs to disk files (GitHub #999 removed the unused path helper).
     # See server.py docstring: "No file logging - query logs via CLI or socket API"
-    # If file logging is implemented in the future, add a test here.
+    # A deny's durable cause is in verdicts.jsonl instead.

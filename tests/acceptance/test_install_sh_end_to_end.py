@@ -55,6 +55,21 @@ BASH = shutil.which("bash") or "/bin/bash"
 # copy in via install_version.sh Step 7), so the dogfood daemon is safe.
 _TEST_HOSTNAME_PREFIX = "hooks-daemon-test-"
 _INSTALL_TIMEOUT_SECONDS = 180
+#: What install and upgrade print, and exit 4 with, when only the relay binary step failed.
+_RELAY_STEP_FAILED_EXIT = 4
+_RELAY_STEP_FAILED_LINE = "because the relay binary step failed"
+
+
+def _completed(result: subprocess.CompletedProcess[str]) -> bool:
+    """Whether an install or upgrade run completed: exit 0, or 4 with a failed relay step.
+
+    An unreleased tree has no published relay binary, so its relay step fails and the run
+    exits 4 having done everything else (GitHub #977); everything else is what these tests
+    judge.
+    """
+    if result.returncode == 0:
+        return True
+    return result.returncode == _RELAY_STEP_FAILED_EXIT and _RELAY_STEP_FAILED_LINE in result.stdout
 
 
 def _make_test_hostname() -> str:
@@ -422,10 +437,10 @@ def test_install_sh_end_to_end_produces_running_daemon(tmp_path: Path) -> None:
             cwd=project_root,
         )
 
-        # Assertion (a): exit code 0 — no helper corrupted any VAR=$(...) capture.
-        if result.returncode != 0:
+        # Assertion (a): the run completed — no helper corrupted any VAR=$(...) capture.
+        if not _completed(result):
             pytest.fail(
-                "install_version.sh must exit 0 against a fresh fixture. "
+                "install_version.sh must complete against a fresh fixture. "
                 f"returncode={result.returncode}\n"
                 f"--- stdout ---\n{result.stdout}\n"
                 f"--- stderr ---\n{result.stderr}\n"
@@ -568,9 +583,9 @@ def test_upgrade_version_sh_end_to_end_produces_running_daemon(tmp_path: Path) -
             timeout=_INSTALL_TIMEOUT_SECONDS,
             cwd=project_root,
         )
-        if install_result.returncode != 0:
+        if not _completed(install_result):
             pytest.fail(
-                "Pre-upgrade install_version.sh must exit 0 to set up the "
+                "Pre-upgrade install_version.sh must complete to set up the "
                 "fixture. (If this fails, the install gate would catch it "
                 "first; this test only adds value when install passes.)\n"
                 f"returncode={install_result.returncode}\n"
@@ -625,13 +640,13 @@ def test_upgrade_version_sh_end_to_end_produces_running_daemon(tmp_path: Path) -
             cwd=project_root,
         )
 
-        # Assertion (a): exit 0 — no upgrade-only helper corrupted any
-        # VAR=$(...) capture. Any future print-before-echo bug in
+        # Assertion (a): the run completed — no upgrade-only helper corrupted
+        # any VAR=$(...) capture. Any future print-before-echo bug in
         # ensure_venv / deploy_all_hooks / restart_daemon_verified
         # surfaces here.
-        if upgrade_result.returncode != 0:
+        if not _completed(upgrade_result):
             pytest.fail(
-                "upgrade_version.sh idempotent fast path must exit 0. "
+                "upgrade_version.sh idempotent fast path must complete. "
                 f"returncode={upgrade_result.returncode}\n"
                 f"--- stdout ---\n{upgrade_result.stdout}\n"
                 f"--- stderr ---\n{upgrade_result.stderr}\n"
@@ -749,7 +764,7 @@ def test_upgrade_through_a_link_replaces_a_daemon_naming_the_link(tmp_path: Path
         install = _run_layer2(
             INSTALL_VERSION_SH, [str(linked), str(linked_daemon_dir)], env, linked
         )
-        assert install.returncode == 0, install.stdout + install.stderr
+        assert _completed(install), install.stdout + install.stderr
         venv_candidates = sorted((daemon_dir / "untracked").glob("venv-*py3*"))
         assert venv_candidates, "the install produced no venv"
         venv_python = venv_candidates[0] / "bin" / "python"
@@ -791,7 +806,7 @@ def test_upgrade_through_a_link_replaces_a_daemon_naming_the_link(tmp_path: Path
         upgrade = _run_layer2(
             UPGRADE_VERSION_SH, [str(linked), str(linked_daemon_dir), short_sha], env, linked
         )
-        assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+        assert _completed(upgrade), upgrade.stdout + upgrade.stderr
 
         assert not psutil.pid_exists(old_pid) or (
             psutil.Process(old_pid).status() == psutil.STATUS_ZOMBIE
