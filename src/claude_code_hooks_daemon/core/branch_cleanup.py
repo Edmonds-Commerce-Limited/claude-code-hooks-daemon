@@ -200,6 +200,8 @@ class CleanupReport:
     skipped: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     deleted_remote: tuple[str, ...] = ()
+    #: Local remote-tracking refs no configured remote owns, removed here only (full names).
+    deleted_orphan_refs: tuple[str, ...] = ()
     park_cleared: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
     stopped: str | None = None
@@ -1752,15 +1754,7 @@ def clean_sweep(
     if orphans is None or not orphans.proven or report.stopped is not None:
         return report
     removed, failed = delete_orphans(repo, orphans.proven)
-    return replace(
-        report,
-        deleted_remote=report.deleted_remote
-        + tuple(ref.removeprefix(_REMOTE_REFS) for ref in removed),
-        skipped=report.skipped + failed,
-    )
-
-
-_REMOTE_REFS: Final = "refs/remotes/"
+    return replace(report, deleted_orphan_refs=removed, skipped=report.skipped + failed)
 
 
 def _orphan_preview(orphan: OrphanRef, holder: str) -> str:
@@ -2362,6 +2356,10 @@ def render(report: CleanupReport) -> list[str]:
         lines.append(f"Park cleared: {name} ({reason})")
     if report.deleted_remote:
         lines.append(f"Deleted remote branch(es): {', '.join(report.deleted_remote)}")
+    lines += [
+        f"Removed local remote-tracking ref {ref} (no configured remote owns it; nothing pushed)"
+        for ref in report.deleted_orphan_refs
+    ]
     lines += [f"Skipped {line}" for line in report.skipped]
     if report.commands:
         lines.append("Commands:")

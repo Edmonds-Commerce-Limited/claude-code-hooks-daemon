@@ -6,6 +6,11 @@ orphan: no fetch updates it, and ``delete-branch`` cannot reach it. An orphan wh
 an ancestor of the default branch's tracking ref holds no commit that ref does not, so
 removing it loses nothing; a symbolic ref holds no commit at all. Every other orphan is
 kept and reported. The removal is compare-and-swap on the tip the proof read.
+
+The tracking ref may be stale. An ancestor of a stale ``<remote>/<default>`` is still in
+the remote's default unless that default was force-pushed since the last fetch, which
+this project forbids; as a second holder, the local default branch must hold the tip too
+when it exists.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _REMOTES_PREFIX: Final[str] = "refs/remotes/"
+_HEADS_PREFIX: Final[str] = "refs/heads/"
 _FIELD_SEPARATOR: Final[str] = "\x00"
 _REF_FORMAT: Final[str] = "%(refname)%00%(objectname)%00%(symref)"
 #: ``merge-base --is-ancestor`` answers 1 for "not an ancestor"; anything else is a failure.
@@ -62,6 +68,8 @@ def find_orphans(repo: Path, *, remote: str, default: str) -> OrphanFindings:
     holder = f"{_REMOTES_PREFIX}{remote}/{default}"
     holder_name = f"{remote}/{default}"
     holder_present = _exists(repo, holder)
+    local_default = f"{_HEADS_PREFIX}{default}"
+    holders = (holder, local_default) if _exists(repo, local_default) else (holder,)
     proven: list[OrphanRef] = []
     kept: list[str] = []
     for line in listed.stdout.splitlines():
@@ -74,18 +82,26 @@ def find_orphans(repo: Path, *, remote: str, default: str) -> OrphanFindings:
         if not holder_present:
             kept.append(f"{ref}: {holder_name} is not there to hold it, so nothing is proven")
             continue
+        why_kept = _unheld_reason(repo, tip, holders)
+        if why_kept is None:
+            proven.append(OrphanRef(ref=ref, tip=tip))
+        else:
+            kept.append(f"{ref}: {why_kept}, so it is kept")
+    return OrphanFindings(proven=tuple(proven), kept=tuple(kept))
+
+
+def _unheld_reason(repo: Path, tip: str, holders: tuple[str, ...]) -> str | None:
+    """None when every holder holds ``tip``; otherwise why it is not proven."""
+    for holder in holders:
         held = run_git(
             repo, "merge-base", "--is-ancestor", tip, holder, timeout=Timeout.GIT_CONTEXT
         )
-        if held.returncode == 0:
-            proven.append(OrphanRef(ref=ref, tip=tip))
-        elif held.returncode == _NOT_ANCESTOR:
-            kept.append(f"{ref}: its tip {tip[:12]} is not held by {holder_name}, so it is kept")
-        else:
-            kept.append(
-                f"{ref}: whether {holder_name} holds it could not be checked, so it is kept"
-            )
-    return OrphanFindings(proven=tuple(proven), kept=tuple(kept))
+        label = holder.removeprefix(_REMOTES_PREFIX).removeprefix(_HEADS_PREFIX)
+        if held.returncode == _NOT_ANCESTOR:
+            return f"its tip {tip[:12]} is not held by {label}"
+        if held.returncode != 0:
+            return f"whether {label} holds it could not be checked"
+    return None
 
 
 def delete_orphans(
@@ -94,20 +110,22 @@ def delete_orphans(
     """Remove each proven orphan; returns the refs removed and a line for each that was not.
 
     A plain ref goes only while it still points at the tip its proof read. A symbolic
-    ref is removed itself, never the ref it names.
+    ref is removed with ``symbolic-ref --delete``, which refuses a ref that is no longer
+    symbolic, so one replaced by a plain ref since the proof stays.
     """
     deleted: list[str] = []
     failed: list[str] = []
     for orphan in proven:
-        if orphan.symbolic:
-            args = ("update-ref", "--no-deref", "-d", orphan.ref)
-        else:
-            args = ("update-ref", "-d", orphan.ref, orphan.tip)
+        args: tuple[str, ...] = (
+            ("symbolic-ref", "--delete", orphan.ref)
+            if orphan.symbolic
+            else ("update-ref", "-d", orphan.ref, orphan.tip)
+        )
         done = run_git(repo, *args, timeout=Timeout.GIT_CONTEXT)
         if done.returncode == 0:
             deleted.append(orphan.ref)
         else:
-            why = done.stderr.strip() or f"git update-ref exited {done.returncode}"
+            why = done.stderr.strip() or f"git {args[0]} exited {done.returncode}"
             failed.append(f"{orphan.ref}: not removed ({why})")
     return tuple(deleted), tuple(failed)
 

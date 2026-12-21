@@ -136,3 +136,41 @@ def test_a_gone_remotes_head_symref_goes_without_touching_its_target(repo: Path)
     deleted, _failed = delete_orphans(repo, found.proven)
     assert deleted == ("refs/remotes/backup/HEAD",)
     assert _tip(repo, "refs/remotes/backup/main") == _tip(repo, "side")
+
+
+def test_a_symref_made_plain_after_the_proof_is_not_deleted(repo: Path) -> None:
+    """Review F1: the symbolic route has no old value, so it must refuse a plain ref."""
+    _git(repo, "update-ref", "refs/remotes/backup/main", _tip(repo, "side"))
+    _git(repo, "symbolic-ref", "refs/remotes/backup/HEAD", "refs/remotes/backup/main")
+    found = find_orphans(repo, remote="origin", default="main")
+    _git(repo, "update-ref", "--no-deref", "refs/remotes/backup/HEAD", _tip(repo, "side"))
+    deleted, failed = delete_orphans(repo, found.proven)
+    assert deleted == ()
+    assert len(failed) == 1 and "refs/remotes/backup/HEAD" in failed[0]
+    assert _tip(repo, "refs/remotes/backup/HEAD") == _tip(repo, "side")
+
+
+class TestARefDirectlyUnderRemotes:
+    """This repository holds refs/remotes/pr349, with no remote segment at all."""
+
+    def test_it_is_found_and_no_remote_named_as_its_prefix_owns_it(self, repo: Path) -> None:
+        _git(repo, "remote", "add", "pr", str(repo))
+        _git(repo, "update-ref", "refs/remotes/pr349", _tip(repo, "main~1"))
+        found = find_orphans(repo, remote="origin", default="main")
+        assert [o.ref for o in found.proven] == ["refs/remotes/pr349"]
+
+    def test_it_is_kept_when_not_held(self, repo: Path) -> None:
+        _git(repo, "update-ref", "refs/remotes/pr349", _tip(repo, "side"))
+        found = find_orphans(repo, remote="origin", default="main")
+        assert found.proven == ()
+        assert found.kept and "refs/remotes/pr349" in found.kept[0]
+
+
+def test_the_local_default_must_hold_it_too(repo: Path) -> None:
+    """Review F3: a stale tracking ref is the only holder unless the local default agrees."""
+    _git(repo, "update-ref", "refs/remotes/backup/x", _tip(repo, "main"))
+    _git(repo, "checkout", "-q", "side")
+    _git(repo, "update-ref", "refs/heads/main", _tip(repo, "main~1"))
+    found = find_orphans(repo, remote="origin", default="main")
+    assert found.proven == ()
+    assert found.kept and "not held by main" in found.kept[0]
