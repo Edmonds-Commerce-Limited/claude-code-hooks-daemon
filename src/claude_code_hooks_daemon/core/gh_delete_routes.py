@@ -153,6 +153,8 @@ _SETTINGS_ENDPOINT: Final[re.Pattern[str]] = re.compile(
 #: DELETE is left out on purpose: removing a branch's protection or a ruleset moves no ref,
 #: but it takes away the cover against force pushes and branch deletes, so it stays judged.
 _SETTINGS_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH"})
+#: The path segments a DELETE is never passed with (:func:`_names_a_settings_part`).
+_SETTINGS_PARTS: Final[frozenset[str]] = frozenset({"rulesets", "protection"})
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
 _INPUT_NAME: Final[str] = "--input"
 #: The most of a query file (or request body) that is read.
@@ -1692,7 +1694,7 @@ def _is_plain_api_call(arguments: Sequence[str]) -> bool:
     method = methods[0] if methods else "POST"
     if fields and method != "POST":
         return False
-    if method == _DELETE_METHOD and _SETTINGS_ENDPOINT.fullmatch(positional[0]) is not None:
+    if method == _DELETE_METHOD and _names_a_settings_part(positional[0]):
         # Removing a ruleset takes away the cover against force pushes and deletes (#1024).
         return False
     return method in (_DELETE_METHOD, "POST") and _is_plainly_not_a_ref_endpoint(positional[0])
@@ -1707,6 +1709,16 @@ def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
         and ".." not in endpoint
         and not any(part in lowered for part in _REF_ENDPOINT_PARTS)
     )
+
+
+def _names_a_settings_part(endpoint: str) -> bool:
+    """Whether any path segment of ``endpoint`` is ``rulesets`` or ``protection``.
+
+    Loose on purpose: it decides what a DELETE may NOT pass as, so a trailing slash, a
+    query string or a sub-path :data:`_SETTINGS_ENDPOINT` does not list still counts.
+    """
+    segments = endpoint.partition("?")[0].lower().split("/")
+    return any(segment in _SETTINGS_PARTS for segment in segments)
 
 
 def _is_settings_write(arguments: Sequence[str]) -> bool:

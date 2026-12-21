@@ -52,6 +52,12 @@ _STILL_JUDGED = [
     "gh api -X DELETE repos/O/R/rulesets/123",
     "gh api -X DELETE orgs/O/rulesets/123",
     "timeout 30 gh api -X DELETE repos/O/R/rulesets/123",
+    # Any spelling of those routes: the refusal is looser than the allow pattern.
+    "gh api -X DELETE repos/O/R/rulesets/5/",
+    "gh api -X DELETE 'repos/O/R/rulesets/5?x=1'",
+    "gh api -X DELETE repos/O/R/rulesets/5/history",
+    "gh api -X DELETE repos/O/R/RuleSets/5",
+    "gh api -X DELETE repos/O/R/branches/main/protection/required_linear_history",
     # `timeout` is read through only for a call that cannot touch a ref.
     "timeout 30 gh pr merge 5 --delete-branch",
     "timeout 30 gh api -X DELETE repos/O/R/git/refs/heads/x",
