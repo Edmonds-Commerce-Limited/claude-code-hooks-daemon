@@ -1354,6 +1354,7 @@ def _batch_holder(
             logger,
             exc,
             reason=f"ran out of time naming the in-run holder of {name}; refusal unworded",
+            level=logging.DEBUG,
         )
         holders: tuple[str, ...] = ()
     else:
