@@ -242,6 +242,10 @@ def reached_through_links(
 def _is_directory(root: str) -> bool:
     """Is ``root`` a directory (following a link)? A missing path or a file is not.
 
+    Neither is a path with one component longer than a file name may be (NAME_MAX,
+    ENAMETOOLONG): no file of that name can exist, so it is missing too. A command
+    word of prose is placed as a path, and must not fail closed (GitHub #1023). A
+    path too long only as a whole (PATH_MAX) may name a real directory, so it raises.
     Any other failure (a root holding a NUL byte, a permission error) raises, so the
     caller fails closed rather than reading the root as holding nothing.
     """
@@ -252,6 +256,21 @@ def _is_directory(root: str) -> bool:
             logger, exc, reason=f"{root}: not a directory, so nothing to judge", level=logging.DEBUG
         )
         return False
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG or not _has_overlong_component(root):
+            raise
+        log_and_continue(
+            logger, exc, reason="a name too long to exist, so nothing to judge", level=logging.DEBUG
+        )
+        return False
+
+
+#: The longest file name POSIX file systems allow, in bytes.
+_NAME_MAX: Final[int] = 255
+
+
+def _has_overlong_component(path: str) -> bool:
+    return any(len(os.fsencode(part)) > _NAME_MAX for part in Path(path).parts)
 
 
 def _judge(

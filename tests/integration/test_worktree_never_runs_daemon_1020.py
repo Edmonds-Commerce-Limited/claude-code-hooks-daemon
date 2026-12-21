@@ -14,14 +14,20 @@ still reach the driver.
 
 from __future__ import annotations
 
+import os
+import socket
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from tests.integration.test_init_sh_needs_provision import _fresh_clone
 from tests.integration.test_linked_worktree_refusal import (
+    BASH,
     GIT,
     REFUSED,
     REPO_ROOT,
@@ -84,6 +90,19 @@ def test_the_main_checkout_reaches_the_venv_driver(main: Path, tmp_path: Path) -
     assert str(main) in _driver_calls(tmp_path)
 
 
+def test_the_main_checkout_spawns_no_git_for_the_worktree_check(main: Path, tmp_path: Path) -> None:
+    """The dogfood main checkout is a raw self-install clone: its hot path stays spawn-free."""
+    bin_dir = main.parent / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    calls = tmp_path / "git-calls.log"
+    shim = bin_dir / "git"
+    shim.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{calls}"\nexec {GIT} "$@"\n')
+    shim.chmod(0o755)
+    _hook(main, "session-start")
+    logged = calls.read_text() if calls.exists() else ""
+    assert "--git-common-dir" not in logged
+
+
 def test_a_linked_worktree_builds_nothing_and_names_the_main_checkout(
     main: Path, tmp_path: Path
 ) -> None:
@@ -114,6 +133,65 @@ def test_a_clone_inside_a_linked_worktree_builds_nothing(main: Path, tmp_path: P
     assert _driver_calls(tmp_path) == ""
     assert WORKTREE_HEADLINE in result.stdout
     assert str(main.resolve()) in result.stdout
+
+
+@pytest.fixture
+def events_dir() -> Iterator[Path]:
+    """A short events directory: a socket path under pytest's tmp_path is too long."""
+    with tempfile.TemporaryDirectory(prefix="ev", dir="/tmp") as found:
+        yield Path(found)
+
+
+def _leftover_relay(checkout: Path, tmp_path: Path, events: Path) -> Path:
+    """An older daemon's relay left in ``checkout``: a socket and a relay that leaves a mark.
+
+    The forwarder is this repository's own generated one, relay block included.
+    """
+    hooks = checkout / ".claude" / "hooks"
+    (hooks / "notification").write_text(
+        (REPO_ROOT / ".claude" / "hooks" / "notification").read_text()
+    )
+    (hooks / "notification").chmod(0o755)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(events / "notification.sock"))
+    server.close()
+    mark = tmp_path / "relayed.mark"
+    relay = checkout / "untracked" / "bin" / "hooks-relay"
+    relay.parent.mkdir(parents=True)
+    relay.write_text(f'#!/bin/bash\necho relayed > "{mark}"\nprintf "{{}}\\n"\n')
+    relay.chmod(0o755)
+    return mark
+
+
+def _notify(checkout: Path, events: Path) -> None:
+    subprocess.run(
+        [BASH, str(checkout / ".claude" / "hooks" / "notification")],
+        input="{}",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=Timeout.REQUEST_DEFAULT,
+        cwd=checkout,
+        env={**os.environ, "HOOKS_DAEMON_EVENTS_DIR": str(events)},
+    )
+
+
+def test_the_main_checkout_still_relays_to_its_daemon(
+    main: Path, tmp_path: Path, events_dir: Path
+) -> None:
+    """Control: the leftover relay is reachable, so its silence below means something."""
+    mark = _leftover_relay(main, tmp_path, events_dir)
+    _notify(main, events_dir)
+    assert mark.exists()
+
+
+def test_a_worktree_never_relays_to_a_leftover_daemon(
+    main: Path, tmp_path: Path, events_dir: Path
+) -> None:
+    worktree = _add_worktree(main)
+    mark = _leftover_relay(worktree, tmp_path, events_dir)
+    _notify(worktree, events_dir)
+    assert not mark.exists()
 
 
 #: The wrapper's "cannot serve from here" code. The git pre-push hook passes a

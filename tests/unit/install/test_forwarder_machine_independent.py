@@ -70,6 +70,11 @@ def test_two_roots_two_hosts_generate_identical_bytes(
     assert differing == []
 
 
+def test_a_path_tail_after_a_braced_expansion_is_not_absolute() -> None:
+    """``${root}/.git`` is the root's child, like ``$_rl_dir/events`` (GitHub #1020)."""
+    assert surviving_absolute_paths('[[ -f "${_rl_src%/x/*}/.git" ]]\n') == ["/x"]
+
+
 @pytest.mark.parametrize("transport_name", sorted(_TRANSPORTS))
 def test_no_machine_specific_absolute_path_survives(
     monkeypatch: pytest.MonkeyPatch, transport_name: str

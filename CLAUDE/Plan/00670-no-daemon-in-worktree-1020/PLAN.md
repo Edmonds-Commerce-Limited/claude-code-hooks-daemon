@@ -52,7 +52,7 @@ waits on a coordinator ruling. It reverses the pinned O10 test class
 - [x] ✅ **Task 1.3**: `bin/hooks-daemon` refusal; wrapper added to the guard block's
   carriers.
 - [x] ✅ **Task 1.4**: RELEASING.md Step 12.0 scratch-clone route.
-- [ ] ⬜ **Task 1.5**: Independent read-only review by seat .2 (Opus-class), with notes in
+- [x] ✅ **Task 1.5**: Independent read-only review by seat .2 (Opus-class), with notes in
   this plan's journal.
 
 ### Phase 2: Runtime files are regenerable (part b, #1006)

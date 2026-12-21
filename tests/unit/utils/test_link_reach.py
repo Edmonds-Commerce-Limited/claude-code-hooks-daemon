@@ -187,3 +187,34 @@ class TestRootsThatHoldNoLinks:
     def test_a_file_root(self, project: Path) -> None:
         root = project / "docs" / "readme.txt"
         assert reached_through_links(str(root), LinkFollow.ALL, _index(project)) is None
+
+    def test_a_word_too_long_to_be_a_file_name(self, project: Path) -> None:
+        """A component over NAME_MAX names no file, like a missing path (GitHub #1023)."""
+        words = " ".join(["one two three four five six seven eight nine ten"] * 10)
+        assert len(words.encode()) > 255
+        assert reached_through_links(words, LinkFollow.ALL, _index(project)) is None
+
+    def test_a_long_component_below_a_real_directory(self, project: Path) -> None:
+        root = project / "tree" / ("x" * 300)
+        assert reached_through_links(str(root), LinkFollow.ALL, _index(project)) is None
+
+    def test_a_path_too_long_only_as_a_whole_is_not_read_as_missing(self, project: Path) -> None:
+        """ENAMETOOLONG from PATH_MAX, every component short, may name a real directory.
+
+        It is not judged as missing (that would leave its links unjudged): the stat's
+        error reaches the caller, which fails closed.
+        """
+        component = "d" * 200
+        fd = os.open(project / "tree", os.O_RDONLY)
+        try:
+            for _ in range(22):
+                os.mkdir(component, dir_fd=fd)
+                inner = os.open(component, os.O_RDONLY, dir_fd=fd)
+                os.close(fd)
+                fd = inner
+        finally:
+            os.close(fd)
+        deep = "/".join([str(project / "tree"), *[component] * 22])
+        assert len(deep.encode()) > 4096
+        with pytest.raises(OSError):
+            reached_through_links(deep, LinkFollow.ALL, _index(project))
