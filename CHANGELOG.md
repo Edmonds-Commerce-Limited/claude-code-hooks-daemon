@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.14] - 2026-12-21
+
+_Patch release: a linked worktree never builds, starts or talks to a daemon; removing a worktree of the daemon's own repository deletes its regenerable runtime files; `gh api` calls that change branch protection or rulesets are no longer read as remote branch deletes, but a DELETE of either is still refused; relay deploys replace the binary atomically; and `delete-branch`, the quarantine guard and `branch-sweep` each get a fix. No config keys added, removed or renamed; no handlers removed or renamed. One behaviour change to note: a Claude session whose project is a worktree of the daemon's own repository now runs without the daemon's guards (fail open, with advice to run from the main checkout)._
+
 ### Changed
 
 - A linked git worktree, or a clone of the daemon placed inside one, never builds a venv, starts a daemon or talks to one an older version left there. The hooks skip the relay and give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there with exit 5, so the pre-push check falls back to the main checkout. A Claude session launched with a worktree of the daemon's own repository as its project therefore runs without the daemon's guards (fail open, with advice to run from the main checkout), where it used to start its own daemon; sub-agents in worktrees keep the main checkout's guards. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
