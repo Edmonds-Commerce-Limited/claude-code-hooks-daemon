@@ -203,15 +203,12 @@ class TestDogfoodingHookScripts:
         The files may be tracked by a project and regenerated on any machine
         (Plan 00609), so a checkout path, a runtime directory or a uid in one is
         a dirty checkout waiting to happen. ``/.claude/hooks`` is the fixed
-        segment the relay guard matches ``BASH_SOURCE`` against, and ``/.git``
-        the fixed segment it appends to the checkout root it derives from it,
-        to skip a linked worktree (GitHub #1020).
+        segment the relay guard matches ``BASH_SOURCE`` against.
         """
-        fixed_segments = {"/.claude/hooks", "/.git"}
         offenders = {
             name: leaked
             for name, content in get_installed_hook_scripts().items()
-            if (leaked := [p for p in surviving_absolute_paths(content) if p not in fixed_segments])
+            if (leaked := [p for p in surviving_absolute_paths(content) if p != "/.claude/hooks"])
         }
 
         assert not offenders, (

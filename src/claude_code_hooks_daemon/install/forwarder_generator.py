@@ -733,13 +733,15 @@ _PORTABLE_PATH_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/etc/", "/dev/", "/proc/
 #: were added because a naive `/foo/bar` match reported ordinary shell as
 #: machine-specific:
 #:
-#: - It must not FOLLOW a name character. `$_rl_dir/events` and
-#:   `CLAUDE/LLM-INSTALL.md` are a variable expansion and a relative path; only
-#:   their tail looks absolute.
+#: - It must not FOLLOW a name character or a closing brace. `$_rl_dir/events`,
+#:   `${_rl_root}/.git` and `CLAUDE/LLM-INSTALL.md` are two variable expansions
+#:   and a relative path; only their tail looks absolute.
 #: - Its first component must contain an alphanumeric, so the `/-` inside
 #:   `${_rl_sfx// /-}` — a substitution pattern, not a path — is not one.
 _ABSOLUTE_PATH = re.compile(
-    r"(?<![A-Za-z0-9_.$])" r"/[A-Za-z0-9._+-]*[A-Za-z0-9][A-Za-z0-9._+-]*" r"(?:/[A-Za-z0-9._+-]+)*"
+    r"(?<![A-Za-z0-9_.$}])"
+    r"/[A-Za-z0-9._+-]*[A-Za-z0-9][A-Za-z0-9._+-]*"
+    r"(?:/[A-Za-z0-9._+-]+)*"
 )
 
 
