@@ -242,6 +242,9 @@ def reached_through_links(
 def _is_directory(root: str) -> bool:
     """Is ``root`` a directory (following a link)? A missing path or a file is not.
 
+    Neither is a path with a component longer than the file system allows
+    (ENAMETOOLONG): no file of that name can exist, so it is missing too. A command
+    word of prose is placed as a path, and must not fail closed (GitHub #1023).
     Any other failure (a root holding a NUL byte, a permission error) raises, so the
     caller fails closed rather than reading the root as holding nothing.
     """
@@ -250,6 +253,13 @@ def _is_directory(root: str) -> bool:
     except (FileNotFoundError, NotADirectoryError) as exc:
         log_and_continue(
             logger, exc, reason=f"{root}: not a directory, so nothing to judge", level=logging.DEBUG
+        )
+        return False
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
+        log_and_continue(
+            logger, exc, reason="a name too long to exist, so nothing to judge", level=logging.DEBUG
         )
         return False
 

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `delete-branch` proves a branch whose only commits off the default are clean merges of parents the default holds (a `ci/<topic>` merge later replaced by another merge of the same topic) without the patch-equivalence search that ran out of time on it; a merge carrying its own change still refuses (Plan 00669; Addresses #806).
+- `quarantine_artefact_read_guard` no longer denies a command whose argument holds a run of more than 255 bytes with no slash (a long `--reasons` text, for example): a path component past the file system's name limit names no file, so it is judged as missing instead of failing closed (Addresses #1023).
 
 ## [3.80.13] - 2026-12-21
 

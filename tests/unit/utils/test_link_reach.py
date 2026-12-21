@@ -187,3 +187,13 @@ class TestRootsThatHoldNoLinks:
     def test_a_file_root(self, project: Path) -> None:
         root = project / "docs" / "readme.txt"
         assert reached_through_links(str(root), LinkFollow.ALL, _index(project)) is None
+
+    def test_a_word_too_long_to_be_a_file_name(self, project: Path) -> None:
+        """A component over NAME_MAX names no file, like a missing path (GitHub #1023)."""
+        words = " ".join(["one two three four five six seven eight nine ten"] * 10)
+        assert len(words.encode()) > 255
+        assert reached_through_links(words, LinkFollow.ALL, _index(project)) is None
+
+    def test_a_long_component_below_a_real_directory(self, project: Path) -> None:
+        root = project / "tree" / ("x" * 300)
+        assert reached_through_links(str(root), LinkFollow.ALL, _index(project)) is None
