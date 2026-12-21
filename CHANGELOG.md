@@ -48,7 +48,7 @@ _Patch release: a linked worktree never builds, starts or talks to a daemon; rem
 
 - `quarantine_artefact_read_guard` no longer denies a command whose argument holds a run of more than 255 bytes with no slash (a long `--reasons` text, for example): a path component past the file system's name limit names no file, so it is judged as missing instead of failing closed (Addresses #1023).
 
-- `branch-sweep --clean --remote` removes a remote-tracking ref that no configured remote owns (left by a removed remote) when the default branch's tracking ref holds its tip, by compare-and-swap on the tip it proved; a symbolic one is removed without touching its target, and any other is kept with its reason. Such refs had no route before (Addresses #1025).
+- `branch-sweep --clean --remote` removes a remote-tracking ref that no configured remote owns (left by a removed remote) when the default branch's tracking ref holds its tip, and the local default branch too when there is one, by compare-and-swap on the tip it proved; a symbolic one is removed without touching its target, and any other is kept with its reason. Such refs had no route before (Addresses #1025).
 
 ## [3.80.13] - 2026-12-21
 
