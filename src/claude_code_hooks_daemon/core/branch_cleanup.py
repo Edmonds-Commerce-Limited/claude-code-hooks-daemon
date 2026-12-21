@@ -67,6 +67,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     named_ref_problem,
     prove_remote_merged,
 )
+from claude_code_hooks_daemon.core.worktree_daemon_runtime import is_daemon_runtime
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.daemon.branch_safety import (
     MERGED_TIERS,
@@ -646,8 +647,9 @@ def worktree_blocker_groups(
         return ((*dirty, f"<git ls-files failed: {ignored.stderr.strip()}>"), ())
     entries = [e for line in ignored.stdout.splitlines() if line for e in _expand(path, line)]
     main = _main_checkout(path)
-    # The gate's own regenerable list is empty (see removal_regenerable), and the daemon's
-    # runtime directories are never on it, so they stay blockers like any other ignored path.
+    # The gate's own regenerable list is empty (see removal_regenerable). Only the daemon
+    # runtime files ruling B names, in a self-install worktree, pass (GitHub #1006); every
+    # other runtime store stays a blocker like any other ignored path.
     undecided = [
         entry
         for entry in entries
@@ -655,6 +657,7 @@ def worktree_blocker_groups(
         and not is_regenerable(entry, regenerable)
         and not _holds_nothing(path, entry)
         and not _is_generated_daemon_env(path, entry)
+        and not is_daemon_runtime(path, entry)
     ]
     # Only a directory can be a package manager's output, so the committed tree is read
     # for the lock pairs only when one is still undecided. An empty list declares nothing
