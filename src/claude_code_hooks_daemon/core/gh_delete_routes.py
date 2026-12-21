@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import posixpath
 import re
@@ -44,6 +45,7 @@ from typing import Final, NamedTuple
 import yaml
 
 from claude_code_hooks_daemon.utils import linear_shlex
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     SimpleCommand,
     is_assignment_word,
@@ -64,6 +66,8 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_unrun_heredoc_bodies,
     unquoted_characters,
 )
+
+logger = logging.getLogger(__name__)
 
 API: Final[str] = "api"
 PR_CLOSE: Final[str] = "pr-close"
@@ -135,6 +139,18 @@ _LITERAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_
 _REPOSITORY_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"repos/[^/]+/[^/]+/?", re.IGNORECASE)
 #: Parts of an endpoint that make it one that could reach a ref, a branch or GraphQL.
 _REF_ENDPOINT_PARTS: Final[tuple[str, ...]] = ("ref", "branch", "graphql")
+#: The settings endpoints a write to which moves and deletes no ref (#1024): a branch's
+#: protection and its documented sub-paths, and a repository's or organisation's rulesets.
+#: The sub-paths are listed, never matched loosely, because a branch name may hold a ``/``
+#: and only the last segment tells ``.../protection`` from ``.../rename``.
+_SETTINGS_ENDPOINT: Final[re.Pattern[str]] = re.compile(
+    r"/?repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/branches/[A-Za-z0-9_./-]+/protection"
+    r"(?:/(?:required_status_checks(?:/contexts)?|required_pull_request_reviews"
+    r"|required_signatures|enforce_admins|restrictions(?:/(?:apps|teams|users))?))?"
+    r"|/?(?:repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|orgs/[A-Za-z0-9_.-]+)/rulesets(?:/[0-9]+)?",
+    re.IGNORECASE,
+)
+_SETTINGS_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
 _INPUT_NAME: Final[str] = "--input"
 #: The most of a query file (or request body) that is read.
@@ -1198,6 +1214,8 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     reason = _not_simple_reason(text, words, steps)
     if reason is None:
         return _judge_gh_step(steps[0], text, tokens, cwd)
+    if _is_timed_ref_free_gh(text, words, steps):
+        return []
     # #757: the refusal names what it read, so a false positive can be diagnosed.
     named = ", ".join(f"`{name}`" for name in sorted(tokens))
     reason = f"{reason}; it carries {named}"
@@ -1206,6 +1224,29 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     ):
         raise _statement_refusal(reason, words, text)
     return _judge_statements(text, words, steps, reason)
+
+
+def _is_timed_ref_free_gh(text: str, words: Sequence[str], steps: Sequence[SimpleCommand]) -> bool:
+    """Whether ``text`` is one ``timeout <duration> gh ...`` command that cannot touch a ref.
+
+    ``timeout`` with a plain duration and no option of its own only runs the words after it,
+    so the ``gh`` call is judged as if it stood alone, and passes only when it is ref-free
+    (:func:`_is_ref_free_gh`). A canonical delete under ``timeout`` stays refused: only the
+    harmless kinds are read through the wrapper (#1024). An expansion anywhere, an operator
+    or a second command leaves it refused.
+    """
+    if len(steps) != 1 or _SUBSTITUTION_TEXT.search(text):
+        return False
+    statement = list(steps[0].words)
+    return (
+        statement == list(words)
+        and len(statement) > 3
+        and statement[0] == _TIMEOUT
+        and _DURATION.fullmatch(statement[1]) is not None
+        and statement[2] == _GH
+        and not any(_unknown(word) for word in statement)
+        and _is_ref_free_gh(statement[2:])
+    )
 
 
 #: Programs that read their arguments as data and never run them, so ``gh`` text in a
@@ -1505,7 +1546,9 @@ def _is_ref_free_gh(statement: Sequence[str]) -> bool:
     if name in _REF_FREE_VERBS:
         verb = _first_subcommand(arguments[index + 1 :])
         return verb is not None and verb[1] in _REF_FREE_VERBS[name]
-    return name == API and _plain_get_of_a_plain_endpoint(arguments)
+    return name == API and (
+        _plain_get_of_a_plain_endpoint(arguments) or _is_settings_write(arguments)
+    )
 
 
 def _judge_statements(
@@ -1569,7 +1612,7 @@ def _judge_gh_step(
     ``text`` is the whole command line, where ``gh``'s config directory may be named.
     """
     arguments = list(step.words[1:])
-    if _is_plain_api_call(arguments):
+    if _is_plain_api_call(arguments) or _is_settings_write(arguments):
         return []
     expanded = _expand_alias(text, arguments)
     if expanded is not None:
@@ -1658,6 +1701,38 @@ def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
         and _REPOSITORY_ENDPOINT.fullmatch(endpoint) is None
         and ".." not in endpoint
         and not any(part in lowered for part in _REF_ENDPOINT_PARTS)
+    )
+
+
+def _is_settings_write(arguments: Sequence[str]) -> bool:
+    """Whether the words after ``gh`` are an ``api`` call on a protection or ruleset endpoint.
+
+    The endpoint is one literal :data:`_SETTINGS_ENDPOINT` path, so any method, field or
+    ``--input`` body it is sent changes a setting and moves and deletes no ref (#1024; the
+    GET of these paths was #851, an earlier POST false positive #729). A shell expansion, a
+    second endpoint, a ``..`` or more than one method leaves the call judged as before.
+    """
+    if not arguments or arguments[0] != API or any(_unknown(word) for word in arguments):
+        return False
+    methods: list[str] = []
+
+    def on_value(option: str, value: str) -> None:
+        if option in ("X", "--method"):
+            methods.append(value.lstrip("=").upper())
+
+    def on_flag(_option: str, _value: str) -> None:
+        return None
+
+    positional, broken = _walk_options(
+        list(arguments[1:]), _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
+    )
+    return (
+        not broken
+        and len(positional) == 1
+        and len(methods) <= 1
+        and all(method in _SETTINGS_METHODS for method in methods)
+        and ".." not in positional[0]
+        and _SETTINGS_ENDPOINT.fullmatch(positional[0]) is not None
     )
 
 
@@ -1898,7 +1973,9 @@ def _without_printed_arguments(command: str) -> str:
     wrapper or a delete in it (#851) is text. The text is returned unchanged whenever the
     words cannot be read for certain: a heredoc (whose body the shell quotes differently),
     a comment, or an operator joined to a word. A statement whose words a substitution cuts
-    short, or whose output is piped on to another program, keeps its arguments.
+    short keeps its arguments, as does one whose output is piped on, unless every program
+    down that pipeline only reads it as text (a data-only program or a text receiver such as
+    ``teamchat``, the #757 class); ``printf ... | bash`` runs what it prints.
     """
     if "<<" in command:
         return command
@@ -1906,21 +1983,41 @@ def _without_printed_arguments(command: str) -> str:
     complete = not command[spans[-1][1] :].strip() if spans else not command.strip()
     replaced: list[tuple[int, int]] = []
     pending: list[tuple[int, int]] | None = None
+    piped: list[tuple[int, int]] | None = None
+    receiver: list[str] = []
     starts_statement = True
     previous_end = 0
+
+    def receiver_reads_text() -> bool:
+        values = _unquoted_words(receiver)
+        return values is not None and _reads_as_text(values)
+
     for start, end in spans:
         word = command[start:end]
         if "\n" in command[previous_end:start]:
             if pending is not None:
                 replaced += pending
-            pending, starts_statement = None, True
+            if piped is not None and receiver_reads_text():
+                replaced += piped
+            pending, piped, receiver, starts_statement = None, None, [], True
         previous_end = end
         if word.startswith("#"):
             return command
         if word in _STATEMENT_ENDS or word in _PIPE_OPERATORS:
             if pending is not None and word in _STATEMENT_ENDS:
                 replaced += pending
-            pending, starts_statement = None, True
+            if piped is not None and not receiver_reads_text():
+                piped = None
+            if word in _PIPE_OPERATORS:
+                piped = (
+                    None
+                    if piped is None and pending is None
+                    else [*(piped or []), *(pending or [])]
+                )
+            elif piped is not None:
+                replaced += piped
+                piped = None
+            pending, receiver, starts_statement = None, [], True
             continue
         outside = unquoted_characters(word)
         if outside is None:
@@ -1929,6 +2026,8 @@ def _without_printed_arguments(command: str) -> str:
             if word.strip("0123456789") in _REDIRECT_WORDS:
                 continue
             return command
+        if piped is not None:
+            receiver.append(word)
         if starts_statement:
             pending = [] if word in _PRINTERS else None
             starts_statement = False
@@ -1936,9 +2035,33 @@ def _without_printed_arguments(command: str) -> str:
             pending.append((start, end))
     if pending is not None and complete:
         replaced += pending
+    if piped is not None and complete and receiver_reads_text():
+        replaced += piped
     for start, end in reversed(replaced):
         command = f"{command[:start]}{_PRINTED_WORD}{command[end:]}"
     return command
+
+
+def _unquoted_words(raw: Sequence[str]) -> list[str] | None:
+    """The values of raw shell words, quotes removed, or None when one cannot be read."""
+    values: list[str] = []
+    for word in raw:
+        try:
+            values.extend(linear_shlex.split(word))
+        except ValueError as exc:
+            log_and_continue(logger, exc, reason=f"gh_delete_routes: `{word}` is unreadable")
+            return None
+    return values
+
+
+def _reads_as_text(statement: Sequence[str]) -> bool:
+    """Whether a pipe's receiver only reads what it is sent: data-only, or a text receiver."""
+    statement = _without_leading_keywords(statement)
+    if _is_text_receiver(statement):
+        return True
+    return _is_data_only(statement) and not any(
+        posixpath.basename(word) == _GH for word in statement[1:]
+    )
 
 
 def _could_carry_a_ref_delete(command: str) -> bool:

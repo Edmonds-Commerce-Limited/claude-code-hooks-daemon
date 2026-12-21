@@ -14,8 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- R-GIT-PUSH-DELETE-REMOTE no longer refuses a `gh api` call that changes a setting and moves no ref (Addresses #1024; related: #851, #729, #757). That covers:
+
+  - a branch's protection or one of its documented sub-paths (`required_status_checks`, `/contexts`, `required_pull_request_reviews`, `required_signatures`, `enforce_admins`, `restrictions` and its `apps`, `teams` and `users`);
+  - a repository's or organisation's rulesets;
+  - any method, field or `--input` body sent to them, also under `timeout <duration>`.
+
+  A `branches/<name>/rename` route, a `git/refs` route, GraphQL, an expansion, a `..`, a second endpoint, and `timeout` in front of anything that can touch a ref are judged as before.
+
+- The same guard no longer refuses a message whose `printf` or `echo` text names `gh` and a delete word when that text is piped only to programs that read it, such as `teamchat` behind `timeout` and `cut`. Text piped on to a shell or `xargs` is still judged (#757 class).
+
 - `delete-branch` proves a branch whose only commits off the default are clean merges of parents the default holds (a `ci/<topic>` merge later replaced by another merge of the same topic) without the patch-equivalence search that ran out of time on it; a merge carrying its own change still refuses (Plan 00669; Addresses #806).
+
 - `quarantine_artefact_read_guard` no longer denies a command whose argument holds a run of more than 255 bytes with no slash (a long `--reasons` text, for example): a path component past the file system's name limit names no file, so it is judged as missing instead of failing closed (Addresses #1023).
+
 - `branch-sweep --clean --remote` removes a remote-tracking ref that no configured remote owns (left by a removed remote) when the default branch's tracking ref holds its tip, by compare-and-swap on the tip it proved; a symbolic one is removed without touching its target, and any other is kept with its reason. Such refs had no route before (Addresses #1025).
 
 ## [3.80.13] - 2026-12-21
