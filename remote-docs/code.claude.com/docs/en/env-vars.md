@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/env-vars.md
-fetched_at: '2026-12-20T10:32:41.802295+00:00'
+fetched_at: '2026-12-20T15:49:11.401064+00:00'
 fidelity: converted
 source_sha256: dbea288378d4e735501ed54a467109c37eda48d48f7108b5bddec9bc6ebc2d72
 licence: unreviewed

@@ -62,6 +62,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.core.scratch_verdict_types import KEEP_MARKER
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 logger = logging.getLogger(__name__)
 
@@ -475,7 +476,7 @@ def _held_sessions(sources: ScratchSources, root: Path, own_session: str | None)
 def _worked_in(reading: Any, directory: Path) -> bool:
     """True when a process has its working directory in ``directory`` or anywhere below it."""
     real = directory.resolve()
-    return any(Path(cwd) == real or real in Path(cwd).parents for cwd in reading.cwds.values())
+    return any(path_is_relative_to(Path(cwd), real) for cwd in reading.cwds.values())
 
 
 def _process_name(pid: int, proc_root: Path) -> str:
@@ -503,8 +504,8 @@ def _worktree_in_use(reading: Any, worktree: Path, root: Path, proc_root: Path =
     scratch = root.resolve()
     for pid, cwd in sorted(reading.cwds.items()):
         place = Path(cwd)
-        inside = place == target or target in place.parents
-        within_entry = scratch in place.parents
+        inside = path_is_relative_to(place, target)
+        within_entry = place != scratch and path_is_relative_to(place, scratch)
         if inside and not within_entry:
             return (
                 f"a process ({_process_name(pid, proc_root)}) has its working directory inside "

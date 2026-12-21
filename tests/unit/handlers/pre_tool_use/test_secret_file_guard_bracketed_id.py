@@ -42,7 +42,7 @@ def project(tmp_path: Path) -> Iterator[Path]:
 
 
 def _write_go(root: Path, line: str) -> Decision:
-    content = f'package lint\n\nconst want = {line}\n'
+    content = f"package lint\n\nconst want = {line}\n"
     hook_input: dict[str, Any] = {
         "tool_name": "Write",
         "tool_input": {"file_path": str(root / "rules_test.go"), "content": content},

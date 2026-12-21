@@ -1,0 +1,29 @@
+# Added at the v3.80.12 release documentation review (Step 7): issue #919
+# added a SessionStart advisory that is on by default.
+version: "3.80.12"
+date: "2026-12-20"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: handlers.session_start.pre_push_hook_gap_checker
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #919). At session start, warns when core.hooksPath points
+        away from the clone's own hooks directory, so the daemon's pre-push
+        landing hook is never written there and pushes go unchecked. The
+        warning names the effective hooks directory and two fixes: make that
+        directory's executable pre-push run the daemon's guard (the command is
+        printed), or unset core.hooksPath and restart the daemon. Silent when
+        the hook is in place or chains to the daemon; for husky it judges
+        .husky/pre-push. Advisory only, never blocks.
+      migration_note: >-
+        Nothing to do: it is on by default. Set enabled to false to silence it.
+      example_yaml: |
+        handlers:
+          session_start:
+            pre_push_hook_gap_checker:
+              enabled: true
+              priority: 53

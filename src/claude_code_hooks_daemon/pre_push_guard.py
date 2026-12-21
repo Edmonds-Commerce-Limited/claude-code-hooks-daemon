@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command, launcher_spellings
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.version import __version__
 
@@ -84,7 +85,7 @@ MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAI
 # A launcher's stderr is held when it finds no venv, and shown only if no later
 # launcher judges the push: a push the main checkout judged is not a failed check.
 # With no temp file, stderr streams as it always did.
-ERR=$(mktemp "${{TMPDIR:-/tmp}}/hooks-daemon-pre-push.XXXXXX" 2>/dev/null) || ERR=
+ERR=$(mktemp "${{TMPDIR:-/tmp}}/pre-push-hooks-daemon.XXXXXX" 2>/dev/null) || ERR=
 trap 'rm -f "$ERR"' EXIT
 HELD_ERR=
 FAILED_LAUNCHER=
@@ -199,7 +200,14 @@ def pre_push_hook_gap(project_root: Path) -> str | None:
     try:
         text = hook.read_text(errors="replace") if hook.is_file() else ""
     except OSError as exc:
-        logger.debug("pre-push hook gap: cannot read %s: %s", hook, exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                f"pre-push hook gap: cannot read {hook}, so whether the landing check runs "
+                "is unjudged; a read-only advisory check must not abort session start"
+            ),
+        )
         return None
     # Husky's stub must exist for git to run anything; the user file needs no
     # execute bit because the stub sources it. Anywhere else git runs the hook

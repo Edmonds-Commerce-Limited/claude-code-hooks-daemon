@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.handlers.pre_tool_use.write_protected_paths import (
     WriteProtectedPathsHandler,
@@ -119,7 +120,7 @@ class TestHostileInputStaysBounded:
     ) -> None:
         start = time.monotonic()
         _decision(guard, root, "echo " + "$( " * 2000)
-        assert time.monotonic() - start < 2
+        assert time.monotonic() - start < scaled_seconds(2)
 
     def test_deep_nesting_does_not_raise(
         self, guard: WriteProtectedPathsHandler, root: Path
@@ -152,7 +153,7 @@ class TestLiftSubstitutions:
     def test_unclosed_repeated_is_linear(self) -> None:
         start = time.monotonic()
         lift_substitutions("echo " + "$( " * 2000)
-        assert time.monotonic() - start < 1
+        assert time.monotonic() - start < scaled_seconds(1)
 
     def test_deep_nesting_does_not_raise(self) -> None:
         text = "rm " + "$(echo " * 800 + "x" + ")" * 800
