@@ -150,7 +150,9 @@ _SETTINGS_ENDPOINT: Final[re.Pattern[str]] = re.compile(
     r"|/?(?:repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|orgs/[A-Za-z0-9_.-]+)/rulesets(?:/[0-9]+)?",
     re.IGNORECASE,
 )
-_SETTINGS_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+#: DELETE is left out on purpose: removing a branch's protection or a ruleset moves no ref,
+#: but it takes away the cover against force pushes and branch deletes, so it stays judged.
+_SETTINGS_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH"})
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
 _INPUT_NAME: Final[str] = "--input"
 #: The most of a query file (or request body) that is read.
@@ -1690,6 +1692,9 @@ def _is_plain_api_call(arguments: Sequence[str]) -> bool:
     method = methods[0] if methods else "POST"
     if fields and method != "POST":
         return False
+    if method == _DELETE_METHOD and _SETTINGS_ENDPOINT.fullmatch(positional[0]) is not None:
+        # Removing a ruleset takes away the cover against force pushes and deletes (#1024).
+        return False
     return method in (_DELETE_METHOD, "POST") and _is_plainly_not_a_ref_endpoint(positional[0])
 
 
@@ -1707,10 +1712,11 @@ def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
 def _is_settings_write(arguments: Sequence[str]) -> bool:
     """Whether the words after ``gh`` are an ``api`` call on a protection or ruleset endpoint.
 
-    The endpoint is one literal :data:`_SETTINGS_ENDPOINT` path, so any method, field or
-    ``--input`` body it is sent changes a setting and moves and deletes no ref (#1024; the
-    GET of these paths was #851, an earlier POST false positive #729). A shell expansion, a
-    second endpoint, a ``..`` or more than one method leaves the call judged as before.
+    The endpoint is one literal :data:`_SETTINGS_ENDPOINT` path, so a GET, POST, PUT or
+    PATCH, with any field or ``--input`` body, changes a setting and moves and deletes no
+    ref (#1024; the GET of these paths was #851, an earlier POST false positive #729). A
+    DELETE (removing the protection), a shell expansion, a second endpoint, a ``..`` or
+    more than one method leaves the call judged as before.
     """
     if not arguments or arguments[0] != API or any(_unknown(word) for word in arguments):
         return False

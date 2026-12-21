@@ -45,6 +45,13 @@ _STILL_JUDGED = [
     "gh api -X PUT repos/O/R/rulesets/$ID --input ruleset.json",
     "gh api -X PUT -X DELETE repos/O/R/rulesets/1",
     "gh api -X PUT repos/O/R/rulesets/1 repos/O/R/git/refs/heads/x --input f.json",
+    # Removing protection or a ruleset moves no ref, but takes away the cover against
+    # force pushes and deletes, so it stays refused (review F1; coordinator ruling).
+    "gh api -X DELETE repos/O/R/branches/main/protection",
+    "gh api --method DELETE repos/O/R/branches/main/protection/required_pull_request_reviews",
+    "gh api -X DELETE repos/O/R/rulesets/123",
+    "gh api -X DELETE orgs/O/rulesets/123",
+    "timeout 30 gh api -X DELETE repos/O/R/rulesets/123",
     # `timeout` is read through only for a call that cannot touch a ref.
     "timeout 30 gh pr merge 5 --delete-branch",
     "timeout 30 gh api -X DELETE repos/O/R/git/refs/heads/x",

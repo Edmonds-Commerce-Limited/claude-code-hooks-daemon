@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   - a branch's protection or one of its documented sub-paths (`required_status_checks`, `/contexts`, `required_pull_request_reviews`, `required_signatures`, `enforce_admins`, `restrictions` and its `apps`, `teams` and `users`);
   - a repository's or organisation's rulesets;
-  - any method, field or `--input` body sent to them, also under `timeout <duration>`.
+  - a POST, PUT or PATCH, with any field or `--input` body, sent to them, also under `timeout <duration>`. A DELETE of protection or of a ruleset is refused, because it removes the cover against force pushes and branch deletes. A ruleset DELETE used to pass as a plain non-ref call.
 
   A `branches/<name>/rename` route, a `git/refs` route, GraphQL, an expansion, a `..`, a second endpoint, and `timeout` in front of anything that can touch a ref are judged as before.
 
