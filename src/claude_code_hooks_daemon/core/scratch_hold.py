@@ -105,7 +105,7 @@ def _ttl_refusal(entry: Path, now: float, ttl_hours: float | None) -> str:
         return "the entry could not be walked whole to judge its TTL: kept"
     idle = now - newest
     if idle < ttl_hours * _SECONDS_PER_HOUR:
-        return f"the entry is inside its {ttl_hours:g}h TTL (changed {idle / 3600:.1f}h ago)"
+        return f"the entry is inside its {ttl_hours:g}h TTL (changed {idle / _SECONDS_PER_HOUR:.1f}h ago)"
     return ""
 
 
