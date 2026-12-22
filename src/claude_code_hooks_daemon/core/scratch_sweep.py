@@ -218,7 +218,11 @@ P3_BUDGET_NOTE = "the P3 hashing budget ran out: later files were not hashed and
 
 @dataclass(frozen=True)
 class EntryRow:
-    """One entry's line of the report. Holds no node list, bar :attr:`plain_nodes`."""
+    """One entry's line of the report.
+
+    The only per-node data it carries is :attr:`plain_nodes`, set on an UNCERTAIN entry of
+    plain content and empty on every other row.
+    """
 
     name: str
     kind: NodeKind

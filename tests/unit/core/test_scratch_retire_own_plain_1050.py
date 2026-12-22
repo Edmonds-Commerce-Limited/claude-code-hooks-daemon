@@ -180,7 +180,9 @@ class TestWhatStaysRefused:
         assert result.refused
         assert note.exists()
 
-    def test_a_node_on_another_device(self, gp: GitProject, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_node_on_another_device(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         note = _plain(gp, "split/sub/b.txt")
         real = os.lstat
 

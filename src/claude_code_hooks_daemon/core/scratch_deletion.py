@@ -201,9 +201,7 @@ def run_scratch_deletion(
     return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
 
 
-def held_reason(
-    path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path
-) -> str:
+def held_reason(path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path) -> str:
     """Why ``path`` must not be deleted now; "" when nothing holds it.
 
     A keep marker counts only from ``path`` itself up to ``root``, the root being swept.

@@ -44,9 +44,7 @@ def _retire(
     sid: str | None = _SID,
     now: bool = False,
 ) -> int:
-    args = argparse.Namespace(
-        project_root=project, entries=list(entries), dry_run=dry_run, now=now
-    )
+    args = argparse.Namespace(project_root=project, entries=list(entries), dry_run=dry_run, now=now)
     environ = {} if sid is None else {"CLAUDE_CODE_SESSION_ID": sid}
     return cmd_scratch_retire(
         args, environ=environ, cwd=project, process_cwds=lambda: {1: Path("/elsewhere")}

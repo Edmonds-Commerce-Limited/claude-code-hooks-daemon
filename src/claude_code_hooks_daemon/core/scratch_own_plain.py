@@ -60,9 +60,7 @@ class Removal:
 def _bare_shapes(paths: set[str]) -> bool:
     """True when some directory holds ``HEAD``, ``objects`` and ``refs``: a git directory."""
     return any(
-        path.endswith("/HEAD")
-        and f"{path[:-5]}/objects" in paths
-        and f"{path[:-5]}/refs" in paths
+        path.endswith("/HEAD") and f"{path[:-5]}/objects" in paths and f"{path[:-5]}/refs" in paths
         for path in paths
     )
 
@@ -112,8 +110,13 @@ def inventory_digest(nodes: Sequence[Node]) -> str:
 
 
 def newest_change_seconds(nodes: Sequence[Node]) -> float:
-    """The newest mtime of any node, in seconds since the epoch (0.0 for no nodes)."""
-    return max((node.mtime_ns for node in nodes), default=0) / _NANOSECONDS
+    """The newest change of any node, in seconds since the epoch (0.0 for no nodes).
+
+    The later of mtime and ctime per node: extracting tools write old mtimes, but none can
+    set a change time back, so freshly unpacked content still reads as young.
+    """
+    newest = max((max(node.mtime_ns, node.ctime_ns) for node in nodes), default=0)
+    return newest / _NANOSECONDS
 
 
 def disposal_event(
@@ -137,11 +140,7 @@ def disposal_event(
 
 def _matches(node: Node, info: os.stat_result) -> bool:
     """True when ``info`` (an ``lstat``) is still the node that was judged."""
-    if (
-        info.st_dev != node.dev
-        or info.st_ino != node.ino
-        or kind_of(info.st_mode) is not node.kind
-    ):
+    if info.st_dev != node.dev or info.st_ino != node.ino or kind_of(info.st_mode) is not node.kind:
         return False
     if node.kind is NodeKind.DIRECTORY:
         return True  # a directory's own mtime moves as its children go; rmdir checks the rest
@@ -174,6 +173,8 @@ def _remove_node(session_fd: int, node: Node) -> str:
         log_and_continue(_LOG, exc, reason=f"{node.path}: parent changed, kept")
         return "changed"
     try:
+        # A writer can still change the file between this lstat and the unlink; no stat
+        # check closes that window, and rm has the same one.
         info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
         if not _matches(node, info):
             return "changed"

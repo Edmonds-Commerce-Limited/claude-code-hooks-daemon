@@ -65,6 +65,8 @@ class Node:
     dev: int = field(default=0, compare=False)
     ino: int = field(default=0, compare=False)
     mtime_ns: int = field(default=0, compare=False)
+    #: The inode's change time: unlike ``mtime_ns`` no extracting tool can set it back.
+    ctime_ns: int = field(default=0, compare=False)
 
 
 @dataclass
@@ -217,6 +219,7 @@ class _Walk:
                 dev=info.st_dev,
                 ino=info.st_ino,
                 mtime_ns=info.st_mtime_ns,
+                ctime_ns=info.st_ctime_ns,
             )
         )
         for child in children:
@@ -262,6 +265,7 @@ class _Walk:
                 dev=info.st_dev,
                 ino=info.st_ino,
                 mtime_ns=info.st_mtime_ns,
+                ctime_ns=info.st_ctime_ns,
             )
         )
         # Disk use, not apparent size: a sparse file's holes take no space, and

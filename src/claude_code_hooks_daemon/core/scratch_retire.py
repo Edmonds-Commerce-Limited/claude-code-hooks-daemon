@@ -520,7 +520,11 @@ def _delete_plain(
         append_event(
             (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME,
             disposal_event(
-                directory=resolved, entry=name, nodes=nodes, removal=removal, now=sources.wall_clock()
+                directory=resolved,
+                entry=name,
+                nodes=nodes,
+                removal=removal,
+                now=sources.wall_clock(),
             ),
         )
     if removal.changed:
