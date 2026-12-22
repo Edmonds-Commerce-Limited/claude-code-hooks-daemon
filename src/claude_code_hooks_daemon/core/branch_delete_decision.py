@@ -46,7 +46,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -577,7 +577,6 @@ def decide_deletions(
     try:
         check = live_check or _process_live_check
         batch = set(names)
-        deadline = clock() + budget
         proofs = _ProofBudget(total=budget)
         wording: dict[str, Callable[[], str | None]] = {}
         labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
@@ -591,8 +590,9 @@ def decide_deletions(
             for name in names
         }
         order = sorted(names, key=lambda n: (records.progress(own_tips[n] or ""), n))
-        judged_first = {
-            name: _decide_one(
+
+        def decide(name: str, until: float, plain: PlainMode) -> DeleteDecision:
+            return _decide_one(
                 repo,
                 config,
                 default,
@@ -611,15 +611,29 @@ def decide_deletions(
                 ignore_checkouts=ignore_checkouts,
                 holder_lines=holder_lines,
                 own_copy_proves=own_copy_proves,
-                deadline=deadline,
+                deadline=until,
                 clock=clock,
                 proofs=proofs,
                 wording=wording,
                 labelling=labelling,
                 staleness=staleness,
+                plain=plain,
             )
-            for name in order
-        }
+
+        # The plain not-merged pass first, over every branch, on its own time: a cheap answer
+        # never waits behind a costly branch, and is never refused for the slice's budget. A
+        # branch it answers stays a member of ``batch``, so it is still no one's holder.
+        judged_first: dict[str, DeleteDecision] = {}
+        needs_walk: list[str] = []
+        pass_deadline = clock() + Timeout.CHAIN_DEADLINE_DEFAULT
+        for name in order:
+            try:
+                judged_first[name] = decide(name, pass_deadline, "only")
+            except WalkDeferred:
+                needs_walk.append(name)
+        deadline = clock() + budget
+        for name in needs_walk:
+            judged_first[name] = decide(name, deadline, "skip")
         decisions = {name: judged_first[name] for name in names}
         # Second pass: every verdict is made. Wording may only use the time that is left, and
         # never re-decides: the refusal text alone changes.
@@ -798,7 +812,9 @@ def _decide_one(
     wording: dict[str, Callable[[], str | None]],
     labelling: dict[str, Callable[[], tuple[str, ...]]],
     staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]],
+    plain: PlainMode = "both",
 ) -> DeleteDecision:
+    """``name``'s verdict; ``plain="only"`` raises :class:`WalkDeferred` instead of walking."""
     never = never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
@@ -898,6 +914,7 @@ def _decide_one(
                 scope,
                 deadline,
                 clock,
+                plain=plain,
             )
         except PlainNotMerged as exc:
             plain_no = exc
@@ -1192,6 +1209,16 @@ MAX_SUPERSEDED_HOLDERS: Final[int] = 100
 _EQUIVALENT_MARK: Final[str] = "="
 
 _PEELED: Final[str] = "^{}"
+
+
+#: Which part of the superseded search a call makes: ``both`` is the whole search; ``only``
+#: stops after the plain not-merged check (raising :class:`WalkDeferred` when the branch
+#: needs a holder walk); ``skip`` is the walk alone, the plain check having been made.
+PlainMode = Literal["both", "only", "skip"]
+
+
+class WalkDeferred(Exception):
+    """The plain not-merged pass found no answer: the branch needs the holder walk."""
 
 
 class SupersededOutOfTime(Exception):
@@ -1595,6 +1622,7 @@ def _superseded(
     clock: Callable[[], float],
     *,
     with_tags: bool = True,
+    plain: PlainMode = "both",
 ) -> _Held | None:
     """The surviving refs holding all of ``name``'s work as patch-equivalents, or None.
 
@@ -1644,6 +1672,7 @@ def _superseded(
             clock,
             deadline,
             with_tags=with_tags,
+            plain=plain,
         )
     if held is None and clock() >= deadline:
         raise SupersededOutOfTime
@@ -1664,8 +1693,13 @@ def _search_holders(
     deadline: float,
     *,
     with_tags: bool = True,
+    plain: PlainMode = "both",
 ) -> _Held | None:
-    """:func:`_superseded`'s search; the caller bounds it with a git deadline."""
+    """:func:`_superseded`'s search; the caller bounds it with a git deadline.
+
+    ``plain`` splits the search in two (see :data:`PlainMode`): the plain not-merged pass
+    over every branch of a batch runs first, then the holder walk of the rest.
+    """
     unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
     merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
     if unique is None or merges is None or not (unique or merges):
@@ -1694,7 +1728,7 @@ def _search_holders(
         candidates += [
             (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
-    if unique:
+    if unique and plain != "skip":
         # Every holder any proof could use, and the batch's names too (a name of this run
         # may hold the path, which only words the refusal): a superset, so it only refuses.
         everywhere = [
@@ -1706,9 +1740,11 @@ def _search_holders(
             ),
             *(ref for ref, _label, branch in candidates if branch is None),
         ]
-        plain = _plain_not_merged(repo, unique, list(dict.fromkeys(everywhere)))
-        if plain is not None:
-            raise plain
+        plain_no = _plain_not_merged(repo, unique, list(dict.fromkeys(everywhere)))
+        if plain_no is not None:
+            raise plain_no
+    if plain == "only":
+        raise WalkDeferred
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
     labels: list[str] = []
