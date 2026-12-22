@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
+from claude_code_hooks_daemon.utils.name_preview import capped_names
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,8 @@ logger = logging.getLogger(__name__)
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
 #: Seconds the whole registration prune (listings, reachability check, prune) may take.
 PRUNE_BUDGET_SECONDS: Final[float] = 60.0
+#: How many STUCK scratch entries the hygiene line names before "+N more".
+STUCK_NAME_CAP: Final[int] = 5
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
@@ -215,7 +218,7 @@ def run_summary(
         lead = "Scratch hygiene: " if not parts else ""
         parts.append(
             f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} not judged "
-            f"this run and never removed ({', '.join(stuck)}); {CLI_SWEEP_ROUTE}."
+            f"this run and never removed ({capped_names(stuck, STUCK_NAME_CAP)}); {CLI_SWEEP_ROUTE}."
         )
     if pruned:
         noun = "registration" if len(pruned) == 1 else "registrations"
@@ -420,6 +423,8 @@ class HygieneRunner:
         self._reports: dict[str, str] = {}
         #: The last line left per repository: an identical one is never left again (#391).
         self._said: dict[str, str] = {}
+        #: The STUCK scratch set of the last run per repository: the same set is not repeated.
+        self._stuck_seen: dict[str, frozenset[str]] = {}
         self._keys: dict[str, str] = {}
 
     def kick(self, repo: Path, config: BranchesConfig, session_id: str | None = None) -> None:
@@ -465,16 +470,22 @@ class HygieneRunner:
                     level=logging.WARNING,
                 )
             scratch_removed, stuck = _scratch_outcome(self._scratch, repo, session_id)
+            with self._lock:
+                # Only a changed, non-empty set is news; a clearing is silence.
+                seen = self._stuck_seen.get(key, frozenset())
+                self._stuck_seen[key] = frozenset(stuck)
+            news = tuple(sorted(stuck)) if frozenset(stuck) != seen else ()
             line = run_summary(
                 removal,
                 scratch_removed,
                 _pruned_registrations(self._prune, repo),
-                stuck,
+                news,
             )
             with self._lock:
                 self._running.discard(key)
                 # A run that changed nothing ("removed nothing; kept N" again) is not news.
-                if line is not None and line != self._said.get(key):
+                # A changed STUCK set is news even when its line equals an earlier one.
+                if line is not None and (bool(news) or line != self._said.get(key)):
                     self._reports[key] = line
                     self._said[key] = line
 

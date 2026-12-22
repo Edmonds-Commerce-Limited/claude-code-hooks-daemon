@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.dispatch_cancellation import (
 from claude_code_hooks_daemon.core.handler_scope import probe_only_handler, scope_admits
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.rule import RuleFormatter
+from claude_code_hooks_daemon.utils.name_preview import capped_names
 from claude_code_hooks_daemon.utils.request_memo import request_memo_scope
 from claude_code_hooks_daemon.utils.shell_segmentation import bind_event_cwd, reset_event_cwd
 
@@ -489,10 +490,7 @@ class _ChainProgress:
         waiting = [h.name for h in handlers[entered:] if HandlerTag.BLOCKING in h.tags]
         if not waiting:
             return running
-        shown = ", ".join(waiting[:_NOT_STARTED_NAME_CAP])
-        hidden = len(waiting) - _NOT_STARTED_NAME_CAP
-        tail = f", +{hidden} more" if hidden > 0 else ""
-        return f"{running}; not started: {shown}{tail}"
+        return f"{running}; not started: {capped_names(waiting, _NOT_STARTED_NAME_CAP)}"
 
     def snapshot(self) -> "_ChainProgress":
         """A copy the caller can read and mutate while the run's thread keeps going.

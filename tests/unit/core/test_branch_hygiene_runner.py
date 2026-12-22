@@ -386,9 +386,7 @@ class TestStuckEntriesAreNamedWithinACapAndOnlyWhenTheSetChanges:
         assert runner.take_report(tmp_path) is None
 
     def test_a_changed_set_speaks_again(self, tmp_path: Path) -> None:
-        runner = _stuck_runner(
-            [_stuck_result("a"), _stuck_result("a", "b"), _stuck_result("b")]
-        )
+        runner = _stuck_runner([_stuck_result("a"), _stuck_result("a", "b"), _stuck_result("b")])
         for expected in ("a", "a, b", "b"):
             runner.kick(tmp_path, CONFIG)
             line = runner.take_report(tmp_path)
