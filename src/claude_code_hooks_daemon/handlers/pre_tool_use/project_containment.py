@@ -548,10 +548,11 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         target whose value is unknown until the command runs (N215), and what
         a conditional step of the command puts in doubt.
 
-        The first three are read where every ``&&`` step ran, and decide a deny.
-        The last is the same command where some conditional step did not run
-        (``cd sub && make; cp x ../y`` when ``cd sub`` fails): it only advises
-        (GitHub #1033)."""
+        The first three are read where every ``&&`` step ran. The last is the
+        same command where some conditional step did not run (``cd sub && make;
+        cp x ../y`` when ``cd sub`` fails). Every state is judged: a target
+        either state places outside the root denies, and a target a state
+        cannot place only advises (GitHub #1033)."""
         targets: list[str] = []
 
         tool_name = hook_input.get(HookInputField.TOOL_NAME, "")
@@ -599,6 +600,9 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                     unresolved,
                 )
                 doubts = [doubt] if doubt is not None else []
+        # Every state is judged: a target any state places is KNOWN, so one outside
+        # the root denies. Only a target a state cannot place stays an advisory.
+        targets.extend(path for doubt in doubts for path in doubt.paths if path not in targets)
         return targets, unreadable, unresolved, doubts
 
     @staticmethod

@@ -82,8 +82,11 @@ class TestTheFailureStateOnlyAdvises:
     def test_one_advisory_line_per_doubt_not_per_target(
         self, handler: ProjectContainmentHandler
     ) -> None:
-        _, advisory = _verdict(handler, "cd sub && make; cp x ../y; cp x ../z")
-        assert advisory.count("cd sub") == 1
+        one = 'cd sub && a=../a; printf x > "$a"'
+        two = 'cd sub && a=../a; printf x > "$a"; printf y > "$a.2"'
+        decision, advisory = _verdict(handler, two)
+        assert decision == Decision.ALLOW
+        assert advisory.count("if `") == _verdict(handler, one)[1].count("if `")
 
 
 class TestEveryOtherWayANameIsSetIsUnknown:
