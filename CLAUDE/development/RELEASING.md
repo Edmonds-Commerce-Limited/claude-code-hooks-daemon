@@ -1308,8 +1308,12 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
-Run it in a throwaway clone, checked out at exactly the head CI is testing,
-with that clone's own daemon running. Record that commit in the release
+Run it in a throwaway clone of the pushed release branch, whose HEAD is
+verified to be exactly the head CI is testing, with that clone's own daemon
+running. If the clone's HEAD, the pushed tip and CI's head differ, stop: fetch
+again, wait for CI on the current tip, and clone again. The clone is never moved with `git checkout`:
+destructive_git cannot prove that a checkout in a just-made clone discards
+nothing, and it refuses one (GitHub #1031). Record that commit in the release
 report. The live-daemon tests talk to the daemon of the checkout they run in,
 and with none running there the gate fails them. Never run the gate in the
 release worktree. A linked worktree never builds or starts a daemon (GitHub
@@ -1322,11 +1326,23 @@ Every fix pushed to the release branch makes a new head, and the gate runs
 again on it in a fresh clone: a pass on an earlier head does not carry over.
 
 ```bash
-# A clone at the exact release head, in this session's scratch directory
-# (inside the main checkout, never inside a worktree).
-HEAD_SHA="$(git -C untracked/worktrees/release-X.Y.Z rev-parse HEAD)"
-GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')"
-git clone --quiet /workspace "$GATE/clone" && cd "$GATE/clone" && git checkout --quiet --detach "$HEAD_SHA"
+# A clone of the PUSHED release branch, in this session's scratch directory
+# (inside the main checkout, never inside a worktree), at a short path. The
+# clone lands on the branch tip, so there is no checkout step. Keep the full
+# history: never add --depth, since tests that read git history fail in a
+# shallow clone. Shell variables do not carry from one Bash tool call to the
+# next (only the working directory does), so this is ONE call joined by &&.
+# The gate is valid only on the head CI tested: no "gate head OK" line means
+# stop, fetch again, wait for CI on the current tip, and clone again.
+git fetch --quiet origin release/X.Y.Z \
+  && HEAD_SHA="$(git rev-parse origin/release/X.Y.Z)" \
+  && CI_SHA="$(gh run view <ci-run-id> --json headSha --jq .headSha)" \
+  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')" \
+  && git clone --quiet --single-branch --branch release/X.Y.Z "$(git remote get-url origin)" "$GATE/c" \
+  && [ "$(git -C "$GATE/c" rev-parse HEAD)" = "$HEAD_SHA" ] \
+  && [ "$CI_SHA" = "$HEAD_SHA" ] \
+  && echo "gate head OK $HEAD_SHA" \
+  && cd "$GATE/c"
 # pytest needs the daemon's venv interpreter. Resolve it through the CANONICAL
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
