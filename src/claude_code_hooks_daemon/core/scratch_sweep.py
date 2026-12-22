@@ -127,11 +127,14 @@ def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     if not inputs.cwds:
         return NO_CWDS_NOTE
     if inputs.unreadable_pids:
-        count = len(inputs.unreadable_pids)
-        return (
-            f"{count} process(es) whose working directory could not be read, "
-            f"first pid {inputs.unreadable_pids[0]}"
+        pids = inputs.unreadable_pids
+        named = ", ".join(
+            f"pid {pid} ({inputs.process_names.get(pid, '?')})"
+            for pid in pids[:MAX_NAMED_UNREADABLE_PIDS]
         )
+        hidden = len(pids) - MAX_NAMED_UNREADABLE_PIDS
+        more = f" and {hidden} more" if hidden > 0 else ""
+        return f"{len(pids)} process(es) whose working directory could not be read: {named}{more}"
     return ""
 
 

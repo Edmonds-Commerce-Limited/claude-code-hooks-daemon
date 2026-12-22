@@ -275,6 +275,7 @@ class ScratchSources:
             now=now,
             unreadable_pids=reading.unreadable,
             unreadable_own_pids=reading.unreadable_own,
+            process_names=reading.names,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,

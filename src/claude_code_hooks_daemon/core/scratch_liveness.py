@@ -70,6 +70,8 @@ class LivenessInputs:
     unreadable_pids: tuple[int, ...] = ()
     #: Our own unprivileged pids that could not be read: named in a note, not unknown.
     unreadable_own_pids: tuple[int, ...] = ()
+    #: pid -> command name of an unreadable pid, for the reason naming them.
+    process_names: Mapping[int, str] = field(default_factory=dict)
     #: pid -> every path it holds open by a descriptor or a memory map.
     open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
     #: pid -> its command line and environment (``ProcessCwdReading.texts``).
@@ -146,6 +148,8 @@ class ProcessCwdReading:
     #: Unreadable processes of our own user holding no more than its privileges
     #: (:func:`_is_plain_own`): they are named, never read as liveness unknown.
     unreadable_own: tuple[int, ...] = ()
+    #: pid -> command name (``/proc/<pid>/comm``) of each ``unreadable`` pid whose name was readable.
+    names: Mapping[int, str] = field(default_factory=dict)
 
 
 #: Where the kernel lists processes.
@@ -221,6 +225,7 @@ def read_process_cwds(
     texts: dict[int, str] = {}
     unreadable: list[int] = []
     unreadable_own: list[int] = []
+    names: dict[int, str] = {}
     for entry in sorted(proc_root.iterdir()):
         if not entry.name.isdigit() or int(entry.name) == me:
             continue
@@ -259,6 +264,9 @@ def read_process_cwds(
                 unreadable_own.append(pid)
                 continue
             unreadable.append(pid)
+            comm = _process_comm(entry)
+            if comm is not None:
+                names[pid] = comm
     return ProcessCwdReading(
         cwds,
         tuple(sorted(unreadable)),
@@ -266,7 +274,22 @@ def read_process_cwds(
         texts,
         skipped,
         tuple(sorted(unreadable_own)),
+        names,
     )
+
+
+def _process_comm(proc_entry: Path) -> str | None:
+    """The command name in ``<proc_entry>/comm`` (world-readable), or None when unreadable."""
+    try:
+        return (proc_entry / "comm").read_text(encoding="utf-8", errors="replace").strip() or None
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{proc_entry}/comm unreadable: the process is named '?'",
+            level=logging.DEBUG,
+        )
+        return None
 
 
 #: The ``/proc/<pid>/status`` line naming the real, effective, saved and filesystem uids.
