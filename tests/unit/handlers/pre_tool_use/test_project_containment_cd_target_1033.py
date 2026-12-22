@@ -42,6 +42,30 @@ class TestARelativeTargetFollowsTheCd:
     ) -> None:
         assert handler.matches(_bash(command, cwd="/repo")) is False
 
+
+class TestALiteralAssignedAfterTheCdIsPlaced:
+    """Seen live while working #1033: `cd D && O=<literal> && ... > $O/f` was reported unplaced."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"cd {_CLONE} && O=/repo/untracked/scratch/s1 && echo x > $O/f.txt",
+            f"cd {_CLONE} && V=/repo/a && O=/repo/untracked/scratch/s1 && echo x > $O/f.txt",
+        ],
+    )
+    def test_the_target_is_placed_in_root(
+        self, handler: ProjectContainmentHandler, command: str
+    ) -> None:
+        result = handler.handle(_bash(command, cwd="/repo"))
+        assert handler.matches(_bash(command, cwd="/repo")) is False
+        assert not any("not known until the command runs" in note for note in result.context)
+
+    def test_an_out_of_root_literal_after_the_cd_is_denied(
+        self, handler: ProjectContainmentHandler
+    ) -> None:
+        command = f"cd {_CLONE} && O=/tmp/x && echo x > $O/f.txt"
+        assert handler.matches(_bash(command, cwd="/repo")) is True
+
     @pytest.mark.parametrize(
         "command",
         [

@@ -115,6 +115,9 @@ _INERT_BODY_PLACEHOLDER = "HEREDOC_BODY"
 # command a heredoc opener actually belongs to. Longest-first: `||` must be
 # matched whole before the single `|` can claim its first character.
 _RECEIVER_SEPARATORS: tuple[str, ...] = ("&&", "||", ";", "|", "&")
+#: Inside one `&&` part, the separators after which a later command may run even
+#: though an earlier part of the chain did not (GitHub #1033).
+_REACH_ENDING_SEPARATORS: tuple[str, ...] = ("||", ";", "&")
 
 #: A receiving segment that OPENS with a command substitution. `$(cat <<'EOF'
 #: ... )` and its backtick spelling put the body's TEXT into command position:
@@ -2734,13 +2737,18 @@ def known_variables(command: str) -> dict[str, str]:
         return {}
     assignments = Counter(match.group(1) for match in _ASSIGNED_NAME.finditer(text))
     first_reference: dict[str, int] = {}
+    last_reference: dict[str, int] = {}
     for match in _REFERENCED_NAME.finditer(text):
         first_reference.setdefault(match.group(1), match.start())
+        last_reference[match.group(1)] = match.start()
     known: dict[str, str] = {}
-    for name, (start, value) in _leading_assignments(text).items():
+    for name, (start, value, holds_until) in _leading_assignments(text).items():
         if _is_special_variable(name) or assignments[name] != 1:
             continue
         if first_reference.get(name, len(text)) < start:
+            continue
+        # A name read where its assignment may not have run is not known at all.
+        if last_reference.get(name, start) >= holds_until:
             continue
         known[name] = value
     for match in _COMPUTED_COMMAND_PATTERN.finditer(unquoted):
@@ -2761,11 +2769,12 @@ def _collapse_blank_runs(text: str) -> str:
 _BLANK_RUN = re.compile(r"\s+")
 
 
-def _leading_assignments(text: str) -> dict[str, tuple[int, str]]:
+def _leading_assignments(text: str) -> dict[str, tuple[int, str, int]]:
     """The literal assignments of the statements before the first one that
     opens a group, a substitution or a compound command: the name, the
-    statement's offset and the value after quote removal."""
-    found: dict[str, tuple[int, str]] = {}
+    statement's offset, the value after quote removal, and the offset its
+    value holds until (the end of ``text``, or of its ``&&`` chain)."""
+    found: dict[str, tuple[int, str, int]] = {}
     for start, end in split_unquoted_spans(text, (";", _NEWLINE)):
         statement = text[start:end]
         if not statement.strip():
@@ -2778,23 +2787,43 @@ def _leading_assignments(text: str) -> dict[str, tuple[int, str]]:
         ):
             break
         # A literal assignment cannot fail, so `A=1 && B=2 && cmd` runs every
-        # part as `;` would. Only the assignments that LEAD the chain count: a
-        # part after a command runs only if that command succeeded. `||` is no
-        # `&&`, so it stays inside one part and the part is skipped (N320).
+        # part as `;` would, and the assignments that LEAD the chain hold for
+        # the rest of the call. One after a command runs only if that command
+        # succeeded, and so does every later part of the chain: it holds there
+        # and nowhere else (`cd D && O=x && echo > $O/f`, GitHub #1033). A part
+        # holding `||` or `&` ends that reach, since what follows may run
+        # without it; a pipeline binds tighter than `&&`, so `|` does not. No
+        # assignment is read past a part holding any separator (N320).
+        chain_scoped: list[str] = []
+        command_seen = False
+        reading = True
         for part_start, part_end in split_unquoted_spans(statement, ("&&",)):
             part = statement[part_start:part_end]
-            if len(split_unquoted(_blank_harmless_redirects(part), _RECEIVER_SEPARATORS)) > 1:
+            blanked = _blank_harmless_redirects(part)
+            if len(split_unquoted(blanked, _REACH_ENDING_SEPARATORS)) > 1:
+                for name in chain_scoped:
+                    found[name] = (*found[name][:2], start + part_start)
                 break
+            if not reading:
+                continue
+            if len(split_unquoted(blanked, _RECEIVER_SEPARATORS)) > 1:
+                reading = False
+                continue
             matches = [
                 _ASSIGNMENT_WORD.match(word) for word in iter_shell_words(part) if word is not None
             ]
             if not matches or not all(matches):
-                break
+                command_seen = True
+                continue
             for match in matches:
                 assert match is not None  # all() above
                 value = resolve_shell_word(match.group("value"))
-                if value is not None:
-                    found.setdefault(match.group("name"), (start + part_start, value))
+                name = match.group("name")
+                if value is None or name in found:
+                    continue
+                found[name] = (start + part_start, value, end if command_seen else len(text))
+                if command_seen:
+                    chain_scoped.append(name)
     return found
 
 
