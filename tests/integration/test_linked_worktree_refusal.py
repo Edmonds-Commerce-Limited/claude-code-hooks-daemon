@@ -201,6 +201,34 @@ class TestDetection:
         result = _detect(main, _hook_env(main, worktree))
         assert result.returncode == 1, result.stdout + result.stderr
 
+    def test_a_real_pre_push_hook_in_a_worktree_reads_main_as_not_linked(
+        self, tmp_path: Path
+    ) -> None:
+        """#1040 with the environment git itself gives a hook, not a hand-built one."""
+        main, worktree = _repo_with_worktree(tmp_path)
+        bare = tmp_path / "remote.git"
+        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
+        _git(main, "remote", "add", "origin", str(bare))
+        seen = tmp_path / "seen"
+        hook = main / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "\n".join(
+                [
+                    "#!" + BASH,
+                    "set -uo pipefail",
+                    _block(PROVISION_SH),
+                    f'_hooks_daemon_linked_worktree_main "{main}" > /dev/null',
+                    f'echo "main=$?" > "{seen}"',
+                    f'_hooks_daemon_linked_worktree_main "{worktree}" > /dev/null',
+                    f'echo "worktree=$?" >> "{seen}"',
+                    "",
+                ]
+            )
+        )
+        hook.chmod(0o755)
+        _git(worktree, "push", "--quiet", "origin", "linked")
+        assert seen.read_text().split() == ["main=1", "worktree=0"]
+
     def test_a_hook_s_exported_git_dir_still_finds_the_worktree_linked(
         self, tmp_path: Path
     ) -> None:
