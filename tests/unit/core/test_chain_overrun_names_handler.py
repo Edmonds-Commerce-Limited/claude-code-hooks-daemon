@@ -10,7 +10,6 @@ known amount and then blocks, and the dispatcher gives up exactly when that
 handler has started -- so the elapsed figure is exact on any host.
 """
 
-import dataclasses
 import re
 import threading
 from typing import Any
@@ -220,11 +219,7 @@ class TestOverrunNamesTheLateHandler:
 
 def _loop_enters(progress: _ChainProgress, count: int, at: float) -> None:
     """Record, as the handler loop does, that handler ``count`` began at ``at``."""
-    if "current" in {f.name for f in dataclasses.fields(progress)}:
-        progress.current = (count, at)
-    else:
-        progress.entered_at = at
-        progress.entered = count
+    progress.current = (count, at)
 
 
 class _LoopAdvancesAfterTheFirstRead(_ChainProgress):
