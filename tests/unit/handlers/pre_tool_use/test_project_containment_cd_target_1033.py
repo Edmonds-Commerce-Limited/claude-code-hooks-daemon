@@ -34,7 +34,7 @@ class TestARelativeTargetFollowsTheCd:
             "> ../changed2.txt 2>&1",
             f"cd {_CLONE} && echo x > ../out.txt",
             f"cd {_CLONE} && echo x > ../../out.txt",
-            f"G=/repo/untracked/scratch/s1/gate && cd $G/clone && echo x > ../out.txt",
+            "G=/repo/untracked/scratch/s1/gate && cd $G/clone && echo x > ../out.txt",
         ],
     )
     def test_an_in_root_write_is_allowed(
