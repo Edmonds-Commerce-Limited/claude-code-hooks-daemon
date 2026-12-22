@@ -193,6 +193,43 @@ class TestRestoreHeld:
         assert not (repo / "untracked" / "scratch-held").exists()
 
 
+class TestHeldStatesListed:
+    def _set_state(self, repo: Path, hold_id: str, **fields: object) -> None:
+        path = repo / "untracked" / "scratch-held" / hold_id / "record.json"
+        data = json.loads(path.read_text())
+        data.update(fields)
+        path.write_text(json.dumps(data))
+
+    def test_a_contested_record_is_listed_with_its_state(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        hold_id = _hold(repo)
+        self._set_state(repo, hold_id, state="contested")
+        assert cmd_scratch_sweep(_args(repo, "held")) == 0
+        out = capsys.readouterr().out
+        assert "held: 1 ids / 5 bytes" in out
+        assert "contested" in out.split(hold_id)[1].split("\n")[0]
+
+    def test_a_restoring_record_is_listed_with_its_state(
+        self,
+        repo: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        hold_id = _hold(repo)
+        self._set_state(
+            repo,
+            hold_id,
+            state="restoring",
+            restoring_to=str(repo / "untracked" / "scratch" / "note"),
+        )
+        # A listing settles a record left in flight; this pins how one still in flight reads.
+        monkeypatch.setattr(HoldStore, "_reconcile", lambda self: None)
+        assert cmd_scratch_sweep(_args(repo, "held")) == 0
+        out = capsys.readouterr().out
+        assert "restoring" in out.split(hold_id)[1].split("\n")[0]
+
+
 class TestHeldShareInTheSweepReport:
     def test_the_dry_run_shows_the_held_share_beside_the_cap(
         self, repo: Path, capsys: pytest.CaptureFixture[str]

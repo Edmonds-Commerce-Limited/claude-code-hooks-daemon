@@ -295,3 +295,144 @@ class TestRestoreRecordsItsIntent:
         assert store.list().count == 0
         assert _read(store, record.hold_id)["state"] == "restored"
         assert (scratch / "note" / "a.txt").read_text() == "hello"
+
+
+class TestRenameDurability:
+    """The rename reaches disk, in both directories, before the record that says so."""
+
+    def _watch(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        events: list[str] = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+        real_rename = os.rename
+        real_between = scratch_hold_store._rename_between
+
+        def fsync(fd: int) -> None:
+            events.append(f"fsync {Path(f'/proc/self/fd/{fd}').readlink()}")
+            real_fsync(fd)
+
+        def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            events.append(f"replace {dst}")
+            real_replace(src, dst)
+
+        def rename(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            events.append("rename")
+            real_rename(src, dst)
+
+        def between(src_dir: Path, src: str, dst_dir: Path, dst: str) -> None:
+            events.append("rename")
+            real_between(src_dir, src, dst_dir, dst)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(os, "rename", rename)
+        monkeypatch.setattr(scratch_hold_store, "_rename_between", between)
+        return events
+
+    def _between_rename_and_last_record(self, events: list[str], record_path: Path) -> list[str]:
+        renamed = len(events) - 1 - events[::-1].index("rename")
+        last = len(events) - 1 - events[::-1].index(f"replace {record_path}")
+        assert renamed < last
+        return events[renamed:last]
+
+    def test_a_hold_syncs_the_id_and_origin_directories_before_the_held_record(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events = self._watch(monkeypatch)
+        record = _held(store, scratch)
+        directory = store.path / record.hold_id
+        between = self._between_rename_and_last_record(events, directory / "record.json")
+        assert f"fsync {directory}" in between
+        assert f"fsync {scratch}" in between
+
+    def test_a_restore_syncs_the_id_and_destination_directories_before_the_restored_record(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+        events = self._watch(monkeypatch)
+        store.restore(record.hold_id)
+        directory = store.path / record.hold_id
+        between = self._between_rename_and_last_record(events, directory / "record.json")
+        assert f"fsync {directory}" in between
+        assert f"fsync {scratch}" in between
+
+
+class TestEmptyIdDirectory:
+    def test_an_id_directory_with_nothing_in_it_is_removed_by_a_list(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        _held(store, scratch)
+        (store.path / "h-empty").mkdir()
+        listing = store.list()
+        assert not (store.path / "h-empty").exists()
+        assert listing.torn == ()
+        assert listing.count == 1
+
+    def test_an_id_directory_with_content_and_no_record_is_kept_and_listed(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        (store.path / "h-stray" / "content").mkdir(parents=True)
+        listing = store.list()
+        assert (store.path / "h-stray" / "content").is_dir()
+        assert listing.torn == ("h-stray",)
+
+    def test_an_id_directory_with_another_node_and_no_record_is_kept(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        (store.path / "h-stray").mkdir(parents=True)
+        (store.path / "h-stray" / "note.txt").write_text("x")
+        assert store.list().torn == ("h-stray",)
+        assert (store.path / "h-stray" / "note.txt").read_text() == "x"
+
+
+class TestDroppedRecord:
+    @pytest.fixture
+    def logged(self, tmp_path: Path) -> HoldStore:
+        return HoldStore(
+            tmp_path / "main" / "untracked" / "scratch-held",
+            HoldLimits(10, 10**6),
+            events_path=tmp_path / "events.jsonl",
+        )
+
+    def _lose(self, store: HoldStore, scratch: Path, tmp_path: Path) -> HeldRecord:
+        record = _held(store, scratch)
+        (store.path / record.hold_id / "content").rename(tmp_path / "elsewhere")
+        _patch(store, record.hold_id, state="moving")
+        return record
+
+    @VIA
+    def test_a_moving_record_with_nothing_anywhere_is_logged_then_dropped(
+        self, logged: HoldStore, scratch: Path, tmp_path: Path, reconcile: Reconcile
+    ) -> None:
+        record = self._lose(logged, scratch, tmp_path)
+        written = _read(logged, record.hold_id)
+        reconcile(logged, scratch)
+        assert not (logged.path / record.hold_id).exists()
+        lines = [json.loads(each) for each in (tmp_path / "events.jsonl").read_text().splitlines()]
+        (dropped,) = [each for each in lines if each["event"] == "scratch-hold-dropped"]
+        assert dropped["id"] == record.hold_id
+        assert dropped["record"] == written
+        assert logged.list().torn == ()
+
+    @VIA
+    def test_a_directory_holding_any_other_node_is_kept_contested(
+        self, logged: HoldStore, scratch: Path, tmp_path: Path, reconcile: Reconcile
+    ) -> None:
+        record = self._lose(logged, scratch, tmp_path)
+        stray = logged.path / record.hold_id / "stray"
+        stray.write_text("keep")
+        reconcile(logged, scratch)
+        assert _read(logged, record.hold_id)["state"] == "contested"
+        assert stray.read_text() == "keep"
+        events = tmp_path / "events.jsonl"
+        assert not events.exists() or "scratch-hold-dropped" not in events.read_text()
+        reconcile(logged, scratch)
+        assert stray.read_text() == "keep"
+        assert _read(logged, record.hold_id)["state"] == "contested"
+
+    def test_without_an_event_log_nothing_is_dropped(
+        self, store: HoldStore, scratch: Path, tmp_path: Path
+    ) -> None:
+        record = self._lose(store, scratch, tmp_path)
+        store.list()
+        assert _read(store, record.hold_id)["state"] == "contested"
