@@ -9018,6 +9018,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             remote=branches.remote,
             reject_route=reject_route,
             skip_refused=True,
+            until_judged=True,
+            progress=lambda line: print(line, file=sys.stderr),
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)

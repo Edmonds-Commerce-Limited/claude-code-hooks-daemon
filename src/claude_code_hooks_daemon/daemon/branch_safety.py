@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     detach_worktree_at,
     has_no_remote,
     judge_worktree_holder,
+    proof_run,
     standard_refusals,
     undo_detach_note,
 )
@@ -1388,6 +1389,41 @@ def _explain_worktree_refusal(
     return replace(refused, detail=f"{refused.detail} ({path}); {proven}; to delete it, {step}")
 
 
+#: The most slices one ``delete-branch`` run takes; each slice records new holder checks or
+#: the loop has already stopped, so this only bounds a run that keeps finding more.
+MAX_PROOF_SLICES: Final[int] = 500
+
+
+def _classify_in_slices(
+    names: Sequence[str],
+    classify_all: Callable[[], tuple[BranchClassification, ...]],
+    *,
+    until_judged: bool,
+    progress: Callable[[str], None] | None,
+) -> tuple[BranchClassification, ...]:
+    """``classify_all()``, repeated slice by slice while it leaves branches unjudged.
+
+    A slice that recorded no new holder check ends the loop: a re-run would do nothing more.
+    Every branch's verdict is the last slice's, so a branch judged in an early slice and
+    unchanged is simply decided again from its records, and never delete more than a cold
+    run would (a record never allows a delete by itself).
+    """
+    recorded_total = 0
+    classifications: tuple[BranchClassification, ...] = ()
+    for _slice in range(MAX_PROOF_SLICES if until_judged else 1):
+        with proof_run() as run:
+            classifications = classify_all()
+        recorded_total += run.recorded
+        if progress is not None and until_judged:
+            progress(
+                f"judged {len(names) - len(run.unfinished)} of {len(names)} branches, "
+                f"{recorded_total} holder checks recorded"
+            )
+        if run.cut == 0 or run.recorded == 0:
+            break
+    return classifications
+
+
 def delete_branches(
     repo: Path,
     names: Sequence[str],
@@ -1403,6 +1439,8 @@ def delete_branches(
     reject_route: RejectRoute | None = None,
     skip_refused: bool = False,
     ignore_worktree: bool = False,
+    until_judged: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> DeletionReport:
     """Classify every branch, then delete the batch.
 
@@ -1439,6 +1477,12 @@ def delete_branches(
         remote: Name of the remote to ask, ONCE for the whole batch, what it holds
             outside the fetched refs. None makes no network call.
         skip_refused: Delete the proven names even when others are refused.
+        until_judged: Run proof slices back to back until every branch is judged (Plan
+            00671): a slice is one ``decide_deletions`` time budget, each continues from
+            the holder checks the last recorded, and a slice that recorded nothing new
+            stops the loop. Off, one slice is made and an unjudged branch says a re-run
+            continues from where it got to.
+        progress: Told one line after each slice (``judged 2 of 3 branches, ...``).
         ignore_worktree: Classify as if no linked worktree held the branch, for a dry
             run that only admits a review (``branch-reject request``). Only a dry run
             may pass it (``ValueError`` otherwise); a voted delete finds its own
@@ -1484,7 +1528,12 @@ def delete_branches(
             )
         return _explain_worktree_refusal(repo, verdict, proof)
 
-    classifications = tuple(explained(classify(name)) for name in names)
+    classifications = _classify_in_slices(
+        names,
+        lambda: tuple(explained(classify(name)) for name in names),
+        until_judged=until_judged,
+        progress=progress,
+    )
 
     from claude_code_hooks_daemon.core import branch_reject
 

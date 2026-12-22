@@ -631,6 +631,9 @@ class ProofRun:
 
     unfinished: dict[str, SupersededOutOfTime] = field(default_factory=dict)
     recorded: int = 0
+    #: How many times a branch's proof ran out of time at all, even when a later decision
+    #: of the same run finished it: an earlier decision's verdict is then stale.
+    cut: int = 0
 
 
 _RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=None)
@@ -651,6 +654,7 @@ def _note_unfinished(name: str, exc: SupersededOutOfTime) -> None:
     run = _RUN.get()
     if run is not None:
         run.unfinished[name] = exc
+        run.cut += 1
 
 
 def _note_settled(name: str) -> None:
