@@ -46,6 +46,10 @@ FIXTURE_DIRNAME: Final[str] = "cyber-flag"
 #: worst at the old 900 s cap); this is twice that. It only stops a hang, so it is
 #: multiplied by the host load when used (N344).
 READER_FILE_SECONDS: Final[int] = 200
+#: The most a nested run may take once scaled by load. test-shards' job limit is 120
+#: minutes and the leg's longest measured run was 48 minutes, so a nested run stops at
+#: an hour and reports its own time-out before CI kills the whole job silently.
+RUN_TIMEOUT_CEILING_SECONDS: Final[float] = 60.0 * 60.0
 FAILURE_TAIL_CHARS: Final[int] = 40000
 #: The readers run as at most this many concurrent nested pytest runs over the
 #: one copy, and never more than the host has cores.
@@ -414,6 +418,19 @@ def run_budget_seconds(reader_count: int) -> float:
     return float(reader_count * READER_FILE_SECONDS)
 
 
+def run_timeout_seconds(
+    reader_count: int,
+    *,
+    load_averages: tuple[float, float, float] | None = None,
+    cpu_count: int | None = None,
+) -> float:
+    """The load-scaled cap for a nested run, never above ``RUN_TIMEOUT_CEILING_SECONDS``."""
+    scaled = scaled_seconds(
+        run_budget_seconds(reader_count), load_averages=load_averages, cpu_count=cpu_count
+    )
+    return min(scaled, RUN_TIMEOUT_CEILING_SECONDS)
+
+
 def failure_report(failures: list[ReaderRunFailure]) -> str:
     """The assertion message: each cause under the headline that names it.
 
@@ -481,7 +498,7 @@ def _run_nested_pytest(
         env={name: value for name, value in os.environ.items() if name != "PYTHONPATH"},
         capture_output=True,
         text=True,
-        timeout=scaled_seconds(run_budget_seconds(len(readers))),
+        timeout=run_timeout_seconds(len(readers)),
         check=False,
     )
 
