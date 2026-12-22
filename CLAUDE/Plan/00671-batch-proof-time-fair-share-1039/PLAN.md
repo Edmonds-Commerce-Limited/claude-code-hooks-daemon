@@ -27,8 +27,9 @@ v3.80.16 re-run shows no lone time-out.
 
 ## Goals
 
-- In a batch, no branch is refused for time before it has had a fair share of the budget,
-  so a branch that is proven alone within its share is also proven in a batch.
+- In a batch, no branch is refused for time before the slice ceiling, so a branch that is
+  proven alone within the ceiling is also proven in a batch. A refusal at the ceiling
+  names the ceiling, never the batch budget.
 - A single branch whose proof runs long is either proven or refused with a reason that
   names its shape, never refused only for time when it is alone. A branch whose answer
   is a plain "not merged" (a unique commit with no patch-equivalent on any holder) is
@@ -72,7 +73,13 @@ v3.80.16 re-run shows no lone time-out.
   branch names: a single branch with a long proof is proven or refused with a reason
   that names its shape, never refused only for time; and a branch with one unique
   commit held nowhere is refused as "not merged" well inside the budget.
-- [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
+- [x] ✅ **Task 2.4**: Independent read-only review by seat .2 on Opus. Approved at
+  `eb794f85d` (2026-12-22): no delete route trusts a record
+  ([LIVE-RECHECK.md](LIVE-RECHECK.md)); the holder-tip race it found is fixed red first.
+- [ ] ⬜ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
+  the batch's fixed cost stalls the loop: [SLICE-ESCALATION.md](SLICE-ESCALATION.md),
+  ruled by the coordinator (2026-12-22). Reviewed by .2 as a design change, then built
+  red first, then reviewed again.
 - [x] ✅ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
   cap `RUN_TIMEOUT_SECONDS = 900`) faster, or give it a budget that follows the suite,
