@@ -1096,9 +1096,10 @@ CI remains the full gate.
 Main Claude runs, on the release branch:
 
 ```bash
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
-"$PY" scripts/release/check_startup_budget.py
+# One call: shell variables do not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python /workspace)" \
+  && "$PY" scripts/release/check_startup_budget.py
 ```
 
 It measures the CPU a daemon start spends before it binds its socket (fresh process, throwaway project, shipped example
@@ -1244,9 +1245,10 @@ gate has passed.
 Confirm explicitly:
 
 ```bash
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
-"$PY" -m pytest tests/integration/test_claude_md_guidance_coverage.py -q
+# One call: shell variables do not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python /workspace)" \
+  && "$PY" -m pytest tests/integration/test_claude_md_guidance_coverage.py -q
 ```
 
 **Why the sweep was replaced.** The v3.52.0 release ran the sub-agent audit and
@@ -1350,14 +1352,15 @@ git fetch --quiet origin release/X.Y.Z \
 # `repair` builds the clone's own venv; `restart` starts the clone's own daemon.
 ./bin/hooks-daemon repair
 ./bin/hooks-daemon restart
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python "$PWD")"
 # HOOKS_DAEMON_RELEASE_GATE=1 is the explicit signal blocking_gate_guard.py
 # (tests/acceptance/) requires before it escalates a skip of one of these
 # files to a failure — this IS that release-gate invocation, so it must be
 # set here (Plan 00466 N39 widened). An ad hoc run of these files with no
-# daemon running, and no signal set, gets the ordinary skip instead.
-HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
+# daemon running, and no signal set, gets the ordinary skip instead. One
+# call: $PY does not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python "$PWD")" \
+  && HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
 # Expected: 0 failed, 0 skipped. The pass COUNT is deliberately not stated —
 # see below.
 # Stop the clone's daemon when the gate is done; the scratch sweep removes the clone.
@@ -1448,7 +1451,8 @@ What remains manual is exactly what the harness reports as SKIPPED, and it
 prints a reason for every one. Ask it rather than working from a list here:
 
 ```bash
-"$PY" -c "
+# One call: $PY from Step 12.0 does not carry into this Bash tool call.
+source scripts/lib/resolve_venv.sh && PY="$(resolve_venv_python "$PWD")" && "$PY" -c "
 import json, subprocess, sys
 from pathlib import Path
 from collections import Counter
