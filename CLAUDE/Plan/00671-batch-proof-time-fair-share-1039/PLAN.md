@@ -55,10 +55,10 @@ v3.80.16 re-run shows no lone time-out.
   (2026-12-22): the record's location, invalidation and progress reporting, with the
   scratch scan in the same design. The research behind it is in
   [subagent-reports/proof-and-scratch-state.md](subagent-reports/proof-and-scratch-state.md).
-- [ ] ⬜ **Task 1.4**: Seat .2 reviews DESIGN.md on Opus for data loss (stale records,
-  rewound or removed holders, renames, force-moved tips), then the coordinator rules.
-  The coordinator leans to points 1-4 as written, keyed by the proof algorithm version.
-  No design code starts before the ruling.
+- [x] ✅ **Task 1.4**: Seat .2 reviewed DESIGN.md on Opus for data loss, twice. Its
+  findings are folded in, around the invariant that a saved record may save time or
+  cause a refusal but never by itself allow a delete. The coordinator approved the
+  design to code (2026-12-22). Build order: after #895, #1050 and #1051.
 
 ### Phase 2: Build
 

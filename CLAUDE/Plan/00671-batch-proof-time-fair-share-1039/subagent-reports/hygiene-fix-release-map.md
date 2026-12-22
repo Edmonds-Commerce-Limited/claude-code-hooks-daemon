@@ -13,6 +13,9 @@ each hygiene issue.
   cannot retire a plain file the session wrote; it alone holds the scratch-held
   worktrees) and #1051 (retire, and the reaper, pay a whole-root classification cost).
 - #806 stays open: a lone proof time-out still happens on v3.80.15 (Plan 00671).
+- Filed after this map, unscheduled: #1057 (the branch inventory's merge-proof cache
+  is read by branch creation but never written, so a proven squash-merged branch
+  always counts as open work).
 - Not covered: older hygiene issues below #767. This list is not exhaustive.
 
 ## How to read the release column

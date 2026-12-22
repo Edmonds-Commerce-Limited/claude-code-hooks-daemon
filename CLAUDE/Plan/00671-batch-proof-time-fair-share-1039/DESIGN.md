@@ -4,7 +4,9 @@ Task 1.3, amended for Task 1.4. The first version (ccaaf607f) was reviewed read-
 seat .2 on Opus for data loss. Its three severe findings, its scratch finding and its
 conditions are folded in below, and the coordinator ruled the invariant. The facts this
 note rests on are in `subagent-reports/proof-and-scratch-state.md` (file:line for each).
-No code starts before the coordinator's ruling on this amended note.
+.2's second read (at e5e346e92) found no new data-loss issue and five exactness fixes to
+section 7, folded in. The coordinator then approved the design to code (2026-12-22), with
+.2 checking the final reader list in code review.
 
 ## The invariant
 
@@ -133,21 +135,51 @@ before a delete applies all of them again, whatever a record says:
 - A branch left unjudged when a run is stopped is refused with its progress and the
   advice that a re-run continues from there, instead of "ran out of time".
 
-## 7. Where records are read on hook-time paths
+## 7. Where records are read
 
-Every reader goes through `decide_deletions`, so the invariant holds for all of them by
-construction; the list is for the review (review item 7c):
+Every reader goes through `decide_deletions` (directly, or through
+`decide_local_batch` at `core/branch_cleanup.py:1081` and `_decide_local_batch` at
+`core/branch_handover.py:286`), so the invariant holds for all of them by construction.
+The list is for the review (review item 7c), checked a second time by .2 against
+`origin/main`; .2 checks it again in code review.
 
-- The stop guard (`core/branch_stop_gate.py:568`, `budget=stop_guard_budget()`): one
-  slice; records only order and skip checks, and the guard deletes nothing.
-- The worktree reaper (`core/worktree_reaping.py:366`, `:484`, `:1410`): one branch per
-  call; a delete re-checks its deciding holders live.
-- Branch handover (`core/branch_handover.py:290`, `:381`, `:547`, `:581`) and park
-  (`core/branch_park.py:1309`): as for the reaper.
-- Branch cleanup (`core/branch_cleanup.py:1081`, `:2071`) and the remote proof
-  (`core/remote_branch_proof.py:488`): CLI routes, sliced as in section 6.
-- `daemon/branch_safety.py:1216` (`_local_decision`, from `:1171`): the local-scope
-  decision behind the typed delete route; a delete re-checks its deciding holders live.
+**Hook-time: one slice.** If the live re-check of the deciding holders does not finish
+inside what is left of the slice, the branch is refused, which is the safe direction.
+
+- `daemon/branch_safety.py:1216` (`_local_decision`, from `:1171`): the PreToolUse
+  decision for a typed `git branch -d`, inside the 20 s chain. Its live re-check can
+  afford the deciding holders only, one to three in practice, at three to five git
+  processes each. It never runs a fresh full search inside the hook: an unrecorded
+  branch gets the slice's plain-no check and the holder checks that fit, and a branch
+  left unproven is refused, naming the CLI route that finishes it.
+- `delete_command` (`core/branch_cleanup.py:1022`), called by `core/branch_sweep.py`
+  from the SessionStart branch sweep: builds an advice line only.
+- `delete_if_merged` (`core/branch_cleanup.py:1217`), called by the WorktreeRemove
+  handler.
+- Branch handover (`core/branch_handover.py:286`, `:290`, `:381`, `:547`, `:581`),
+  reached at hook time from `core/branch_hygiene_runner.py` and
+  `core/idle_agent_worktrees.py`, and from the CLI.
+- The worktree reaper (`core/worktree_reaping.py:366`, `:484`, `:1410`) and park
+  (`core/branch_park.py:1309`): one branch per call. When the CLI runs them, they are
+  sliced as below.
+
+**CLI routes: slices until done (section 6).**
+
+- `clean_sweep` (`core/branch_cleanup.py:1633`, through `_kept_with_release` and
+  `release_kept_branch`, `:1383`, `:1461`) and its bulk apply (`_run_batch`, `:2026`).
+- The remote-scope cleanup (`core/branch_cleanup.py:2071`) and the remote proof
+  (`core/remote_branch_proof.py:488`).
+
+**A shared reader that deletes nothing:** the in-run holder wording (`_superseded`
+with `batch=()`, `core/branch_delete_decision.py:1445`) may read and write records. That
+is safe: the key holds no batch, and admission is re-checked live before any delete.
+
+**Not a reader, and staying outside the design:** the stop guard
+(`core/branch_stop_gate.py:568` calls `judge_stop`, `core/branch_stop_guard.py:662`,
+which runs no proof). The owner-approved delete (`core/branch_approved_delete.py`),
+which deletes through `push_leased_deletes` after an owner-approved cite, with no
+`decide_deletions` call; an owner's approval is not a proof, and no record may ever
+stand in for one.
 
 ## 8. Tests wanted before code (review item 7a)
 
@@ -193,5 +225,5 @@ The 900 s holding-area test cap (Task 2.5) is a separate small PR before the cut
 ## Not in scope, noted
 
 `write_merge_proofs` (`core/branch_inventory.py:915`) has no caller in `src` or
-`tests`, so the inventory's `proofs` key is read but never written. It is filed as its
-own issue and not folded into this plan.
+`tests`, so the inventory's `proofs` key is read but never written. It is filed as
+#1057 and not folded into this plan.
