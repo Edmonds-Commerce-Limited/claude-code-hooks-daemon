@@ -7,7 +7,6 @@ is compared with the one before it.
 
 from __future__ import annotations
 
-import itertools
 import os
 import tempfile
 from pathlib import Path
@@ -64,7 +63,12 @@ VARIABLE_VALUE_COMMANDS: Final[tuple[str, ...]] = (
 )
 
 CORPUS: Final[tuple[str, ...]] = UNKNOWN_DIRECTORY_GLOBS + OTHER_COMMANDS + VARIABLE_VALUE_COMMANDS
-STATES: Final[tuple[tuple[bool, bool], ...]] = tuple(itertools.product((True, False), repeat=2))
+STATES: Final[tuple[tuple[bool, bool], ...]] = (
+    (True, True),
+    (True, False),
+    (False, True),
+    (False, False),
+)
 
 
 def decide(command: str, *, artefact: bool, indexed: bool) -> tuple[str, str]:
