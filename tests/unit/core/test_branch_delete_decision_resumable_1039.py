@@ -57,13 +57,20 @@ def walks(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> list[tuple[str, 
     """Every ``git cherry`` made as ``(branch tip, holder ref)``; each costs one second."""
     seen: list[tuple[str, str]] = []
     real = branch_delete_decision._cherry
+    real_inexact = branch_delete_decision._inexact
 
     def counting(repo: Path, upstream: str, tip: str) -> Any:
         seen.append((tip, upstream))
-        clock.now += 1.0
         return real(repo, upstream, tip)
 
+    def charged(*args: Any, **kwargs: Any) -> Any:
+        # The last step of a holder check: the second is spent once the check is whole.
+        done = real_inexact(*args, **kwargs)
+        clock.now += 1.0
+        return done
+
     monkeypatch.setattr(branch_delete_decision, "_cherry", counting)
+    monkeypatch.setattr(branch_delete_decision, "_inexact", charged)
     return seen
 
 
@@ -150,15 +157,17 @@ def test_a_changed_tip_loses_its_record_and_an_unchanged_one_keeps_it(
     _until_done(world, ["wip-a", "wip-b"], clock)
     tip_b = git(world.work, "rev-parse", "refs/heads/wip-b")
     git(world.work, "checkout", "wip-a")
-    (world.work / "more.txt").write_text("more\n")
-    git(world.work, "add", "more.txt")
+    (world.work / "shared.txt").write_text("alpha again\n")
+    git(world.work, "add", "shared.txt")
     git(world.work, "commit", "-m", "alpha again")
     git(world.work, "push", "origin", "wip-a")
     git(world.work, "checkout", "main")
     new_tip_a = git(world.work, "rev-parse", "refs/heads/wip-a")
     walks.clear()
     _slice(world, ["wip-a", "wip-b"], clock, budget=1000.0)
-    assert {tip for tip, _ref in walks if tip == tip_b} == set(), "an unchanged tip was walked"
+    # Only the holder that moved (wip-a, now a holder of the unchanged wip-b) is new to it.
+    again = {ref for tip, ref in walks if tip == tip_b}
+    assert again <= {"refs/remotes/origin/wip-a"}, f"an unchanged tip was walked: {again}"
     assert len([1 for tip, _ref in walks if tip == new_tip_a]) >= HOLDERS
 
 

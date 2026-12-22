@@ -34,6 +34,9 @@ Work proven only by a holder stays on that holder.
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -49,6 +52,11 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.core.superseded_proof_records import (
+    RECORDS_RELATIVE_PATH,
+    HolderRecord,
+    ProofRecords,
+)
 from claude_code_hooks_daemon.utils.clean_merge import is_clean_merge, merge_parents
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -514,73 +522,147 @@ def decide_deletions(
             default_note = _stale_default_note(config.remote, default, live_default, default_tip)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
-    check = live_check or _process_live_check
-    batch = set(names)
-    deadline = clock() + budget
-    proofs = _ProofBudget(total=budget)
-    wording: dict[str, Callable[[], str | None]] = {}
-    labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
-    staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
-    decisions = {
-        name: _decide_one(
-            repo,
-            config,
-            default,
-            name,
-            scope=scope,
-            tracking=tracking,
-            prefix=prefix,
-            batch=batch,
-            live_tips=live_tips,
-            default_ref=default_ref,
-            default_fresh=default_fresh,
-            default_note=default_note,
-            checkouts=checkouts,
-            live_check=check,
-            refusals=refusals,
-            ignore_checkouts=ignore_checkouts,
-            holder_lines=holder_lines,
-            own_copy_proves=own_copy_proves,
-            deadline=deadline,
-            clock=clock,
-            proofs=proofs,
-            wording=wording,
-            labelling=labelling,
-            staleness=staleness,
-        )
-        for name in names
-    }
-    # Second pass: every verdict is made. Wording may only use the time that is left, and
-    # never re-decides: the refusal text alone changes.
-    for name, find_labels in labelling.items():
-        if clock() >= deadline:
-            break
-        labels = find_labels()
-        if labels:
-            decisions[name] = replace(
-                decisions[name],
-                refusal=_checked_out_wording(name, labels),
-                held_by=labels,
-                remaining=(),
+    records = ProofRecords.load(
+        repo / RECORDS_RELATIVE_PATH, _record_context(repo, config, default, scope)
+    )
+    token = _RECORDS.set(records)
+    try:
+        check = live_check or _process_live_check
+        batch = set(names)
+        deadline = clock() + budget
+        proofs = _ProofBudget(total=budget)
+        wording: dict[str, Callable[[], str | None]] = {}
+        labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
+        staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
+        # The branch with the least recorded progress is judged first, not the first by
+        # name, so no branch is starved by the ones before it.
+        own_tips = {
+            name: tracking.get(
+                f"{HEADS_PREFIX}{name}" if scope is Scope.LOCAL else f"{prefix}{name}"
             )
-    for name, search in wording.items():
-        if clock() >= deadline:
-            break
-        in_batch = search()
-        if in_batch is not None:
-            decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
-    # Last, and only over a refusal no wording above has already made more specific.
-    for name, (plain, find_stale) in staleness.items():
-        if clock() >= deadline:
-            break
-        if decisions[name].refusal != plain:
-            continue
-        stale = find_stale()
-        if stale is not None:
-            decisions[name] = replace(
-                decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
+            for name in names
+        }
+        order = sorted(names, key=lambda n: (records.progress(own_tips[n] or ""), n))
+        judged_first = {
+            name: _decide_one(
+                repo,
+                config,
+                default,
+                name,
+                scope=scope,
+                tracking=tracking,
+                prefix=prefix,
+                batch=batch,
+                live_tips=live_tips,
+                default_ref=default_ref,
+                default_fresh=default_fresh,
+                default_note=default_note,
+                checkouts=checkouts,
+                live_check=check,
+                refusals=refusals,
+                ignore_checkouts=ignore_checkouts,
+                holder_lines=holder_lines,
+                own_copy_proves=own_copy_proves,
+                deadline=deadline,
+                clock=clock,
+                proofs=proofs,
+                wording=wording,
+                labelling=labelling,
+                staleness=staleness,
             )
+            for name in order
+        }
+        decisions = {name: judged_first[name] for name in names}
+        # Second pass: every verdict is made. Wording may only use the time that is left, and
+        # never re-decides: the refusal text alone changes.
+        for name, find_labels in labelling.items():
+            if clock() >= deadline:
+                break
+            labels = find_labels()
+            if labels:
+                decisions[name] = replace(
+                    decisions[name],
+                    refusal=_checked_out_wording(name, labels),
+                    held_by=labels,
+                    remaining=(),
+                )
+        for name, search in wording.items():
+            if clock() >= deadline:
+                break
+            in_batch = search()
+            if in_batch is not None:
+                decisions[name] = replace(
+                    decisions[name], refusal=_batch_holder_reason(name, in_batch)
+                )
+        # Last, and only over a refusal no wording above has already made more specific.
+        for name, (plain, find_stale) in staleness.items():
+            if clock() >= deadline:
+                break
+            if decisions[name].refusal != plain:
+                continue
+            stale = find_stale()
+            if stale is not None:
+                decisions[name] = replace(
+                    decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
+                )
+    finally:
+        _RECORDS.reset(token)
+        _flush_records(repo, config, records)
     return decisions
+
+
+def _flush_records(repo: Path, config: BranchesConfig, records: ProofRecords) -> None:
+    """Save the run's new holder checks, pruning those of branch tips that are gone."""
+    if not records.dirty:
+        return
+    live = _refs(repo, HEADS_PREFIX.rstrip("/"), f"{_TRACKING}{config.remote}")
+    if live is not None:
+        records.flush(live_tips=set(live.values()))
+
+
+@dataclass
+class ProofRun:
+    """What the decisions of one proof run saw: the branches left unjudged for time.
+
+    ``unfinished`` maps a branch to how far its holder checks got; ``recorded`` counts the
+    holder checks the run recorded, so a caller can tell a slice that moved from one that
+    did not.
+    """
+
+    unfinished: dict[str, SupersededOutOfTime] = field(default_factory=dict)
+    recorded: int = 0
+
+
+_RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=None)
+
+
+@contextmanager
+def proof_run() -> Iterator[ProofRun]:
+    """Collect, over every :func:`decide_deletions` call inside the block, what it left unjudged."""
+    run = ProofRun()
+    token = _RUN.set(run)
+    try:
+        yield run
+    finally:
+        _RUN.reset(token)
+
+
+def _note_unfinished(name: str, exc: SupersededOutOfTime) -> None:
+    run = _RUN.get()
+    if run is not None:
+        run.unfinished[name] = exc
+
+
+def _note_settled(name: str) -> None:
+    run = _RUN.get()
+    if run is not None:
+        run.unfinished.pop(name, None)
+
+
+def _note_recorded() -> None:
+    run = _RUN.get()
+    if run is not None:
+        run.recorded += 1
 
 
 def _stale_default_note(
@@ -739,7 +821,9 @@ def _decide_one(
             )
         except PlainNotMerged as exc:
             plain_no = exc
-        except SupersededOutOfTime:
+            _note_settled(name)
+        except SupersededOutOfTime as exc:
+            _note_unfinished(name, exc)
             return finish(
                 DeleteDecision(
                     name=name,
@@ -751,10 +835,13 @@ def _decide_one(
                         earlier=earlier,
                         left=max(deadline - started, 0.0),
                         total=proofs.total,
+                        progress=exc,
                     ),
                     unproven=True,
                 )
             )
+        else:
+            _note_settled(name)
         finally:
             proofs.spent += clock() - started
     if held is not None:
@@ -1028,7 +1115,45 @@ _PEELED: Final[str] = "^{}"
 
 
 class SupersededOutOfTime(Exception):
-    """The superseded proof used its whole time budget without finding a holder."""
+    """The superseded proof used its whole time budget without finding a holder.
+
+    ``done`` of ``total`` holder checks were settled when it ran out (each recorded, so a
+    re-run continues from there); ``shape`` words the branch (commits and holders). All
+    zero or empty when the search was cut without that count.
+    """
+
+    def __init__(self, done: int = 0, total: int = 0, shape: str = "") -> None:
+        super().__init__(f"{done} of {total} holder checks")
+        self.done = done
+        self.total = total
+        self.shape = shape
+
+
+#: Bump when the rule a recorded holder check stands for changes, so no old record is read.
+PROOF_RECORD_VERSION: Final[str] = "v1"
+_RECORDS: ContextVar[ProofRecords | None] = ContextVar("superseded_proof_records", default=None)
+
+
+@functools.cache
+def _git_version(repo: str) -> str:
+    """git's own version text: ``patch-id --verbatim`` output is git's, so it is in the key."""
+    done = run_git(Path(repo), "version", timeout=Timeout.GIT_CONTEXT)
+    return done.stdout.strip() or "unknown"
+
+
+def _record_context(repo: Path, config: BranchesConfig, default: str, scope: Scope) -> str:
+    """The part of a record's key that names the rule: algorithm, git, scope, admission."""
+    admission = json.dumps(
+        [
+            config.remote,
+            sorted(config.integration_lines),
+            list(never_candidate_patterns(config, default)),
+        ],
+        sort_keys=True,
+    )
+    digest = hashlib.sha1(admission.encode(), usedforsecurity=False).hexdigest()[:12]
+    version = _git_version(str(repo)).replace(":", "_").replace(" ", "_")
+    return f"{PROOF_RECORD_VERSION}:{version}:{scope.value}:{digest}"
 
 
 #: Most unique commits, and most paths in all, the plain not-merged check looks at. It only
@@ -1127,16 +1252,33 @@ class _ProofBudget:
 
 
 def _out_of_time_refusal(
-    name: str, batch_size: int, *, earlier: float, left: float, total: float
+    name: str,
+    batch_size: int,
+    *,
+    earlier: float,
+    left: float,
+    total: float,
+    progress: SupersededOutOfTime | None = None,
 ) -> str:
     """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
 
-    The budget belongs to the whole batch, so a branch whose proof began after earlier
-    branches' proofs had spent some of it (``earlier`` seconds, leaving ``left`` of
+    When the search counted its holder checks (``progress``), the refusal says how many
+    are recorded against the branch's tip and the branch's shape: a re-run continues from
+    there and repeats none of them, so it is never refused for time alone.
+
+    Otherwise the budget belongs to the whole batch, so a branch whose proof began after
+    earlier branches' proofs had spent some of it (``earlier`` seconds, leaving ``left`` of
     ``total``) had less than the whole. Re-running the same batch meets the same limit;
     deciding the branch on its own gives it all of ``total``. A branch whose proof had
     the whole budget gets no such advice: alone it would meet the same limit.
     """
+    if progress is not None and progress.total > 0:
+        return (
+            f"{name} is not yet judged: {progress.done} of {progress.total} holder checks "
+            f"({progress.shape}) are recorded against its tip before this slice's time "
+            "ran out; a re-run continues from there and repeats none of them, so run it "
+            "again (delete-branch takes the next slice itself)"
+        )
     head = (
         f"{name} is not proven held: the superseded proof ran out of its time budget "
         "before it found every commit on another branch"
@@ -1326,17 +1468,18 @@ def _exact_counterparts(repo: Path, ref: str, tip: str) -> set[str] | None:
 
 def _inexact(
     repo: Path, ref: str, tip: str, equivalent: set[str], ours: Mapping[str, str] | None
-) -> set[str]:
+) -> tuple[set[str], bool]:
     """The ``-`` commits with no whitespace-exact counterpart on ``ref``; all on doubt.
 
-    ``ours`` is the branch's own verbatim patch ids, computed once by the caller.
+    ``ours`` is the branch's own verbatim patch ids, computed once by the caller. The flag
+    is False on doubt (git could not say), so the caller never records a doubtful answer.
     """
     if not equivalent:
-        return set()
+        return set(), True
     exact = None if ours is None else _exact_counterparts(repo, ref, tip)
     if ours is None or exact is None:
-        return set(equivalent)
-    return {sha for sha in equivalent if ours.get(sha) not in exact}
+        return set(equivalent), False
+    return {sha for sha in equivalent if ours.get(sha) not in exact}, True
 
 
 def _local_tags(repo: Path) -> dict[str, str]:
@@ -1464,8 +1607,10 @@ def _search_holders(
     ]
     # A tag is never re-read live before a remote delete, so only a local delete counts one.
     tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL and with_tags else None
+    local_tags: dict[str, str] = {}
     if tags is not None:
         local = _local_tags(repo)
+        local_tags = {f"{TAGS_PREFIX}{t}": local[t] for t in tags if local.get(t) == tags[t]}
         candidates += [
             (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
@@ -1488,22 +1633,57 @@ def _search_holders(
     branches: list[str] = []
     labels: list[str] = []
     held_ids = candidates[:MAX_SUPERSEDED_HOLDERS]
-    # The branch's own patch ids are the same for every holder: diff them once.
-    ours = _verbatim_ids(repo, unique) if held_ids else {}
-    for ref, label, branch in held_ids:
+    universe = frozenset(unique | merges)
+    records = _RECORDS.get()
+    holder_tips = {ref: tracking.get(ref) or local_tags.get(ref) for ref, _l, _b in held_ids}
+    known = {
+        ref: records.get(tip, ref, holder_tips[ref] or "")
+        for ref, _l, _b in held_ids
+        if records is not None and holder_tips[ref]
+    }
+    # A record stands in for a live check only to SKIP a holder that covered nothing, and
+    # only when it looked at every commit this run has. A holder that covered something is
+    # a hint: it is checked first, and live, since a proof never rests on a record.
+    usable = {
+        ref: rec for ref, rec in known.items() if rec is not None and universe <= rec.considered
+    }
+    hinted = [
+        item for item in held_ids if usable.get(item[0]) and usable[item[0]].covered & universe
+    ]
+    ordered = [*hinted, *(item for item in held_ids if item not in hinted)]
+    shape = f"{len(unique)} unique commit(s), {len(merges)} merge(s), {len(held_ids)} holder(s)"
+    settled = 0
+    ours: Mapping[str, str] | None = None
+    ours_made = False
+    for ref, label, branch in ordered:
+        record = usable.get(ref)
+        if record is not None and not record.covered & universe:
+            settled += 1
+            continue
         if clock() >= deadline:
-            return None
+            raise SupersededOutOfTime(settled, len(held_ids), shape)
+        if not ours_made:
+            # The branch's own patch ids are the same for every holder: diff them once.
+            ours, ours_made = _verbatim_ids(repo, unique), True
         verdict = _cherry(repo, ref, tip)
         unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{ref}")
         if verdict is None or unheld is None:
             continue
         plus, equivalent = verdict
-        equivalent = equivalent - _inexact(repo, ref, tip, equivalent, ours)
-        covered = remaining & equivalent
+        inexact, sound = _inexact(repo, ref, tip, equivalent, ours)
+        equivalent = equivalent - inexact
+        full = set(unique & equivalent)
         if scope is Scope.LOCAL:
             # A local delete also accepts a commit the holder contains by identity.
             unequal = verdict[1] - equivalent
-            covered = (remaining - plus - unequal) | (loose_merges - unheld)
+            full = (unique - plus - unequal) | (merges - unheld)
+        if records is not None and sound and holder_tips[ref]:
+            # Only a check git answered in full is recorded: a git call the deadline cut
+            # fails, which leaves ``verdict``, ``unheld`` or ``sound`` saying doubt.
+            records.put(tip, ref, holder_tips[ref] or "", HolderRecord(universe, full))
+            _note_recorded()
+        settled += 1
+        covered = full & (remaining | loose_merges)
         if not covered:
             continue
         remaining -= covered

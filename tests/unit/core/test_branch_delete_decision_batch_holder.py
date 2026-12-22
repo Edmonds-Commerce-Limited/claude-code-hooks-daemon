@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     live_heads,
 )
+from claude_code_hooks_daemon.core.superseded_proof_records import RECORDS_RELATIVE_PATH
 from tests.unit.core.test_branch_delete_decision import World, git
 from tests.unit.core.test_branch_delete_decision_superseded import _hold
 
@@ -95,6 +96,8 @@ class _TickClock:
 
 def _decide_ticking(world: World, names: list[str], budget: float) -> dict[str, DeleteDecision]:
     git(world.work, "fetch", "origin", "--prune")
+    # Each budget is judged cold: saved holder checks would let a later run go further.
+    (world.work / RECORDS_RELATIVE_PATH).unlink(missing_ok=True)
     config = BranchesConfig()
     return decide_deletions(
         world.work,
