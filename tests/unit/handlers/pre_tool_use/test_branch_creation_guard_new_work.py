@@ -193,6 +193,65 @@ class TestAnAuthorisedReleaseIsNeverCappedOnItsDispatches:
         assert handler.matches(_with_cwd(NEW_PLAN, handler)) is True
 
 
+def _bash(command: str) -> dict[str, Any]:
+    return {"session_id": "s1", "tool_name": "Bash", "tool_input": {"command": command}}
+
+
+class TestOnlyRunningTheHelperIsNewWork:
+    """#1058: the helper's file name in a message or argument is not a run of the helper.
+
+    At the cap a commit whose message names the helper was refused, so the plan records
+    whose pull request would free a slot could not be committed: a deadlock.
+    """
+
+    def test_a_commit_message_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = (
+            "git add -- CLAUDE/Plan/00221-x/PLAN.md && git commit -m 'Plan 00221: records' "
+            "-m 'made with CLAUDE/Plan/mkplan.bash' -- CLAUDE/Plan/00221-x/PLAN.md && git push"
+        )
+        assert not _is_refused(handler, _bash(command))
+
+    def test_the_same_commit_inside_bash_c_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = (
+            "bash -c 'set -euo pipefail; cd /workspace && git commit -m \"subject\" "
+            '-m "body naming mkplan.bash" -- PLAN.md && git push\''
+        )
+        assert not _is_refused(handler, _bash(command))
+
+    def test_a_message_body_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = "printf '%s\\n' 'run CLAUDE/Plan/mkplan.bash next' | teamchat reply '$x'"
+        assert not _is_refused(handler, _bash(command))
+
+    def test_the_helper_s_help_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for flag in ("--help", "-h"):
+            command = f"CLAUDE/Plan/mkplan.bash {flag} 2>&1 | grep usage | awk '{{print $1}}'"
+            assert not _is_refused(handler, _bash(command)), flag
+
+    def test_a_real_run_is_still_refused_at_the_cap(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        assert _is_refused(handler, _bash('CLAUDE/Plan/mkplan.bash "new-thing"'))
+
+    def test_a_real_run_after_cd_env_or_in_bash_c_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for command in (
+            'cd /workspace && CLAUDE/Plan/mkplan.bash "new-thing"',
+            'env FOO=1 ./CLAUDE/Plan/mkplan.bash "new-thing"',
+            "bash -c 'set -euo pipefail; CLAUDE/Plan/mkplan.bash new-thing'",
+            'bash CLAUDE/Plan/mkplan.bash "new-thing"',
+            'git status && CLAUDE/Plan/mkplan.bash "new-thing"',
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_a_journal_run_after_cd_is_still_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = "cd /workspace && CLAUDE/Plan/mkplan.bash --journal 00656 note"
+        assert not _is_refused(handler, _bash(command))
+
+
 class TestTheDenyNamesTheReadOnlyRoute:
     """#780: a diagnosis at the cap is told which dispatches still pass."""
 
