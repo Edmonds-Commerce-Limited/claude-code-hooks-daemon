@@ -266,11 +266,14 @@ class TestTheReadersAreSplitAcrossRuns:
             partition_readers([], 0, root=tmp_path)
 
 
+_EXPIRED_CAP_SECONDS: Final[float] = 123.0
+
+
 class TestATimeoutIsReportedAsATimeout:
     @staticmethod
     def _timed_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ReaderRunFailure:
         def expire(tree: Path, readers: list[Path]) -> subprocess.CompletedProcess[str]:
-            raise subprocess.TimeoutExpired(cmd="pytest", timeout=123.0)
+            raise subprocess.TimeoutExpired(cmd="pytest", timeout=_EXPIRED_CAP_SECONDS)
 
         monkeypatch.setattr(sys.modules[__name__], "_run_nested_pytest", expire)
         failure = _run_readers(tmp_path, [Path("tests/test_a.py")])

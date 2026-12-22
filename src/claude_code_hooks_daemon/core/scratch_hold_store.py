@@ -504,6 +504,7 @@ class HoldStore:
         try:
             refusal = before_move() if before_move is not None else ""
         except OSError as exc:
+            log_and_continue(_LOG, exc, reason=f"hold store: {name} changed while judged; refused")
             refusal = f"the entry changed or vanished while it was judged: {exc}"
         if refusal:
             raise self._refuse(name, origin_dir, refusal, now)
