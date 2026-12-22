@@ -95,9 +95,14 @@ v3.80.16 re-run shows no lone time-out.
   (with #1051). Approved by .2 at `03b2e24ce` (2026-12-22): a record proves the whole
   entry tree unchanged, and no record is written when a checked timestamp is within the
   2 s racy window of the walk.
-- [ ] ⬜ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
-  cursor inside one scratch entry, so an entry larger than one slice is walked across
-  runs instead of staying STUCK.
+- [x] ✅ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
+  per-entry cap on the daemon pass so one large entry cannot starve its siblings, with
+  every budget stop routed to the CLI sweep (cursor design in
+  [ENTRY-CURSOR.md](ENTRY-CURSOR.md) superseded by measurement,
+  [STUCK-ENTRIES.md](STUCK-ENTRIES.md)). Measured: 14 STUCK at the daemon budget, all on
+  the deadline; all 584 entries across 66 roots walked whole at the CLI budget. Built in
+  `a3e212893` (the cap and the route), `ebaf3d69f` (the deferral names the CLI sweep) and
+  `154f3cee3` (the daemon's hygiene line names a STUCK entry, red first at `ae4c2847e`).
 
 ## Success Criteria
 
