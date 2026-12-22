@@ -28,6 +28,9 @@ ScandirFn = Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]]
 #: The name git gives its directory, or the file pointing at it, in a checkout.
 GIT_MARKER = ".git"
 
+#: A repository's list of other object stores it borrows from (N1).
+ALTERNATES_PATH = "objects/info/alternates"
+
 #: A scratch root's own ignore file: part of the root, never an entry.
 ROOT_IGNORE_FILE = ".gitignore"
 

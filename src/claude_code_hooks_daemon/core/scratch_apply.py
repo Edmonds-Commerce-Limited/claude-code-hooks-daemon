@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_pointer_records import PointerRecords
     from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
     from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
@@ -123,7 +124,7 @@ class ScratchSources:
     #: ``scratch retire``: a :class:`~claude_code_hooks_daemon.core.scratch_pointer_records.PointerRecords`
     #: that spares the pointer walk of the entries it keeps (Plan 00671 Task 2.6). Only read
     #: with ``scoped_entries``; None: every entry is walked.
-    pointer_records: Any = None
+    pointer_records: PointerRecords | None = None
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None

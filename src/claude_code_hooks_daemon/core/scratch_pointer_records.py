@@ -5,13 +5,18 @@ the git pointers that could lead into them. That walk is what grew with the scra
 record of an entry's pointer walk spares the next retire re-walking it.
 
 The invariant, from the plan's DESIGN.md section 9: a record may spare work ONLY for an entry
-the retire KEEPS. An entry about to be removed is always walked live, because a directory's
-mtime does not change when a file in a subdirectory does, so a record keyed on the entry's own
-inode can be stale while an agent writes inside it. This module never decides that: the caller
-reads a record only for an entry it does not judge, and never for the entry that holds the
-named ones. A record is valid for a short time only (:data:`RECORD_MAX_AGE_SECONDS`), so a
-pointer created after it goes unseen for that long at most, and only by a retire of another
-entry.
+the retire KEEPS, and only when it proves the WHOLE entry tree unchanged. A directory's mtime
+does not change when a file in a subdirectory does, so a record keyed on the root alone would
+miss a pointer made deeper down. A record therefore holds the identity (inode, mtime, ctime) of
+EVERY directory of the entry and of every file the pointer walk reads (git markers, their
+``commondir``, ``alternates``); a lookup ``lstat``s each one, never lists a directory, and any
+mismatch or missing path means "walk live". Adding, removing or renaming anything moves its
+parent directory's mtime; rewriting a marker moves the marker's own. A record is also valid for
+a short time only (:data:`RECORD_MAX_AGE_SECONDS`). The caller reads a record only for an entry
+it does not judge, and never for the entry that holds the named ones.
+
+Concurrent retires race on the records file and the last writer wins: that costs only time (a
+lost record is walked live), never safety.
 
 The sweep's walk cursor (:mod:`~claude_code_hooks_daemon.core.scratch_walk_cursor`) orders a
 walk that was cut short; a scoped retire never reads or moves it. These records are the
@@ -26,13 +31,17 @@ import dataclasses
 import json
 import logging
 import os
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_code_hooks_daemon.core.scratch_walk import ALTERNATES_PATH, Node, NodeKind
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 logger = logging.getLogger(__name__)
+
+LstatFn = Callable[[Path], os.stat_result]
 
 #: The file's name under the daemon's untracked directory.
 RECORDS_FILE_NAME = "scratch-retire-pointer-records.json"
@@ -45,9 +54,10 @@ RECORD_MAX_AGE_SECONDS = 300.0
 class PointerRecord:
     """What one clean, complete pointer walk of one entry found, and the entry it was read from."""
 
-    ino: int
-    mtime_ns: int
-    ctime_ns: int
+    #: ``(path relative to the scratch root, ino, mtime_ns, ctime_ns)`` of every directory of the
+    #: entry and every file the pointer walk reads; all must still match for the record to hold.
+    checks: tuple[tuple[str, int, int, int], ...]
+    root_ctime_ns: int
     recorded_at: float
     kind: str
     git_markers: tuple[str, ...]
@@ -58,15 +68,45 @@ class PointerRecord:
     into: tuple[tuple[str, str], ...]
     holds_git_data: bool
 
-    def matches(self, info: os.stat_result, now: float) -> bool:
-        """True when ``info`` is the entry the record was read from and the record is young."""
+    def matches(self, root: Path, now: float, lstat: LstatFn = os.lstat) -> bool:
+        """True when the record is young and every checked path under ``root`` is unchanged."""
         age = now - self.recorded_at
-        return (
-            0.0 <= age < RECORD_MAX_AGE_SECONDS
-            and info.st_ino == self.ino
-            and info.st_mtime_ns == self.mtime_ns
-            and info.st_ctime_ns == self.ctime_ns
-        )
+        if not 0.0 <= age < RECORD_MAX_AGE_SECONDS:
+            return False
+        for relative, ino, mtime_ns, ctime_ns in self.checks:
+            try:
+                info = lstat(root / relative)
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason=f"{relative}: a recorded path cannot be read, walked live",
+                    level=logging.DEBUG,
+                )
+                return False
+            if (info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != (ino, mtime_ns, ctime_ns):
+                return False
+        return True
+
+
+def record_checks(
+    nodes: Iterable[Node], git_markers: Iterable[str]
+) -> tuple[tuple[str, int, int, int], ...]:
+    """The identities a record must re-prove: every directory, and every file a pointer is read from.
+
+    ``nodes`` and ``git_markers`` are one finished walk's; the identities are the ones the walk's
+    own ``lstat`` read, so any later change shows as a mismatch.
+    """
+    markers = set(git_markers)
+    pointer_files = markers | {f"{marker}/commondir" for marker in markers}
+    return tuple(
+        (node.path, node.ino, node.mtime_ns, node.ctime_ns)
+        for node in nodes
+        if node.kind is NodeKind.DIRECTORY
+        or node.path in pointer_files
+        or node.path == ALTERNATES_PATH
+        or node.path.endswith(f"/{ALTERNATES_PATH}")
+    )
 
 
 def _decode(raw: object) -> PointerRecord | None:
@@ -74,9 +114,10 @@ def _decode(raw: object) -> PointerRecord | None:
         return None
     try:
         return PointerRecord(
-            ino=int(raw["ino"]),
-            mtime_ns=int(raw["mtime_ns"]),
-            ctime_ns=int(raw["ctime_ns"]),
+            checks=tuple(
+                (str(each[0]), int(each[1]), int(each[2]), int(each[3])) for each in raw["checks"]
+            ),
+            root_ctime_ns=int(raw["root_ctime_ns"]),
             recorded_at=float(raw["recorded_at"]),
             kind=str(raw["kind"]),
             git_markers=tuple(str(each) for each in raw["git_markers"]),
@@ -128,12 +169,14 @@ class PointerRecords:
             }
 
     def lookup(
-        self, root: str, name: str, info: os.stat_result, now: float
+        self, root: str, name: str, now: float, lstat: LstatFn = os.lstat
     ) -> PointerRecord | None:
-        """The young record of ``name`` that ``info`` (its ``lstat``) still matches, else None."""
+        """The young record of ``name`` whose every checked path is unchanged, else None."""
         self._load()
         record = self._records.get(root, {}).get(name)
-        return record if record is not None and record.matches(info, now) else None
+        if record is None or not record.matches(Path(root), now, lstat):
+            return None
+        return record
 
     def store(self, root: str, name: str, record: PointerRecord) -> None:
         """Remember ``record`` as ``name``'s pointer walk."""
@@ -171,4 +214,5 @@ __all__ = [
     "RECORD_MAX_AGE_SECONDS",
     "PointerRecord",
     "PointerRecords",
+    "record_checks",
 ]

@@ -52,7 +52,11 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
     finished_released,
     session_hold_reasons,
 )
-from claude_code_hooks_daemon.core.scratch_pointer_records import PointerRecord, PointerRecords
+from claude_code_hooks_daemon.core.scratch_pointer_records import (
+    PointerRecord,
+    PointerRecords,
+    record_checks,
+)
 from claude_code_hooks_daemon.core.scratch_references import (
     References,
     ReferenceSet,
@@ -84,6 +88,7 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
     uncovered_nodes,
 )
 from claude_code_hooks_daemon.core.scratch_walk import (
+    ALTERNATES_PATH,
     EntryStats,
     Node,
     NodeKind,
@@ -97,7 +102,6 @@ from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASO
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
@@ -866,7 +870,7 @@ def _entry_pointers(
             continue
         into.update(_into(root, resolved_root, name, base, pointer, pointer_file))
     for node in walk.value.nodes:
-        if node.path == _ALTERNATES or node.path.endswith(f"/{_ALTERNATES}"):
+        if node.path == ALTERNATES_PATH or node.path.endswith(f"/{ALTERNATES_PATH}"):
             lines = _alternates_lines(root / node.path)
             if lines is None:
                 unknown.append(node.path)
@@ -875,10 +879,6 @@ def _entry_pointers(
             for line in lines:
                 into.update(_into(root, resolved_root, name, objects, line, node.path))
     return _Pointers(tuple(sorted(into)), tuple(unknown), holds_git_data=holds_git_data)
-
-
-#: A repository's list of other object stores it borrows from (N1).
-_ALTERNATES = "objects/info/alternates"
 
 
 def _alternates_lines(path: Path) -> list[str] | None:
@@ -1369,13 +1369,12 @@ def _walked_for_pointers(
     that are judged. The walk and its budget are the ones a judged entry gets.
 
     ``records`` (Plan 00671 Task 2.6) spares the walk of an entry that is only KEPT: the caller
-    passes it for no entry that holds a judged one. A young record of an unchanged entry root
+    passes it for no entry that holds a judged one. A young record of an entirely unchanged entry tree
     stands in for the walk; a complete, clean walk is recorded for the next run.
     """
     key = str(root)
-    info = _lstat_or_none(root / name) if records is not None else None
-    if records is not None and info is not None:
-        found = records.lookup(key, name, info, now)
+    if records is not None:
+        found = records.lookup(key, name, now)
         if found is not None:
             return _placeholder_from_record(name, found)
     walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
@@ -1383,7 +1382,6 @@ def _walked_for_pointers(
     pointers = _entry_pointers(root, resolved_root, name, walk)
     if (
         records is not None
-        and info is not None
         and walk.complete
         and stats.kind in (NodeKind.DIRECTORY, NodeKind.FILE)
         and not pointers.unknown
@@ -1392,9 +1390,8 @@ def _walked_for_pointers(
             key,
             name,
             PointerRecord(
-                ino=info.st_ino,
-                mtime_ns=info.st_mtime_ns,
-                ctime_ns=info.st_ctime_ns,
+                checks=record_checks(stats.nodes, stats.git_markers),
+                root_ctime_ns=stats.root_ctime_ns,
                 recorded_at=now,
                 kind=stats.kind.value,
                 git_markers=stats.git_markers,
@@ -1408,17 +1405,6 @@ def _walked_for_pointers(
     return _placeholder_row(name, stats, walk.complete), pointers
 
 
-def _lstat_or_none(path: Path) -> os.stat_result | None:
-    """``lstat`` of ``path``; None when it cannot be read (then there is no record to trust)."""
-    try:
-        return os.lstat(path)
-    except OSError as exc:
-        log_and_continue(
-            _LOG, exc, reason=f"{path}: not recorded, walked live", level=logging.DEBUG
-        )
-        return None
-
-
 def _placeholder_from_record(name: str, record: PointerRecord) -> tuple[EntryRow, _Pointers]:
     """The placeholder row and pointers a young record of an unchanged entry stands for."""
     row = _placeholder_row(
@@ -1426,7 +1412,7 @@ def _placeholder_from_record(name: str, record: PointerRecord) -> tuple[EntryRow
         EntryStats(
             name=name,
             kind=NodeKind(record.kind),
-            root_ctime_ns=record.ctime_ns,
+            root_ctime_ns=record.root_ctime_ns,
             directories=record.directories,
             files=record.files,
             bytes=record.bytes,
