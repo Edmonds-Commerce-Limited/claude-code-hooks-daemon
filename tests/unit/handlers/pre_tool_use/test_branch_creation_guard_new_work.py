@@ -259,6 +259,30 @@ class TestOnlyRunningTheHelperIsNewWork:
         ):
             assert _is_refused(handler, _bash(command)), command
 
+    def test_every_other_route_to_running_it_is_still_refused(self, tmp_path: Path) -> None:
+        """A review found these run the helper; an unknown route must fail closed."""
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "bash -o pipefail CLAUDE/Plan/mkplan.bash p",
+            "bash -O extglob CLAUDE/Plan/mkplan.bash p",
+            "source CLAUDE/Plan/mkplan.bash p",
+            ". CLAUDE/Plan/mkplan.bash p",
+            "echo p | xargs CLAUDE/Plan/mkplan.bash",
+            "echo p | xargs -I{} CLAUDE/Plan/mkplan.bash {}",
+            "find . -maxdepth 0 -exec CLAUDE/Plan/mkplan.bash p \\;",
+            "find . -maxdepth 0 -execdir mkplan.bash p \\;",
+            "echo 'CLAUDE/Plan/mkplan.bash p' | bash",
+            "printf '%s' 'CLAUDE/Plan/mkplan.bash p' | sh",
+            "bash < CLAUDE/Plan/mkplan.bash",
+            "env -S 'CLAUDE/Plan/mkplan.bash p'",
+            "watch -n1 CLAUDE/Plan/mkplan.bash p",
+            "parallel CLAUDE/Plan/mkplan.bash ::: p",
+            "git -c alias.x='!CLAUDE/Plan/mkplan.bash p' x",
+            "sh -c '\"$0\" p' CLAUDE/Plan/mkplan.bash",
+            "awk 'BEGIN{system(\"CLAUDE/Plan/mkplan.bash p\")}'",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
     def test_a_journal_run_after_cd_is_still_not_new_work(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         command = "cd /workspace && CLAUDE/Plan/mkplan.bash --journal 00656 note"
