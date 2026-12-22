@@ -117,21 +117,35 @@ class TestAttributeForcedBinaryIsStillScanned:
 
         assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.DENY
 
-    def test_a_real_binary_blob_is_still_skipped(
+    def test_a_real_binary_blob_without_a_match_is_allowed_without_a_crash(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "blob.bin", b"\x00\x01\x02" * 100)
+
+        assert handler.handle(_commit(repo)).decision == Decision.ALLOW
+
+    def test_a_real_binary_blob_has_its_bytes_scanned(
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
         _stage(repo, "blob.bin", b"\x00\x01\x02" * 100 + b"PROBE-MARKER-7\x00")
 
-        assert handler.handle(_commit(repo)).decision == Decision.ALLOW
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
 
-    def test_a_real_binary_blob_is_still_skipped_on_commit_all(
+    def test_a_real_binary_blob_has_its_bytes_scanned_on_commit_all(
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
         _stage(repo, "blob.bin", b"\x00\x01\x02" * 100)
         _git(repo, "commit", "-q", "-m", "blob")
         (repo / "blob.bin").write_bytes(b"\x00\x01\x02" * 100 + b"PROBE-MARKER-7\x00")
 
-        assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.ALLOW
+        assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.DENY
+
+    def test_one_nul_byte_early_does_not_hide_a_later_match(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "s.txt", b"head\x00\n" + (_BODY + _HIT).encode())
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
 
 
 class TestDiffPrefixConfigDoesNotChangeWhatIsScanned:
@@ -207,5 +221,123 @@ class TestAddedLinesAreNeverReadAsDiffStructure:
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
         _stage(repo, "s.txt", "harmless\x0cPROBE-MARKER-42\n")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+
+class TestTypeChangesAndOddNamesAreScanned:
+    def test_a_symlink_replaced_by_a_regular_file_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        (repo / "link").symlink_to("README.md")
+        _git(repo, "add", "link")
+        _git(repo, "commit", "-q", "-m", "link")
+        (repo / "link").unlink()
+        _stage(repo, "link", _BODY + _HIT)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_regular_file_replaced_by_a_symlink_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        (repo / "README.md").unlink()
+        (repo / "README.md").symlink_to("PROBE-MARKER-42")
+        _git(repo, "add", "README.md")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_new_symlink_target_string_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        (repo / "link").symlink_to("PROBE-MARKER-42")
+        _git(repo, "add", "link")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    @pytest.mark.parametrize("name", ["café.txt", "tab\tname.txt", 'quote"name.txt'])
+    def test_a_file_whose_name_git_quotes_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path, name: str
+    ) -> None:
+        _stage(repo, name, _BODY + _HIT)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+
+class TestSizeStandDownsAreVisible:
+    @staticmethod
+    def _advisory(result: Any) -> str:
+        return " ".join(result.context or [])
+
+    def test_an_over_bound_file_warns_naming_it_and_does_not_deny(
+        self,
+        handler: SensitiveContentHandler,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content."
+            "MAX_STAGED_FILE_BYTES",
+            200,
+        )
+        _stage(repo, "big.txt", "x" * 150 + "\n" + _HIT * 5)
+
+        result = handler.handle(_commit(repo))
+
+        assert result.decision == Decision.ALLOW
+        assert "big.txt" in self._advisory(result)
+        assert "NOT scanned" in self._advisory(result)
+
+    def test_a_binary_blob_over_the_bound_warns_and_is_not_fetched(
+        self,
+        handler: SensitiveContentHandler,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content."
+            "MAX_STAGED_FILE_BYTES",
+            200,
+        )
+        _stage(repo, "blob.bin", b"\x00" * 1000)
+
+        result = handler.handle(_commit(repo))
+
+        assert result.decision == Decision.ALLOW
+        assert "blob.bin" in self._advisory(result)
+
+    def test_the_commit_bound_warns_with_a_count(
+        self,
+        handler: SensitiveContentHandler,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content."
+            "MAX_STAGED_TOTAL_BYTES",
+            40,
+        )
+        for name in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt"):
+            _stage(repo, name, "clean padding line of text\n")
+
+        result = handler.handle(_commit(repo))
+
+        assert result.decision == Decision.ALLOW
+        assert "4 staged file(s)" in self._advisory(result)
+
+    def test_which_files_fit_the_commit_bound_does_not_depend_on_diff_order(
+        self,
+        handler: SensitiveContentHandler,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content."
+            "MAX_STAGED_TOTAL_BYTES",
+            40,
+        )
+        (repo / "order.txt").write_text("b.txt\na.txt\n")
+        _git(repo, "config", "diff.orderFile", "order.txt")
+        _stage(repo, "a.txt", "PROBE-MARKER-42 padding\n")
+        _stage(repo, "b.txt", "clean padding line here\n")
 
         assert handler.handle(_commit(repo)).decision == Decision.DENY
