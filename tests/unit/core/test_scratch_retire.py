@@ -365,11 +365,15 @@ class TestRefusesWhatIsNotProvenDisposable:
         assert result.refused
         assert (gp.tree.root / _SESSION / "ent" / "locked" / "b.log").exists()
 
-    def test_an_entry_no_proof_covers_is_uncertain(self, gp: GitProject) -> None:
-        _own(gp, "work.py", b"def unfinished():\n    return 42\n")
+    def test_a_young_entry_no_proof_covers_is_refused_until_it_is_quiet(
+        self, gp: GitProject
+    ) -> None:
+        # Plain content is retirable once quiet for five minutes (#1050); a fresh one is not.
+        path = _own(gp, "work.py", b"def unfinished():\n    return 42\n")
         result = _retire(gp, "work.py")
         assert result.refused
-        assert "UNCERTAIN" in _line(result, "work.py")
+        assert path.exists()
+        assert "--now" in _line(result, "work.py")
 
     def test_a_refusal_does_not_stop_the_other_entries(self, gp: GitProject) -> None:
         _own(gp, "work.py", b"def unfinished():\n    return 42\n")

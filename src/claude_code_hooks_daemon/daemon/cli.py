@@ -7695,8 +7695,10 @@ def cmd_scratch_retire(
     """``scratch retire <entry> [...] | --worktree <path> [--dry-run]`` (GitHub #858, #596).
 
     With entries: removes the named entries of THIS session's own scratch directory, now,
-    when the sweep's verdict for each is DISPOSABLE; every other entry is refused with its
-    reason. With ``--worktree``: disposes of a finished linked worktree's scratch the same
+    when the sweep's verdict for each is DISPOSABLE, or when it is UNCERTAIN and all plain
+    content (files, links, directories; no repository; one filesystem) that has not changed
+    for five minutes (``--now`` waives that); every other entry is refused with its reason.
+    The removal is final: nothing is archived (GitHub #1050). With ``--worktree``: disposes of a finished linked worktree's scratch the same
     way (:func:`_scratch_retire_worktree`). One line per entry goes to stdout. The keyword
     parameters exist for tests.
 
@@ -7745,6 +7747,7 @@ def cmd_scratch_retire(
         session_dir,
         args.entries,
         dry_run=args.dry_run,
+        allow_young=bool(getattr(args, "now", False)),
         store_checkout=main,
         process_cwds=process_cwds,
         cwd=here,
@@ -16718,7 +16721,10 @@ def build_parser() -> argparse.ArgumentParser:
         "worktree remove (no force) and delete-branch can follow: credentials-looking entries "
         "are deleted unread and named only by their top-level entry, and nested fixture "
         "repositories go only when every commit in them is already in the project's history. "
-        "Exit 0 when every entry was retired, 1 when any was refused.",
+        "Plain content you wrote yourself (files, links, directories; no repository of any "
+        "shape; one filesystem) is removed too, once nothing in it has changed for five "
+        "minutes (--now waives that); the TTL sweep never removes it. Removal is final: there "
+        "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(
         "entries",
@@ -16734,6 +16740,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_retire.add_argument(
         "--dry-run", action="store_true", help="Judge and report; delete nothing"
+    )
+    parser_scratch_retire.add_argument(
+        "--now",
+        action="store_true",
+        help="Also remove plain content changed in the last five minutes (a sub-agent may "
+        "still be writing it); removal is final",
     )
     parser_scratch_retire.set_defaults(func=cmd_scratch_retire)
 
