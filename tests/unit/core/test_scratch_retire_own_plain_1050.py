@@ -51,7 +51,10 @@ def _retire(
     allow_young: bool = False,
     cwds: Callable[[], dict[int, Path]] | None = None,
     session: str = _SESSION,
+    clock: Callable[[], float] | None = None,
 ) -> RetireResult:
+    # A file a test writes has a change time of now, which no test can set back, so the
+    # default clock reads two hours ahead: the young-content guard is pinned in TestYoungContent.
     return retire_entries(
         gp.project,
         gp.tree.root / session,
@@ -59,6 +62,7 @@ def _retire(
         dry_run=dry_run,
         allow_young=allow_young,
         process_cwds=cwds or (lambda: {1: Path("/elsewhere")}),
+        wall_clock=clock or (lambda: time.time() + 7200.0),
     )
 
 
@@ -304,28 +308,46 @@ class TestRaces:
 class TestYoungContent:
     def test_content_under_five_minutes_old_is_refused_without_now(self, gp: GitProject) -> None:
         note = gp.tree.file(f"{_SESSION}/note.md", b"still writing\n")
-        result = _retire(gp, "note.md")
+        result = _retire(gp, "note.md", clock=time.time)
         assert result.refused
         assert note.exists()
         assert "--now" in _line(result, "note.md")
 
     def test_the_now_flag_retires_young_content(self, gp: GitProject) -> None:
         note = gp.tree.file(f"{_SESSION}/note.md", b"done\n")
-        result = _retire(gp, "note.md", allow_young=True)
+        result = _retire(gp, "note.md", allow_young=True, clock=time.time)
         assert not result.refused
         assert not note.exists()
+
+    def test_extracted_content_with_an_old_mtime_is_still_young(self, gp: GitProject) -> None:
+        # tar, cp -p, rsync -a and unzip write old mtimes; the change time still says now.
+        note = _plain(gp, "unpacked/old.txt")
+        os.utime(note, (time.time() - 86400.0, time.time() - 86400.0))
+        result = _retire(gp, "unpacked", clock=time.time)
+        assert result.refused
+        assert note.exists()
+        assert "--now" in _line(result, "unpacked")
 
     def test_the_guard_is_five_minutes(self, gp: GitProject) -> None:
         from claude_code_hooks_daemon.core.scratch_own_plain import OWN_PLAIN_MIN_AGE_SECONDS
 
         assert OWN_PLAIN_MIN_AGE_SECONDS == 300.0
-        now = time.time()
-        young = gp.tree.file(f"{_SESSION}/young.md", b"y\n", mtime=now - 200)
-        quiet = gp.tree.file(f"{_SESSION}/quiet.md", b"q\n", mtime=now - 400)
-        result = _retire(gp, "young.md", "quiet.md")
-        assert young.exists()
-        assert not quiet.exists()
-        assert result.refused
+        note = _plain(gp, "note.md")
+        changed = max(note.stat().st_ctime, note.parent.stat().st_ctime)
+        refused = _retire(gp, "note.md", clock=lambda: changed + 299.0)
+        assert refused.refused
+        assert note.exists()
+        retired = _retire(gp, "note.md", clock=lambda: changed + 301.0)
+        assert not retired.refused
+        assert not note.exists()
+
+    def test_a_full_retire_leaves_no_entry_directory(self, gp: GitProject) -> None:
+        _plain(gp, "work/sub/a.txt")
+        _plain(gp, "work/b.txt")
+        entry = gp.tree.root / _SESSION / "work"
+        assert not _retire(gp, "work").refused
+        assert not entry.exists()
+        assert (gp.tree.root / _SESSION).is_dir()
 
 
 class TestScopeEdges:
