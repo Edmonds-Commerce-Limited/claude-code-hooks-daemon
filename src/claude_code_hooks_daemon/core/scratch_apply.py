@@ -559,6 +559,9 @@ def _delete_due_scratch(
             )
         except HoldRefused as exc:
             return f"not held: {exc}"
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{name}: the hold failed; the pass goes on")
+            return f"not held: the hold failed ({exc})"
         held_names.append(name)
         held_sizes.append(record.bytes)
         emit(f"{APPLY_LABEL}: {name} HELD as {record.hold_id} ({record.bytes} bytes), not deleted")

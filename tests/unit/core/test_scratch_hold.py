@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import mmap
 import os
@@ -312,14 +313,31 @@ class TestMappedFiles:
     ) -> None:
         entry = _entry(worktree)
         self_as_a_process(proc)
-        with (entry / "a.txt").open("rb") as handle:
-            mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        # mmap.mmap keeps a duplicate descriptor of its own, which would be refused as an open
+        # file; map through libc and close the descriptor so only the mapping keeps the file.
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype = ctypes.c_void_p
+        libc.mmap.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_long,
+        ]
+        libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        length = mmap.PAGESIZE
+        fd = os.open(entry / "a.txt", os.O_RDONLY)
         try:
-            # the descriptor is closed: only the mapping keeps the file
+            address = libc.mmap(None, length, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
+        finally:
+            os.close(fd)
+        assert address not in (None, ctypes.c_void_p(-1).value)
+        try:
             with pytest.raises(HoldRefused, match="mapped"):
                 _hold(store, main, worktree, proc)
         finally:
-            mapped.close()
+            libc.munmap(address, length)
         assert entry.exists()
 
 

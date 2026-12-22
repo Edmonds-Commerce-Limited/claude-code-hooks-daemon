@@ -288,9 +288,14 @@ class HoldStore:
             self._ensure_store()
         except HoldRefused as exc:
             raise self._refuse(name, origin_dir, str(exc), now) from exc
-        if _device_of(self._path) != _device_of(source):
-            raise self._refuse(name, origin_dir, "the store is on another filesystem", now)
-        before, size, foreign = _inventory(source)
+        try:
+            if _device_of(self._path) != _device_of(source):
+                raise self._refuse(name, origin_dir, "the store is on another filesystem", now)
+            before, size, foreign = _inventory(source)
+        except OSError as exc:
+            raise self._refuse(
+                name, origin_dir, f"the entry changed or vanished while read: {exc}", now
+            ) from exc
         if foreign:
             raise self._refuse(name, origin_dir, "holds a path on another filesystem", now)
         lock = self._lock()
@@ -328,13 +333,19 @@ class HoldStore:
                 f"{self._limits.max_bytes}",
                 now,
             )
-        refusal = before_move() if before_move is not None else ""
+        try:
+            refusal = before_move() if before_move is not None else ""
+        except OSError as exc:
+            refusal = f"the entry changed or vanished while it was judged: {exc}"
         if refusal:
             raise self._refuse(name, origin_dir, refusal, now)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
         hold_id = f"h-{stamp}-{secrets.token_hex(8)}"
         directory = self._path / hold_id
-        directory.mkdir(mode=0o700)
+        try:
+            directory.mkdir(mode=0o700)
+        except OSError as exc:
+            raise self._refuse(name, origin_dir, f"the hold directory failed: {exc}", now) from exc
         record: dict[str, object] = {
             "schema": 1,
             "id": hold_id,
@@ -347,7 +358,11 @@ class HoldStore:
             "inventory_sha256": _digest(before),
             "origin": dict(origin),
         }
-        self._write_record(hold_id, record)
+        try:
+            self._write_record(hold_id, record)
+        except OSError as exc:
+            self._abandon(directory)
+            raise self._refuse(name, origin_dir, f"the hold record failed: {exc}", now) from exc
         content = directory / CONTENT_NAME
         try:
             source.rename(content)
@@ -359,9 +374,14 @@ class HoldStore:
                 else f"the move failed: {exc}"
             )
             raise self._refuse(name, origin_dir, why, now) from exc
-        after, _size, _foreign = _inventory(content)
+        try:
+            after, _size, _foreign = _inventory(content)
+        except OSError as exc:
+            raise self._put_back(
+                directory, origin_dir, name, record, now, f"a node was unreadable ({exc})"
+            ) from exc
         if after != before:
-            raise self._put_back(directory, origin_dir, name, record, now)
+            raise self._put_back(directory, origin_dir, name, record, now, "it differs")
         record["state"] = STATE_HELD
         self._write_record(hold_id, record)
         self._emit(
@@ -384,7 +404,13 @@ class HoldStore:
         directory.rmdir()
 
     def _put_back(
-        self, directory: Path, origin_dir: Path, name: str, record: dict[str, object], now: float
+        self,
+        directory: Path,
+        origin_dir: Path,
+        name: str,
+        record: dict[str, object],
+        now: float,
+        why: str,
     ) -> HoldRefused:
         """Rename a tree that changed in the move back; if its name is taken, it stays held."""
         try:
@@ -395,12 +421,14 @@ class HoldStore:
             return self._refuse(
                 name,
                 origin_dir,
-                f"the tree changed during the move and could not be put back ({exc}); "
+                f"the tree changed during the move ({why}) and could not be put back ({exc}); "
                 f"it stays held as {directory.name} (contested)",
                 now,
             )
         self._abandon(directory)
-        return self._refuse(name, origin_dir, "the tree changed during the move; put back", now)
+        return self._refuse(
+            name, origin_dir, f"the tree changed during the move ({why}); put back", now
+        )
 
     def restore(self, hold_id: str, *, to: Path | None = None) -> Restored:
         """Move a held entry back, to its origin directory or to ``to``; never replaces.

@@ -11,13 +11,15 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core import scratch_hold
 from claude_code_hooks_daemon.core.merged_worktree_disposal import scratch_keeper
 from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult, apply_expired_scratch
-from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldStore
+from claude_code_hooks_daemon.core.scratch_hold_store import HeldRecord, HoldLimits, HoldStore
 from claude_code_hooks_daemon.core.worktree_side import mark_origin
 from tests.support.scratch_tree import GitProject, build_git_project, git
 
@@ -167,6 +169,26 @@ def test_at_the_id_limit_the_next_hold_is_refused_as_store_full(
     assert "store full" in str(refused[0]["reason"])
     remaining = [p for p in (worktree / "untracked" / "scratch").iterdir() if p.is_dir()]
     assert len(remaining) == 1
+
+
+def test_one_entrys_oserror_does_not_end_the_pass(
+    gp: GitProject, worktree: Path, proc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = time.time() + 3 * _DAY
+    one = _note(worktree, "one", now)
+    _note(worktree, "two", now)
+    real = scratch_hold.hold_linked_entry
+
+    def failing_for_one(store: HoldStore, **kwargs: Any) -> HeldRecord:
+        if kwargs["name"] == "one":
+            raise OSError("a node went away")
+        return real(store, **kwargs)
+
+    monkeypatch.setattr(scratch_hold, "hold_linked_entry", failing_for_one)
+    result = _apply(gp, now, proc)
+    assert result.held == ("wt-one:two",)
+    assert one.exists()
+    assert any("a node went away" in why for _name, why in result.skipped)
 
 
 def test_a_session_child_is_never_held(gp: GitProject, worktree: Path, proc: Path) -> None:

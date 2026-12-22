@@ -9,8 +9,12 @@ store, after every refusal below passed, asked under the store lock just before 
   TTL by the later of mtime and ctime of every node (an unpacked old tree reads as young);
 * a background command that names the worktree;
 * a process with its cwd anywhere in the worktree;
-* a process holding any file open under the entry (``/proc/<pid>/fd``); an unreadable process
-  table, or an unreadable process of ours, refuses.
+* a process holding any file open under the entry (``/proc/<pid>/fd``), or mapping one
+  (``/proc/<pid>/maps``); an unreadable process table, or an unreadable process of ours, refuses.
+
+The checks run under the store lock just before the rename, but they cannot close the window
+between them and the rename: a process can open a file of the entry inside it. The store's
+inventory comparison after the move and the restore verb are what cover that window.
 
 It frees nothing by itself: the worktree reap still decides through its own proofs.
 """
@@ -21,6 +25,7 @@ import logging
 import math
 import os
 import stat
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -40,13 +45,24 @@ _SECONDS_PER_HOUR: Final[float] = 3600.0
 _NANOSECONDS: Final[float] = 1e9
 _DELETED_SUFFIX: Final[str] = " (deleted)"
 _WALK_SECONDS: Final[float] = 30.0
+_MAPS_FIELDS: Final[int] = 6
 
 
-def _newest_change(entry: Path) -> float:
-    """Seconds since the epoch of the newest mtime or ctime of any node of ``entry``."""
+def _newest_change(entry: Path) -> float | None:
+    """Seconds since the epoch of the newest mtime or ctime of any node of ``entry``.
+
+    ``None`` when the walk was cut short by the same budget the plain check uses. A node that
+    vanishes mid-walk raises ``FileNotFoundError`` for the caller to turn into a refusal.
+    """
+    deadline = time.monotonic() + _WALK_SECONDS
+    limit = MAX_PLAIN_NODES + 1
+    seen = 0
     newest = 0
     pending = [entry]
     while pending:
+        seen += 1
+        if seen > limit or time.monotonic() > deadline:
+            return None
         current = pending.pop()
         info = os.lstat(current)
         newest = max(newest, info.st_mtime_ns, info.st_ctime_ns)
@@ -80,7 +96,13 @@ def _side_refusal(main_checkout: Path, worktree: Path) -> str:
 def _ttl_refusal(entry: Path, now: float, ttl_hours: float | None) -> str:
     if ttl_hours is None or not math.isfinite(ttl_hours) or ttl_hours <= 0:
         return f"the TTL is never or unusable ({ttl_hours!r}): everything is kept"
-    idle = now - _newest_change(entry)
+    try:
+        newest = _newest_change(entry)
+    except OSError as exc:
+        return f"the entry could not be walked to judge its TTL ({exc}): kept"
+    if newest is None:
+        return "the entry could not be walked whole to judge its TTL: kept"
+    idle = now - newest
     if idle < ttl_hours * _SECONDS_PER_HOUR:
         return f"the entry is inside its {ttl_hours:g}h TTL (changed {idle / 3600:.1f}h ago)"
     return ""
@@ -116,6 +138,8 @@ def _process_refusal(proc_root: Path, worktree: Path, entry: Path) -> str:
                 return f"process {pid_dir.name} has its cwd in the worktree"
             if any(_is_under(target, entry_real) for target in _targets(pid_dir, "fd")):
                 return f"process {pid_dir.name} has a file open under the entry"
+            if any(_is_under(target, entry_real) for target in _targets(pid_dir, "maps")):
+                return f"process {pid_dir.name} has a file mapped under the entry"
         except _Unreadable as exc:
             return f"process {pid_dir.name} could not be read ({exc}): treated as in use"
     return ""
@@ -125,13 +149,27 @@ class _Unreadable(Exception):
     """A process of ours, or one the system would not let us judge, could not be read."""
 
 
+def _mapped_paths(maps: Path) -> list[str]:
+    """The file path of every mapping in ``<pid>/maps``; anonymous and ``[special]`` ones skipped."""
+    found: list[str] = []
+    for line in maps.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        fields = line.split(None, 5)
+        if len(fields) == _MAPS_FIELDS and fields[5].startswith("/"):
+            found.append(fields[5])
+    return found
+
+
 def _targets(pid_dir: Path, kind: str) -> list[str]:
-    """Where ``<pid>/cwd`` or each ``<pid>/fd/*`` points; empty for a process that ended.
+    """Where ``<pid>/cwd``, each ``<pid>/fd/*`` or each ``<pid>/maps`` path points.
+
+    Empty for a process that ended.
 
     A process of another user that denies the read is not ours to judge and reads as empty.
     """
     try:
         path = pid_dir / kind
+        if kind == "maps":
+            return _mapped_paths(path)
         links = [path] if kind == "cwd" else list(path.iterdir())
         found: list[str] = []
         for link in links:
@@ -176,6 +214,8 @@ def hold_refusal(
     ttl = _ttl_refusal(entry, now, ttl_hours)
     if ttl:
         return ttl
+    # A substring match: a command naming a longer path that merely starts with the worktree's
+    # also refuses. That over-refuses, which is the safe direction for a hold.
     if any(str(worktree) in text for text in background_texts):
         return "a background command names the worktree"
     return _process_refusal(proc_root, worktree, entry)
