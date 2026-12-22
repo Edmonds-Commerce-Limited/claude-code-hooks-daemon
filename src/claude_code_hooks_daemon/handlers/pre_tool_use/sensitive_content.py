@@ -75,7 +75,12 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     commits_working_tree,
     read_commit_form,
 )
-from claude_code_hooks_daemon.utils.git_facts import NO_RELATIVE, GitFactsBase, commit_facts
+from claude_code_hooks_daemon.utils.git_facts import (
+    NO_RELATIVE,
+    GitFactsBase,
+    commit_directory,
+    commit_facts,
+)
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, run_git
 from claude_code_hooks_daemon.utils.message_files import (
     COMMAND_SEPARATORS,
@@ -513,6 +518,33 @@ class _Haystack(NamedTuple):
     # unknown part is then reported as an advisory (Plan 00478).
     unchecked: str = ""
     unchecked_rephrase: str = INCOMPLETE_SIMULATION_REPHRASE
+
+
+_ALTERNATE_LOCATION_ENV_PREFIXES: Final[tuple[str, ...]] = (
+    "GIT_INDEX_FILE=",
+    "GIT_DIR=",
+    "GIT_WORK_TREE=",
+)
+_ALTERNATE_LOCATION_FLAGS: Final[tuple[str, ...]] = ("--git-dir", "--work-tree")
+_ALTERNATE_LOCATION_REPHRASE: Final[str] = (
+    "Commit from the repository's own directory with its default index so the staged "
+    "content can be scanned, or review the staged content by hand."
+)
+
+
+def _alternate_git_location(command: str) -> str | None:
+    """The first token of ``command`` that points git at another index or repository.
+
+    ``GIT_INDEX_FILE``, ``GIT_DIR``, ``GIT_WORK_TREE``, ``--git-dir`` and
+    ``--work-tree`` change what a commit records without moving the shell, so a
+    scan of the working directory's own index would judge the wrong tree. The
+    caller says so instead of scanning it. ``None`` when there is none.
+    """
+    for token in _shell_tokens(command):
+        name = token.split("=", 1)[0]
+        if token.startswith(_ALTERNATE_LOCATION_ENV_PREFIXES) or name in _ALTERNATE_LOCATION_FLAGS:
+            return name
+    return None
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -1232,7 +1264,21 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # D-PUB-2).
             haystacks.extend(self._message_file_haystacks(recording, hook_input))
         is_commit, commits_all = _is_git_commit(command)
-        if is_commit:
+        alternate = _alternate_git_location(command) if is_commit else None
+        if alternate is not None:
+            haystacks.append(
+                _Haystack(
+                    subject="alternate git location",
+                    text="",
+                    public_patterns_apply=False,
+                    unchecked=(
+                        f"this commit names an alternate git location ({alternate}) that "
+                        "this guard does not follow, so its staged content was NOT scanned"
+                    ),
+                    unchecked_rephrase=_ALTERNATE_LOCATION_REPHRASE,
+                )
+            )
+        elif is_commit:
             reading = read_commit_form(command)
             try:
                 haystacks.extend(
@@ -1324,10 +1370,30 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         survivors, so ``MAX_STAGED_FILE_BYTES``/``MAX_STAGED_TOTAL_BYTES``
         bound what this process HOLDS and not merely what it searches.
         """
-        repo_root = self._commit_repo_root(hook_input)
-        if repo_root is None:
+        start = self._commit_directory(hook_input)
+        if start is None:
             return []
-        directory = self._commit_directory(hook_input) or repo_root
+        # Where the commit RUNS: the hook's directory after any `cd`/`-C` move
+        # before it. A `cd` that may not have taken effect leaves two places.
+        moved = commit_directory(reading, start)
+        places = [moved if moved is not None else start]
+        if not reading.moves_certain and start not in places:
+            places.append(start)
+        haystacks: list[_Haystack] = []
+        judged: set[Path] = set()
+        for directory in places:
+            repo = GitRepo.resolve_for(directory)
+            if repo is None or repo.root in judged:
+                continue
+            judged.add(repo.root)
+            # The facts layer applies the moves itself, from where the hook runs.
+            haystacks.extend(self._repo_staged_haystacks(repo.root, start, commits_all, reading))
+        return haystacks
+
+    def _repo_staged_haystacks(
+        self, repo_root: Path, directory: Path, commits_all: bool, reading: CommitReading
+    ) -> list[_Haystack]:
+        """The added lines of what the commit records in ``repo_root``, run from ``directory``."""
         haystacks: list[_Haystack] = []
         with simulated_staging(reading, directory, repo_root) as env:
             facts = commit_facts(reading, repo_root, directory, index_env=env)
