@@ -38,7 +38,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code; Phase 6: opt-in coordinator approval of a rhetorical removal (leaked or merged-but-blocking) and a verified human yes for #937, v3.80.8 group)
 
-- [00671: batch proof time fair share 1039](00671-batch-proof-time-fair-share-1039/PLAN.md) - Not Started, Medium (#1039 part 2 and the residue of #806, for v3.80.16: a `delete-branch` batch gives each branch a fair share of the proof budget so its tail is not refused unjudged; plus the one #806 branch that times out even alone; design ruling asked of the coordinator before code)
+- [00671: batch proof time fair share 1039](00671-batch-proof-time-fair-share-1039/PLAN.md) - Not Started, Medium (#1039 part 2, for v3.80.16: a `delete-branch` batch gives each branch a fair share of the proof budget so its tail is not refused unjudged; hardening only, as #806 closed on the reporter's re-run; plus the holding-area test's 900 s cap, before the cut; design ruling asked of the coordinator before code)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 

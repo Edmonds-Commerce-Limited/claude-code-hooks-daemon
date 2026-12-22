@@ -4,7 +4,7 @@
 **Created**: 2026-12-22
 **Owner**: dev
 **Priority**: Medium
-**GitHub Issue**: #1039 (part 2), #806
+**GitHub Issue**: #1039 (part 2)
 **Recommended Executor**: Opus
 **Execution Strategy**: Single-threaded
 
@@ -19,17 +19,17 @@ refused this way, and nearly all of them finished when run alone. Part 1 of #103
 v3.80.15, made the refusal say that the batch budget ran out and that a smaller batch
 can finish. This plan is part 2: a batch must not starve its tail.
 
-It also carries the one #806 branch that times out even when run alone: a `ci/*` branch
-reported on #806 by the second client seat. Plan 00669 shipped the rebuilt-merge proof
-in v3.80.14 and #1038 (chained rebuilt merges) in v3.80.15, and neither proves that
-branch. #806 stays open until both items here are done and re-run downstream.
+#806 is closed and is not a condition of this plan. The reporter's v3.80.15 re-run left
+no reported failure: the chains were proven by #1038, and the one branch that had timed
+out alone got a correct "not held" refusal in 28 s. This plan is hardening of the batch
+budget, so that a large batch does not starve its tail.
 
 ## Goals
 
 - In a batch, no branch is refused for time before it has had a fair share of the budget,
   so a branch that is proven alone within its share is also proven in a batch.
-- The #806 branch that times out alone is diagnosed and then either proven or refused
-  with a reason that names its shape.
+- A single branch whose proof runs long is either proven or refused with a reason that
+  names its shape, never refused only for time when it is alone.
 
 ## Non-Goals
 
@@ -52,8 +52,9 @@ branch. #806 stays open until both items here are done and re-run downstream.
 - [ ] ⬜ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
   still proves a later branch that fits within its share.
 - [ ] ⬜ **Task 2.2**: Implement the chosen design in `branch_delete_decision.py`.
-- [ ] ⬜ **Task 2.3**: Reproduce the #806 lone time-out from the shape on the issue,
-  without the client's branch names, and fix it or word its refusal.
+- [ ] ⬜ **Task 2.3**: Red test, from the lone time-out shape recorded on #806 (closed)
+  and with no client branch names: a single branch with a long proof is proven or
+  refused with a reason that names its shape, never refused only for time.
 - [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
 - [ ] ⬜ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
@@ -68,8 +69,9 @@ branch. #806 stays open until both items here are done and re-run downstream.
 - [ ] Red tests for both goals pass, and batch CI is green on the release branch.
 - [ ] The fix ships in v3.80.16, with its entry in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED` until then.
-- [ ] A client seat re-runs a large batch, and the lone branch, on v3.80.16. #1039 and
-  #806 close only after that re-run.
+- [ ] A client seat re-runs a large batch on v3.80.16, and #1039 closes only after that
+  re-run. #806 already closed on the reporter's v3.80.15 re-run and is not a condition
+  here.
 
 ## Delivery & Milestones
 
