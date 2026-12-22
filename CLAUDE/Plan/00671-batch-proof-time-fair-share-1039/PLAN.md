@@ -72,14 +72,15 @@ v3.80.16 re-run shows no lone time-out.
   that names its shape, never refused only for time; and a branch with one unique
   commit held nowhere is refused as "not merged" well inside the budget.
 - [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
-- [ ] ⬜ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
+- [x] ✅ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
   cap `RUN_TIMEOUT_SECONDS = 900`) faster, or give it a budget that follows the suite,
   red first. It took 627 s and 558 s in one v3.80.15 release CI round, then 675 s and
   900.75 s (failing at the cap) in the next, and 832 s on that round's re-run. Its
   time-out also reports under the staged-content headline, which names the wrong
   cause; the fix names the time-out. Coordinator ruling: its own small PR, after #895,
-  reviewed by .2.
+  reviewed by .2. Landed on `release/3.80.16` (2026-12-22): a time-out reports as one,
+  and the cap is 200 s per reader file, load-scaled and clamped to one hour.
 - [ ] ⬜ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
   (with #1051).
 - [ ] ⬜ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
@@ -95,5 +96,9 @@ v3.80.16 re-run shows no lone time-out.
   #806 close only after that re-run.
 
 ## Delivery & Milestones
+
+- Task 2.5 ships in v3.80.16. The rest of the build (Tasks 1.1, 2.1 to 2.4, 2.6 and 2.7)
+  is the first item of v3.80.17, by coordinator ruling (2026-12-22): the line does not
+  wait for it, so its security change and client fixes ship first.
 
 - Part 1 of #1039 (refusal wording) is in `release/3.80.15`, outside this plan.
