@@ -251,9 +251,7 @@ class TestAnUnjudgedRowFailsClosed:
         assert not rows["neighbour.log"].judged
         assert rows["neighbour.log"].reasons == (scratch_sweep.UNJUDGED_REASON,)
 
-    def test_an_unjudged_row_is_never_actionable_whatever_its_verdict(
-        self, gp: GitProject
-    ) -> None:
+    def test_an_unjudged_row_is_never_actionable_whatever_its_verdict(self, gp: GitProject) -> None:
         gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
         gp.tree.file(f"{_SESSION}/neighbour.log", b"noise\n")
         row = _session_rows(gp, frozenset({"done.log"}))["neighbour.log"]
