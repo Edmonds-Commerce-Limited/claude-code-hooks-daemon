@@ -1,6 +1,6 @@
 # Plan 00669: rebuilt merge proof (#806)
 
-**Status**: In Progress
+**Status**: Complete (2026-12-22)
 **Created**: 2026-12-21
 **Owner**: dev
 **Priority**: High
@@ -51,11 +51,16 @@ default lacks, or a plain commit beside the merge.
 
 ## Success Criteria
 
-- [ ] The new tests and the neighbouring proof tests pass; batch CI is green on the
-  release branch.
-- [ ] The fix ships in v3.80.14 and its entry sits in the pending-release holding area
-  until then.
-- [ ] Downstream re-runs the #806 shape (and #1004) on v3.80.14.
+- [x] The new tests and the neighbouring proof tests pass; batch CI is green on the
+  release branch. (v3.80.14 was cut on a green release gate.)
+- [x] The fix ships in v3.80.14 and its entry sits in the pending-release holding area
+  until then. (2df6602c2 is in tag v3.80.14. The entry moved from the holding area to
+  `UPGRADES/v3/v3.80.13-to-v3.80.14/release-notes/delete-branch-proves-rebuilt-merges.md`.)
+- [x] Downstream re-runs the #806 shape (and #1004) on v3.80.14. (A client seat, 22 Dec:
+  17 of 20 superseded `ci/*` branches proven and deleted. The rest were filed as #1038,
+  chained rebuilt merges, fixed for v3.80.15, and #1039, batch time-outs. Part 1 of #1039
+  is in v3.80.15; part 2 and the one branch that times out alone are v3.80.16. #806 stays
+  open on those.)
 
 ## Delivery & Milestones
 
