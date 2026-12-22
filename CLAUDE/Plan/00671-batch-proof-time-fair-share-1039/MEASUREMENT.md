@@ -131,3 +131,36 @@ proof.
 Build the fixture as in Method with `World` and the `git` helper; wrap the three functions
 named there; drive `decide_deletions(..., budget=B)` inside `proof_run()` and stop as
 `_classify_in_slices` does. The script is not tracked, since no test uses it.
+
+## Fixed cost profile
+
+Task 2.4a, step 1. The same 18-branch fixture (rebuilt by
+`tests/unit/core/batch_fixture_1039.py`), one `decide_deletions` call at a zero holder
+budget, so only the non-resumable cost is left (0.43 s, one sample; every branch is cut,
+0 holder checks, 0 recorded). Wrapped per git subcommand and per helper:
+
+| Part                                                       | Time (s) | Share | Calls |
+| ---------------------------------------------------------- | -------- | ----- | ----- |
+| `git for-each-ref --contains` (per-branch holder ancestry) | 0.147    | 34%   | 17    |
+| `git merge-base --is-ancestor` (per-branch default proof)  | 0.105    | 25%   | 18    |
+| `ls-remote` (once a run, in `LazyRemoteRefs`)              | 0.019    | 4%    | 1     |
+| tracking-ref snapshot (`_refs`, the one `for-each-ref`)    | 0.008    | 2%    | 1     |
+| `git remote` / `git worktree list` (`_checkouts`)          | 0.008    | 2%    | 2     |
+| git version probe (`functools.cache`, once per process)    | 0.005    | 1%    | 1     |
+| never-candidate scan (`never_a_candidate`)                 | 0.001    | 0.2%  | 18    |
+| the rest (record load, `rev-list`, sorting, Python)        | 0.14     | 33%   | -     |
+
+The parts a run can share are small: the `ls-remote` is already made once a run by the
+CLI, the tracking snapshot is 2%, the version probe is cached and the never scan is
+nothing. The cost is per branch (ancestry and holder-ancestry git calls, about 59%),
+which no staleness-safe snapshot removes. The larger cost is elsewhere.
+
+`delete_branches` classifies one branch at a time, and `_local_decision` calls
+`decide_deletions` over the WHOLE batch for each and keeps `[name]`. One slice of the CLI
+path is therefore N decisions of N branches. Measured on this fixture, one slice with no
+cut took 26.6 s cold (25.1 s warm, records saved): 18 calls of `decide_deletions`
+(25.8 s), 504 `_containing` and 684 `_is_ancestor` calls, against 3.3 s for one batch
+decision. That quadratic cost is what a 20 s budget meets first, well before the 0.43 s
+fixed cost above. So the reuse built for this task is the per-slice batch decision (one
+`decide_deletions` per slice, shared by the classify calls of that slice) as well as the
+tracking snapshot and listing across slices.
