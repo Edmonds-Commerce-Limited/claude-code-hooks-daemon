@@ -320,6 +320,24 @@ class TestTheBudgetFollowsTheReaders:
             run_budget_seconds(0)
 
 
+class TestTheTimeoutStaysUnderTheJobLimit:
+    def test_an_idle_host_gets_the_per_file_budget(self) -> None:
+        assert run_timeout_seconds(3, load_averages=(0.0, 0.0, 0.0), cpu_count=4) == (
+            run_budget_seconds(3)
+        )
+
+    def test_a_large_group_on_a_loaded_host_gets_the_ceiling(self) -> None:
+        assert (
+            run_timeout_seconds(40, load_averages=(64.0, 64.0, 64.0), cpu_count=4)
+            == RUN_TIMEOUT_CEILING_SECONDS
+        )
+
+    def test_the_ceiling_leaves_the_ci_leg_room_for_its_other_work(self) -> None:
+        # test-shards' job limit is 120 minutes and the longest leg measured 48 minutes
+        # with this test inside it, so a nested run must stop well before the job does.
+        assert RUN_TIMEOUT_CEILING_SECONDS <= 60 * 60
+
+
 _INDEXED = (
     "intro\n\n"
     "<!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->\n\n"
