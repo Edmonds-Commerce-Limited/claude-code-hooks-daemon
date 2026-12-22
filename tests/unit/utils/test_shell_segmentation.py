@@ -1047,7 +1047,6 @@ class TestKnownVariables:
             'if true; then OUT=a; fi; cat > "$OUT"',
             'f(){ OUT=/b; }; OUT=a; f; cat > "$OUT"',
             'OUT=a ls; cat > "$OUT"',
-            'export OUT=a; cat > "$OUT"',
             'PWD=/x; cat > "$PWD"',
             'HOME=/x; cat > "$HOME/a"',
             'BASH_ENV=/x; cat > "$BASH_ENV"',

@@ -210,6 +210,9 @@ class BashWriteTargets(NamedTuple):
     paths: list[str]
     unreadable: str | None
     unresolved: tuple[str, ...] = ()
+    #: Each resolved path with the destination as the command wrote it, in
+    #: command order: how a message names a target it places elsewhere.
+    written_as: tuple[tuple[str, str], ...] = ()
 
 
 def get_bash_command(hook_input: dict[str, Any]) -> str | None:
@@ -415,11 +418,15 @@ def scan_bash_write_targets(
     include_heredoc_bodies: bool = False,
     authored_only: bool = False,
     include_mutations: bool = False,
+    known: dict[str, str] | None = None,
 ) -> BashWriteTargets:
     """:func:`get_bash_write_targets`, plus the command text it could not read.
 
     The accessor for a guard that DENIES on a write location. The options mean
-    what they mean on :func:`get_bash_write_targets`.
+    what they mean on :func:`get_bash_write_targets`. ``known`` is the variables
+    to substitute where the caller reads one state of the command
+    (:func:`variable_states`); by default the ones that hold in every state
+    (:func:`known_variables`).
 
     ``include_mutations`` also reports the files a command changes or removes
     without authoring them: ``sed -i``, ``ln``, ``rm``, ``truncate`` and the
@@ -437,8 +444,10 @@ def scan_bash_write_targets(
         include_heredoc_bodies=include_heredoc_bodies,
         include_mutations=include_mutations,
     )
-    known = known_variables(command)
+    if known is None:
+        known = known_variables(command)
     found: list[str] = []
+    written_as: list[tuple[str, str]] = []
     unresolved: list[str] = []
     for candidate in scan.destinations:
         if authored_only and not candidate.authored:
@@ -453,7 +462,8 @@ def scan_bash_write_targets(
         for resolved in resolve_bash_write_destination(substituted, cwd):
             if resolved not in found:
                 found.append(resolved)
-    return BashWriteTargets(found, scan.unreadable, tuple(unresolved))
+                written_as.append((resolved, candidate.destination))
+    return BashWriteTargets(found, scan.unreadable, tuple(unresolved), tuple(written_as))
 
 
 #: The working-directory expansions read as the hook cwd, spelled exactly:
