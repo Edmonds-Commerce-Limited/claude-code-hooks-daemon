@@ -49,12 +49,28 @@ class TestUnreadableProcessesAreNamed:
         assert reading.unreadable == (7,)
         assert reading.names == {7: "zypak-sandbox"}
 
-    def test_an_unreadable_comm_is_left_out(self, tmp_path: Path) -> None:
+    def test_an_unreadable_comm_is_a_question_mark(self, tmp_path: Path) -> None:
         proc = tmp_path / "proc"
         _unreadable(proc, 8, _ME)
         reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
         assert reading.unreadable == (8,)
-        assert 8 not in reading.names
+        assert reading.names == {8: "?"}
+
+    @pytest.mark.parametrize(
+        ("comm", "shown"),
+        [
+            ("x\nLIVE ok\n", "x?LIVE ok"),
+            ("a\tb\x1b[31m\n", "a?b?[31m"),
+            ("\n", "?"),
+        ],
+    )
+    def test_a_comm_is_made_printable(self, tmp_path: Path, comm: str, shown: str) -> None:
+        """A process sets its own comm: it must not forge a line of the report."""
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 9, _ME)
+        (entry / "comm").write_text(comm, encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.names == {9: shown}
 
 
 class TestOtherUsersAreSkipped:
