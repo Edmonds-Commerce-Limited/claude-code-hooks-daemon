@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.utils import linear_shlex
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading
 from claude_code_hooks_daemon.utils.git_facts import commit_directory
 from claude_code_hooks_daemon.utils.git_repo import GitRepo
+
+_LOG = logging.getLogger(__name__)
 
 _ALTERNATE_LOCATION_ENV_PREFIXES: Final[tuple[str, ...]] = (
     "GIT_INDEX_FILE=",
@@ -78,9 +82,10 @@ def alternate_git_location(command: str) -> str | None:
     """
     try:
         tokens = linear_shlex.split(command)
-    except ValueError:
+    except ValueError as exc:
         # No correct tokenisation exists; the naive split reads an extra flag
         # out of it, which flags MORE commits rather than fewer.
+        log_and_continue(_LOG, exc, reason="commit command does not tokenise; naive split used")
         tokens = command.split()
     for position, token in enumerate(tokens):
         name = token.split("=", 1)[0]
