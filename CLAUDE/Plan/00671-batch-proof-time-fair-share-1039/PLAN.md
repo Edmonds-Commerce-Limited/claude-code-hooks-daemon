@@ -62,12 +62,12 @@ v3.80.16 re-run shows no lone time-out.
 
 ### Phase 2: Build
 
-- [ ] ⬜ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
+- [x] ✅ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
   still has every branch judged by re-runs, with no holder check repeated.
-- [ ] ⬜ **Task 2.2**: Implement the ruled design: the plain-no check, then the
+- [x] ✅ **Task 2.2**: Implement the ruled design: the plain-no check, then the
   holder-check record and resume in `branch_delete_decision.py`, then CLI slices until
   every branch is judged.
-- [ ] ⬜ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
+- [x] ✅ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
   branch names: a single branch with a long proof is proven or refused with a reason
   that names its shape, never refused only for time; and a branch with one unique
   commit held nowhere is refused as "not merged" well inside the budget.

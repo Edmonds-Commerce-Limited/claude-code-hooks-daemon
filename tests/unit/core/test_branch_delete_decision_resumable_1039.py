@@ -250,3 +250,21 @@ def test_a_scope_switch_never_reads_the_other_scopes_records(
         clock=clock,
     )
     assert len(walks) > local_walks, "the remote proof reused the local proof's records"
+
+
+def test_a_single_long_proof_names_its_shape_and_is_never_refused_only_for_time(
+    world: World, clock: FakeClock, walks: list[tuple[str, str]]
+) -> None:
+    """One branch alone: the slice that runs out says where it got to, and a re-run ends it."""
+    _holders(world)
+    _work(world, "wip-a", "alpha")
+    first = _slice(world, ["wip-a"], clock)["wip-a"]
+    text = first.refusal or ""
+    assert "1 unique commit(s)" in text
+    assert "9 holder(s)" in text
+    assert "a re-run continues from there" in text
+    assert "retry, or prove it another way" not in text
+    final, runs = _until_done(world, ["wip-a"], clock)
+    assert runs <= 4
+    assert not final["wip-a"].allowed
+    assert "neither merged into the default nor held" in (final["wip-a"].refusal or "")
