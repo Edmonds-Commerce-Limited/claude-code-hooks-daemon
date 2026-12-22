@@ -623,14 +623,29 @@ def decide_deletions(
         # The plain not-merged pass first, over every branch, on its own time: a cheap answer
         # never waits behind a costly branch, and is never refused for the slice's budget. A
         # branch it answers stays a member of ``batch``, so it is still no one's holder.
+        # Outside a ceiling run (the hook routes) there is ONE deadline for the whole batch,
+        # set before the plain pass, so N branches never take N times the budget: a branch the
+        # plain pass has no time left for goes to the walk, which refuses it out of time.
         judged_first: dict[str, DeleteDecision] = {}
         needs_walk: list[str] = []
+        began = clock()
+        batch_deadline = None if _ceiling_run() else began + budget
         for name in order:
+            # Only time the batch has really spent counts: a zero budget still lets the cheap
+            # plain pass answer, as the plain pass is never refused for a budget.
+            if batch_deadline is not None and clock() >= batch_deadline and clock() > began:
+                needs_walk.append(name)
+                continue
+            plain_until = (
+                batch_deadline
+                if batch_deadline is not None and clock() > began
+                else clock() + Timeout.CHAIN_DEADLINE_DEFAULT
+            )
             try:
-                judged_first[name] = decide(name, clock() + Timeout.CHAIN_DEADLINE_DEFAULT, "only")
+                judged_first[name] = decide(name, plain_until, "only")
             except WalkDeferred:
                 needs_walk.append(name)
-        deadline = clock() + budget
+        deadline = batch_deadline if batch_deadline is not None else clock() + budget
         for name in needs_walk:
             judged_first[name] = decide(name, deadline, "skip")
         decisions = {name: judged_first[name] for name in names}
