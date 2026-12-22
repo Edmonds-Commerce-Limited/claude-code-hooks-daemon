@@ -28,7 +28,7 @@ import re
 import secrets
 import stat
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
     rename_noreplace_between,
 )
 from claude_code_hooks_daemon.core.scratch_deletion import append_event
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
 
@@ -241,7 +242,9 @@ class HoldStore:
                         )
                     )
                 except (HoldRefused, KeyError, ValueError) as exc:
-                    _LOG.warning("hold store: %s has no usable record: %s", child.name, exc)
+                    log_and_continue(
+                        _LOG, exc, reason=f"hold store: {child.name} has no usable record"
+                    )
                     torn.append(child.name)
         return HoldListing(
             count=len(records) + len(torn),
@@ -259,8 +262,12 @@ class HoldStore:
         *,
         now: float,
         origin: Mapping[str, str] | None = None,
+        before_move: Callable[[], str] | None = None,
     ) -> HeldRecord:
         """Move entry ``name`` of ``origin_dir`` into the store.
+
+        ``before_move`` is asked once, under the store lock and just before the rename; a
+        non-empty answer is the reason to refuse.
 
         Raises:
             HoldRefused: The entry is missing, a link, on another filesystem, would pass a
@@ -288,7 +295,9 @@ class HoldStore:
             raise self._refuse(name, origin_dir, "holds a path on another filesystem", now)
         lock = self._lock()
         try:
-            return self._hold_locked(source, origin_dir, name, before, size, now, origin or {})
+            return self._hold_locked(
+                source, origin_dir, name, before, size, now, origin or {}, before_move
+            )
         finally:
             os.close(lock)
 
@@ -301,6 +310,7 @@ class HoldStore:
         size: int,
         now: float,
         origin: Mapping[str, str],
+        before_move: Callable[[], str] | None,
     ) -> HeldRecord:
         current = self.list()
         if current.count >= self._limits.max_ids:
@@ -318,6 +328,9 @@ class HoldStore:
                 f"{self._limits.max_bytes}",
                 now,
             )
+        refusal = before_move() if before_move is not None else ""
+        if refusal:
+            raise self._refuse(name, origin_dir, refusal, now)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
         hold_id = f"h-{stamp}-{secrets.token_hex(8)}"
         directory = self._path / hold_id
