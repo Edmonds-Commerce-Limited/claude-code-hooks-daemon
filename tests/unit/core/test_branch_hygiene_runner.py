@@ -348,3 +348,62 @@ class TestScratchInTheSameRun:
         runner.kick(tmp_path, CONFIG)
         assert seen
         assert seen[0] == frozenset({tmp_path.stat().st_uid})
+
+
+def _stuck_result(*names: str) -> ScratchApplyResult:
+    return ScratchApplyResult(stuck=tuple((name, "walk capped") for name in names))
+
+
+def _stuck_runner(results: list[ScratchApplyResult]) -> HygieneRunner:
+    queue = list(results)
+    return HygieneRunner(
+        sweep=lambda _r, _c: HandoverRemoval(),
+        scratch=lambda _r, _s: queue.pop(0),
+        start=_inline,
+        clock=lambda: 0.0,
+        interval=0.0,
+    )
+
+
+class TestStuckEntriesAreNamedWithinACapAndOnlyWhenTheSetChanges:
+    def test_five_names_then_plus_n_more(self) -> None:
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import run_summary
+
+        names = tuple(f"e{i}" for i in range(8))
+        line = run_summary(HandoverRemoval(), 0, (), names)
+        assert line is not None
+        assert "8 scratch entries" in line
+        assert "(e0, e1, e2, e3, e4, +3 more)" in line
+        assert "e5" not in line
+
+    def test_the_same_set_twice_is_silent_the_second_time(self, tmp_path: Path) -> None:
+        runner = _stuck_runner([_stuck_result("a", "b"), _stuck_result("b", "a")])
+        runner.kick(tmp_path, CONFIG)
+        first = runner.take_report(tmp_path)
+        assert first is not None
+        assert "a, b" in first
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is None
+
+    def test_a_changed_set_speaks_again(self, tmp_path: Path) -> None:
+        runner = _stuck_runner(
+            [_stuck_result("a"), _stuck_result("a", "b"), _stuck_result("b")]
+        )
+        for expected in ("a", "a, b", "b"):
+            runner.kick(tmp_path, CONFIG)
+            line = runner.take_report(tmp_path)
+            assert line is not None
+            assert f"({expected})" in line
+
+    def test_empty_after_non_empty_is_silent(self, tmp_path: Path) -> None:
+        runner = _stuck_runner([_stuck_result("a"), _stuck_result()])
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is not None
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is None
+
+    def test_the_set_returning_after_a_clear_speaks_again(self, tmp_path: Path) -> None:
+        runner = _stuck_runner([_stuck_result("a"), _stuck_result(), _stuck_result("a")])
+        for spoken in (True, False, True):
+            runner.kick(tmp_path, CONFIG)
+            assert (runner.take_report(tmp_path) is not None) is spoken
