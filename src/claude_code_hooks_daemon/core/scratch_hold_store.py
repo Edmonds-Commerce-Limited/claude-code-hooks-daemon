@@ -33,12 +33,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.core.scratch_archive_claim import (
+from claude_code_hooks_daemon.core.scratch_deletion import append_event
+from claude_code_hooks_daemon.core.scratch_fs_ops import (
     ClaimRefused,
     check_name,
     rename_noreplace_between,
 )
-from claude_code_hooks_daemon.core.scratch_deletion import append_event
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
