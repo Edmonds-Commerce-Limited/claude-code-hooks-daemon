@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.core.branch_delete_exec import (
     PushFailureKind,
     PushRefusal,
     delete_local_branch,
+    delete_proven_ref,
     push_leased_deletes,
 )
 
@@ -107,6 +108,54 @@ def test_a_branch_checked_out_in_a_worktree_is_kept(repo: Path, tmp_path: Path) 
 
 def test_a_missing_branch_is_reported(repo: Path) -> None:
     assert delete_local_branch(repo, "nope", "1" * 40) is not None
+
+
+class TestDeleteProvenRef:
+    """GitHub #1035: the executor owns a proven non-branch ref delete too."""
+
+    _REF = "refs/remotes/backup/x"
+
+    def test_a_plain_ref_goes_at_its_proven_tip(self, repo: Path) -> None:
+        tip = git(repo, "rev-parse", "main")
+        git(repo, "update-ref", self._REF, tip)
+        assert delete_proven_ref(repo, self._REF, tip) is None
+        assert git(repo, "for-each-ref", self._REF) == ""
+
+    def test_a_plain_ref_that_moved_is_kept(self, repo: Path) -> None:
+        tip = git(repo, "rev-parse", "main")
+        moved = git(repo, "rev-parse", "topic")
+        git(repo, "update-ref", self._REF, moved)
+        assert delete_proven_ref(repo, self._REF, tip) is not None
+        assert git(repo, "rev-parse", self._REF) == moved
+
+    def test_a_ref_made_symbolic_since_is_never_followed(self, repo: Path) -> None:
+        tip = git(repo, "rev-parse", "main")
+        git(repo, "update-ref", "refs/heads/keep", tip)
+        git(repo, "symbolic-ref", self._REF, "refs/heads/keep")
+        # --no-deref acts on the named ref alone: at most the symbolic ref itself goes.
+        delete_proven_ref(repo, self._REF, tip)
+        assert git(repo, "rev-parse", "refs/heads/keep") == tip
+
+    def test_a_symbolic_ref_goes_without_touching_its_target(self, repo: Path) -> None:
+        git(repo, "symbolic-ref", self._REF, "refs/heads/topic")
+        tip = git(repo, "rev-parse", "topic")
+        assert delete_proven_ref(repo, self._REF, tip, symbolic=True) is None
+        assert git(repo, "for-each-ref", self._REF) == ""
+        assert git(repo, "rev-parse", "refs/heads/topic") == tip
+
+    def test_a_symbolic_ref_replaced_by_a_plain_one_is_kept(self, repo: Path) -> None:
+        tip = git(repo, "rev-parse", "main")
+        git(repo, "update-ref", self._REF, tip)
+        assert delete_proven_ref(repo, self._REF, tip, symbolic=True) is not None
+        assert git(repo, "rev-parse", self._REF) == tip
+
+    @pytest.mark.parametrize("ref", ["refs/heads/topic", "topic", "HEAD", "refs/remotes"])
+    def test_a_branch_or_a_ref_that_is_not_a_full_ref_is_refused(
+        self, repo: Path, ref: str
+    ) -> None:
+        tip = git(repo, "rev-parse", "topic")
+        assert delete_proven_ref(repo, ref, tip) is not None
+        assert git(repo, "rev-parse", "refs/heads/topic") == tip
 
 
 def test_a_remote_delete_goes_at_the_proven_tip(repo: Path) -> None:

@@ -132,6 +132,35 @@ def delete_local_branch(repo: Path, name: str, proven_oid: str) -> str | None:
     return None
 
 
+def delete_proven_ref(
+    repo: Path, ref: str, proven_oid: str, *, symbolic: bool = False
+) -> str | None:
+    """Delete one proven ref that is not a local branch, only while it is as proven.
+
+    A plain ref goes by ``update-ref --no-deref -d <ref> <proven_oid>``: git refuses it
+    under the ref's lock when the ref has moved, and ``--no-deref`` never follows a ref
+    made symbolic since the proof to the ref it names. A ref proven ``symbolic`` goes by
+    ``symbolic-ref --delete``, which refuses one replaced by a plain ref since. A branch
+    (``refs/heads/``) is :func:`delete_local_branch`'s, and anything that is not a full
+    ``refs/<kind>/<name>`` is refused (GitHub #1035).
+
+    Returns None when the ref went, else the reason nothing was deleted.
+    """
+    if ref.startswith(HEADS_PREFIX):
+        return f"{ref} is a branch: only delete_local_branch removes a branch"
+    if not ref.startswith("refs/") or ref.count("/") < 2 or ref.endswith("/"):
+        return f"{ref} is not a full ref name, so nothing was deleted"
+    args = (
+        ("symbolic-ref", "--delete", ref)
+        if symbolic
+        else ("update-ref", "--no-deref", "-d", ref, proven_oid)
+    )
+    result = run_git(repo, *args, timeout=_budget())
+    if result.returncode != 0:
+        return f"{ref} was not deleted: {result.stderr.strip() or f'git {args[0]} failed'}"
+    return None
+
+
 def push_leased_deletes(
     repo: Path, remote: str, tips: Mapping[str, str]
 ) -> tuple[list[str], list[str]]:
