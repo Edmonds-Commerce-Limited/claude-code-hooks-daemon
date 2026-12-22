@@ -1,8 +1,9 @@
-"""The guard judges a variable's value and a glob under an unknown directory (GitHub #1033).
+"""The guard judges a variable's value, and allows a glob under an unknown directory unjudged (GitHub #1033).
 
 A directory held in a variable the command assigns is read as its value, so a glob
 under it is expanded against the index like a written path. A glob under a directory
-nothing in the command pins could reach anything, and is judged that way.
+nothing in the command pins cannot be placed: it is allowed, with an advisory that the
+read was not judged.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from tests.unit.handlers.pre_tool_use.test_quarantine_artefact_read_guard import
     handler,
 )
 
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_read_guard as guard
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
@@ -28,6 +29,8 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_gua
 _ = (_fresh_index_cache, _host_independent_deadlines, _reset_disclosure_tracker, handler)
 
 _PLAN = "CLAUDE/Plan/00001-topic"
+_UNPLACED_TEXT = "could not be placed"
+_NOT_JUDGED_TEXT = "the read was not judged"
 
 
 @pytest.fixture
@@ -45,9 +48,23 @@ def project(
     return tmp_path
 
 
+def _result(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+) -> GatingResult:
+    return handler.handle(_hook_input("Bash", {"command": command}, cwd=project))
+
+
 def _decision(handler: QuarantineArtefactReadGuardHandler, project: Path, command: str) -> Decision:
-    result = handler.handle(_hook_input("Bash", {"command": command}, cwd=project))
-    return Decision(result.decision)
+    return Decision(_result(handler, project, command).decision)
+
+
+def _assert_allowed_unjudged(result: GatingResult) -> None:
+    """The read is allowed, and the advisory says the directory could not be placed."""
+    assert Decision(result.decision) == Decision.ALLOW
+    advisory = " ".join(result.context or [])
+    assert _UNPLACED_TEXT in advisory
+    assert _NOT_JUDGED_TEXT in advisory
+    assert _UNPLACED_TEXT in (result.guidance or "")
 
 
 @pytest.mark.parametrize(
@@ -68,10 +85,10 @@ def test_a_glob_under_a_known_directory_is_expanded(
 
 
 @pytest.mark.parametrize("command", ["cat $UNSET/*", "P=$(pwd) && cat $P/*"])
-def test_a_glob_under_an_unknown_directory_is_denied(
+def test_a_glob_under_an_unknown_directory_is_allowed_unjudged(
     handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
 ) -> None:
-    assert _decision(handler, project, command) == Decision.DENY
+    _assert_allowed_unjudged(_result(handler, project, command))
 
 
 @pytest.mark.parametrize(
@@ -106,12 +123,15 @@ def empty_project(
         "cat $UNSET/*",
         "cat $QDIR/*",
         "cat $HOME/notes/*.md",
+        'cat "$HOME"/notes/*.md',
         "cat $X/*.md",
         "cat $X/*",
+        "cat $X*.log",
+        "cat $X/*.log",
         "P=$(pwd) && cat $P/*",
     ],
 )
-def test_a_glob_that_may_match_a_protected_name_is_denied_with_no_file_in_the_project(
+def test_a_glob_under_an_unknown_directory_is_allowed_unjudged_in_a_project_with_no_file(
     handler: QuarantineArtefactReadGuardHandler,
     empty_project: Path,
     tmp_path_factory: pytest.TempPathFactory,
@@ -121,57 +141,14 @@ def test_a_glob_that_may_match_a_protected_name_is_denied_with_no_file_in_the_pr
     outside = tmp_path_factory.mktemp("outside")
     (outside / "a-opus-security-DETAIL.md").write_text("raw")
     monkeypatch.setenv("QDIR", str(outside))
-    assert _decision(handler, empty_project, command) == Decision.DENY
+    _assert_allowed_unjudged(_result(handler, empty_project, command))
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat $X/*.log",
-        "cat $X/*.txt",
-        "cat ${LOGDIR}/x*.json",
-        'cat "$X"/*.log',
-        "cat $X/sub/*.txt",
-        "cat $D/*.log",
-    ],
-)
-def test_a_glob_whose_name_cannot_match_a_protected_pattern_is_allowed(
-    handler: QuarantineArtefactReadGuardHandler, empty_project: Path, command: str
-) -> None:
-    handler._mode = "replace"
-    handler._quarantine_artefact_globs = ["*-DETAIL.md"]
-    assert _decision(handler, empty_project, command) == Decision.ALLOW
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat $X/*.md",
-        "cat $X/*",
-        "cat $X*.log",
-        "cat ${X}.log",
-        "cat $D/$N*.log",
-        "cat $D/{a,b}.log",
-        "cat $D/[ab]*.log",
-        "cat $X/*.[lm]*",
-    ],
-)
-def test_a_glob_that_may_match_a_protected_pattern_is_denied_when_unsure(
-    handler: QuarantineArtefactReadGuardHandler, empty_project: Path, command: str
-) -> None:
-    handler._mode = "replace"
-    handler._quarantine_artefact_globs = ["*-DETAIL.md"]
-    assert _decision(handler, empty_project, command) == Decision.DENY
-
-
-def test_a_glob_under_an_unknown_directory_is_denied_without_an_index(
+def test_a_glob_under_an_unknown_directory_is_allowed_unjudged_without_an_index(
     handler: QuarantineArtefactReadGuardHandler,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(guard, "resolve_project_root", lambda: None)
-    verdict = handler._bash_mention(
-        "cat $HOME/notes/*.md", handler._effective_globs(), str(tmp_path)
-    )
-    assert verdict is not None
-    assert verdict != guard._NOT_JUDGED_PATTERN
+    result = handler.handle(_hook_input("Bash", {"command": "cat $HOME/notes/*.md"}, cwd=tmp_path))
+    _assert_allowed_unjudged(result)
