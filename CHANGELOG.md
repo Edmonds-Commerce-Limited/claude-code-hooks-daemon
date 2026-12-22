@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.16] - 2026-12-22
+
+_Patch release: the scratch sweep holds finished entries in a restorable store; `scratch retire` removes the caller's own plain content and no longer classifies the whole scratch root to judge one entry; a branch-reject vote requested in another repository reaches its own store; `project_containment` judges a write after a conditional `cd` or assignment in every state; and naming the plan helper in a message is no longer new work at the branch cap. Four config keys added under `scratch`; none removed or renamed; no handlers removed or renamed._
+
+### Added
+
+- The scratch sweep has a hold store (slice S1 of #1060). A due UNCERTAIN top-level entry in a linked worktree's scratch root is moved into `untracked/scratch-held/` under a durable record instead of being left in place. `hooks-daemon scratch-sweep held [--json]` lists the holds and `hooks-daemon scratch-sweep restore-held <id> [--to PATH]` restores one. The held count and bytes show beside the scratch cap, against the store's own limits, and are not counted in the cap's totals. New config keys: `scratch.hold_hours` (default 168, recorded but not yet acted on), `scratch.hold_max_ids`, `scratch.hold_max_bytes` and `scratch.hold_pass_max_bytes`. A full store refuses further holds and names restore as the route out; a pass past its byte budget skips and reports further holds, never deletes. Deleting expired holds is slice S2, planned for v3.80.17 (Addresses #1060).
+
+- `hooks-daemon scratch retire <entry>` removes an entry of the calling session's own scratch directory when it is plain content (regular files, links and directories; no repository, no special file, one filesystem), even without a no-value proof. Each path is re-checked just before removal and content changed in the last five minutes is refused unless `--now` is given (Addresses #1050).
+
+- A branch-reject request names its store on the prompt's second line, and the dispatch gate, binder, releaser and verdict recorder use that store once it checks out. The binder files a pointer in the session's own store, and the recorder logs a stranded vote at WARNING (Addresses #895).
+
+### Changed
+
+- `hooks-daemon scratch retire <entry>` judges only the named entries in full; every other entry is walked only for the git pointers that could lead into a named one. A dry run on a synthetic root of about 560 entries fell from 19 s to a few seconds (Addresses #1051).
+
+- The liveness-unknown reason of the scratch guards names every unknown pid with its command name, made printable first, and a same-uid process holding only harmless capabilities is treated as plain own (Addresses #617).
+
+- A chain-overrun deny names the running handler and the handlers that were not started.
+
+- The released-tree test names a time-out as one, sizes its budget by reader count and clamps its load-scaled cap below the CI job limit.
+
+### Fixed
+
+- Naming the plan scaffolder in a message is no longer new work at the branch cap. The name is judged per simple command and the reading fails closed: a mention is harmless only in a known text position, and anywhere else counts as a run (Addresses #1058).
+
+- A branch-reject vote requested in repository B and dispatched from a session in repository A is no longer refused with "no outstanding request carries nonce" (Addresses #895).
+
+- Hold and restore sync both directories before the record that says the rename happened, refuse (rather than raise) when a step after the rename fails, remove an empty id directory, and log then drop a lost moving record on reconcile (Addresses #1060).
+
+### Security
+
+- Commit-time scans (content, staged lint, remote-docs provenance) cover every staged text file, renamed and type-changed files and names with trailing spaces included, and say so when a commit names another git location (`-C`, `core.worktree`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`) instead of silently judging the wrong one. Before this release a renamed, type-changed or trailing-space-named file could be committed unscanned, `sensitive_content` included.
+
+- `project_containment` reads a Bash command's variables in two states: where every conditional step ran, and where one did not. `cd <root> && out=../o.txt; printf x > "$out"` is denied, because the write lands outside the repository whether or not the `cd` succeeds. A target a state cannot place is allowed with one advisory line (Addresses #1033).
+
+### Known issues
+
+- Repeated `eval` prefixes make the Bash read walk's cost grow faster than linear, so a scaling test can fail on slower runners (#1077).
+
 ## [3.80.15] - 2026-12-22
 
 _Patch release: a push from a linked worktree runs the merge-commit landing check again, which v3.80.14 skipped; a hook pinned to a long-path checkout's fallback socket finds the daemon's PID file; `delete-branch` proves a chain of rebuilt merges, and a branch left unjudged by a batch's shared time budget says so; a quoted argument to a script, and a literal assigned after a command in an `&&` chain, are read as what they are; the quarantine guard's give-up denies name their cause; and `scratch retire` no longer counts a finished background command as a user. No config keys added, removed or renamed; no handlers removed or renamed._

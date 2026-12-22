@@ -1,0 +1,25 @@
+# Added at the v3.80.16 release documentation review (Step 7): the scratch
+# sweep now moves a due UNCERTAIN top-level entry of a linked worktree's scratch
+# root into a hold store, which a project's own docs may still describe as kept
+# in place.
+version: "3.80.16"
+
+truth_changes:
+  - topic: scratch-sweep
+    id: scratch-sweep-keeps-unproven
+    was: >
+      The scratch sweep deletes only due entries judged DISPOSABLE. An
+      UNCERTAIN entry (no no-value proof covers it) or a REFERENCED one (a
+      tracked file names it) is kept and reported with its verdict and reason.
+      The scratch cap guard does not count such entries as space the sweep can
+      free.
+    now: >
+      The scratch sweep deletes only due entries judged DISPOSABLE. A due
+      UNCERTAIN top-level entry in a linked worktree's scratch root is moved
+      into the hold store `untracked/scratch-held/` (list the holds with
+      `hooks-daemon scratch-sweep held`, restore one with
+      `hooks-daemon scratch-sweep restore-held <id>`). Every other UNCERTAIN
+      entry and every REFERENCED one (a tracked file names it) is kept in
+      place and reported with its verdict and reason. Held entries are not
+      counted in the scratch cap's totals; the hold store has its own limits
+      (`scratch.hold_max_ids`, `scratch.hold_max_bytes`).
