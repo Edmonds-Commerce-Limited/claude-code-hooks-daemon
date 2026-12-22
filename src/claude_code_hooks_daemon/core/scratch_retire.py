@@ -315,6 +315,7 @@ def retire_entries(
     entries: Sequence[str],
     *,
     dry_run: bool = False,
+    allow_young: bool = False,
     store_checkout: Path | None = None,
     budget_seconds: float = SCRATCH_SWEEP_DEFAULT_SECONDS,
     max_inodes: int = SCRATCH_SWEEP_DEFAULT_MAX_INODES,
