@@ -246,8 +246,13 @@ def hold_linked_entry(
     ttl_hours: float | None,
     proc_root: Path = PROC_ROOT,
     background_texts: Sequence[str] = (),
+    budget_bytes: int | None = None,
 ) -> HeldRecord:
-    """Hold entry ``name`` of ``worktree``'s own scratch root, or raise ``HoldRefused``."""
+    """Hold entry ``name`` of ``worktree``'s own scratch root, or raise ``HoldRefused``.
+
+    ``budget_bytes`` is what this pass may still move into the store; an entry larger than it
+    raises :class:`~claude_code_hooks_daemon.core.scratch_hold_store.HoldBudgetSpent`.
+    """
     scratch_root = worktree / "untracked" / "scratch"
 
     def refusal() -> str:
@@ -267,6 +272,7 @@ def hold_linked_entry(
         now=now,
         origin={"worktree": str(worktree), "main_checkout": str(main_checkout)},
         before_move=refusal,
+        budget_bytes=budget_bytes,
     )
 
 

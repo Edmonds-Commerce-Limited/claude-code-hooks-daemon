@@ -20,7 +20,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -108,6 +108,10 @@ class ScratchSources:
     retiring: bool = False
     #: The process table the hold reads (tests); None is ``/proc``.
     hold_proc_root: Path | None = None
+    #: Bytes moved into the hold store so far in this pass. One list, shared by every root's
+    #: copy of these sources (``dataclasses.replace`` keeps the reference), so the per-pass
+    #: budget ``scratch.hold_pass_max_bytes`` spans the main root and every worktree.
+    hold_moved: list[int] = field(default_factory=list)
     #: ``scratch retire``: the caller's session directory's name. The classification walks
     #: it first and on budgets of its own, so other sessions spending the shared budget
     #: cannot leave it unjudged (GitHub #975). None: every entry shares the budget.
@@ -546,6 +550,13 @@ def _delete_due_scratch(
         plain = plain_entry_refusal(root, name, sources.wall_clock())
         if plain:
             return f"not held: {plain}"
+        budget = sources.config.scratch.hold_pass_max_bytes
+        moved = sum(sources.hold_moved)
+        if moved >= budget:
+            return (
+                f"not held: the per-pass byte budget is spent ({moved} of {budget} bytes, "
+                "scratch.hold_pass_max_bytes); a later pass tries again"
+            )
         try:
             record = hold_linked_entry(
                 held_store,
@@ -556,6 +567,7 @@ def _delete_due_scratch(
                 ttl_hours=hold_ttl,
                 proc_root=sources.hold_proc_root or PROC_ROOT,
                 background_texts=(*records.commands, *records.finished),
+                budget_bytes=budget - moved,
             )
         except HoldRefused as exc:
             return f"not held: {exc}"
@@ -564,6 +576,7 @@ def _delete_due_scratch(
             return f"not held: the hold failed ({exc})"
         held_names.append(name)
         held_sizes.append(record.bytes)
+        sources.hold_moved.append(record.bytes)
         emit(f"{APPLY_LABEL}: {name} HELD as {record.hold_id} ({record.bytes} bytes), not deleted")
         return ""
 

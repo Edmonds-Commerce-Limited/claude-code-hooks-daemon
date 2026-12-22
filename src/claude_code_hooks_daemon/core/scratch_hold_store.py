@@ -60,6 +60,12 @@ STATE_RESTORING: Final[str] = "restoring"
 _IN_FLIGHT: Final[frozenset[str]] = frozenset({STATE_MOVING, STATE_RESTORING})
 #: What a refusal at either limit starts with.
 STORE_FULL: Final[str] = "store full"
+#: The way out of a full store, named wherever the store is shown full. Nothing expires held
+#: content in this slice, so the only route is to restore an entry.
+ROUTE_OUT: Final[str] = (
+    "the route out is `scratch-sweep restore-held <id>` (`scratch-sweep held` lists the ids); "
+    "nothing expires held content yet"
+)
 
 #: ``(relative path, mode, size, mtime_ns, inode)`` of one node.
 _Row = tuple[str, int, int, int, int]
@@ -67,6 +73,10 @@ _Row = tuple[str, int, int, int, int]
 
 class HoldRefused(Exception):
     """A hold or restore did not happen; nothing was lost."""
+
+
+class HoldBudgetSpent(HoldRefused):
+    """The pass's byte budget cannot take this entry: a deferral, not a refusal of the entry."""
 
 
 @dataclass(frozen=True)
@@ -104,6 +114,11 @@ class HoldListing:
     #: The content path of each torn id that still has content: restorable with an explicit
     #: destination.
     torn_content: tuple[Path, ...] = field(default=())
+
+    @property
+    def full(self) -> bool:
+        """True when a limit is reached, so the next hold is refused."""
+        return self.count >= self.limits.max_ids or self.bytes >= self.limits.max_bytes
 
 
 @dataclass(frozen=True)
@@ -352,11 +367,16 @@ class HoldStore:
         now: float,
         origin: Mapping[str, str] | None = None,
         before_move: Callable[[], str] | None = None,
+        budget_bytes: int | None = None,
     ) -> HeldRecord:
         """Move entry ``name`` of ``origin_dir`` into the store.
 
         ``before_move`` is asked once, under the store lock and just before the rename; a
-        non-empty answer is the reason to refuse.
+        non-empty answer is the reason to refuse. ``budget_bytes`` caps this one move: a
+        larger entry raises :class:`HoldBudgetSpent`, with nothing moved and no refusal event.
+
+        If the store is full the hold is refused and nothing is deleted: the only route out is
+        :meth:`restore`.
 
         Raises:
             HoldRefused: The entry is missing, a link, on another filesystem, would pass a
@@ -390,7 +410,7 @@ class HoldStore:
         lock = self._lock()
         try:
             return self._hold_locked(
-                source, origin_dir, name, before, size, now, origin or {}, before_move
+                source, origin_dir, name, before, size, now, origin or {}, before_move, budget_bytes
             )
         finally:
             os.close(lock)
@@ -405,7 +425,13 @@ class HoldStore:
         now: float,
         origin: Mapping[str, str],
         before_move: Callable[[], str] | None,
+        budget_bytes: int | None,
     ) -> HeldRecord:
+        if budget_bytes is not None and size > budget_bytes:
+            raise HoldBudgetSpent(
+                f"the per-pass byte budget cannot take {name}: {size} bytes, {budget_bytes} "
+                "left (scratch.hold_pass_max_bytes); a later pass tries again"
+            )
         try:
             self._reconcile()
         except OSError as exc:
@@ -417,7 +443,8 @@ class HoldStore:
             raise self._refuse(
                 name,
                 origin_dir,
-                f"{STORE_FULL}: {current.count} ids held, limit is {self._limits.max_ids}",
+                f"{STORE_FULL}: {current.count} ids held, limit is {self._limits.max_ids}; "
+                f"the held share is separate from the scratch cap; {ROUTE_OUT}",
                 now,
             )
         if current.bytes + size > self._limits.max_bytes:
@@ -425,7 +452,8 @@ class HoldStore:
                 name,
                 origin_dir,
                 f"{STORE_FULL}: {current.bytes} + {size} bytes would pass the limit of "
-                f"{self._limits.max_bytes}",
+                f"{self._limits.max_bytes}; the held share is {current.bytes} bytes in "
+                f"{current.count} ids, separate from the scratch cap; {ROUTE_OUT}",
                 now,
             )
         try:
@@ -621,21 +649,37 @@ def hold_status_lines(listing: HoldListing) -> list[str]:
         if listing.oldest_held_at is None
         else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(listing.oldest_held_at))
     )
-    return [
-        f"Held scratch: {listing.count} of {listing.limits.max_ids} ids, "
-        f"{listing.bytes} of {listing.limits.max_bytes} bytes; oldest held: {oldest}"
-    ]
+    line = (
+        f"Held scratch: held: {listing.count} ids / {listing.bytes} bytes "
+        f"(limits {listing.limits.max_ids} ids / {listing.limits.max_bytes} bytes); "
+        f"oldest held: {oldest}; not counted in the scratch cap"
+    )
+    if listing.full:
+        line += f"; STORE FULL, no further hold is possible: {ROUTE_OUT}"
+    return [line]
+
+
+def read_held_share(path: Path, limits: HoldLimits) -> HoldListing:
+    """What the store at ``path`` holds, read-only: no lock, no reconcile, no store created.
+
+    For reports and guards, which must never write. A record a crash left in flight is
+    counted as it stands; only :meth:`HoldStore.list` settles it.
+    """
+    return HoldStore(path, limits)._listing()
 
 
 __all__ = [
     "CONTENT_NAME",
     "RECORD_NAME",
+    "ROUTE_OUT",
     "STORE_FULL",
     "HeldRecord",
+    "HoldBudgetSpent",
     "HoldLimits",
     "HoldListing",
     "HoldRefused",
     "HoldStore",
     "Restored",
     "hold_status_lines",
+    "read_held_share",
 ]
