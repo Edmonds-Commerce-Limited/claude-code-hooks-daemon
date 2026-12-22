@@ -12,6 +12,7 @@ all, which matters because removing one afterwards needs a rewrite.
 """
 
 import logging
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -312,6 +313,80 @@ class TestEachCommitFormJudgesWhatItRecords:
         )
 
         assert result.decision is Decision.ALLOW
+
+
+class TestALiteralLocationIsWhatTheGateReads:
+    """A location named by a literal is the index and tree the gate reads."""
+
+    _git = staticmethod(TestEachCommitFormJudgesWhatItRecords._git)
+    _real = staticmethod(TestEachCommitFormJudgesWhatItRecords._real)
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        root = tmp_path / "repo"
+        root.mkdir()
+        self._git(root, "init")
+        self._git(root, "config", "user.email", "t@example.com")
+        self._git(root, "config", "user.name", "T")
+        _write(root, "src/thing.py", "x = 1\n")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-m", "initial")
+        return root
+
+    @staticmethod
+    def _hook(command: str, cwd: Path) -> dict[str, Any]:
+        return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+    def test_a_literal_index_file_holding_a_bad_document_is_denied(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        alternate = tmp_path / "scratch.index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(alternate)}
+        _write(repo, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
+        for args in (["read-tree", "HEAD"], ["add", "remote-docs/example.com/bad.md"]):
+            subprocess.run(
+                ["git", "-C", str(repo), *args],
+                check=True,
+                capture_output=True,
+                env=env,
+                timeout=git_setup_timeout(),
+            )
+
+        result = self._real(repo).handle(
+            self._hook(f"GIT_INDEX_FILE={alternate} git commit -m x", repo)
+        )
+
+        assert result.decision is Decision.DENY
+        assert "remote-docs/example.com/bad.md" in (result.reason or "")
+
+    def test_a_literal_git_dir_and_work_tree_is_the_tree_that_is_read(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        other.mkdir()
+        self._git(other, "init")
+        _write(other, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
+        self._git(other, "add", "remote-docs/example.com/bad.md")
+
+        result = self._real(repo).handle(
+            self._hook(f"git --git-dir={other}/.git --work-tree={other} commit -m x", repo)
+        )
+
+        assert result.decision is Decision.DENY
+        assert "remote-docs/example.com/bad.md" in (result.reason or "")
+
+    def test_a_shell_computed_location_is_judged_from_where_the_commit_runs(
+        self, repo: Path
+    ) -> None:
+        _write(repo, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
+        self._git(repo, "add", "remote-docs/example.com/bad.md")
+
+        result = self._real(repo).handle(
+            self._hook("GIT_INDEX_FILE=$SOME_INDEX git commit -m x", repo)
+        )
+
+        assert result.decision is Decision.DENY
+        assert "alternate git location" in _said(result)
 
 
 class TestPathspecViewIsUsedOnlyWhenTheReadingIsCertain:
