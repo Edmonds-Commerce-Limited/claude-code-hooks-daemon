@@ -1009,6 +1009,8 @@ def _narrow(
         ):
             return segment
         return f" {head} {_DATA_PLACEHOLDER} "
+    if not (may_run_output or keep_text) and _is_script_interpreter(head):
+        return _blank_script_arguments(segment)
     if head in SHELL_NAMES and depth < _MAX_NESTING:
         return _narrow_shell_body(
             segment,
@@ -1027,6 +1029,63 @@ def _narrow(
     if head == _DAEMON_CLI:
         return _narrow_daemon_prose(segment)
     return segment
+
+
+#: Interpreters that run a script FILE given as their first operand (GitHub #1032).
+_SCRIPT_INTERPRETER = re.compile(r"(?:python[0-9.]*|node|ruby|perl|php)")
+#: The flag-only python options a script run may carry before its script; any
+#: other option (`-c` code, `-W`/`-X` values, a long option) keeps the segment judged.
+_PYTHON_FLAGS = re.compile(r"-[bBdEiIOPqsSuv]+")
+_PYTHON_MODULE_OPTION = "-m"
+
+
+def _is_script_interpreter(head: str) -> bool:
+    """Whether ``head`` names an interpreter that runs a script file."""
+    return _SCRIPT_INTERPRETER.fullmatch(head) is not None
+
+
+def _blank_script_arguments(segment: str) -> str:
+    """``segment`` with the quoted literal arguments of a script it runs blanked.
+
+    `python split.py "git push --delete x"` hands the string to `split.py`; the
+    shell runs no git there (GitHub #1032). Only a script FILE operand, or a
+    python `-m` module, qualifies: code given with `-c`/`-e`, any option this
+    reader does not know, and a script word that cannot be read keep the whole
+    segment as written. A literal that expands (`"$(...)"`, `$X`) is kept by
+    :func:`_blank_literal`, so the shell's own substitutions are still judged.
+    """
+    spans = shell_word_spans(segment)
+    values = [resolve_shell_word(segment[start:end]) for start, end in spans]
+    head_at = next(
+        (
+            i
+            for i, value in enumerate(values)
+            if value is not None and _is_script_interpreter(value.rsplit("/", 1)[-1])
+        ),
+        None,
+    )
+    if head_at is None:
+        return segment
+    is_python = (values[head_at] or "").rsplit("/", 1)[-1].startswith("python")
+    index = head_at + 1
+    while index < len(values) and is_python and _PYTHON_FLAGS.fullmatch(values[index] or ""):
+        index += 1
+    if index < len(values) and is_python and values[index] == _PYTHON_MODULE_OPTION:
+        index += 1
+    if index >= len(values):
+        return segment
+    script = values[index]
+    if script is None or not script or script.startswith("-") or not _PLAIN_WORD.fullmatch(script):
+        return segment
+    pieces: list[str] = []
+    previous_end = 0
+    for position, (start, end) in enumerate(spans):
+        pieces.append(segment[previous_end:start])
+        word = segment[start:end]
+        pieces.append(_blank_literal(word, (), True) if position > index else word)
+        previous_end = end
+    pieces.append(segment[previous_end:])
+    return "".join(pieces)
 
 
 def _has_rg_preprocessor(segment: str) -> bool:
