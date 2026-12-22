@@ -9,6 +9,7 @@ protection still applies to a named entry, and the verdict equals the whole-root
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
 from collections.abc import Callable
@@ -207,6 +208,148 @@ _SHAPES: dict[str, Callable[[GitProject], None]] = {
     "depended-on": _depended_on,
     "in-use": _busy,
 }
+
+
+def _scoped_sources(
+    gp: GitProject, scope: frozenset[str], cwds: dict[int, Path] | None = None, **extra: Any
+) -> ScratchSources:
+    return ScratchSources(
+        repo=gp.project,
+        config=project_config(gp.project),
+        budget_seconds=60.0,
+        max_inodes=100000,
+        scandir=os.scandir,
+        wall_clock=time.time,
+        budget_clock=time.monotonic,
+        process_cwds=lambda: cwds or {1: _CWD},
+        git_runner=None,
+        classify_young_repos=True,
+        retiring=True,
+        priority_session=_SESSION,
+        scoped_entries=scope,
+        **extra,
+    )
+
+
+def _session_rows(gp: GitProject, scope: frozenset[str]) -> dict[str, EntryRow]:
+    report, why = judge_scratch_root(_scoped_sources(gp, scope))
+    assert report is not None, why
+    sub = next(sub for sub in report.sessions if Path(sub.root).name == _SESSION)
+    return {row.name: row for row in sub.rows}
+
+
+class TestAnUnjudgedRowFailsClosed:
+    """An entry a scoped run only walked is marked so in data, and nothing can act on it."""
+
+    def test_an_entry_outside_the_scope_is_marked_unjudged(self, gp: GitProject) -> None:
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/neighbour.log", b"noise\n")
+
+        rows = _session_rows(gp, frozenset({"done.log"}))
+
+        assert rows["done.log"].judged
+        assert not rows["neighbour.log"].judged
+        assert rows["neighbour.log"].reasons == (scratch_sweep.UNJUDGED_REASON,)
+
+    def test_an_unjudged_row_is_never_actionable_whatever_its_verdict(
+        self, gp: GitProject
+    ) -> None:
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/neighbour.log", b"noise\n")
+        row = _session_rows(gp, frozenset({"done.log"}))["neighbour.log"]
+
+        for verdict in (Verdict.DISPOSABLE, Verdict.UNCERTAIN):
+            forged = dataclasses.replace(row, verdict=verdict, ttl_hold=verdict)
+            assert pending_verdict(forged) is Verdict.STUCK
+
+    def test_an_empty_scope_judges_nothing(self, gp: GitProject) -> None:
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/neighbour.log", b"noise\n")
+
+        rows = _session_rows(gp, frozenset())
+
+        assert rows
+        assert not any(row.judged for row in rows.values())
+
+    def test_a_scope_name_that_is_not_a_child_of_the_session_is_not_judged(
+        self, gp: GitProject
+    ) -> None:
+        gp.tree.file(f"{_SIBLING}/other.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        report, why = judge_scratch_root(_scoped_sources(gp, frozenset({_SIBLING})))
+        assert report is not None, why
+
+        top = {row.name: row for row in report.rows}
+
+        assert not top[_SIBLING].judged
+        assert not any(sub.root.endswith(_SIBLING) for sub in report.sessions)
+
+    def test_a_scoped_run_refuses_a_walk_cursor(self, gp: GitProject, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.scratch_walk_cursor import WalkCursor
+
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        cursor = WalkCursor(tmp_path / "cursor.json")
+        cursor.record(str(gp.tree.root), _SIBLING)
+
+        with pytest.raises(ValueError, match="cursor"):
+            judge_scratch_root(_scoped_sources(gp, frozenset({"done.log"}), walk_cursor=cursor))
+
+    def test_retire_never_reads_or_moves_the_walk_cursor(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import scratch_walk_cursor
+
+        touched: list[str] = []
+        monkeypatch.setattr(
+            scratch_walk_cursor.WalkCursor, "start", lambda *_a: touched.append("start")
+        )
+        monkeypatch.setattr(
+            scratch_walk_cursor.WalkCursor, "record", lambda *_a: touched.append("record")
+        )
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - 7200)
+
+        _retire(gp, "done.log", dry_run=False)
+
+        assert touched == []
+
+
+class TestRetireOutputNamesOnlyTheNamedEntries:
+    def test_the_dry_run_has_one_line_per_named_entry_and_no_placeholder(
+        self, gp: GitProject
+    ) -> None:
+        gp.clone(f"{_SIBLING}/repo")
+        gp.tree.file(f"{_SESSION}/neighbour.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/also.log", b"noise\n")
+
+        result = _retire(gp, "done.log", "also.log")
+
+        assert [line.entry for line in result.lines] == ["done.log", "also.log"]
+        assert not any(scratch_sweep.UNJUDGED_REASON in line.text for line in result.lines)
+        assert not any("neighbour" in line.text or _SIBLING in line.text for line in result.lines)
+
+
+class TestHoldsTheScopeMustKeep:
+    def test_an_alternates_pointer_from_a_sibling_session_refuses_it(self, gp: GitProject) -> None:
+        gp.clone(f"{_SESSION}/lender")
+        borrower = gp.clone(f"{_SIBLING}/borrower")
+        alternates = borrower / ".git" / "objects" / "info" / "alternates"
+        alternates.parent.mkdir(parents=True, exist_ok=True)
+        alternates.write_text(f"{gp.tree.root / _SESSION / 'lender' / '.git' / 'objects'}\n")
+
+        result = _retire(gp, "lender")
+
+        assert result.refused
+        assert "depends on" in _text(result, "lender")
+
+    def test_a_process_at_the_session_root_holds_a_plain_child(self, gp: GitProject) -> None:
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - 7200)
+        cwds = {1: gp.tree.root / _SESSION}
+
+        result = _retire(gp, "done.log", cwds=cwds)
+
+        assert result.refused
+        assert (gp.tree.root / _SESSION / "done.log").exists()
 
 
 class TestTheVerdictEqualsTheWholeRootOne:
