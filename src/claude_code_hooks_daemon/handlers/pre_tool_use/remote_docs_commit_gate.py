@@ -56,8 +56,10 @@ logger = logging.getLogger(__name__)
 
 _MARKDOWN_SUFFIX: Final[str] = ".md"
 _FALLBACK_REMOTE_DOCS_DIR: Final[str] = "remote-docs"
-# Added, Copied, Modified: a Deleted path is not a document being introduced.
-_INTRODUCED_STATUSES: Final[str] = "ACM"
+# Added, Copied, Modified, Renamed: a Deleted path is not a document being
+# introduced. A Renamed entry's path is its destination, which is what lands
+# in the tree, so a document moved in is judged like one added.
+_INTRODUCED_STATUSES: Final[str] = "ACMR"
 
 
 def _rule_staged_provenance() -> Rule:
