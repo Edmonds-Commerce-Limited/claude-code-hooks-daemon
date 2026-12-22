@@ -20,6 +20,7 @@ from tests.unit.handlers.pre_tool_use.test_quarantine_artefact_read_guard import
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_read_guard as guard
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
@@ -86,3 +87,39 @@ def test_a_glob_that_reaches_no_artefact_keeps_its_verdict(
 ) -> None:
     command = command_template.format(docs=project / "docs")
     assert _decision(handler, project, command) == Decision.ALLOW
+
+
+@pytest.fixture
+def empty_project(
+    tmp_path: Path, handler: QuarantineArtefactReadGuardHandler, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A project holding no protected file at all."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("ok")
+    _indexed(handler, tmp_path, monkeypatch)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $UNSET/*",
+        "cat $HOME/notes/*.md",
+        "head -n 5 ${LOGDIR}/x*.log",
+        "P=$(pwd) && cat $P/*",
+    ],
+)
+def test_a_glob_under_an_unknown_directory_is_allowed_when_no_protected_file_exists(
+    handler: QuarantineArtefactReadGuardHandler, empty_project: Path, command: str
+) -> None:
+    assert _decision(handler, empty_project, command) == Decision.ALLOW
+
+
+def test_a_glob_under_an_unknown_directory_is_not_judged_without_an_index(
+    handler: QuarantineArtefactReadGuardHandler,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(guard, "resolve_project_root", lambda: None)
+    verdict = handler._bash_mention("cat $UNSET/*", handler._effective_globs(), str(tmp_path))
+    assert verdict == guard._NOT_JUDGED_PATTERN
