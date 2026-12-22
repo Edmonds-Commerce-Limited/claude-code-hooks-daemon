@@ -1,6 +1,6 @@
 # Callout: `scratch retire` and the sweep stop counting finished background commands as users (GitHub #1017)
 
-**Plan**: none (bug fix)
+**Plan**: none (GitHub #1017)
 **Audience**: operators
 
 A command run with `run_in_background` is recorded by the background tracker. With no pid to watch, its record held every scratch entry it named for `scratch.background_record_max_age_hours` (24 hours by default), long after it ended, so `scratch retire` refused a finished clone as "in use [LIVE]". Two changes:
