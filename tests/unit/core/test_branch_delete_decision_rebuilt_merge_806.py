@@ -197,8 +197,10 @@ def test_a_chain_of_rebuilt_merges_needs_no_patch_search(
 def test_a_chain_with_a_change_of_its_own_at_any_level_is_not_held(
     world: World, level: str
 ) -> None:
-    extra = {f"{level}_extra": "hand-made.txt"}
-    _chained_ci_merge(world, **extra)
+    if level == "lower":
+        _chained_ci_merge(world, lower_extra="hand-made.txt")
+    else:
+        _chained_ci_merge(world, upper_extra="hand-made.txt")
     verdict = world.decide(["ci/topic"], Scope.REMOTE)["ci/topic"]
     assert not verdict.allowed
     assert verdict.unproven
