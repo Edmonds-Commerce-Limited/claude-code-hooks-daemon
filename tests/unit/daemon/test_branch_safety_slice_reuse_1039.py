@@ -100,7 +100,7 @@ def small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _run(world: World, between: Callable[[], None] | None = None) -> DeletionReport:
+def _run(world: World, between: Callable[[], object] | None = None) -> DeletionReport:
     """A dry-run ``until_judged`` batch; ``between`` runs once, after the first slice."""
     fired: list[bool] = []
 
@@ -121,7 +121,7 @@ def _run(world: World, between: Callable[[], None] | None = None) -> DeletionRep
     )
 
 
-def _tier(report: DeletionReport, name: str) -> str:
+def _tier(report: DeletionReport, name: str) -> str | None:
     return next(c.tier for c in report.classifications if c.name == name)
 
 

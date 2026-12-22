@@ -452,7 +452,7 @@ def decide_deletions(
     word_stale_default: bool = True,
     holder_lines: Sequence[str] | None = None,
     own_copy_proves: bool = False,
-    budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
+    budget: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
@@ -475,6 +475,9 @@ def decide_deletions(
 
     ``budget`` is the seconds the superseded proofs of the whole batch may spend between
     them (``clock`` times it); a branch the budget leaves unproven is refused and says so.
+    None takes the budget of the enclosing :func:`proof_run` slice, else the hook budget.
+    Inside a :func:`proof_run` the same batch is decided once a slice: a repeat call with
+    the same arguments returns that decision.
 
     ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
@@ -492,14 +495,59 @@ def decide_deletions(
     be a holder: no pair or chain of candidates vouches for each other.
     """
     names = sorted(set(candidates))
+    run = _RUN.get()
+    if budget is None:
+        budget = (
+            run.budget
+            if run is not None and run.budget is not None
+            else Timeout.CHAIN_DEADLINE_DEFAULT
+        )
+    memo_key = (
+        None
+        if run is None
+        else (
+            str(repo),
+            config.model_dump_json(),
+            default,
+            tuple(names),
+            scope,
+            None if live_tips is None else tuple(sorted(live_tips.items())),
+            tuple(refusals),
+            live_check,
+            ignore_checkouts,
+            word_stale_default,
+            None if holder_lines is None else tuple(holder_lines),
+            own_copy_proves,
+            budget,
+            clock,
+        )
+    )
+    if run is not None and memo_key in run.memo:
+        # The same batch, decided already in this slice: one slice makes one decision.
+        return dict(run.memo[memo_key])
     default_note: str | None = None
     prefix = f"{_TRACKING}{config.remote}/"
-    tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
-    if tracking is None:
-        return {name: _refuse(name, "git could not list the refs") for name in names}
-    checkouts = _checkouts(repo)
-    if checkouts is None:
-        return {name: _refuse(name, "git could not list the worktrees") for name in names}
+    snapshot_key = (str(repo), config.remote, scope.value)
+    reused = (
+        run.session.snapshots.get(snapshot_key)
+        if run is not None and run.session is not None and not run.live
+        else None
+    )
+    if reused is not None:
+        # A reused snapshot only orders holders and chooses which to check; the last slice
+        # of a run reads it live again, and every verdict comes from that slice.
+        tracking: dict[str, str] | None = reused[0]
+        checkouts: dict[str, tuple[Path, bool, bool]] | None = reused[1]
+    else:
+        tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
+        if tracking is None:
+            return {name: _refuse(name, "git could not list the refs") for name in names}
+        checkouts = _checkouts(repo)
+        if checkouts is None:
+            return {name: _refuse(name, "git could not list the worktrees") for name in names}
+        if run is not None and run.session is not None:
+            run.session.snapshots[snapshot_key] = (tracking, checkouts)
+    assert tracking is not None and checkouts is not None  # narrowed by the branches above
     if scope is Scope.LOCAL and has_no_remote(repo):
         local_default = _local_default(repo, config, tracking)
         if local_default is None:
@@ -608,7 +656,9 @@ def decide_deletions(
     finally:
         _RECORDS.reset(token)
         _flush_records(repo, config, records)
-    return decisions
+    if run is not None and memo_key is not None:
+        run.memo[memo_key] = decisions
+    return dict(decisions)
 
 
 def _flush_records(repo: Path, config: BranchesConfig, records: ProofRecords) -> None:
@@ -634,15 +684,41 @@ class ProofRun:
     #: How many times a branch's proof ran out of time at all, even when a later decision
     #: of the same run finished it: an earlier decision's verdict is then stale.
     cut: int = 0
+    #: The slice's time budget for :func:`decide_deletions`; None leaves its own default.
+    budget: float | None = None
+    #: What the slices of one run share, and whether this slice reads admission live.
+    session: ProofSession | None = None
+    live: bool = True
+    #: The batches this slice has decided, so one slice decides one batch once.
+    memo: dict[tuple[object, ...], dict[str, DeleteDecision]] = field(default_factory=dict)
+
+
+@dataclass
+class ProofSession:
+    """What the slices of one run share: the refs and worktrees the first slice read.
+
+    A later slice that is not ``live`` reuses them, to order holders and to choose which to
+    check. Never a proof: the last slice of a run is live, and every verdict is its.
+    """
+
+    snapshots: dict[
+        tuple[str, str, str], tuple[dict[str, str], dict[str, tuple[Path, bool, bool]]]
+    ] = field(default_factory=dict)
 
 
 _RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=None)
 
 
 @contextmanager
-def proof_run() -> Iterator[ProofRun]:
-    """Collect, over every :func:`decide_deletions` call inside the block, what it left unjudged."""
-    run = ProofRun()
+def proof_run(
+    session: ProofSession | None = None, *, live: bool = True, budget: float | None = None
+) -> Iterator[ProofRun]:
+    """Collect, over every :func:`decide_deletions` call inside the block, what it left unjudged.
+
+    ``session`` carries a run's snapshots from slice to slice; a slice that is not ``live``
+    reuses them, and a ``live`` slice reads them again. ``budget`` is the slice's time.
+    """
+    run = ProofRun(budget=budget, session=session, live=live)
     token = _RUN.set(run)
     try:
         yield run

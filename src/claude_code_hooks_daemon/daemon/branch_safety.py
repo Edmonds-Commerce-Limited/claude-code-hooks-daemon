@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.core import branch_records
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     OWN_COPY_TIER,
     DeleteDecision,
+    ProofSession,
     Scope,
     decide_deletions,
     detach_worktree_at,
@@ -1396,23 +1397,30 @@ MAX_PROOF_SLICES: Final[int] = 500
 
 def _classify_in_slices(
     names: Sequence[str],
-    classify_all: Callable[[], tuple[BranchClassification, ...]],
+    classify_all: Callable[[bool], tuple[BranchClassification, ...]],
     *,
     until_judged: bool,
     progress: Callable[[str], None] | None,
 ) -> tuple[BranchClassification, ...]:
-    """``classify_all()``, repeated slice by slice while it leaves branches unjudged.
+    """``classify_all(live)``, repeated slice by slice while it leaves branches unjudged.
 
     A slice that recorded no new holder check ends the loop: a re-run would do nothing more.
-    Every branch's verdict is the last slice's, so a branch judged in an early slice and
+    The first slice reads admission (the remote listing, the refs, the worktrees) live and
+    the slices after it reuse that read, which only orders holders and chooses which to
+    check. The LAST slice is always live, and every verdict returned is its: a loop that
+    ends on a reused slice takes one more, live. A branch judged in an early slice and
     unchanged is simply decided again from its records, and never delete more than a cold
     run would (a record never allows a delete by itself).
     """
     recorded_total = 0
     classifications: tuple[BranchClassification, ...] = ()
-    for _slice in range(MAX_PROOF_SLICES if until_judged else 1):
-        with proof_run() as run:
-            classifications = classify_all()
+    session = ProofSession()
+    live = True
+    limit = MAX_PROOF_SLICES if until_judged else 1
+    for number in range(limit):
+        live = live or number == limit - 1
+        with proof_run(session, live=live) as run:
+            classifications = classify_all(live)
         recorded_total += run.recorded
         if progress is not None and until_judged:
             progress(
@@ -1420,7 +1428,11 @@ def _classify_in_slices(
                 f"{recorded_total} holder checks recorded"
             )
         if run.cut == 0 or run.recorded == 0:
-            break
+            if live:
+                break
+            live = True
+            continue
+        live = False
     return classifications
 
 
@@ -1528,9 +1540,17 @@ def delete_branches(
             )
         return _explain_worktree_refusal(repo, verdict, proof)
 
+    def classify_slice(live: bool) -> tuple[BranchClassification, ...]:
+        nonlocal listing
+        if live and remote is not None and listing is not None and listing.resolved is not None:
+            # A live slice asks the remote again; a slice that reuses admission keeps the
+            # listing the last live one made.
+            listing = LazyRemoteRefs(repo, remote)
+        return tuple(explained(classify(name)) for name in names)
+
     classifications = _classify_in_slices(
         names,
-        lambda: tuple(explained(classify(name)) for name in names),
+        classify_slice,
         until_judged=until_judged,
         progress=progress,
     )
