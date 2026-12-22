@@ -44,8 +44,9 @@ v3.80.16 re-run shows no lone time-out.
 
 ### Phase 1: Design
 
-- [ ] ⬜ **Task 1.1**: Measure how proof time is spread across the branches of a large
-  batch, using a fixture of rebuilt merges and plain superseded branches.
+- [x] ✅ **Task 1.1**: Measure how proof time is spread across the branches of a large
+  batch, using a fixture of rebuilt merges and plain superseded branches. Result:
+  [MEASUREMENT.md](MEASUREMENT.md).
 - [x] ✅ **Task 1.2**: Design chosen by the coordinator (2026-12-22), following the owner's
   word that time limits must never stop a large batch: a **resumable** batch, not only a
   per-branch floor. Each branch's verdict is recorded against its tip; each run takes
