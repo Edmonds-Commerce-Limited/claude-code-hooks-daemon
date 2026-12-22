@@ -60,10 +60,17 @@ from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     DECIDER_AGENT_TYPE,
-    PROMPT_MARKER,
     REVIEW_AGENT_TYPES,
-    REVIEWER_AGENT_TYPE,
     prompt_nonce,
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    PROMPT_MARKER as PROMPT_MARKER,  # re-export: callers name it here
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    REVIEWER_AGENT_TYPE as REVIEWER_AGENT_TYPE,  # re-export: callers name it here
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    STORE_MARKER as STORE_MARKER,  # re-export: callers name it here
 )
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
@@ -154,6 +161,9 @@ _CANCELLED = "cancelled"
 _FAILURES = "failures"
 #: Agreed votes the removal-rate window deferred, by verdict id (D5).
 _DEFERRALS = "deferrals"
+#: Where a reviewer's request lives when it is not in the session's own store (#895),
+#: by agent key; written into the SESSION's store when the dispatch is bound.
+_POINTERS = "pointers"
 _DIGEST_FILE = "digest.json"
 _ENTRY_KEY = re.compile(r"[0-9a-f]{64}")
 
@@ -545,6 +555,36 @@ class RejectRequest:
 
 
 @dataclass(frozen=True)
+class AgentPointer:
+    """Where the request a reviewer agent was dispatched for is stored (#895).
+
+    Filed in the SESSION's own store when the dispatch is bound, so the recorder finds
+    the requesting repository's store from the stopping agent's id, never from the
+    reviewer's own transcript.
+    """
+
+    agent_id: str
+    nonce: str
+    #: The absolute path of the store holding the request, dispatch and verdict.
+    store: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "agent_id": self.agent_id,
+            "nonce": self.nonce,
+            "store": self.store,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AgentPointer:
+        _schema(data)
+        return cls(
+            agent_id=_str(data, "agent_id"), nonce=_str(data, "nonce"), store=_str(data, "store")
+        )
+
+
+@dataclass(frozen=True)
 class DispatchRecord:
     """The daemon-observed binding of a request nonce to the reviewer agent it dispatched."""
 
@@ -887,6 +927,23 @@ class RejectStore:
                 raise RejectError(f"the dispatch record {path} is not named by its nonce")
             records.append(record)
         return records
+
+    def create_pointer(self, pointer: AgentPointer) -> bool:
+        """Record where a reviewer's request lives; False when the agent already has one.
+
+        Created exclusively, so a pointer is never replaced once the binder wrote it.
+        """
+        return self._create(_POINTERS, agent_key(pointer.agent_id), pointer.to_dict())
+
+    def read_pointer(self, agent_id: str) -> AgentPointer | None:
+        """The pointer filed for ``agent_id``, or None; RejectError when it is damaged."""
+        data = self._read(_POINTERS, agent_key(agent_id))
+        if data is None:
+            return None
+        pointer = AgentPointer.from_dict(data)
+        if pointer.agent_id != agent_id:
+            raise RejectError(f"the pointer for agent {agent_id!r} names another agent")
+        return pointer
 
     def write_failure(self, record: FailureRecord) -> None:
         """Record a review that ended with no verdict; an existing record is kept."""
@@ -2705,6 +2762,13 @@ def clean_reasons(text: str) -> str:
 
 
 def _check_quotable(label: str, text: str) -> None:
+    if STORE_MARKER in text:
+        # The store line is the daemon's alone: quoted text carrying it could name a
+        # store of the caller's choosing (#895).
+        raise RejectRefusedError(
+            f"{label} {text!r} carries the review store marker; the review prompt names "
+            "its own store, so quoted text may not"
+        )
     for char in text:
         if unicodedata.category(char) in _REFUSED_CATEGORIES:
             raise RejectRefusedError(
@@ -2811,6 +2875,14 @@ def _read_only_line(default_sha: str, tip: str) -> str:
     )
 
 
+def _store_lines(store: Path | None) -> list[str]:
+    """The prompt's store line (#895): the second line, naming the store the request is in."""
+    if store is None:
+        return []
+    _check_quotable("store", str(store))
+    return [f"{STORE_MARKER}{store}"]
+
+
 def compose_prompt(
     *,
     nonce: str,
@@ -2828,8 +2900,14 @@ def compose_prompt(
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
     bases_unread: str = "",
+    store: Path | None = None,
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
+
+    ``store`` is the state store the request is written to; when given it is the prompt's
+    second line (:func:`_store_lines`), and the prompt is byte-identical to one composed
+    without it apart from that line.
+
 
     Composed from git facts and the stored keep history only, never from caller text.
     Deterministic and without a trailing newline, so its sha256 is a stable identity.
@@ -2860,6 +2938,7 @@ def compose_prompt(
             _check_quotable("earlier keep reason", reason)
     lines = [
         f"{PROMPT_MARKER}{nonce}",
+        *_store_lines(store),
         "",
         f"You are the DEFENDER of the unmerged work on {subject.described} at tip {tip}, "
         "measured against "
@@ -3054,8 +3133,11 @@ def compose_decider_prompt(
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
     bases_unread: str = "",
+    store: Path | None = None,
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
+
+    ``store`` as in :func:`compose_prompt`.
 
     ``defence`` is the vote-2 verdict being decided; None when vote 2 gave no answer,
     which counts as keep (D6). ``evidence`` says why vote 3 runs. ``bases`` as in
@@ -3089,6 +3171,7 @@ def compose_decider_prompt(
             vote_two += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
     lines = [
         f"{PROMPT_MARKER}{nonce}",
+        *_store_lines(store),
         "",
         f"You are vote 3, the final DECIDER on the unmerged work on {subject.described} at "
         f"tip {tip}, measured against "
@@ -3225,6 +3308,7 @@ def issue_requests(
                 bases=bases,
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
+                store=route.store.root,
             )
         else:
             prompt = compose_prompt(
@@ -3243,6 +3327,7 @@ def issue_requests(
                 bases=bases,
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
+                store=route.store.root,
             )
         request = RejectRequest(
             nonce=nonce,
