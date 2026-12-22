@@ -147,7 +147,7 @@ def run_scratch_deletion(
         except OSError as exc:
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
-        held = _held_reason(path, info.st_mode, name, in_use, root)
+        held = held_reason(path, info.st_mode, name, in_use, root)
         if held:
             skipped.append((name, held))
             continue
@@ -201,7 +201,7 @@ def run_scratch_deletion(
     return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
 
 
-def _held_reason(
+def held_reason(
     path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path
 ) -> str:
     """Why ``path`` must not be deleted now; "" when nothing holds it.

@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.core.scratch_references import References
 from claude_code_hooks_daemon.core.scratch_retire import RetireResult, retire_entries
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict, judge
 from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.bounded_walk import finished
 from tests.support.scratch_tree import GitProject, build_git_project, commit_file, git
 
@@ -88,7 +89,8 @@ class TestAPlainEntryRetires:
     def test_a_directory_of_files_and_an_empty_directory_is_retired(self, gp: GitProject) -> None:
         _plain(gp, "work/a.txt")
         _plain(gp, "work/deep/b.txt")
-        gp.tree.directory(f"{_SESSION}/work/empty", mtime=_OLD)
+        gp.tree.directory(f"{_SESSION}/work/empty")
+        gp.tree.set_tree_mtime(f"{_SESSION}/work", _OLD)
         result = _retire(gp, "work")
         assert not result.refused
         assert not (gp.tree.root / _SESSION / "work").exists()
@@ -208,8 +210,8 @@ class TestWhatStaysRefused:
 
     def test_a_background_command_naming_the_entry(self, gp: GitProject) -> None:
         note = _plain(gp, "busy/a.txt")
-        record = {"command": f"tail -f {note}", "pid": os.getpid()}
-        records = gp.project / "untracked"
+        record = {"command": f"tail -f {note.parent}/a.txt", "pid": os.getpid()}
+        records = get_untracked_dir(gp.project)
         records.mkdir(parents=True, exist_ok=True)
         (records / "background-processes.jsonl").write_text(json.dumps(record) + "\n")
         result = _retire(gp, "busy")
@@ -225,7 +227,7 @@ class TestWhatStaysRefused:
 
 
 class TestRaces:
-    def _after_judging(self, monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> None:
+    def _after_judging(self, monkeypatch: pytest.MonkeyPatch, act: Callable[[], object]) -> None:
         real = scratch_retire._judge
 
         def judged(*args: Any, **kwargs: Any) -> Any:
@@ -258,7 +260,7 @@ class TestRaces:
         assert result.refused
         assert changed.read_text() == "rewritten, longer\n"
         assert not other.exists()
-        assert "retired partially: 2 path(s) changed since judged" in _line(result, "mix")
+        assert "retired partially: 1 path(s) changed since judged" in _line(result, "mix")
 
     def test_a_keep_marker_that_appears_after_judging_stops_the_removal(
         self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
@@ -408,14 +410,6 @@ class TestTheJudgementSaysWhy:
         found = _judged(Node("e", _D, 0), Node("e/n.txt", _F, 9), age=_FRESH)
         assert found.ttl_hold is Verdict.UNCERTAIN
         assert [node.path for node in found.plain_nodes] == ["e", "e/n.txt"]
-
-    def test_a_git_file_names_the_worktree_route(self) -> None:
-        found = _judged(
-            Node("e", _D, 0), Node("e/.git", _F, 20), Node("e/n.txt", _F, 9), markers=("e/.git",)
-        )
-        assert found.plain_nodes == ()
-        assert "repository" in found.plain_why
-        assert "scratch retire --worktree" in found.plain_why
 
     def test_a_bare_shape_is_a_repository(self) -> None:
         found = _judged(

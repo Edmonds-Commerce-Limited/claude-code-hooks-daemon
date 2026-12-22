@@ -59,6 +59,12 @@ class Node:
     size: int
     #: True only for a directory the walk listed and found with no children.
     empty: bool = False
+    #: The inode's identity and last write as the walk's ``lstat`` read them, so a later
+    #: removal can tell the node it judged from one that replaced or changed it (#1050).
+    #: Left out of equality: two reads of the same path are the same node of the entry.
+    dev: int = field(default=0, compare=False)
+    ino: int = field(default=0, compare=False)
+    mtime_ns: int = field(default=0, compare=False)
 
 
 @dataclass
@@ -202,7 +208,17 @@ class _Walk:
                 children = sorted(child.name for child in listing)
         except OSError as exc:
             return f"directory {rel} could not be listed: {type(exc).__name__}"
-        self.stats.nodes.append(Node(rel, kind, 0, empty=not children))
+        self.stats.nodes.append(
+            Node(
+                rel,
+                kind,
+                0,
+                empty=not children,
+                dev=info.st_dev,
+                ino=info.st_ino,
+                mtime_ns=info.st_mtime_ns,
+            )
+        )
         for child in children:
             reason = self._budget.spend()
             if reason:
@@ -238,7 +254,16 @@ class _Walk:
             seen.names += 1
 
     def _record_leaf(self, rel: str, kind: NodeKind, info: os.stat_result) -> None:
-        self.stats.nodes.append(Node(rel, kind, info.st_size))
+        self.stats.nodes.append(
+            Node(
+                rel,
+                kind,
+                info.st_size,
+                dev=info.st_dev,
+                ino=info.st_ino,
+                mtime_ns=info.st_mtime_ns,
+            )
+        )
         # Disk use, not apparent size: a sparse file's holes take no space, and
         # counting them held the bytes cap at block over almost-empty disk (#732).
         self.stats.bytes += info.st_blocks * _BLOCK_BYTES

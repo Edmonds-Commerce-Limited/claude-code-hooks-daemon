@@ -218,7 +218,7 @@ P3_BUDGET_NOTE = "the P3 hashing budget ran out: later files were not hashed and
 
 @dataclass(frozen=True)
 class EntryRow:
-    """One entry's line of the report. Holds no node list."""
+    """One entry's line of the report. Holds no node list, bar :attr:`plain_nodes`."""
 
     name: str
     kind: NodeKind
@@ -263,6 +263,11 @@ class EntryRow:
     #: True when the row is due by its maximum lifetime alone (:attr:`EntryAge.lifetime_only`):
     #: the apply step re-checks such an entry against unreadable processes of our own.
     lifetime_only: bool = False
+    #: :attr:`Judgement.plain_nodes` / :attr:`Judgement.plain_why`: the inventory of an
+    #: UNCERTAIN entry of plain content, and why one is not. Read only by ``scratch retire``
+    #: (GitHub #1050); the sweep holds such an entry whatever they say.
+    plain_nodes: tuple[Node, ...] = ()
+    plain_why: str = ""
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -1273,6 +1278,8 @@ def _judge_entry(
         idle_seconds=age.age_seconds,
         released_by_finished=released,
         releasable_worktrees=releasable,
+        plain_nodes=judgement.plain_nodes,
+        plain_why=judgement.plain_why,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
 
@@ -1423,7 +1430,9 @@ def _render_filing(ordered: list[EntryRow], *, max_listed: int) -> list[str]:
 def _row_json(row: EntryRow) -> dict[str, Any]:
     document: dict[str, Any] = {}
     for key, value in vars(row).items():
-        if isinstance(value, enum.Enum):
+        if key == "plain_nodes":
+            document["plain_node_count"] = len(value)
+        elif isinstance(value, enum.Enum):
             document[key] = value.value
         elif isinstance(value, tuple):
             document[key] = [item.value if isinstance(item, enum.Enum) else item for item in value]

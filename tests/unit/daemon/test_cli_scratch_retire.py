@@ -42,8 +42,11 @@ def _retire(
     *entries: str,
     dry_run: bool = False,
     sid: str | None = _SID,
+    now: bool = False,
 ) -> int:
-    args = argparse.Namespace(project_root=project, entries=list(entries), dry_run=dry_run)
+    args = argparse.Namespace(
+        project_root=project, entries=list(entries), dry_run=dry_run, now=now
+    )
     environ = {} if sid is None else {"CLAUDE_CODE_SESSION_ID": sid}
     return cmd_scratch_retire(
         args, environ=environ, cwd=project, process_cwds=lambda: {1: Path("/elsewhere")}
@@ -65,6 +68,31 @@ class TestParser:
         bare = build_parser().parse_args(["scratch", "retire", "--worktree", "/x"])
         assert bare.entries == []
         assert bare.worktree == "/x"
+
+
+class TestNowFlag:
+    def test_the_parser_reads_now(self) -> None:
+        assert build_parser().parse_args(["scratch", "retire", "a", "--now"]).now is True
+        assert build_parser().parse_args(["scratch", "retire", "a"]).now is False
+
+    def test_now_retires_young_plain_content_and_its_line_says_it_is_final(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        entry = _new(project, "notes")
+        (entry / "note.md").write_text("a note\n")
+        capsys.readouterr()
+        assert _retire(project, "notes") == 1
+        assert entry.exists()
+        assert _retire(project, "notes", now=True) == 0
+        assert "no archive" in capsys.readouterr().out
+        assert not entry.exists()
+
+    def test_the_help_says_the_removal_is_final(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch", "retire", "--help"])
+        text = " ".join(capsys.readouterr().out.split())
+        assert "no archive" in text
+        assert "--now" in text
 
 
 class TestRetire:
@@ -104,7 +132,7 @@ class TestRetire:
         out = capsys.readouterr().out.strip().splitlines()
         assert len(out) == 2
         assert "work" in out[0]
-        assert "UNCERTAIN" in out[0]
+        assert "--now" in out[0]
         assert "retired" in out[1]
         assert work.exists()
         assert not good.exists()
