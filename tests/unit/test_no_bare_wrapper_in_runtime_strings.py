@@ -22,6 +22,9 @@ _BARE = re.compile(
 _ALLOWED: dict[str, str] = {
     "core/hook_result.py": "recovery carve-out names both spellings on purpose",
     "core/project_context.py": "the self-install symlink target is the root wrapper by definition",
+    "core/worktree_daemon_runtime.py": (
+        "the self-install shim link's expected target, compared, never shown as a command"
+    ),
     "daemon/paths.py": "repair hints are built from an explicit daemon directory, not the root",
     "install/forwarder_generator.py": "generated shell messages; no Python mode is available",
     "issue_report/reproduction.py": "list of launcher spellings the reproduction scrubber knows",

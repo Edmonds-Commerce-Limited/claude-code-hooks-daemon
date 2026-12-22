@@ -517,6 +517,7 @@ def decide_deletions(
     check = live_check or _process_live_check
     batch = set(names)
     deadline = clock() + budget
+    proofs = _ProofBudget(total=budget)
     wording: dict[str, Callable[[], str | None]] = {}
     labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
     staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
@@ -542,6 +543,7 @@ def decide_deletions(
             own_copy_proves=own_copy_proves,
             deadline=deadline,
             clock=clock,
+            proofs=proofs,
             wording=wording,
             labelling=labelling,
             staleness=staleness,
@@ -630,6 +632,7 @@ def _decide_one(
     own_copy_proves: bool = False,
     deadline: float,
     clock: Callable[[], float],
+    proofs: _ProofBudget,
     wording: dict[str, Callable[[], str | None]],
     labelling: dict[str, Callable[[], tuple[str, ...]]],
     staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]],
@@ -717,6 +720,8 @@ def _decide_one(
         return finish(_refuse(name, f"{name} {until_merged}", tip))
     held: _Held | None = None
     if proof is None and live_tips is not None and default_fresh and name not in held_names:
+        earlier = proofs.spent
+        started = clock()
         try:
             held = _superseded(
                 repo,
@@ -737,14 +742,18 @@ def _decide_one(
                     name=name,
                     allowed=False,
                     tip=tip,
-                    refusal=(
-                        f"{name} is not proven held: the superseded proof ran out of its "
-                        "time budget before it found every commit on another branch; "
-                        "retry, or prove it another way"
+                    refusal=_out_of_time_refusal(
+                        name,
+                        len(batch),
+                        earlier=earlier,
+                        left=max(deadline - started, 0.0),
+                        total=proofs.total,
                     ),
                     unproven=True,
                 )
             )
+        finally:
+            proofs.spent += clock() - started
     if held is not None:
         decision = DeleteDecision(
             name,
@@ -1017,6 +1026,39 @@ class SupersededOutOfTime(Exception):
     """The superseded proof used its whole time budget without finding a holder."""
 
 
+@dataclass
+class _ProofBudget:
+    """One batch's superseded-proof budget: ``total`` seconds, ``spent`` by proofs so far."""
+
+    total: float
+    spent: float = 0.0
+
+
+def _out_of_time_refusal(
+    name: str, batch_size: int, *, earlier: float, left: float, total: float
+) -> str:
+    """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
+
+    The budget belongs to the whole batch, so a branch whose proof began after earlier
+    branches' proofs had spent some of it (``earlier`` seconds, leaving ``left`` of
+    ``total``) had less than the whole. Re-running the same batch meets the same limit;
+    deciding the branch on its own gives it all of ``total``. A branch whose proof had
+    the whole budget gets no such advice: alone it would meet the same limit.
+    """
+    head = (
+        f"{name} is not proven held: the superseded proof ran out of its time budget "
+        "before it found every commit on another branch"
+    )
+    if batch_size > 1 and earlier > 0:
+        return (
+            f"{head}; that budget is shared by this batch of {batch_size} branches, and "
+            f"this branch's proof began with {left:.1f} s left of the {total:.1f} s, so "
+            "it was not fully judged; decide it one branch per command for the whole "
+            "budget, or prove it another way"
+        )
+    return f"{head}; retry, or prove it another way"
+
+
 @dataclass(frozen=True)
 class _Held:
     """The surviving refs that hold a branch's work: ``branches`` (bare names) and all labels.
@@ -1080,18 +1122,32 @@ def _all_rebuilt(repo: Path, merges: Collection[str], default_ref: str) -> bool:
     """Whether every one of ``merges`` is a clean merge of parents the default holds.
 
     Such a merge holds nothing a person wrote (:func:`is_clean_merge`), so the default,
-    which holds both parents, holds every line of it (#806). Anything else (a parent the
-    default lacks, or a merge that is not clean) is not shown here and goes to the search.
+    which holds both parents, holds every line of it (#806). A parent may also be another
+    of ``merges`` (a chain of rebuilt merges, #1038): it is proven first, bottom up, and
+    counts only once it is shown rebuilt itself, so every level gets its own tree check.
+    Anything else (a parent the default lacks and no proven merge is, or a merge that is
+    not clean) is not shown here and goes to the search.
     """
-    return bool(merges) and all(_rebuilt_on(repo, merge, default_ref) for merge in merges)
-
-
-def _rebuilt_on(repo: Path, merge: str, default_ref: str) -> bool:
-    """Whether ``merge`` is exactly the clean merge of parents ``default_ref`` holds."""
-    parents = merge_parents(repo, merge)
-    if parents is None or not all(_is_ancestor(repo, p, default_ref) for p in parents):
+    pending = set(merges)
+    if not pending:
         return False
-    return is_clean_merge(repo, merge, parents)
+    parents: dict[str, tuple[str, ...]] = {}
+    for merge in pending:
+        found = merge_parents(repo, merge)
+        if found is None:
+            return False
+        parents[merge] = tuple(found)
+    outside = {p for found in parents.values() for p in found if p not in pending}
+    if not all(_is_ancestor(repo, p, default_ref) for p in outside):
+        return False
+    proven: set[str] = set()
+    while pending:
+        ready = {m for m in pending if all(p in proven or p in outside for p in parents[m])}
+        if not ready or not all(is_clean_merge(repo, m, parents[m]) for m in ready):
+            return False
+        proven |= ready
+        pending -= ready
+    return True
 
 
 def _shares_history(repo: Path, tip: str, default_ref: str) -> bool:

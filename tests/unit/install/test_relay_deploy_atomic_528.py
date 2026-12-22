@@ -16,10 +16,12 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import TransportConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.install import relay_deploy
 from claude_code_hooks_daemon.install.relay_deploy import (
     SHA256SUMS_ASSET_NAME,
@@ -61,7 +63,7 @@ def running_relay(tmp_path: Path) -> Iterator[Path]:
         yield target
     finally:
         process.kill()
-        process.wait(timeout=10)
+        process.wait(timeout=Timeout.PROCESS_DEATH_WAIT)
 
 
 def _new_bytes() -> bytes:
@@ -74,7 +76,7 @@ def _leftovers(target: Path) -> list[str]:
     return sorted(p.name for p in target.parent.iterdir() if p.name != target.name)
 
 
-def _transport(target: Path, source: str) -> TransportConfig:
+def _transport(target: Path, source: Literal["build", "download"]) -> TransportConfig:
     return TransportConfig(relay_source=source, relay_binary=str(target))
 
 

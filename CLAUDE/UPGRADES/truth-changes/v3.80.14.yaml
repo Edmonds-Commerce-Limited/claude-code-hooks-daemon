@@ -1,0 +1,21 @@
+# Added at the v3.80.14 release preparation: issue #1020 changed what the
+# installed Worktree core document asserts about daemons in worktrees, which a
+# project's own docs are likely to repeat.
+version: "3.80.14"
+
+truth_changes:
+  - topic: install-and-upgrade
+    id: daemon-per-worktree
+    was: >
+      Each linked git worktree gets its own daemon: re-run the installer
+      inside a new worktree, and its hooks start and talk to that worktree's
+      own daemon on its own socket.
+    now: >
+      A linked git worktree never has a daemon of its own. Its hooks never
+      build a venv, start a daemon or talk to one an older version left
+      there; they print "Not active in this linked git worktree" with the
+      main checkout's path, and the installers and the worktree's
+      `bin/hooks-daemon` refuse there. Sub-agents working in a worktree keep
+      the main checkout's guards; a Claude session whose project is the
+      worktree itself runs without them, so start sessions from the main
+      checkout.

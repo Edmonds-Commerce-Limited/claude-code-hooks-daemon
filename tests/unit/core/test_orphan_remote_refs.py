@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.orphan_remote_refs import delete_orphans, find_orphans
 
 _GIT = "git"
@@ -21,7 +22,11 @@ _GIT = "git"
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        [_GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30
+        [_GIT, "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=Timeout.GIT_WORKTREE,
     ).stdout.strip()
 
 
@@ -61,7 +66,7 @@ def _ref_exists(repo: Path, ref: str) -> bool:
         subprocess.run(
             [_GIT, "-C", str(repo), "show-ref", "--verify", "--quiet", ref],
             check=False,
-            timeout=30,
+            timeout=Timeout.GIT_WORKTREE,
         ).returncode
         == 0
     )
@@ -148,6 +153,18 @@ def test_a_symref_made_plain_after_the_proof_is_not_deleted(repo: Path) -> None:
     assert deleted == ()
     assert len(failed) == 1 and "refs/remotes/backup/HEAD" in failed[0]
     assert _tip(repo, "refs/remotes/backup/HEAD") == _tip(repo, "side")
+
+
+def test_a_plain_ref_made_symbolic_after_the_proof_never_deletes_its_target(repo: Path) -> None:
+    """The plain route must delete the ref itself, never the ref a later symref names."""
+    proven_tip = _tip(repo, "main~1")
+    _git(repo, "update-ref", "refs/remotes/backup/x", proven_tip)
+    found = find_orphans(repo, remote="origin", default="main")
+    _git(repo, "update-ref", "refs/heads/keep", proven_tip)
+    _git(repo, "update-ref", "-d", "refs/remotes/backup/x")
+    _git(repo, "symbolic-ref", "refs/remotes/backup/x", "refs/heads/keep")
+    delete_orphans(repo, found.proven)
+    assert _tip(repo, "refs/heads/keep") == proven_tip
 
 
 class TestARefDirectlyUnderRemotes:

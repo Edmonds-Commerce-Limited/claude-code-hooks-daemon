@@ -1,8 +1,8 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/settings-reference
-fetched_at: '2026-12-21T16:16:03.448097+00:00'
+fetched_at: '2026-12-21T21:38:40.338124+00:00'
 fidelity: converted
-source_sha256: 1bfaa6958fa6208f4e4f52465baf4190cf52c77a9986dcfc49ca916a72acc83c
+source_sha256: 4497d564d53745ce38a110317b860f5cc53887f5bf9e264f0b41d23f052f7539
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -451,7 +451,7 @@ For how this key applies to the startup model checks, see [Amazon Bedrock](https
 
 * **Scope**: [`Any file`](#scopes)
 * **Type**: Boolean
-  * `true`: when **Default** would resolve to a model outside `availableModels`, Claude Code resolves it to the first available model in the list
+  * `true`: a non-empty `availableModels` list [applies to **Default** too](https://code.claude.com/docs/en/model-config.md#enforce-the-allowlist-for-the-default-model)
   * `false`: this key doesn't change how **Default** resolves
 * **Default**: `false`
 
@@ -956,7 +956,7 @@ Remove [auto mode](https://code.claude.com/docs/en/permission-modes.md#eliminate
 Control which tools Claude can use without asking, which ones prompt, and which ones are blocked. Also set the default [permission mode](https://code.claude.com/docs/en/permission-modes.md) for new sessions. Every `permissions.*` key below nests under this object.
 
 * **Scope**: [`Any file`](#scopes)
-* **Type**: object with `allow`, `ask`, `deny`, `additionalDirectories`, `blockReadsOutsideWorkingDirectories`, `blockWritesOutsideWorkingDirectories`, `defaultMode`, `denyInsteadOfPrompting`, `disableBypassPermissionsMode`, and `disableAutoMode`
+* **Type**: object with keys such as `allow`, `ask`, `deny`, `additionalDirectories`, `blockReadsOutsideWorkingDirectories`, `blockWritesOutsideWorkingDirectories`, `defaultMode`, `denyInsteadOfPrompting`, `disableBypassPermissionsMode`, and `disableAutoMode`
 * **Default**: unset
 
 This example approves `npm run` commands without asking, prompts before `git push`, blocks reads of `.env`, and starts sessions in `acceptEdits`:
@@ -2343,7 +2343,7 @@ Deny sandboxed commands access to hosts outside the allowlist instead of prompti
 * **Scope**: [`User or managed`](#scopes), and `--settings`. A repository can't turn it on or off.
 * **Type**: Boolean
   * `true`: Claude Code denies sandboxed commands access to hosts outside the allowlist
-  * `false`: Claude Code allows, prompts for, or refuses a host outside the allowlist [by permission mode](https://code.claude.com/docs/en/sandbox-reference.md#hosts-outside-your-allowed-domains), unless another trusted settings file sets `true`
+  * `false`: Claude Code allows, asks you about, or refuses a host outside the allowlist [by permission mode](https://code.claude.com/docs/en/sandbox-reference.md#hosts-outside-your-allowed-domains), unless a setting such as [`allowManagedDomainsOnly`](#sandbox-network-allowmanageddomainsonly) refuses it first
 * **Default**: `false`
 
 ```json settings.json theme={null}
@@ -5547,7 +5547,7 @@ Use this key when your refresh flow writes to `.aws`; use [`awsCredentialExport`
 
 ### `awsCredentialExport`
 
-Run your own command that prints AWS credentials as JSON, so Claude Code can call [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock.md) with credentials that don't live in your `.aws` directory. Claude Code accepts the `aws sts` output shape and the flat `aws configure export-credentials` shape, and scopes the credentials to its own Bedrock client, so the shell commands Claude runs still see your ambient credentials.
+Run your own command that prints AWS credentials as JSON, so Claude Code can call [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock.md) with credentials that don't live in your `.aws` directory. Claude Code accepts the `aws sts` output shape and the flat `aws configure export-credentials` shape, and scopes the credentials to its own Bedrock client. The shell commands Claude runs can still see your ambient credentials.
 
 * **Scope**: [`Any file`](#scopes)
 * **Type**: string, a shell command line
@@ -6380,9 +6380,12 @@ Have Claude Code on WSL read managed settings from the Windows policy chain, wit
 }
 ```
 
-Once an admin source turns the chain on, HKCU policy joins it on WSL only when HKCU also sets the key to `true`. That copy doesn't turn the chain on by itself. A Windows source that contains only this key, set to `true` or `false`, doesn't count as a policy source, so a lower-priority source still supplies the policy. This key has no effect on native Windows.
+Once an admin source turns the chain on, HKCU policy joins it on WSL only when HKCU also sets the key to `true`. A Windows source that contains only this key, set to `true` or `false`, doesn't count as a policy source, so a lower-priority source still supplies the policy. This key has no effect on native Windows.
 
-Claude Code reads `true` and `false` with or without quotes and reads `null` as removing the key. An admin-controlled Windows source that holds any other value counts as a [present admin document](https://code.claude.com/docs/en/managed-settings.md#present-admin-documents) with the chain turned on: neither `/etc/claude-code` nor HKCU applies, and a startup warning names the key. An HKLM value or Windows-folder file that exists but can't be read also keeps `/etc/claude-code` from applying whether or not the chain is on. Requires Claude Code v2.1.282 or later.
+Claude Code reads `true` and `false` with or without quotes and reads `null` as removing the key. Requires Claude Code v2.1.282 or later. On those versions, Claude Code also skips `/etc/claude-code` in these cases:
+
+* **An admin-controlled Windows source sets this key to a value other than `true`, `false`, or `null`**: it counts as a [present admin document](https://code.claude.com/docs/en/managed-settings.md#present-admin-documents) with the chain turned on. Claude Code skips HKCU too, and a startup warning names the key.
+* **A managed settings file under `C:\Program Files\ClaudeCode\` exists but can't be read, or the HKLM value is too large to read**: the skip applies with the chain on or off.
 
 ## Global config settings
 

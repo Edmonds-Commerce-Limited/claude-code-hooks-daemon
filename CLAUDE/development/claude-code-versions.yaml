@@ -358,6 +358,21 @@ releases:
       reviewed through, so FROM and TO are the same and there is nothing to
       classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
       not recorded as the tested version.
+  v3.80.14:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-21"
+    reviewed_through: "2.1.353"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261221-claude-code-review-v3.80.14.md
+    note: >-
+      The release host still runs Claude Code 2.1.353, the version v3.80.13
+      reviewed through, so FROM and TO are the same and there is no changelog
+      entry to classify. The recaptured memory page now states that a
+      subdirectory's .claude/rules/ files load on demand; the instructions
+      contract gained fact G3-12, G5-02 moved to the reworded compaction
+      sentence, and META.json moved to the new capture. No impact on the
+      daemon. The hook contract is still audited at 2.1.296, so 2.1.353 is
+      not recorded as the tested version.
   v3.80.13:
     claude_code_version: unknown
     evidence: ""

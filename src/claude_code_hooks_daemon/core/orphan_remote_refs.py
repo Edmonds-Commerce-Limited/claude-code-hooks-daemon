@@ -109,23 +109,20 @@ def delete_orphans(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Remove each proven orphan; returns the refs removed and a line for each that was not.
 
-    A plain ref goes only while it still points at the tip its proof read. A symbolic
-    ref is removed with ``symbolic-ref --delete``, which refuses a ref that is no longer
-    symbolic, so one replaced by a plain ref since the proof stays.
+    Each goes through the branch-delete executor's :func:`delete_proven_ref` (#1035): a
+    plain ref only while it still points at the tip its proof read, never followed if made
+    symbolic since; a symbolic ref only while it is still symbolic.
     """
+    # Imported here, as the executor's other callers do: it is the one delete route.
+    from claude_code_hooks_daemon.core.branch_delete_exec import delete_proven_ref
+
     deleted: list[str] = []
     failed: list[str] = []
     for orphan in proven:
-        args: tuple[str, ...] = (
-            ("symbolic-ref", "--delete", orphan.ref)
-            if orphan.symbolic
-            else ("update-ref", "-d", orphan.ref, orphan.tip)
-        )
-        done = run_git(repo, *args, timeout=Timeout.GIT_CONTEXT)
-        if done.returncode == 0:
+        why = delete_proven_ref(repo, orphan.ref, orphan.tip, symbolic=orphan.symbolic)
+        if why is None:
             deleted.append(orphan.ref)
         else:
-            why = done.stderr.strip() or f"git {args[0]} exited {done.returncode}"
             failed.append(f"{orphan.ref}: not removed ({why})")
     return tuple(deleted), tuple(failed)
 

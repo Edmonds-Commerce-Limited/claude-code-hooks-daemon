@@ -998,6 +998,10 @@ class TestKnownVariables:
             ('A=1 && B=2 && cat > "$B"', {"A": "1", "B": "2"}),
             ('set -euo pipefail; OUT=o.md && cat > "$OUT"', {"OUT": "o.md"}),
             ('OUT=o.md && cat > "$OUT"; ls', {"OUT": "o.md"}),
+            # GitHub #1033: after a command, the literal holds for the rest of its
+            # chain, which runs only if the assignment did. A read after `;` (below)
+            # may run without it and stays unknown.
+            ('cd x && OUT=a && cat > "$OUT"', {"OUT": "a"}),
         ],
     )
     def test_a_literal_assignment_joined_by_and_is_known(
@@ -1010,7 +1014,8 @@ class TestKnownVariables:
         "command",
         [
             'OUT=a || cat > "$OUT"',
-            'cd x && OUT=a && cat > "$OUT"',
+            'cd x && OUT=a || cat > "$OUT"',
+            'cd x && OUT=a && ls & cat > "$OUT"',
             'ls && OUT=a; cat > "$OUT"',
             'X=1 && ls && OUT=a; cat > "$OUT"',
             'OUT=$(date) && cat > "$OUT"',

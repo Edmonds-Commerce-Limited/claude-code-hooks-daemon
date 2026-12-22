@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/hooks.md
-fetched_at: '2026-12-21T16:15:42.962101+00:00'
+fetched_at: '2026-12-21T21:38:26.806219+00:00'
 fidelity: converted
 source_sha256: f5146ad9a412fc32f1aa2112979f8eea8bb70e12eea75cc0c8978653e61ce309
 licence: unreviewed

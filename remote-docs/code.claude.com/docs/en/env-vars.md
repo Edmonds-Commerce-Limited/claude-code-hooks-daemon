@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/env-vars.md
-fetched_at: '2026-12-21T16:15:42.540778+00:00'
+fetched_at: '2026-12-21T21:38:26.524348+00:00'
 fidelity: converted
-source_sha256: da00a8122fe233a2edaba38d708222ec028a2553f889ea9d6b3e317514295cc0
+source_sha256: dee1ecf22c7a07a488c05694b007101ca85a43c1190ebda2022aebcd124664a8
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -544,7 +544,7 @@ Numeric variables such as timeouts, token budgets, and retry counts accept scien
 | `IS_DEMO` | Set to `1` to enable demo mode: hides your email and organization name from the header and `/status` output, and skips onboarding. Useful when streaming or recording a session |
 | `MAX_MCP_OUTPUT_TOKENS` | Maximum number of tokens allowed in MCP tool responses (default: 25000). Tools that declare [`anthropic/maxResultSizeChars`](https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool) use that character limit for text content instead, but image content from those tools is still subject to this variable. A successful text result longer than 50,000 characters from a tool without that annotation is [saved to a file](https://code.claude.com/docs/en/mcp.md#mcp-output-limits-and-warnings) regardless of this variable |
 | `MAX_STRUCTURED_OUTPUT_RETRIES` | Number of attempts Claude Code allows when the model's response fails validation against the [`--json-schema`](https://code.claude.com/docs/en/cli-reference#cli-flags) in non-interactive mode with the `-p` flag; after that many failed attempts with no valid output, the run fails. The same cap applies when a [workflow](https://code.claude.com/docs/en/workflows.md) subagent's structured output fails validation. Defaults to 5, a first attempt plus four retries |
-| `MAX_THINKING_TOKENS` | Fixed token budget for [extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking). Claude Code caps it at one token below the request's max output tokens and never below 1,024. See `CLAUDE_CODE_MAX_OUTPUT_TOKENS` for how that limit is set. When unset and thinking is enabled, models with [adaptive reasoning](https://code.claude.com/docs/en/model-config.md#adjust-effort-level) choose their own thinking depth, and other models use the cap. Set to `0` to disable thinking on the Anthropic API, except on Opus 5.5, Sonnet 5.5, Haiku 5.5, and the Fable models, which can't have thinking turned off. On [third-party providers](https://code.claude.com/docs/en/third-party-integrations.md), `0` omits the `thinking` parameter instead. With thinking turned off on the Anthropic API, Claude Code sends effort `high` instead of a higher level to models it knows [don't accept that combination](https://code.claude.com/docs/en/errors.md#effort-isnt-available-with-thinking-turned-off), such as Opus 5. For a positive value, Claude Code ignores the number itself on adaptive reasoning models, except when `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` turns adaptive reasoning off |
+| `MAX_THINKING_TOKENS` | Fixed token budget for [extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) on models that aren't using [adaptive reasoning](https://code.claude.com/docs/en/model-config.md#adaptive-reasoning-and-fixed-thinking-budgets). Claude Code keeps the budget between 1,024 and one token below the request's max output tokens, and uses that upper limit when you leave this unset. See `CLAUDE_CODE_MAX_OUTPUT_TOKENS` for how max output tokens are set. Set to `0` to turn thinking off on the Anthropic API for [models that allow it](https://code.claude.com/docs/en/model-config.md#where-you-cant-turn-thinking-off) |
 | `MCP_CLIENT_SECRET` | OAuth client secret for MCP servers that require [pre-configured credentials](https://code.claude.com/docs/en/mcp.md#use-pre-configured-oauth-credentials). Avoids the interactive prompt when adding a server with `--client-secret` |
 | `MCP_CONNECTION_NONBLOCKING` | Set to `0` to make a [non-interactive](https://code.claude.com/docs/en/headless.md) session wait for MCP servers at startup, as [Make startup wait for servers](https://code.claude.com/docs/en/agent-sdk/mcp.md#make-startup-wait-for-servers) describes. In non-interactive mode (`-p`) without `--input-format stream-json`, Claude Code also waits for still-pending servers before the first turn regardless of this variable. When you pass [`--mcp-config`](https://code.claude.com/docs/en/cli-reference#cli-flags) explicitly, that wait has a longer deadline; see that flag's entry for the cached-server exception |
 | `MCP_CONNECT_TIMEOUT_MS` | How long [blocking MCP startup](https://code.claude.com/docs/en/agent-sdk/mcp.md#make-startup-wait-for-servers) waits in a non-interactive session, in milliseconds, for the connection batch before snapshotting the tool list (default: 5000). Applies when `MCP_CONNECTION_NONBLOCKING=0` or for servers marked [`alwaysLoad: true`](https://code.claude.com/docs/en/mcp#exempt-a-server-from-deferral) |
@@ -591,6 +591,8 @@ Numeric variables such as timeouts, token budgets, and retry counts accept scien
 | `VERTEX_REGION_CLAUDE_4_8_OPUS` | Override region for Claude Opus 4.8 when using Google Cloud's Agent Platform |
 | `VERTEX_REGION_CLAUDE_5_5_OPUS` | Override region for Claude Opus 5.5 when using Google Cloud's Agent Platform. Added in v2.1.280 |
 | `VERTEX_REGION_CLAUDE_5_5_SONNET` | Override region for Claude Sonnet 5.5 when using Google Cloud's Agent Platform. Added in v2.1.284 |
+| `VERTEX_REGION_CLAUDE_5_6_OPUS` | Override region for Claude Opus 5.6 when using Google Cloud's Agent Platform. When unset, `VERTEX_REGION_CLAUDE_5_5_OPUS` applies, unless it's global and you set `CLOUD_ML_REGION`. Added in v2.1.354 |
+| `VERTEX_REGION_CLAUDE_5_6_SONNET` | Override region for Claude Sonnet 5.6 when using Google Cloud's Agent Platform. When unset, `VERTEX_REGION_CLAUDE_5_5_SONNET` applies, unless it's global and you set `CLOUD_ML_REGION`. Added in v2.1.354 |
 | `VERTEX_REGION_CLAUDE_5_OPUS` | Override region for Claude Opus 5 when using Google Cloud's Agent Platform |
 | `VERTEX_REGION_CLAUDE_5_SONNET` | Override region for Claude Sonnet 5 when using Google Cloud's Agent Platform |
 | `VERTEX_REGION_CLAUDE_FABLE_5` | Override region for Claude Fable 5 when using Google Cloud's Agent Platform |
@@ -653,6 +655,7 @@ With fetching off, you can't:
 * Run [`/skill-doctor`](https://code.claude.com/docs/en/skills#find-unused-skills) or open its report in the `/plugin` **Stats** tab
 * Run [`/restart`](https://code.claude.com/docs/en/commands) on Pro, Max, and Ultra plans
 * Run [`/ship` or `/steward`](https://code.claude.com/docs/en/ship-command), except with Claude Code v2.1.331 or later on a third-party provider or in a Claude apps gateway session
+* Run [`/big-bets`](https://code.claude.com/docs/en/claude-code-on-the-web#big-bets)
 * Run [`/claude-approvals`](https://code.claude.com/docs/en/commands)
 * Run [`/eval-builder`](https://code.claude.com/docs/en/eval-builder)
 * Run [`/access`](https://code.claude.com/docs/en/commands)

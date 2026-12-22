@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import worktree_daemon_runtime
 from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
 from tests.unit.core.test_removal_gate_keeps_all_but_expired_scratch import (
@@ -102,7 +103,11 @@ def _fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: object) -
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=Timeout.GIT_WORKTREE,
     ).stdout
 
 
