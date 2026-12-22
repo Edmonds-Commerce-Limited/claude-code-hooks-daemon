@@ -283,6 +283,41 @@ class TestOnlyRunningTheHelperIsNewWork:
         ):
             assert _is_refused(handler, _bash(command)), command
 
+    def test_a_program_handed_to_git_gh_or_a_searcher_is_still_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """Round 2 of the review: a mention is harmless only in a known text position."""
+        handler = _handler(tmp_path, 11)
+        helper = "CLAUDE/Plan/mkplan.bash"
+        for command in (
+            f"git -c core.pager={helper} log",
+            f"git -c core.sshCommand={helper} fetch",
+            f"git -c core.editor={helper} commit",
+            f"git rebase --exec {helper} main",
+            f"git bisect run {helper} p",
+            f"git submodule foreach {helper} p",
+            f"git difftool -x {helper} HEAD",
+            f"GIT_EDITOR={helper} git commit",
+            f"PAGER={helper} git log",
+            f"rg --pre {helper} x .",
+            f"rg --pre={helper} x .",
+            f"ugrep --filter='*:{helper}' x .",
+            f"gh alias set --shell x '{helper} p'",
+            f"cat {helper} | sh -s p",
+            f"echo '{helper} p' | tee f && bash f",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_an_exempt_flag_counts_only_where_the_helper_reads_it(self, tmp_path: Path) -> None:
+        """The helper reads -h/--help only as its sole argument, --journal only as its first."""
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "CLAUDE/Plan/mkplan.bash p --title -h",
+            "CLAUDE/Plan/mkplan.bash p --help",
+            "CLAUDE/Plan/mkplan.bash p --journal",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
     def test_a_journal_run_after_cd_is_still_not_new_work(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         command = "cd /workspace && CLAUDE/Plan/mkplan.bash --journal 00656 note"
