@@ -351,6 +351,41 @@ def test_a_live_socket_override_keeps_an_explicit_pid_override(
     assert paths["PID"] == "/tmp/e.pid"
 
 
+def test_a_live_socket_override_never_takes_another_live_sockets_pid_path(
+    project: Path, bound_socket: Path, short_base: Path
+) -> None:
+    """#1022 review F1: pinned socket A is live, and the discovery file names live socket B.
+
+    B's PID file belongs to another daemon. Pairing it with A would judge A's liveness by
+    B's process, so the PID path stays at the default, as it did before #1022.
+    """
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    pinned = short_base / "pinned-live.sock"
+    pinned_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    pinned_sock.bind(str(pinned))
+    pinned_sock.listen(1)
+    try:
+        paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(pinned)})
+    finally:
+        pinned_sock.close()
+    assert paths["SOCKET"] == str(pinned)
+    assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
+
+
+def test_a_live_socket_override_named_by_another_spelling_takes_its_pid_path(
+    project: Path, bound_socket: Path
+) -> None:
+    """The pinned and discovered sockets are compared resolved: one socket, two spellings."""
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    spelled = bound_socket.parent / "." / bound_socket.name
+
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(spelled)})
+
+    assert paths["PID"] == str(bound_socket.with_suffix(".pid"))
+
+
 def test_a_live_socket_override_without_a_discovery_file_keeps_the_default(
     project: Path, bound_socket: Path
 ) -> None:

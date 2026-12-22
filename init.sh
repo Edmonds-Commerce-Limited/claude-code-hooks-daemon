@@ -2393,7 +2393,13 @@ _hooks_daemon_follow_discovery() {
         return 0
     fi
     if [[ "$socket_live" == true ]]; then
-        PID_PATH="${discovered%.sock}.pid"
+        # Only when the discovery file names the pinned socket itself (-ef: same
+        # device and inode, so another spelling or a link of it counts). Another
+        # live socket is another daemon, and its PID file would judge the pinned
+        # daemon's liveness by a different process (#1022 review F1).
+        if [[ "$discovered" -ef "$SOCKET_PATH" ]]; then
+            PID_PATH="${discovered%.sock}.pid"
+        fi
         return 0
     fi
     SOCKET_PATH="$discovered"
