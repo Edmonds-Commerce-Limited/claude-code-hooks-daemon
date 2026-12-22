@@ -91,8 +91,10 @@ v3.80.16 re-run shows no lone time-out.
   cause; the fix names the time-out. Coordinator ruling: its own small PR, after #895,
   reviewed by .2. Landed on `release/3.80.16` (2026-12-22): a time-out reports as one,
   and the cap is 200 s per reader file, load-scaled and clamped to one hour.
-- [ ] ⬜ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
-  (with #1051).
+- [x] ✅ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
+  (with #1051). Approved by .2 at `03b2e24ce` (2026-12-22): a record proves the whole
+  entry tree unchanged, and no record is written when a checked timestamp is within the
+  2 s racy window of the walk.
 - [ ] ⬜ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
   cursor inside one scratch entry, so an entry larger than one slice is walked across
   runs instead of staying STUCK.
