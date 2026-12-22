@@ -411,3 +411,28 @@ class TestACommitInAnotherIndexOrRepoIsJudgedOrWarnedAbout:
         result = handler.handle(_commit(repo, f"GIT_DIR={other}/.git git commit -m x"))
 
         assert self._judged_or_warned(result)
+
+
+_SPACED_NAMES = ("s.txt ", "two  spaces  ", "a b\tc.txt", " lead and trail ")
+
+
+class TestSpacesInNamesAreKeptWhenReadingDiffHeaders:
+    """A name's own trailing spaces are part of the name; only git's tab terminator is not."""
+
+    @pytest.mark.parametrize("name", _SPACED_NAMES)
+    def test_a_staged_file_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path, name: str
+    ) -> None:
+        _stage(repo, name, _BODY + _HIT)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    @pytest.mark.parametrize("name", _SPACED_NAMES)
+    def test_commit_all_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path, name: str
+    ) -> None:
+        _stage(repo, name, _BODY)
+        _git(repo, "commit", "-q", "-m", "named file")
+        (repo / name).write_text(_BODY + _HIT)
+
+        assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.DENY
