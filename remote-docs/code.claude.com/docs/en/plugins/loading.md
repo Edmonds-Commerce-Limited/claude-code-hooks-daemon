@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/loading
-fetched_at: '2026-12-21T21:38:29.684471+00:00'
+fetched_at: '2026-12-22T07:46:57.404843+00:00'
 fidelity: converted
-source_sha256: c46f47284d51e0add86d619cb4d563708947a0c17f78865acb063ff99fae3134
+source_sha256: fd26613050d2061aea0e946169e2c718e39173e48589a41803dd104fc6f54095
 licence: unreviewed
-stale_after: '2027-03-21'
+stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -423,7 +423,7 @@ Auto-update also skips a plugin whose marketplace entry declares a `headersHelpe
 
 > [!NOTE]
 >
-> If a plugin you installed stays at an old version in the desktop app, [update it from a terminal](https://code.claude.com/docs/en/plugins/troubleshooting.md#a-plugin-doesnt-update-in-the-desktop-app).
+> If a plugin you installed from a marketplace stays at an old version in the desktop app, see [A plugin doesn't update in the desktop app](https://code.claude.com/docs/en/plugins/troubleshooting.md#a-plugin-doesnt-update-in-the-desktop-app).
 
 #### Updates during a running session
 

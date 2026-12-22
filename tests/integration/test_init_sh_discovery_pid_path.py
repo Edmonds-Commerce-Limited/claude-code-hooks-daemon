@@ -304,6 +304,96 @@ def test_fitting_override_without_a_socket_follows_the_live_discovered_socket(
     assert paths["PID"] == str(bound_socket.with_suffix(".pid"))
 
 
+def test_a_live_socket_override_alone_takes_the_relocated_pid_path(
+    project: Path, bound_socket: Path
+) -> None:
+    """GitHub #1022: only the socket is pinned, at the live fallback socket.
+
+    The daemon of a long-path checkout keeps its socket AND its PID file in the runtime
+    dir, and a caller (the acceptance helper ``wrapper_subprocess_env``) pins only the
+    socket. The PID path must still follow to the runtime dir, as it does with no
+    override; left at the in-tree default, ``is_daemon_running`` finds no PID and the
+    hook reports the daemon as not running.
+    """
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(bound_socket)})
+
+    assert paths["SOCKET"] == str(bound_socket)
+    assert paths["PID"] == str(bound_socket.with_suffix(".pid"))
+
+
+def test_a_live_socket_override_keeps_a_pid_path_that_fits(
+    short_base: Path, bound_socket: Path
+) -> None:
+    """At the boundary the PID file stays in the untracked dir, as pid_path_for decides."""
+    root = _project_with_pid_path_length(short_base, _AF_UNIX_LIMIT)
+    untracked = root / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+
+    paths = _resolved_paths(root, {"CLAUDE_HOOKS_SOCKET_PATH": str(bound_socket)})
+
+    assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
+
+
+def test_a_live_socket_override_keeps_an_explicit_pid_override(
+    project: Path, bound_socket: Path
+) -> None:
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+
+    paths = _resolved_paths(
+        project,
+        {"CLAUDE_HOOKS_SOCKET_PATH": str(bound_socket), "CLAUDE_HOOKS_PID_PATH": "/tmp/e.pid"},
+    )
+
+    assert paths["PID"] == "/tmp/e.pid"
+
+
+def test_a_live_socket_override_never_takes_another_live_sockets_pid_path(
+    project: Path, bound_socket: Path, short_base: Path
+) -> None:
+    """#1022 review F1: pinned socket A is live, and the discovery file names live socket B.
+
+    B's PID file belongs to another daemon. Pairing it with A would judge A's liveness by
+    B's process, so the PID path stays at the default, as it did before #1022.
+    """
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    pinned = short_base / "pinned-live.sock"
+    pinned_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    pinned_sock.bind(str(pinned))
+    pinned_sock.listen(1)
+    try:
+        paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(pinned)})
+    finally:
+        pinned_sock.close()
+    assert paths["SOCKET"] == str(pinned)
+    assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
+
+
+def test_a_live_socket_override_named_by_another_spelling_takes_its_pid_path(
+    project: Path, bound_socket: Path
+) -> None:
+    """The pinned and discovered sockets are compared resolved: one socket, two spellings."""
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    spelled = bound_socket.parent / "." / bound_socket.name
+
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(spelled)})
+
+    assert paths["PID"] == str(bound_socket.with_suffix(".pid"))
+
+
+def test_a_live_socket_override_without_a_discovery_file_keeps_the_default(
+    project: Path, bound_socket: Path
+) -> None:
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(bound_socket)})
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
+
+
 def test_fitting_override_with_its_own_live_socket_is_kept(
     project: Path, bound_socket: Path, short_base: Path
 ) -> None:

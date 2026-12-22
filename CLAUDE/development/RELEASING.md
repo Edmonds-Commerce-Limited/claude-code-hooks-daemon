@@ -1096,9 +1096,10 @@ CI remains the full gate.
 Main Claude runs, on the release branch:
 
 ```bash
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
-"$PY" scripts/release/check_startup_budget.py
+# One call: shell variables do not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python /workspace)" \
+  && "$PY" scripts/release/check_startup_budget.py
 ```
 
 It measures the CPU a daemon start spends before it binds its socket (fresh process, throwaway project, shipped example
@@ -1244,9 +1245,10 @@ gate has passed.
 Confirm explicitly:
 
 ```bash
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
-"$PY" -m pytest tests/integration/test_claude_md_guidance_coverage.py -q
+# One call: shell variables do not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python /workspace)" \
+  && "$PY" -m pytest tests/integration/test_claude_md_guidance_coverage.py -q
 ```
 
 **Why the sweep was replaced.** The v3.52.0 release ran the sub-agent audit and
@@ -1308,8 +1310,12 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
-Run it in a throwaway clone, checked out at exactly the head CI is testing,
-with that clone's own daemon running. Record that commit in the release
+Run it in a throwaway clone of the pushed release branch, whose HEAD is
+verified to be exactly the head CI is testing, with that clone's own daemon
+running. If the clone's HEAD, the pushed tip and CI's head differ, stop: fetch
+again, wait for CI on the current tip, and clone again. The clone is never moved with `git checkout`:
+destructive_git cannot prove that a checkout in a just-made clone discards
+nothing, and it refuses one (GitHub #1031). Record that commit in the release
 report. The live-daemon tests talk to the daemon of the checkout they run in,
 and with none running there the gate fails them. Never run the gate in the
 release worktree. A linked worktree never builds or starts a daemon (GitHub
@@ -1322,11 +1328,23 @@ Every fix pushed to the release branch makes a new head, and the gate runs
 again on it in a fresh clone: a pass on an earlier head does not carry over.
 
 ```bash
-# A clone at the exact release head, in this session's scratch directory
-# (inside the main checkout, never inside a worktree).
-HEAD_SHA="$(git -C untracked/worktrees/release-X.Y.Z rev-parse HEAD)"
-GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')"
-git clone --quiet /workspace "$GATE/clone" && cd "$GATE/clone" && git checkout --quiet --detach "$HEAD_SHA"
+# A clone of the PUSHED release branch, in this session's scratch directory
+# (inside the main checkout, never inside a worktree), at a short path. The
+# clone lands on the branch tip, so there is no checkout step. Keep the full
+# history: never add --depth, since tests that read git history fail in a
+# shallow clone. Shell variables do not carry from one Bash tool call to the
+# next (only the working directory does), so this is ONE call joined by &&.
+# The gate is valid only on the head CI tested: no "gate head OK" line means
+# stop, fetch again, wait for CI on the current tip, and clone again.
+git fetch --quiet origin release/X.Y.Z \
+  && HEAD_SHA="$(git rev-parse origin/release/X.Y.Z)" \
+  && CI_SHA="$(gh run view <ci-run-id> --json headSha --jq .headSha)" \
+  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')" \
+  && git clone --quiet --single-branch --branch release/X.Y.Z "$(git remote get-url origin)" "$GATE/c" \
+  && [ "$(git -C "$GATE/c" rev-parse HEAD)" = "$HEAD_SHA" ] \
+  && [ "$CI_SHA" = "$HEAD_SHA" ] \
+  && echo "gate head OK $HEAD_SHA" \
+  && cd "$GATE/c"
 # pytest needs the daemon's venv interpreter. Resolve it through the CANONICAL
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
@@ -1334,14 +1352,15 @@ git clone --quiet /workspace "$GATE/clone" && cd "$GATE/clone" && git checkout -
 # `repair` builds the clone's own venv; `restart` starts the clone's own daemon.
 ./bin/hooks-daemon repair
 ./bin/hooks-daemon restart
-source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python "$PWD")"
 # HOOKS_DAEMON_RELEASE_GATE=1 is the explicit signal blocking_gate_guard.py
 # (tests/acceptance/) requires before it escalates a skip of one of these
 # files to a failure — this IS that release-gate invocation, so it must be
 # set here (Plan 00466 N39 widened). An ad hoc run of these files with no
-# daemon running, and no signal set, gets the ordinary skip instead.
-HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
+# daemon running, and no signal set, gets the ordinary skip instead. One
+# call: $PY does not carry from one Bash tool call to the next.
+source scripts/lib/resolve_venv.sh \
+  && PY="$(resolve_venv_python "$PWD")" \
+  && HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
 # Expected: 0 failed, 0 skipped. The pass COUNT is deliberately not stated —
 # see below.
 # Stop the clone's daemon when the gate is done; the scratch sweep removes the clone.
@@ -1432,7 +1451,8 @@ What remains manual is exactly what the harness reports as SKIPPED, and it
 prints a reason for every one. Ask it rather than working from a list here:
 
 ```bash
-"$PY" -c "
+# One call: $PY from Step 12.0 does not carry into this Bash tool call.
+source scripts/lib/resolve_venv.sh && PY="$(resolve_venv_python "$PWD")" && "$PY" -c "
 import json, subprocess, sys
 from pathlib import Path
 from collections import Counter

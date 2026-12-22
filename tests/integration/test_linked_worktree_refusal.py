@@ -112,7 +112,7 @@ def _repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
     return main, _add_worktree(main)
 
 
-def _detect(directory: Path) -> subprocess.CompletedProcess[str]:
+def _detect(directory: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     script = "\n".join(
         ["set -euo pipefail", _block(PROVISION_SH), '_hooks_daemon_linked_worktree_main "$1"']
     )
@@ -122,7 +122,17 @@ def _detect(directory: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
         timeout=Timeout.REQUEST_DEFAULT,
+        env={**os.environ, **(env or {})},
     )
+
+
+def _hook_env(main: Path, worktree: Path) -> dict[str, str]:
+    """What git exports to a hook run from ``worktree`` (GitHub #1040)."""
+    return {
+        "GIT_DIR": str(main / ".git" / "worktrees" / worktree.name),
+        "GIT_WORK_TREE": str(worktree),
+        "GIT_INDEX_FILE": str(main / ".git" / "worktrees" / worktree.name / "index"),
+    }
 
 
 def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -182,6 +192,60 @@ class TestDetection:
         loose = tmp_path / "loose"
         loose.mkdir()
         assert _detect(loose).returncode == 1
+
+    def test_a_hook_s_exported_git_dir_never_makes_the_main_checkout_linked(
+        self, tmp_path: Path
+    ) -> None:
+        """#1040, a regression of the #1020 fix: a pre-push hook in a worktree calls main's wrapper."""
+        main, worktree = _repo_with_worktree(tmp_path)
+        result = _detect(main, _hook_env(main, worktree))
+        assert result.returncode == 1, result.stdout + result.stderr
+
+    def test_a_real_pre_push_hook_in_a_worktree_reads_main_as_not_linked(
+        self, tmp_path: Path
+    ) -> None:
+        """#1040 with the environment git itself gives a hook, not a hand-built one."""
+        main, worktree = _repo_with_worktree(tmp_path)
+        bare = tmp_path / "remote.git"
+        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
+        _git(main, "remote", "add", "origin", str(bare))
+        seen = tmp_path / "seen"
+        hook = main / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "\n".join(
+                [
+                    "#!" + BASH,
+                    "set -uo pipefail",
+                    _block(PROVISION_SH),
+                    f'_hooks_daemon_linked_worktree_main "{main}" > /dev/null',
+                    f'echo "main=$?" > "{seen}"',
+                    f'_hooks_daemon_linked_worktree_main "{worktree}" > /dev/null',
+                    f'echo "worktree=$?" >> "{seen}"',
+                    "",
+                ]
+            )
+        )
+        hook.chmod(0o755)
+        _git(worktree, "push", "--quiet", "origin", "linked")
+        assert seen.read_text().split() == ["main=1", "worktree=0"]
+
+    def test_a_hook_s_exported_git_dir_still_finds_the_worktree_linked(
+        self, tmp_path: Path
+    ) -> None:
+        main, worktree = _repo_with_worktree(tmp_path)
+        result = _detect(worktree, _hook_env(main, worktree))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(main.resolve())
+
+    def test_a_hook_s_exported_git_dir_never_makes_a_plain_checkout_linked(
+        self, tmp_path: Path
+    ) -> None:
+        main, worktree = _repo_with_worktree(tmp_path / "other")
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        (plain / "README.md").write_text("fixture\n")
+        _commit_all(plain)
+        assert _detect(plain, _hook_env(main, worktree)).returncode == 1
 
 
 class TestEntryPointsRefuse:

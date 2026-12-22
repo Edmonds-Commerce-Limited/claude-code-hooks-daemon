@@ -8,8 +8,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
-- [00669: rebuilt merge proof 806](00669-rebuilt-merge-proof-806/PLAN.md) - In Progress, High (#806 for v3.80.14: a branch whose only commits off the default are clean merges of parents the default holds is proven without the patch search that timed out)
-
 - [00670: no daemon in worktree 1020](00670-no-daemon-in-worktree-1020/PLAN.md) - In Progress, High (#1020/#1006 for v3.80.14, owner rule Q44: a linked worktree, or a daemon clone inside one, never builds or starts a daemon, and worktree-reap treats the daemon's named runtime files there as regenerable)
 
 - [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)
@@ -222,6 +220,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00669: rebuilt merge proof 806](Completed/00669-rebuilt-merge-proof-806/PLAN.md) - Complete at the merge into `release/3.80.14` (`2df6602c2`), shipped in v3.80.14, + the archiving commit (GitHub #806, open: a branch whose only commits off the default are clean merges of parents the default holds is proven without the patch search; the client re-run on v3.80.14 proved 17 of 20, the rest filed as #1038, fixed for v3.80.15, and #1039, part 2 for v3.80.16)
+
 - [00667: branch reject prompt earlier reviews once](Completed/00667-branch-reject-prompt-earlier-reviews-once/PLAN.md) - Complete at the merge of PR 915 (`4dd6dce26`) + the archiving commit (GitHub #880, open until the v3.80.7 re-run: the defender prompt names each earlier keep review once and quotes each distinct reason once, bounded at 4000 characters, with unquoted reasons standing; release note 008)
 
 - [00666: branch finished proof shared](Completed/00666-branch-finished-proof-shared/PLAN.md) - Complete at the merge of PR 894 (`f745bd399`) + the archiving commit (GitHub #802, #812, #224, open until the v3.80.7 re-run: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, with empty-tree commits dropped first; young empty branches and reflog-only work stay held; release note 007)
@@ -280,7 +280,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00618: release 3 75 0 code review findings](Completed/00618-release-3-75-0-code-review-findings/PLAN.md) - Complete at tag `v3.75.0` (PR 209, `1e194b693`) + the archiving commit (the Step 10 review's 5 blocking findings and the re-run's S-1 fixed test-first; 17 non-blocking defects and 12 nits fixed; owner decisions D-1/D-2 yes, D-3 no, D-4 option A; release notes 089 to 095 shipped in v3.75.0; residuals ledgered N630 to N644 and N650 to N659, audit in CLOSEOUT-AUDIT.md)
 
-- [00617: park commit keeps merged branch deletable](Completed/00617-park-commit-keeps-merged-branch-deletable/PLAN.md) - Complete at merge `01a13a600` (CI 43991958722 green) + the archiving commit (a branch left with only empty park commits is classified merged by one shared `branch_park.is_park_residue`; release note 091; peer-team notice left open)
   Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -337,9 +336,9 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 556 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
+- **Completed**: 557 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
 
-- **Active**: 88 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 89 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 

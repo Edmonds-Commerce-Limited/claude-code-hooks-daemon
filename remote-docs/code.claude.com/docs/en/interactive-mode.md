@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/interactive-mode.md
-fetched_at: '2026-12-21T21:38:27.155094+00:00'
+fetched_at: '2026-12-22T07:46:55.050366+00:00'
 fidelity: converted
-source_sha256: 6fb912257743803b9ea28c7a4eee0c6d04508a7824599afbfa881df491de0818
+source_sha256: 0c41097cc1b52bc911b0a4cee8b764276c72b6675966a36a157cffaea8e6803f
 licence: unreviewed
-stale_after: '2027-03-21'
+stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -58,6 +58,7 @@ agent:
 | `Option+P` (macOS) or `Alt+P` (Windows/Linux) | Switch model | Switch models without clearing your prompt |
 | `Option+T` (macOS) or `Alt+T` (Windows/Linux) | Toggle extended thinking | Enable or disable extended thinking mode. Thinking stays on for [models such as Opus 5.5](https://code.claude.com/docs/en/model-config.md#where-you-cant-turn-thinking-off). Works on macOS without configuring Option as Meta |
 | `Option+O` (macOS) or `Alt+O` (Windows/Linux) | Toggle fast mode | Enable or disable [fast mode](https://code.claude.com/docs/en/fast-mode.md) |
+| `Shift+Up` / `Shift+Down`, or `Ctrl+X` then `=` / `-` | Change effort level | Move to the next higher or lower effort level for the current session. See the [shortcut requirements](https://code.claude.com/docs/en/model-config.md#change-the-effort-level-with-keyboard-shortcuts) |
 
 ### Text editing
 

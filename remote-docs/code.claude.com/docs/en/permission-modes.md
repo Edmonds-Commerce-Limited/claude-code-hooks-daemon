@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/permission-modes.md
-fetched_at: '2026-12-21T21:38:27.870329+00:00'
+fetched_at: '2026-12-22T07:46:55.763815+00:00'
 fidelity: converted
 source_sha256: 3f0126be1b49a29fdaaad60328b4678660bff355110ada39a91f845bc7c87dbf
 licence: unreviewed
-stale_after: '2027-03-21'
+stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
