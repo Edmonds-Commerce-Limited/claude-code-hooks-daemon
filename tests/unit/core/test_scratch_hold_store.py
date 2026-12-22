@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -298,6 +300,105 @@ class TestRestore:
         (store.path / record.hold_id / "record.json").write_text("{not json")
         with pytest.raises(HoldRefused, match="record"):
             store.restore(record.hold_id)
+
+
+def vanish_on_scan(
+    monkeypatch: pytest.MonkeyPatch, dirname: str, victim: str, nth: int
+) -> dict[str, int]:
+    """On the ``nth`` listing of a directory named ``dirname``, remove ``victim`` right after.
+
+    The entry then names a node that is gone by the time it is read: a node that vanished
+    between ``scandir`` and ``lstat``.
+    """
+    real = os.scandir
+    calls = {"n": 0}
+
+    @contextlib.contextmanager
+    def fake(path: str | os.PathLike[str]) -> Iterator[Iterator[os.DirEntry[str]]]:
+        with real(path) as listing:
+            entries = list(listing)
+        if Path(path).name == dirname:
+            calls["n"] += 1
+            if calls["n"] == nth:
+                (Path(path) / victim).unlink()
+        yield iter(entries)
+
+    monkeypatch.setattr(os, "scandir", fake)
+    return calls
+
+
+class TestANodeVanishesMidWalk:
+    def test_before_the_lock_it_is_a_refusal_and_nothing_moves(
+        self, tmp_path: Path, scratch: Path, events: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        store = _store(tmp_path, events)
+        vanish_on_scan(monkeypatch, "sub", "b.txt", nth=1)
+        with pytest.raises(HoldRefused, match="changed|vanished|gone"):
+            store.hold(scratch, "note", now=NOW)
+        monkeypatch.undo()
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert [p for p in store.path.iterdir() if p.name.startswith("h-")] == []
+
+    def test_in_before_move_it_is_a_refusal_and_nothing_moves(
+        self, tmp_path: Path, scratch: Path, events: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        store = _store(tmp_path, events)
+
+        def before_move() -> str:
+            vanished = scratch / "note" / "sub" / "b.txt"
+            vanished.unlink()
+            os.lstat(vanished)  # the walk read the name, then the node was gone
+            return ""
+
+        with pytest.raises(HoldRefused, match="changed|vanished|gone"):
+            store.hold(scratch, "note", now=NOW, before_move=before_move)
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert [p for p in store.path.iterdir() if p.name.startswith("h-")] == []
+
+    def test_after_the_rename_it_is_put_back_and_never_left_moving(
+        self, tmp_path: Path, scratch: Path, events: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        store = _store(tmp_path, events)
+        vanish_on_scan(monkeypatch, "sub", "b.txt", nth=2)
+        with pytest.raises(HoldRefused, match="changed|vanished|gone"):
+            store.hold(scratch, "note", now=NOW)
+        monkeypatch.undo()
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert store.list().count == 0
+        states = [
+            json.loads((p / "record.json").read_text())["state"]
+            for p in store.path.iterdir()
+            if p.name.startswith("h-")
+        ]
+        assert "moving" not in states
+
+    def test_after_the_rename_with_the_origin_name_taken_it_stays_held_as_contested(
+        self, tmp_path: Path, scratch: Path, events: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        store = _store(tmp_path, events)
+        vanish_on_scan(monkeypatch, "sub", "b.txt", nth=2)
+        real_rename = os.rename
+
+        def taking(src: str, dst: str, **kw: int) -> None:
+            real_rename(src, dst, **kw)
+            if str(dst).endswith("content"):
+                Path(src).mkdir()  # someone re-creates the name before the put-back
+
+        monkeypatch.setattr(scratch_hold_store.os, "rename", taking)
+        with pytest.raises(HoldRefused, match="contested"):
+            store.hold(scratch, "note", now=NOW)
+        monkeypatch.undo()
+        records = [
+            json.loads((p / "record.json").read_text())["state"]
+            for p in store.path.iterdir()
+            if p.name.startswith("h-")
+        ]
+        assert records == ["contested"]
+        assert not [each for each in store.list().records if each.state == "moving"]
 
 
 class TestNoDeletePath:

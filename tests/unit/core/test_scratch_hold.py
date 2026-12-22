@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import mmap
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -10,10 +12,12 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core import scratch_hold
 from claude_code_hooks_daemon.core.merged_worktree_disposal import scratch_keeper
 from claude_code_hooks_daemon.core.scratch_hold import hold_linked_entry
 from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldRefused, HoldStore
 from claude_code_hooks_daemon.core.worktree_side import ORIGIN_MARKER_FILE, mark_origin
+from tests.unit.core.test_scratch_hold_store import vanish_on_scan
 
 NOW = time.time() + 30 * 86_400  # a month on: every entry written by a test is long past its TTL
 TTL = 24.0
@@ -89,6 +93,11 @@ def _hold(
         proc_root=proc,
         background_texts=background,
     )
+
+
+def self_as_a_process(proc: Path) -> None:
+    """Make this test process one entry of the fake process table, read through ``/proc/self``."""
+    (proc / str(os.getpid())).symlink_to("/proc/self")
 
 
 def _refused(events: Path) -> list[dict[str, object]]:
@@ -259,6 +268,116 @@ class TestTtl:
                 proc_root=proc,
             )
         assert entry.exists()
+
+
+class TestMappedFiles:
+    def test_a_file_mapped_under_the_entry_refuses_the_hold(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path
+    ) -> None:
+        entry = _entry(worktree)
+        (proc / "88").mkdir()
+        (proc / "88" / "maps").write_text(
+            f"7f00-7f01 r--p 00000000 08:01 123                  {entry}/a.txt\n"
+        )
+        with pytest.raises(HoldRefused, match="mapped"):
+            _hold(store, main, worktree, proc)
+        assert entry.exists()
+
+    def test_a_deleted_mapping_under_the_entry_still_refuses(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path
+    ) -> None:
+        entry = _entry(worktree)
+        (proc / "88").mkdir()
+        (proc / "88" / "maps").write_text(
+            f"7f00-7f01 r--p 00000000 08:01 123    {entry}/gone.txt (deleted)\n"
+        )
+        with pytest.raises(HoldRefused, match="mapped"):
+            _hold(store, main, worktree, proc)
+
+    def test_a_mapping_elsewhere_or_anonymous_does_not_refuse(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path, tmp_path: Path
+    ) -> None:
+        entry = _entry(worktree)
+        (proc / "88").mkdir()
+        (proc / "88" / "maps").write_text(
+            f"7f00-7f01 r--p 00000000 08:01 123    {tmp_path}/lib.so\n"
+            "7f02-7f03 rw-p 00000000 00:00 0\n"
+            "7f04-7f05 rw-p 00000000 00:00 0          [heap]\n"
+        )
+        _hold(store, main, worktree, proc)
+        assert not entry.exists()
+
+    def test_a_real_mmap_of_a_file_under_the_entry_refuses(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path
+    ) -> None:
+        entry = _entry(worktree)
+        self_as_a_process(proc)
+        with (entry / "a.txt").open("rb") as handle:
+            mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            # the descriptor is closed: only the mapping keeps the file
+            with pytest.raises(HoldRefused, match="mapped"):
+                _hold(store, main, worktree, proc)
+        finally:
+            mapped.close()
+        assert entry.exists()
+
+
+class TestRealProcessState:
+    def test_a_real_open_descriptor_under_the_entry_refuses(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path
+    ) -> None:
+        entry = _entry(worktree)
+        self_as_a_process(proc)
+        with (entry / "a.txt").open("rb"):
+            with pytest.raises(HoldRefused, match="open"):
+                _hold(store, main, worktree, proc)
+        assert (entry / "a.txt").read_text() == "hello"
+
+    def test_the_same_process_with_no_file_open_does_not_refuse(
+        self, store: HoldStore, main: Path, worktree: Path, proc: Path
+    ) -> None:
+        entry = _entry(worktree)
+        self_as_a_process(proc)
+        _hold(store, main, worktree, proc)
+        assert not entry.exists()
+
+
+class TestVanishAndBudget:
+    def test_a_node_gone_while_the_ttl_is_judged_is_a_refusal(
+        self,
+        store: HoldStore,
+        main: Path,
+        worktree: Path,
+        proc: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        entry = _entry(worktree)
+        (entry / "sub").mkdir()
+        (entry / "sub" / "b.txt").write_text("b")
+        vanish_on_scan(monkeypatch, "sub", "b.txt", nth=2)
+        with pytest.raises(HoldRefused, match="changed|vanished|gone"):
+            _hold(store, main, worktree, proc)
+        monkeypatch.undo()
+        assert (entry / "a.txt").read_text() == "hello"
+        assert store.list().count == 0
+
+    def test_a_ttl_walk_cut_short_is_a_refusal(
+        self,
+        store: HoldStore,
+        main: Path,
+        worktree: Path,
+        proc: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        entry = _entry(worktree)
+        for index in range(5):
+            (entry / f"f{index}").write_text("x")
+        monkeypatch.setattr(scratch_hold, "MAX_PLAIN_NODES", 2)
+        with pytest.raises(HoldRefused, match="walk|inode"):
+            _hold(store, main, worktree, proc)
+        assert entry.exists()
+        assert store.list().count == 0
 
 
 class TestReap:
