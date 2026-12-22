@@ -272,6 +272,10 @@ class EntryRow:
     #: (GitHub #1050); the sweep holds such an entry whatever they say.
     plain_nodes: tuple[Node, ...] = ()
     plain_why: str = ""
+    #: False for an entry a scoped run (GitHub #1051) only walked for git pointers. Its
+    #: verdict is a placeholder: :func:`pending_verdict` reads it as STUCK whatever it says,
+    #: so a caller that forgets the scope still acts on nothing.
+    judged: bool = True
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -279,7 +283,12 @@ class EntryRow:
 
 
 def pending_verdict(row: EntryRow) -> Verdict:
-    """The verdict an action would act on: a TTL-held row's ``ttl_hold``, else its verdict."""
+    """The verdict an action would act on: a TTL-held row's ``ttl_hold``, else its verdict.
+
+    An unjudged row (:attr:`EntryRow.judged` False) is STUCK, whatever its fields say.
+    """
+    if not row.judged:
+        return Verdict.STUCK
     return row.ttl_hold if row.ttl_hold is not None else row.verdict
 
 
@@ -439,12 +448,15 @@ def run_sweep(
 
     Raises:
         ValueError: only one of ``priority_session`` and ``priority_budget`` is given, or
-            ``scoped_entries`` is given without ``priority_session``.
+            ``scoped_entries`` is given without ``priority_session`` or with ``resume_from``
+            (a scoped run never reads or moves the sweep's walk cursor).
     """
     if (priority_session is None) != (priority_budget is None):
         raise ValueError("priority_session and priority_budget are given together or not at all")
     if scoped_entries is not None and priority_session is None:
         raise ValueError("scoped_entries needs the priority_session that holds them")
+    if scoped_entries is not None and resume_from is not None:
+        raise ValueError("a scoped run never takes the sweep's walk cursor (resume_from)")
     return _run(
         sweep_root,
         _Context(
@@ -1350,6 +1362,7 @@ def _walked_for_pointers(
         due=False,
         uncovered=(),
         uncovered_count=0,
+        judged=False,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
 
