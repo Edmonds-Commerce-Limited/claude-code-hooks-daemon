@@ -55,6 +55,9 @@ STATE_MOVING: Final[str] = "moving"
 STATE_HELD: Final[str] = "held"
 STATE_CONTESTED: Final[str] = "contested"
 STATE_RESTORED: Final[str] = "restored"
+STATE_RESTORING: Final[str] = "restoring"
+#: The states a crash can leave behind: settled by ``_reconcile`` against what is on disk.
+_IN_FLIGHT: Final[frozenset[str]] = frozenset({STATE_MOVING, STATE_RESTORING})
 #: What a refusal at either limit starts with.
 STORE_FULL: Final[str] = "store full"
 
@@ -98,6 +101,9 @@ class HoldListing:
     records: tuple[HeldRecord, ...]
     #: Ids whose record could not be read; they still count against the id limit.
     torn: tuple[str, ...] = field(default=())
+    #: The content path of each torn id that still has content: restorable with an explicit
+    #: destination.
+    torn_content: tuple[Path, ...] = field(default=())
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,15 @@ def _inventory(root: Path) -> tuple[list[_Row], int, int]:
 def _digest(rows: Sequence[_Row]) -> str:
     text = "".join(f"{row[0]}\0{row[1]}\0{row[2]}\0{row[3]}\0{row[4]}\n" for row in rows)
     return hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()
+
+
+def _fsync_dir(path: Path) -> None:
+    """Flush the entries of directory ``path`` to disk."""
+    fd = os.open(path, _OPEN_DIR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _rename_between(src_dir: Path, src: str, dst_dir: Path, dst: str) -> None:
@@ -197,6 +212,8 @@ class HoldStore:
             raise HoldRefused(f"the hold store {self._path} is a link")
         self._path.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._path.chmod(0o700)
+        _fsync_dir(self._path)
+        _fsync_dir(self._path.parent)
 
     def _lock(self) -> int:
         fd = os.open(self._path / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -204,10 +221,15 @@ class HoldStore:
         return fd
 
     def _write_record(self, hold_id: str, record: Mapping[str, object]) -> None:
+        """Write the record durably: temp file synced, replaced, then the id directory synced."""
         directory = self._path / hold_id
         temp = directory / f"{RECORD_NAME}.tmp"
-        temp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        with temp.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True))
+            handle.flush()
+            os.fsync(handle.fileno())
         temp.replace(directory / RECORD_NAME)
+        _fsync_dir(directory)
 
     def _read_record(self, hold_id: str) -> dict[str, object]:
         try:
@@ -218,11 +240,75 @@ class HoldStore:
             raise HoldRefused(f"the record of {hold_id} is not a hold record")
         return loaded
 
+    def _exists(self) -> bool:
+        return self._path.is_dir() and not self._path.is_symlink()
+
     def list(self) -> HoldListing:
-        """Every hold in the store: count, bytes, the oldest hold and the limits."""
+        """Every hold in the store: count, bytes, the oldest hold and the limits.
+
+        Reconciles every record first, under the store lock; an absent store is not created.
+        """
+        if not self._exists():
+            return self._listing()
+        lock = self._lock()
+        try:
+            self._reconcile()
+            return self._listing()
+        finally:
+            os.close(lock)
+
+    def _reconcile(self) -> None:
+        """Settle every record a crash left in "moving" or "restoring"; the lock is held.
+
+        The record is judged against what is on disk: content in the store, and the name the
+        entry would have (its origin, or its restore destination). Content is never deleted:
+        a state that cannot be explained is marked contested and kept.
+        """
+        for child in sorted(self._path.iterdir()):
+            if not _ID_SHAPE.match(child.name):
+                continue
+            try:
+                data = self._read_record(child.name)
+            except HoldRefused as exc:
+                log_and_continue(
+                    _LOG, exc, reason=f"hold store: {child.name} is torn; listed, not judged"
+                )
+                continue
+            if data["state"] in _IN_FLIGHT:
+                self._settle(child, data)
+
+    def _settle(self, directory: Path, data: dict[str, object]) -> None:
+        moving = data["state"] == STATE_MOVING
+        if moving:
+            name = str(data.get("entry_name", ""))
+            origin = str(data.get("origin_dir", ""))
+            target = Path(origin) / name if name and origin else None
+        else:
+            raw = str(data.get("restoring_to", ""))
+            target = Path(raw) if raw else None
+        content = os.path.lexists(directory / CONTENT_NAME)
+        if target is None:
+            outcome = STATE_CONTESTED
+        else:
+            there = os.path.lexists(target)
+            if content:
+                outcome = STATE_CONTESTED if there else STATE_HELD
+            elif there:
+                outcome = "" if moving else STATE_RESTORED
+            else:
+                outcome = STATE_CONTESTED
+        if outcome == "":
+            self._abandon(directory)
+            return
+        data["settled_from"] = data["state"]
+        data["state"] = outcome
+        self._write_record(directory.name, data)
+
+    def _listing(self) -> HoldListing:
         records: list[HeldRecord] = []
         torn: list[str] = []
-        if self._path.is_dir() and not self._path.is_symlink():
+        torn_content: list[Path] = []
+        if self._exists():
             for child in sorted(self._path.iterdir()):
                 if not _ID_SHAPE.match(child.name):
                     continue
@@ -246,6 +332,8 @@ class HoldStore:
                         _LOG, exc, reason=f"hold store: {child.name} has no usable record"
                     )
                     torn.append(child.name)
+                    if os.path.lexists(child / CONTENT_NAME):
+                        torn_content.append(child / CONTENT_NAME)
         return HoldListing(
             count=len(records) + len(torn),
             bytes=sum(each.bytes for each in records),
@@ -253,6 +341,7 @@ class HoldStore:
             limits=self._limits,
             records=tuple(records),
             torn=tuple(torn),
+            torn_content=tuple(torn_content),
         )
 
     def hold(
@@ -317,7 +406,13 @@ class HoldStore:
         origin: Mapping[str, str],
         before_move: Callable[[], str] | None,
     ) -> HeldRecord:
-        current = self.list()
+        try:
+            self._reconcile()
+        except OSError as exc:
+            raise self._refuse(
+                name, origin_dir, f"the store could not be reconciled: {exc}", now
+            ) from exc
+        current = self._listing()
         if current.count >= self._limits.max_ids:
             raise self._refuse(
                 name,
@@ -346,6 +441,7 @@ class HoldStore:
             directory.mkdir(mode=0o700)
         except OSError as exc:
             raise self._refuse(name, origin_dir, f"the hold directory failed: {exc}", now) from exc
+        _fsync_dir(self._path)
         record: dict[str, object] = {
             "schema": 1,
             "id": hold_id,
@@ -401,6 +497,7 @@ class HoldStore:
     def _abandon(self, directory: Path) -> None:
         """Drop the scaffolding of a hold that moved nothing: a record and an empty directory."""
         (directory / RECORD_NAME).unlink(missing_ok=True)
+        (directory / f"{RECORD_NAME}.tmp").unlink(missing_ok=True)
         directory.rmdir()
 
     def _put_back(
@@ -430,10 +527,15 @@ class HoldStore:
             name, origin_dir, f"the tree changed during the move ({why}); put back", now
         )
 
-    def restore(self, hold_id: str, *, to: Path | None = None) -> Restored:
+    def restore(self, hold_id: str, *, to: Path | None = None, name: str | None = None) -> Restored:
         """Move a held entry back, to its origin directory or to ``to``; never replaces.
 
-        A tree that changed while held restores all the same; ``changed`` says so.
+        A tree that changed while held restores all the same; ``changed`` says so. A record
+        too torn to read restores only to an explicit ``to`` and ``name``.
+
+        The whole restore runs under the store lock. The record says "restoring", with its
+        destination, before the rename, so a crash between the two is settled on the next
+        ``list`` or ``hold`` from what is on disk.
 
         Raises:
             HoldRefused: Unknown id, a record that is not usable, a state that is not
@@ -443,43 +545,73 @@ class HoldStore:
             raise HoldRefused(f"not a hold id: {hold_id!r}")
         if not (self._path / hold_id).is_dir():
             raise HoldRefused(f"unknown hold id: {hold_id}")
-        record = self._read_record(hold_id)
-        if record["state"] not in _RESTORABLE:
-            raise HoldRefused(f"{hold_id} is {record['state']}, not restorable")
-        name = check_name(str(record["entry_name"]))
-        destination_dir = to if to is not None else Path(str(record["origin_dir"]))
-        label = "origin directory" if to is None else "destination directory"
-        if destination_dir.is_symlink() or not destination_dir.is_dir():
-            raise HoldRefused(f"the {label} {destination_dir} is missing")
-        destination = destination_dir / name
-        if os.path.lexists(destination):
-            raise HoldRefused(f"the destination exists: {destination}")
-        content = self._path / hold_id / CONTENT_NAME
-        rows, _size, _foreign = _inventory(content)
-        changed = _digest(rows) != record.get("inventory_sha256")
         lock = self._lock()
         try:
-            try:
-                _rename_between(content.parent, CONTENT_NAME, destination_dir, name)
-            except FileExistsError as exc:
-                raise HoldRefused(f"the destination exists: {destination}") from exc
-            except (OSError, ClaimRefused) as exc:
-                raise HoldRefused(f"restore refused: {exc}") from exc
-            record["state"] = STATE_RESTORED
-            record["restored_to"] = str(destination)
-            self._write_record(hold_id, record)
+            self._reconcile()
+            restored = self._restore_locked(hold_id, to, name)
         finally:
             os.close(lock)
         self._emit(
             {
                 "event": "scratch-held-restore",
                 "id": hold_id,
-                "destination": str(destination),
-                "changed": changed,
+                "destination": str(restored.path),
+                "changed": restored.changed,
                 "at": time.time(),
             }
         )
+        return restored
+
+    def _restore_locked(self, hold_id: str, to: Path | None, name: str | None) -> Restored:
+        try:
+            record = self._read_record(hold_id)
+        except HoldRefused as torn:
+            if to is None or name is None:
+                raise HoldRefused(
+                    f"{torn}; restoring it needs an explicit destination directory and name"
+                ) from torn
+            record = {"schema": 1, "id": hold_id, "state": STATE_HELD}
+        if record["state"] not in _RESTORABLE:
+            raise HoldRefused(f"{hold_id} is {record['state']}, not restorable")
+        try:
+            entry = check_name(name if name is not None else str(record["entry_name"]))
+        except ValueError as exc:
+            raise HoldRefused(f"not a plain entry name: {exc}") from exc
+        destination_dir = to if to is not None else Path(str(record["origin_dir"]))
+        label = "origin directory" if to is None else "destination directory"
+        if destination_dir.is_symlink() or not destination_dir.is_dir():
+            raise HoldRefused(f"the {label} {destination_dir} is missing")
+        destination = destination_dir / entry
+        if os.path.lexists(destination):
+            raise HoldRefused(f"the destination exists: {destination}")
+        content = self._path / hold_id / CONTENT_NAME
+        try:
+            rows, _size, _foreign = _inventory(content)
+        except OSError as exc:
+            raise HoldRefused(f"the held content of {hold_id} could not be read: {exc}") from exc
+        changed = _digest(rows) != record.get("inventory_sha256")
+        before = str(record["state"])
+        record["state"] = STATE_RESTORING
+        record["restoring_to"] = str(destination)
+        self._write_record(hold_id, record)
+        try:
+            _rename_between(content.parent, CONTENT_NAME, destination_dir, entry)
+        except FileExistsError as exc:
+            self._revert(hold_id, record, before)
+            raise HoldRefused(f"the destination exists: {destination}") from exc
+        except (OSError, ClaimRefused) as exc:
+            self._revert(hold_id, record, before)
+            raise HoldRefused(f"restore refused: {exc}") from exc
+        record["state"] = STATE_RESTORED
+        record["restored_to"] = str(destination)
+        self._write_record(hold_id, record)
         return Restored(destination, changed)
+
+    def _revert(self, hold_id: str, record: dict[str, object], state: str) -> None:
+        """Put the record back to ``state`` after a rename that moved nothing."""
+        record["state"] = state
+        record.pop("restoring_to", None)
+        self._write_record(hold_id, record)
 
 
 def hold_status_lines(listing: HoldListing) -> list[str]:
