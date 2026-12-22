@@ -38,6 +38,41 @@ def _unreadable(proc: Path, pid: int, uid: int | None) -> Path:
     return entry
 
 
+class TestUnreadableProcessesAreNamed:
+    """#617: the reason for an unknown must say which processes, by command name."""
+
+    def test_an_unreadable_process_is_named_by_its_comm(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 7, _ME)
+        (entry / "comm").write_text("zypak-sandbox\n", encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (7,)
+        assert reading.names == {7: "zypak-sandbox"}
+
+    def test_an_unreadable_comm_is_a_question_mark(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 8, _ME)
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (8,)
+        assert reading.names == {8: "?"}
+
+    @pytest.mark.parametrize(
+        ("comm", "shown"),
+        [
+            ("x\nLIVE ok\n", "x?LIVE ok"),
+            ("a\tb\x1b[31m\n", "a?b?[31m"),
+            ("\n", "?"),
+        ],
+    )
+    def test_a_comm_is_made_printable(self, tmp_path: Path, comm: str, shown: str) -> None:
+        """A process sets its own comm: it must not forge a line of the report."""
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 9, _ME)
+        (entry / "comm").write_text(comm, encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.names == {9: shown}
+
+
 class TestOtherUsersAreSkipped:
     def test_an_unreadable_process_of_another_user_is_skipped_and_counted(
         self, tmp_path: Path
@@ -105,11 +140,13 @@ def _plain_own(
     cap_eff: str = _NO_CAPS,
     cap_prm: str = _NO_CAPS,
     cap_amb: str = _NO_CAPS,
+    cap_inh: str = _NO_CAPS,
+    name: str = "agent",
 ) -> None:
     entry = _unreadable(proc, pid, None)
     (entry / "status").write_text(
-        f"Name:\tagent\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
-        f"CapPrm:\t{cap_prm}\nCapEff:\t{cap_eff}\nCapAmb:\t{cap_amb}\n",
+        f"Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+        f"CapInh:\t{cap_inh}\nCapPrm:\t{cap_prm}\nCapEff:\t{cap_eff}\nCapAmb:\t{cap_amb}\n",
         encoding="utf-8",
     )
 
@@ -145,6 +182,57 @@ class TestOnlyAPlainOwnProcessIsSetApart:
         _plain_own(proc, 36, _ME, **{held: "0000000000000080"})
         reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
         assert reading.unreadable == (36,)
+        assert reading.unreadable_own == ()
+
+    def test_the_desktop_user_manager_is_set_apart(self, tmp_path: Path) -> None:
+        """Only CAP_WAKE_ALARM (bit 35) in the permitted and effective sets is harmless."""
+        proc = tmp_path / "proc"
+        _plain_own(
+            proc, 40, _ME, name="systemd", cap_prm="0000000800000000", cap_eff="0000000800000000"
+        )
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == ()
+        assert reading.unreadable_own == (40,)
+
+    def test_a_harmless_capability_beside_setuid_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 41, _ME, cap_prm="0000000800000080", cap_eff="0000000800000080")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (41,)
+        assert reading.unreadable_own == ()
+
+    def test_a_harmless_ambient_capability_is_set_apart(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 42, _ME, cap_amb="0000000800000000")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == ()
+        assert reading.unreadable_own == (42,)
+
+    def test_an_inheritable_capability_stays_unknown(self, tmp_path: Path) -> None:
+        """An inheritable bit can reach a child through a binary's file-inheritable set."""
+        proc = tmp_path / "proc"
+        _plain_own(proc, 43, _ME, cap_inh="0000000000000080")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (43,)
+        assert reading.unreadable_own == ()
+
+    def test_the_session_pam_helper_is_set_apart(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 44, _ME, name="(sd-pam)")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == ()
+        assert reading.unreadable_own == (44,)
+
+    def test_a_status_without_the_inheritable_line_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 45, None)
+        (entry / "status").write_text(
+            f"Uid:\t{_ME}\t{_ME}\t{_ME}\t{_ME}\n"
+            "CapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapAmb:\t0000000000000000\n",
+            encoding="utf-8",
+        )
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (45,)
         assert reading.unreadable_own == ()
 
     def test_an_unparseable_capability_set_stays_unknown(self, tmp_path: Path) -> None:

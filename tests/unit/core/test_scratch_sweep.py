@@ -166,6 +166,45 @@ class TestSweepRoot:
         assert _verdicts(_sweep(tree, now=now, config=config)) == {"notes.txt": "LIVE"}
 
 
+def _unknown_inputs(
+    unreadable: tuple[int, ...], names: dict[int, str] | None = None
+) -> LivenessInputs:
+    return LivenessInputs(
+        cwds={1: Path("/elsewhere")},
+        background=BackgroundRecords((), ""),
+        min_age_minutes=30,
+        now=_now(),
+        unreadable_pids=unreadable,
+        process_names=names or {},
+    )
+
+
+class TestLivenessUnknownReasonNamesEveryProcess:
+    """#617: every unknown pid appears in the reason with its command name."""
+
+    def test_each_pid_is_listed_with_its_comm(self) -> None:
+        reason = sweep_mod.liveness_unknown_reason(
+            _unknown_inputs((1501, 1777), {1501: "systemd", 1777: "zypak-sandbox"})
+        )
+        assert reason == (
+            "2 process(es) whose working directory could not be read: "
+            "pid 1501 (systemd), pid 1777 (zypak-sandbox)"
+        )
+
+    def test_a_pid_with_no_comm_shows_a_question_mark(self) -> None:
+        reason = sweep_mod.liveness_unknown_reason(_unknown_inputs((5,)))
+        assert reason.endswith(": pid 5 (?)")
+
+    def test_the_list_is_capped_like_the_note(self) -> None:
+        pids = tuple(range(100, 100 + sweep_mod.MAX_NAMED_UNREADABLE_PIDS + 3))
+        reason = sweep_mod.liveness_unknown_reason(_unknown_inputs(pids))
+        named = sweep_mod.MAX_NAMED_UNREADABLE_PIDS
+        assert reason.startswith(f"{len(pids)} process(es) whose working directory")
+        assert f"pid {pids[named - 1]} (?)" in reason
+        assert f"pid {pids[named]}" not in reason
+        assert reason.endswith(" and 3 more")
+
+
 class TestRunSweep:
     def test_each_entry_gets_one_verdict(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
