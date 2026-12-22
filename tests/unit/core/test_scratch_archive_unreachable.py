@@ -24,6 +24,10 @@ ALLOWED = [
     "core/merged_worktree_disposal.py",
     "core/scratch_apply.py",
     "core/scratch_deletion.py",
+    # The hold store (#1060) imports only ``check_name`` and the no-replace rename
+    # ``rename_noreplace_between`` from the claim module; its three verbs hold, restore and
+    # list, so it has no delete path and no archive is written or read.
+    "core/scratch_hold_store.py",
     # ``scratch retire`` re-reads an entry's liveness (``entry_in_use``) just before its
     # deletion, and deletes only through ``scratch_deletion``; no archive is touched (#858).
     "core/scratch_retire.py",

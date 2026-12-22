@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.core.scratch_hold_store import HeldRecord, HoldStore
+from claude_code_hooks_daemon.core.scratch_own_plain import MAX_PLAIN_NODES, plain_refusal
+from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, walk_entry
 from claude_code_hooks_daemon.core.worktree_side import read_origin_marker
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import read_gitdir_value
@@ -37,6 +39,7 @@ PROC_ROOT: Final[Path] = Path("/proc")
 _SECONDS_PER_HOUR: Final[float] = 3600.0
 _NANOSECONDS: Final[float] = 1e9
 _DELETED_SUFFIX: Final[str] = " (deleted)"
+_WALK_SECONDS: Final[float] = 30.0
 
 
 def _newest_change(entry: Path) -> float:
@@ -178,6 +181,21 @@ def hold_refusal(
     return _process_refusal(proc_root, worktree, entry)
 
 
+def plain_entry_refusal(root: Path, name: str, now: float) -> str:
+    """Why entry ``name`` of ``root`` is not plain content a hold may take; "" when it is.
+
+    Plain: no repository of any shape, no special file, one filesystem, at most
+    ``MAX_PLAIN_NODES`` paths (the walk reads one more to know). Links inside are allowed: the
+    store moves them as links and never follows them.
+    """
+    budget = WalkBudget(seconds=_WALK_SECONDS, max_inodes=MAX_PLAIN_NODES + 1)
+    walked = walk_entry(root, name, now=now, budget=budget)
+    if not walked.complete:
+        return f"the entry could not be walked whole: {walked.reason}"
+    stats = walked.value
+    return plain_refusal(stats.nodes, stats.git_markers)
+
+
 def hold_linked_entry(
     store: HoldStore,
     *,
@@ -212,4 +230,4 @@ def hold_linked_entry(
     )
 
 
-__all__ = ["PROC_ROOT", "hold_linked_entry", "hold_refusal"]
+__all__ = ["PROC_ROOT", "hold_linked_entry", "hold_refusal", "plain_entry_refusal"]

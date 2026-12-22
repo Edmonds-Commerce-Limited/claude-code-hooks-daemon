@@ -454,6 +454,19 @@ class HoldStore:
         return Restored(destination, changed)
 
 
+def hold_status_lines(listing: HoldListing) -> list[str]:
+    """The one status line of the store: held ids and bytes against the limits, the oldest hold."""
+    oldest = (
+        "none"
+        if listing.oldest_held_at is None
+        else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(listing.oldest_held_at))
+    )
+    return [
+        f"Held scratch: {listing.count} of {listing.limits.max_ids} ids, "
+        f"{listing.bytes} of {listing.limits.max_bytes} bytes; oldest held: {oldest}"
+    ]
+
+
 __all__ = [
     "CONTENT_NAME",
     "RECORD_NAME",
@@ -464,4 +477,5 @@ __all__ = [
     "HoldRefused",
     "HoldStore",
     "Restored",
+    "hold_status_lines",
 ]

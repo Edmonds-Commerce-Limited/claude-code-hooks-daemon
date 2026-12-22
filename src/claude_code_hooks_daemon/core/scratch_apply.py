@@ -64,6 +64,10 @@ class ScratchApplyResult:
     #: ``(root label, entries removed)`` for each root judged: ``"."`` is the main checkout's
     #: own scratch, a linked worktree is named by its directory.
     roots: tuple[tuple[str, int], ...] = ()
+    #: Entries moved into the hold store instead of being deleted (GitHub #1060); nothing was
+    #: removed for these, and ``held_bytes`` is their total size.
+    held: tuple[str, ...] = ()
+    held_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,8 @@ class ScratchSources:
     #: own liveness (including a waiting process's open file or cwd inside the entry) and
     #: every other rung of the verdict still apply.
     retiring: bool = False
+    #: The process table the hold reads (tests); None is ``/proc``.
+    hold_proc_root: Path | None = None
     #: ``scratch retire``: the caller's session directory's name. The classification walks
     #: it first and on budgets of its own, so other sessions spending the shared budget
     #: cannot leave it unjudged (GitHub #975). None: every entry shares the budget.
@@ -452,8 +458,13 @@ def _delete_due_scratch(
     report: Any,
     emit: Callable[[str], None],
     own_session: str | None,
+    hold_worktree: Path | None = None,
 ) -> ScratchApplyResult:
     """Delete every due top-level entry and session child of ``report``, permanently.
+
+    ``hold_worktree`` names the linked worktree whose scratch root this is: only then is a due
+    top-level UNCERTAIN entry MOVED into the hold store (never deleted) when every refusal of
+    :mod:`~claude_code_hooks_daemon.core.scratch_hold` passes (GitHub #1060). None: no hold.
 
     An entry that holds a ``.scratch-keep`` marker, is in use (read fresh just before its
     deletion), sits in the session directory ``own_session`` owns, or whose session directory
@@ -502,12 +513,56 @@ def _delete_due_scratch(
             if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
         ]
 
-    def held(part: Any) -> list[tuple[str, str]]:
+    def held(part: Any) -> list[tuple[str, str, Verdict]]:
         return [
-            (row.name, _held_reason(row.verdict.value, row.reasons))
+            (row.name, _held_reason(row.verdict.value, row.reasons), row.verdict)
             for row in part.rows
             if row.due and row.verdict in held_verdicts and not is_session_dir_name(row.name)
         ]
+
+    held_store = _hold_store(sources) if hold_worktree is not None else None
+    hold_ttl = None if sweep_root.ttl_hours is None else float(sweep_root.ttl_hours)
+    held_names: list[str] = []
+    held_sizes: list[int] = []
+
+    def hold_one(root: Path, relative_root: str, part: Any, name: str) -> str:
+        """Move one UNCERTAIN entry into the hold store; "" when held, else why it was kept."""
+        from claude_code_hooks_daemon.core.scratch_hold import (
+            PROC_ROOT,
+            hold_linked_entry,
+            plain_entry_refusal,
+        )
+        from claude_code_hooks_daemon.core.scratch_hold_store import HoldRefused
+
+        if held_store is None or hold_worktree is None:
+            raise RuntimeError("hold_one is only used for a linked worktree's scratch root")
+        records = sources.background()
+        if records.error:
+            return f"not held: the background records could not be read ({records.error})"
+        if keep_marker_present(root / name, resolved):
+            return "not held: it holds a keep marker"
+        if live_in(root, relative_root, part)(name):
+            return "not held: it is in use"
+        plain = plain_entry_refusal(root, name, sources.wall_clock())
+        if plain:
+            return f"not held: {plain}"
+        try:
+            record = hold_linked_entry(
+                held_store,
+                main_checkout=sources.store_checkout or sources.repo,
+                worktree=hold_worktree,
+                name=name,
+                now=sources.wall_clock(),
+                ttl_hours=hold_ttl,
+                proc_root=sources.hold_proc_root or PROC_ROOT,
+                background_texts=(*records.commands, *records.finished),
+            )
+        except HoldRefused as exc:
+            return f"not held: {exc}"
+        held_names.append(name)
+        held_sizes.append(record.bytes)
+        emit(f"{APPLY_LABEL}: {name} HELD as {record.hold_id} ({record.bytes} bytes), not deleted")
+        return ""
 
     def holders(part: Any) -> dict[str, tuple[str, ...]]:
         return {row.name: row.releasable_worktrees for row in part.rows if row.releasable_worktrees}
@@ -534,7 +589,12 @@ def _delete_due_scratch(
             (resolved / name, f"{relative}/{name}", f"{name}/", sub, due(sub), holders(sub))
         )
     for root, relative_root, prefix, part, names, worktrees in passes:
-        for name, why in held(part):
+        for name, why, verdict in held(part):
+            if hold_worktree is not None and not prefix and verdict is Verdict.UNCERTAIN:
+                not_held = hold_one(root, relative_root, part, name)
+                if not not_held:
+                    continue
+                why = f"{why}; {not_held}"
             skipped.append((f"{prefix}{name}", why))
             emit(f"{APPLY_LABEL}: {prefix}{name} NOT deleted: {why}")
         summary = run_scratch_deletion(
@@ -557,6 +617,22 @@ def _delete_due_scratch(
         freed_bytes=freed,
         skipped=tuple(skipped),
         errors=tuple(errors),
+        held=tuple(held_names),
+        held_bytes=sum(held_sizes),
+    )
+
+
+def _hold_store(sources: ScratchSources) -> Any:
+    """The project's hold store, in the main checkout, bounded by the configured limits."""
+    from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+    from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldStore
+
+    main = sources.store_checkout or sources.repo
+    scratch = sources.config.scratch
+    return HoldStore(
+        main / "untracked" / "scratch-held",
+        HoldLimits(scratch.hold_max_ids, scratch.hold_max_bytes),
+        events_path=main / "untracked" / EVENTS_FILE_NAME,
     )
 
 
@@ -580,6 +656,7 @@ def apply_expired_scratch(
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     git_runner: Callable[..., Any] | None = None,
     include_worktrees: bool = True,
+    hold_proc_root: Path | None = None,
 ) -> ScratchApplyResult:
     """Delete the project's due scratch entries and say what happened; print nothing.
 
@@ -612,6 +689,8 @@ def apply_expired_scratch(
         include_worktrees: Also sweep each linked worktree's own ``untracked/scratch`` with
             the same rules and proofs (GitHub #874). Only the main checkout reaches them.
             Events still go to the main checkout's file.
+        hold_proc_root: The process table the hold reads for open files and working
+            directories (tests); None is ``/proc``.
 
     Returns:
         What was removed, skipped and refused, or the refusal.
@@ -650,6 +729,7 @@ def apply_expired_scratch(
         store_checkout=found.main_worktree_root() if found is not None else repo,
         progress=progress,
         walk_cursor=WalkCursor(get_untracked_dir(repo) / CURSOR_FILE_NAME),
+        hold_proc_root=hold_proc_root,
     )
     main = _apply_one_root(sources, sweep_root, say, own_session, main_root=True)
     if main.refusal or not include_worktrees:
@@ -694,6 +774,12 @@ def apply_expired_scratch(
             for name in part.empty_sessions
         ),
         roots=tuple((label, part.deleted) for label, part in parts),
+        held=tuple(
+            name if label == "." else f"{label}:{name}"
+            for label, part in parts
+            for name in part.held
+        ),
+        held_bytes=sum(part.held_bytes for _label, part in parts),
     )
 
 
@@ -716,7 +802,9 @@ def _apply_one_root(
             refusal="the classification is incomplete: " + "; ".join(blocking)
         )
     # Due entries only, never the in-TTL ones. Scratch is deleted outright (Plan 00657).
-    result = _delete_due_scratch(sources, sweep_root, fresh, say, own_session)
+    result = _delete_due_scratch(
+        sources, sweep_root, fresh, say, own_session, None if main_root else sources.repo
+    )
     # Only this pass moves the walk cursor, so a walk the deadline cut short resumes (issue #617).
     if sources.walk_cursor is not None:
         sources.walk_cursor.record(str(sweep_root.path), fresh.resume_from)
@@ -741,6 +829,8 @@ def _apply_one_root(
         skipped=result.skipped,
         errors=result.errors,
         empty_sessions=empty,
+        held=result.held,
+        held_bytes=result.held_bytes,
     )
 
 
