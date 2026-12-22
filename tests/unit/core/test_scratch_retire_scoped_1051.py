@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import scratch_sweep
+from claude_code_hooks_daemon.core import scratch_repos, scratch_sweep
 from claude_code_hooks_daemon.core.scratch_apply import ScratchSources, project_config
 from claude_code_hooks_daemon.core.scratch_retire import (
     RetireResult,
@@ -72,7 +72,9 @@ class TestNoOtherEntryIsJudged:
         judged: list[tuple[str, str]] = []
         original = scratch_sweep._judge_entry
 
-        def counting(root: Path, resolved_root: Path, relative_root: Any, name: str, *a: Any) -> Any:
+        def counting(
+            root: Path, resolved_root: Path, relative_root: Any, name: str, *a: Any
+        ) -> Any:
             judged.append((root.name, name))
             return original(root, resolved_root, relative_root, name, *a)
 
@@ -88,7 +90,7 @@ class TestNoOtherEntryIsJudged:
     ) -> None:
         self._plant_siblings(gp)
         classified: list[tuple[str, str]] = []
-        original = scratch_sweep.classify_entry
+        original = scratch_repos.classify_entry
 
         def counting(root: Path, name: str, **kwargs: Any) -> Any:
             classified.append((root.name, name))
