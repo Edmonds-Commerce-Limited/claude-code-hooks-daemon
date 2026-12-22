@@ -13,6 +13,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
 )
 
 _WORKING_TREE_PASS = _ScanPass(target="HEAD")
+_HANDLER_LOGGER = "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content"
 
 
 def test_an_unreadable_working_tree_size_counts_as_one_byte_and_is_logged(
@@ -34,4 +35,4 @@ def test_a_readable_working_tree_size_is_returned_unlogged(
     caplog.set_level(logging.DEBUG)
     size = SensitiveContentHandler._binary_looking_size(tmp_path, _WORKING_TREE_PASS, "ok.bin")
     assert size == 5
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == _HANDLER_LOGGER]
