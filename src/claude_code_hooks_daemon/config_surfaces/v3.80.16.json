@@ -2873,10 +2873,6 @@
       "nullable": true,
       "type": "int"
      },
-     "hold_hours": {
-      "kind": "scalar",
-      "type": "int"
-     },
      "hold_max_bytes": {
       "kind": "scalar",
       "type": "int"
