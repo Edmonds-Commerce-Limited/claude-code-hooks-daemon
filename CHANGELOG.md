@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.15] - 2026-12-22
+
+_Patch release: a push from a linked worktree runs the merge-commit landing check again, which v3.80.14 skipped; a hook pinned to a long-path checkout's fallback socket finds the daemon's PID file; `delete-branch` proves a chain of rebuilt merges, and a branch left unjudged by a batch's shared time budget says so; a quoted argument to a script, and a literal assigned after a command in an `&&` chain, are read as what they are; the quarantine guard's give-up denies name their cause; and `scratch retire` no longer counts a finished background command as a user. No config keys added, removed or renamed; no handlers removed or renamed._
+
+### Changed
+
+- Every proven ref delete goes through the branch-delete executor's new `delete_proven_ref`: a plain ref by compare-and-swap on its proven tip with `--no-deref`, a symbolic ref by `symbolic-ref --delete`. A branch, or anything that is not a full `refs/<kind>/<name>`, is refused there. The orphan remote-tracking ref removal from v3.80.14 now uses it, and the call-site scan lists no exception for it. Behaviour is unchanged for operators (Addresses #1035).
+
+- Every give-up deny of `quarantine_artefact_read_guard` records a `cause` in the verdict log: `word-placement-unresolved`, `link-walk-failed-closed` or `give-up-unclassified`. A link walk that failed closed used to log a null cause, which reads the same as a real reach (Addresses #1037).
+
+- RELEASING.md Step 12.0 clones the release branch at its tip instead of checking it out in a just-made clone, which `destructive_git` refuses, and every `$PY` use resolves the interpreter in the same call (Addresses #1031).
+
+### Fixed
+
+- A `git push` from a linked worktree runs the merge-commit landing check again. During a git hook, git exports `GIT_DIR`, which overrode the `-C <dir>` the wrapper's worktree guard asked about, so the pre-push hook's call to the main checkout's wrapper was refused and the check skipped with a warning. The guard now drops `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` for its one git call. A regression from v3.80.14 (Addresses #1040).
+
+- In a checkout whose path is too long for a Unix socket, a hook given only `CLAUDE_HOOKS_SOCKET_PATH` for the live fallback socket no longer reports "Hooks daemon not running". It now looks for the PID file beside that socket, as it already did with no override, and only when the discovery file names that same socket. An explicit `CLAUDE_HOOKS_PID_PATH`, a PID path short enough to stay in the checkout, and a project with no discovery file keep the default (Addresses #1022).
+
+- `delete-branch` proves a chain of rebuilt merges one level at a time: a merge's parent also counts when it is one of the branch's own merges already shown to be rebuilt. Every level must itself be a clean merge; a level with a change of its own, or a topic the default lacks, is still refused (Addresses #1038).
+
+- A branch that a batch's shared proof budget left unjudged is refused with a message naming the batch budget and the number of branches that shared it, saying it was not fully judged, and saying that one branch per command gives it the whole budget. It no longer says "retry". A branch decided alone keeps the old wording (Addresses #1039, part 1).
+
+- A quoted literal argument to a script run (`python`, `node`, `ruby`, `perl` or `php` with a plain script file, or `python -m <module>`) is that script's data, so the command guards no longer read it as a command. Inline code (`-c`, `-e`), an unknown option, an argument that expands, and output piped to a program that may run it are still judged (Addresses #1032).
+
+- A literal assigned after a command in an `&&` chain (`cd <dir> && O=<dir> && ... > $O/f`) is known to the rest of that chain, including a pipeline in it. It stays unknown after a `;`, a newline, `||` or `&`, and before the assignment. A braced `${NAME}` is still not read (Addresses #1033).
+
+- `scratch retire` and the scratch sweep no longer hold an entry for a finished background command: a record whose Claude Code task output ends with `[exited with code N]` holds nothing. Task files are looked for under `$CLAUDE_CODE_TMPDIR/claude-<uid>`, then the system temp directory; any doubt keeps the 24-hour hold, and a task file that cannot be listed, opened or decoded is logged at warning. A retire's own background record also no longer holds the entry it retires in five more command shapes (Addresses #1017).
+
 ## [3.80.14] - 2026-12-21
 
 _Patch release: a linked worktree never builds, starts or talks to a daemon; removing a worktree of the daemon's own repository deletes its regenerable runtime files; `gh api` calls that change branch protection or rulesets are no longer read as remote branch deletes, but a DELETE of either is still refused; relay deploys replace the binary atomically; and `delete-branch`, the quarantine guard and `branch-sweep` each get a fix. No config keys added, removed or renamed; no handlers removed or renamed. One behaviour change to note: a Claude session whose project is a worktree of the daemon's own repository now runs without the daemon's guards (fail open, with advice to run from the main checkout)._
