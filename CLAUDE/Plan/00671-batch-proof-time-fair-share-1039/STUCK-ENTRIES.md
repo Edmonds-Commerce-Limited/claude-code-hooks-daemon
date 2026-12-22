@@ -75,3 +75,69 @@ shared deadline: one large live entry starves its small siblings. Naming the CLI
 the daemon's STUCK report, and keeping the root cursor's rotation, cover what was seen.
 A cursor stays a fallback for an entry above the CLI budget, which this project does not
 have.
+
+## Can a held session skip its whole-entry walk? (Task 2.7 (c), investigation only)
+
+Line numbers are at `a3e212893`, in `src/claude_code_hooks_daemon/core/`.
+
+**Verdict.** Possible, in a narrow form, and it needs no cursor. A session directory the
+sweep already knows is LIVE does not need its 100k-node walk to get its LIVE row; what the
+walk would add is its git pointers, and without them the cost is deferral, never a delete.
+
+### Where the verdict is decided
+
+- `_judge_entry` walks first (`scratch_sweep.py:1259`), then reads liveness
+  (`:1271-1278`) and only then judges (`:1297`). The liveness call needs the entry path,
+  its root ctime, the birth time and `LivenessInputs`, all known before the walk. The walk
+  feeds it one value, `idle_seconds` (`hold_idle`, `:1270`), which only releases a hold
+  from a FINISHED background command (`scratch_liveness.py:1398-1402`); `None` holds, so a
+  pre-walk read with `None` is conservative.
+- `judge` puts liveness first: `if liveness: return LIVE` (`scratch_verdict.py:452-453`),
+  before age, walk completeness or anything else. The walk cannot change a LIVE row's
+  verdict. The second LIVE source, within the TTL (`:454-475`), uses the entry's newest
+  activity, `max(newest_mtime, root_ctime)` (`scratch_clock.py:53`), which only grows as the
+  walk goes: a recent root ctime alone proves it.
+- What makes a session's CHILDREN held is already walk-free: `_container_holds`
+  (`scratch_sweep.py:1032-1072`) calls `session_hold_reasons` (`scratch_liveness.py:1304-1331`),
+  which reads only cwds, background commands and process texts. It runs after the walks
+  (`:666`) but does not use them.
+- The walk's other output is `_entry_pointers` (`scratch_sweep.py:841-884`). An entry not
+  walked to the end yields `_Pointers(unwalked=True)` (`:851`), which
+  `_with_dependencies` turns into the #608 deferral: each sibling that holds git data and
+  is actionable becomes STUCK "not judged" (`:942-970`), and the session's own
+  children inherit it (`:661-663`).
+
+### What changes
+
+In `_judge_entry`, for a directory session name, read `entry_liveness(..., idle_seconds=None)`
+and the root-ctime age before the walk. When either holds, build the LIVE row from that and
+return `_Pointers(unwalked=True)` without spending budget. Scope it to the daemon pass
+(`entry_share` set): `scratch retire` walks its priority session on budgets of its own for
+its pointers (#975, #1051), and the CLI has the time. The session's children are still
+walked by the sub-run (`:679`), so the walk of the whole entry is the part saved.
+
+### Risk
+
+- A pointer inside the held session that leads into a sibling no longer marks the sibling
+  PROTECTED. Every target of such a pointer holds git data by construction
+  (`_GIT_DATA_NAMES`, `:770-772`), so the sibling is deferred STUCK instead. Safe, but less
+  precise: git-holding siblings stay STUCK for as long as the session is held and
+  unwalked, though the CLI sweep still judges them.
+- The session's children inherit the deferral; they are held by the container anyway.
+- The row loses its node, file and byte counts and its `ttl_hold`. The report would show
+  zeros for a LIVE session, and pressure mode reads `ttl_hold` only for entries it may
+  pack, which a session directory never is (`_held_if_session`, `:1146-1167`).
+- The within-TTL tier must use a lower bound only: an entry old by root ctime but with a
+  recent file deep inside is still found young by the walk, so the pre-walk test may say
+  "young" but never "due".
+
+### Proposed red tests (`tests/unit/core/test_scratch_held_session_skip_00671.py`)
+
+1. A session directory with a process cwd at it, first in the rotation, with many files,
+   at the daemon budget: its row is LIVE and the scandir seam is never called on it.
+2. The same pass judges a non-git sibling DISPOSABLE, and a git-holding sibling STUCK with
+   the "not walked to the end" reason.
+3. A `.git` file inside the held session that points into a sibling: the sibling is never
+   DISPOSABLE (the safety case).
+4. A session with no hold is still walked in full.
+5. With no `entry_share` (CLI, retire) a held session is walked as today.
