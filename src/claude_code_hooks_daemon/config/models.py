@@ -3053,10 +3053,6 @@ class ScratchConfig(BaseModel):
     max_ttl_hours: Annotated[int, Field(ge=1)] = Field(default=72)
     max_lifetime_hours: Annotated[int, Field(ge=1)] = Field(default=168)
     min_age_minutes: Annotated[int, Field(ge=0)] = Field(default=30)
-    hold_hours: Annotated[int, Field(ge=24)] = Field(
-        default=168,
-        description="How long a held scratch entry is kept in the hold store (GitHub #1060)",
-    )
     hold_max_ids: Annotated[int, Field(ge=1)] = Field(
         default=2000,
         description=(

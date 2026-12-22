@@ -328,6 +328,10 @@ _LITERAL_PATHSPECS_FLAG: Final[str] = "--literal-pathspecs"
 # than silently standing the guard down.
 _MAX_PATHSPEC_ARGV_BYTES: Final[int] = 64 * 1024
 
+# The size a path counts for when it cannot be read: non-zero, so the path is
+# fetched and judged rather than dropped.
+_UNREADABLE_SIZE_BYTES: Final[int] = 1
+
 # `run_git` decodes git's output with ``errors="replace"``, so a path carrying
 # a byte that is not valid UTF-8 comes back bearing this character and can no
 # longer be handed to git as a pathspec — it would match nothing, and the file
@@ -1580,11 +1584,17 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             result = run_git(repo_root, *_BLOB_SIZE_ARGS, f":{relpath}", env=scan.env)
             if result.returncode == 0 and result.stdout.strip().isdigit():
                 return int(result.stdout.strip())
-            return 1
+            return _UNREADABLE_SIZE_BYTES
         try:
             return (repo_root / relpath).stat().st_size
-        except OSError:
-            return 1
+        except OSError as exc:
+            log_and_continue(
+                _LOGGER,
+                exc,
+                reason=f"{relpath}: size unreadable; fetched and scanned anyway",
+                level=logging.INFO,
+            )
+            return _UNREADABLE_SIZE_BYTES
 
     def _staged_added_lines(
         self, repo_root: Path, scan: _ScanPass, selection: _StagedSelection

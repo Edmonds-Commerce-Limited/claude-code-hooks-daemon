@@ -55,10 +55,10 @@ logger = logging.getLogger(__name__)
 
 # The deny reason a chain gets when it was cut off before its verdict.
 NOT_JUDGED_IN_TIME_PREFIX = "chain: not judged in time"
-# Events whose chain is allowed, not denied, when it overruns its budget (#800).
 #: Most handler names an overrun deny lists as "not started"; the rest are "+N more".
 _NOT_STARTED_NAME_CAP = 5
 
+# Events whose chain is allowed, not denied, when it overruns its budget (#800).
 _NEVER_HELD_ON_OVERRUN_EVENTS: frozenset[str | None] = frozenset({"Stop", "SubagentStop"})
 DISPATCH_SATURATED_DETAIL = "dispatch pool saturated"
 # The whole reason for a refusal by a full pool (Plan 00533, issue #124).

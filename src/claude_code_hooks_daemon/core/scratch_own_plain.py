@@ -193,6 +193,14 @@ def _remove_node(session_fd: int, node: Node) -> str:
     return "removed"
 
 
+def _add_ancestors(into: set[str], path: str) -> None:
+    """Add every directory above ``path`` (a relative, ``/``-separated path) to ``into``."""
+    parent, separator, _ = path.rpartition("/")
+    while separator:
+        into.add(parent)
+        parent, separator, _ = parent.rpartition("/")
+
+
 def remove_inventory(session_dir: Path, nodes: Sequence[Node]) -> Removal:
     """Remove exactly ``nodes`` (paths relative to ``session_dir``), deepest first.
 
@@ -205,18 +213,18 @@ def remove_inventory(session_dir: Path, nodes: Sequence[Node]) -> Removal:
     """
     session_fd = os.open(session_dir, _OPEN_DIR)
     removed = changed = 0
-    kept: list[str] = []
+    kept_ancestors: set[str] = set()
     try:
         for node in sorted(nodes, key=lambda each: (-each.path.count("/"), each.path)):
-            if any(path.startswith(f"{node.path}/") for path in kept):
-                kept.append(node.path)
+            if node.path in kept_ancestors:
+                _add_ancestors(kept_ancestors, node.path)
                 continue
             outcome = _remove_node(session_fd, node)
             if outcome == "removed":
                 removed += 1
             elif outcome != "gone":
                 changed += 1
-                kept.append(node.path)
+                _add_ancestors(kept_ancestors, node.path)
     finally:
         os.close(session_fd)
     return Removal(removed, changed)

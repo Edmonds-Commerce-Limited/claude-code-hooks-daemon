@@ -50,6 +50,26 @@ class TestRemoveInventory:
         assert remove_inventory(tmp_path, nodes) == Removal(removed=0, changed=1)
         assert (tmp_path / "e" / "a.txt").read_text() == "rewritten"
 
+    def test_every_directory_above_a_kept_node_stays_uncounted(self, tmp_path: Path) -> None:
+        (tmp_path / "e" / "d" / "c").mkdir(parents=True)
+        (tmp_path / "e" / "d" / "c" / "a.txt").write_text("a")
+        nodes = _inventory(tmp_path, "e", "e/d", "e/d/c", "e/d/c/a.txt")
+        (tmp_path / "e" / "d" / "c" / "a.txt").write_text("rewritten")
+        assert remove_inventory(tmp_path, nodes) == Removal(removed=0, changed=1)
+        assert (tmp_path / "e" / "d" / "c" / "a.txt").exists()
+
+    def test_a_sibling_sharing_a_name_prefix_with_a_kept_directory_is_removed(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "e" / "d").mkdir(parents=True)
+        (tmp_path / "e" / "dx").mkdir()
+        (tmp_path / "e" / "dx" / "a.txt").write_text("a")
+        nodes = _inventory(tmp_path, "e/d", "e/dx", "e/dx/a.txt")
+        (tmp_path / "e" / "dx" / "a.txt").write_text("rewritten")
+        assert remove_inventory(tmp_path, nodes) == Removal(removed=1, changed=1)
+        assert not (tmp_path / "e" / "d").exists()
+        assert (tmp_path / "e" / "dx" / "a.txt").exists()
+
     def test_a_directory_that_gained_a_child_stays_and_is_counted(self, tmp_path: Path) -> None:
         (tmp_path / "e").mkdir()
         nodes = _inventory(tmp_path, "e")

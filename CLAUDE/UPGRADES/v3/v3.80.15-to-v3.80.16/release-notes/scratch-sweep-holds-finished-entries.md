@@ -7,4 +7,4 @@ The scratch sweep now has a hold store (slice S1 of #1060). A due UNCERTAIN top-
 
 Of the 47 worktrees kept for their own scratch in one dry run, 3 hold an entry over the node cap and cannot be freed by S1. All 3 have their tip on origin/main and no tracked change. The other 44 can be held, subject to the TTL, side and in-use rules. A worktree counts as freed only after a real reap.
 
-Deleting expired holds is slice S2, planned for v3.80.17. `scratch.hold_hours` (default 168) is the retention that slice will apply; S1 does not act on it.
+Deleting expired holds is slice S2, planned for v3.80.17. S1 has no retention setting; S2 will add one.

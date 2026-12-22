@@ -6,16 +6,6 @@ breaking: false
 
 config_changes:
   added:
-    - key: scratch.hold_hours
-      recommended: false
-      dormant: false
-      description: >-
-        NEW (GitHub #1060). How long a held scratch entry is kept in the hold
-        store. Default 168, minimum 24. Slice S1 records it but never expires a
-        hold; deleting expired holds is slice S2.
-      example_yaml: |
-        scratch:
-          hold_hours: 168
     - key: scratch.hold_max_ids
       recommended: false
       dormant: false

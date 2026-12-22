@@ -9,9 +9,6 @@ from claude_code_hooks_daemon.config.models import ScratchConfig
 
 
 class TestHoldDefaults:
-    def test_hold_hours_defaults_to_a_week(self) -> None:
-        assert ScratchConfig().hold_hours == 168
-
     def test_the_two_limits_have_defaults(self) -> None:
         config = ScratchConfig()
         assert config.hold_max_ids == 2000
@@ -26,13 +23,11 @@ class TestHoldDefaults:
 
 
 class TestHoldValidation:
-    def test_hold_hours_can_be_set(self) -> None:
-        assert ScratchConfig.model_validate({"hold_hours": 48}).hold_hours == 48
-
-    @pytest.mark.parametrize("hours", [0, 23, -1])
-    def test_hold_hours_below_a_day_is_rejected(self, hours: int) -> None:
+    def test_hold_hours_is_not_a_setting(self) -> None:
+        """Nothing reads a retention yet, so the key is not accepted."""
+        assert "hold_hours" not in ScratchConfig.model_fields
         with pytest.raises(ValidationError, match="hold_hours"):
-            ScratchConfig.model_validate({"hold_hours": hours})
+            ScratchConfig.model_validate({"hold_hours": 48})
 
     @pytest.mark.parametrize("key", ["hold_max_ids", "hold_max_bytes", "hold_pass_max_bytes"])
     @pytest.mark.parametrize("value", [0, -5])
@@ -47,7 +42,3 @@ class TestHoldValidation:
 
     def test_the_pass_budget_can_be_set(self) -> None:
         assert ScratchConfig.model_validate({"hold_pass_max_bytes": 7}).hold_pass_max_bytes == 7
-
-    def test_a_non_number_hold_hours_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="hold_hours"):
-            ScratchConfig.model_validate({"hold_hours": "never"})
