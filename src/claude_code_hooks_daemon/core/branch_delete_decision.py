@@ -1080,18 +1080,32 @@ def _all_rebuilt(repo: Path, merges: Collection[str], default_ref: str) -> bool:
     """Whether every one of ``merges`` is a clean merge of parents the default holds.
 
     Such a merge holds nothing a person wrote (:func:`is_clean_merge`), so the default,
-    which holds both parents, holds every line of it (#806). Anything else (a parent the
-    default lacks, or a merge that is not clean) is not shown here and goes to the search.
+    which holds both parents, holds every line of it (#806). A parent may also be another
+    of ``merges`` (a chain of rebuilt merges, #1038): it is proven first, bottom up, and
+    counts only once it is shown rebuilt itself, so every level gets its own tree check.
+    Anything else (a parent the default lacks and no proven merge is, or a merge that is
+    not clean) is not shown here and goes to the search.
     """
-    return bool(merges) and all(_rebuilt_on(repo, merge, default_ref) for merge in merges)
-
-
-def _rebuilt_on(repo: Path, merge: str, default_ref: str) -> bool:
-    """Whether ``merge`` is exactly the clean merge of parents ``default_ref`` holds."""
-    parents = merge_parents(repo, merge)
-    if parents is None or not all(_is_ancestor(repo, p, default_ref) for p in parents):
+    pending = set(merges)
+    if not pending:
         return False
-    return is_clean_merge(repo, merge, parents)
+    parents: dict[str, tuple[str, ...]] = {}
+    for merge in pending:
+        found = merge_parents(repo, merge)
+        if found is None:
+            return False
+        parents[merge] = tuple(found)
+    outside = {p for found in parents.values() for p in found if p not in pending}
+    if not all(_is_ancestor(repo, p, default_ref) for p in outside):
+        return False
+    proven: set[str] = set()
+    while pending:
+        ready = {m for m in pending if all(p in proven or p in outside for p in parents[m])}
+        if not ready or not all(is_clean_merge(repo, m, parents[m]) for m in ready):
+            return False
+        proven |= ready
+        pending -= ready
+    return True
 
 
 def _shares_history(repo: Path, tip: str, default_ref: str) -> bool:
