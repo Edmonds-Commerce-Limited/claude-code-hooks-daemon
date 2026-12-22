@@ -307,3 +307,67 @@ class TestARecordProvesTheWholeSiblingTreeUnchanged:
         marker.write_text(f"gitdir: {store}\n")
 
         _assert_refused_for_the_pointer(gp, _spy_lookups(monkeypatch), sibling, before)
+
+
+def _retire_at(gp: GitProject, offset: float, *entries: str, dry_run: bool = True) -> RetireResult:
+    return retire_entries(
+        gp.project,
+        gp.tree.root / _SESSION,
+        list(entries),
+        dry_run=dry_run,
+        process_cwds=lambda: {1: _CWD},
+        wall_clock=lambda: time.time() + offset,
+    )
+
+
+def _count_walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    walked: list[str] = []
+    original = scratch_walk.walk_entry
+
+    def counting(root: Path, name: str, **kwargs: Any) -> Any:
+        walked.append(name)
+        return original(root, name, **kwargs)
+
+    monkeypatch.setattr(scratch_sweep, "walk_entry", counting, raising=True)
+    return walked
+
+
+class TestARacyTimestampIsNeverRecorded:
+    """A file changed within the timestamp resolution of the walk could change again unseen."""
+
+    def test_a_sibling_changed_just_before_the_walk_gets_no_record(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _old_store(gp)
+        gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time())
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        stored: list[str] = []
+        original = PointerRecords.store
+
+        def spying(self: PointerRecords, root: str, name: str, record: Any) -> None:
+            stored.append(name)
+            original(self, root, name, record)
+
+        monkeypatch.setattr(PointerRecords, "store", spying)
+        _retire(gp, "warmer.log")
+        assert _SIBLING not in stored, "a racy-timestamp entry must not be recorded"
+        walked = _count_walks(monkeypatch)
+        (gp.tree.root / _SIBLING / "wt" / ".git").write_text(f"gitdir: {store}\n")
+
+        result = _retire(gp, "store", dry_run=False)
+
+        assert _SIBLING in walked, walked
+        assert result.refused
+        assert (gp.tree.root / _SESSION / "store" / "a.log").exists()
+
+    def test_a_sibling_older_than_the_window_is_recorded_and_skipped(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time() - _DAY)
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire_at(gp, 100.0, "warmer.log")
+        walked = _count_walks(monkeypatch)
+
+        _retire_at(gp, 100.0, "warmer.log")
+
+        assert _SIBLING not in walked, walked
