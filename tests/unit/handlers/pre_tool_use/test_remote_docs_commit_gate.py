@@ -30,7 +30,6 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.remote_docs_commit_gate import (
     RemoteDocsCommitGateHandler,
 )
-from claude_code_hooks_daemon.utils.commit_location import CommitLocation
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading
 
 _VALID = """---
@@ -54,7 +53,7 @@ def _commit() -> dict[str, Any]:
 def handler(tmp_path: Path) -> RemoteDocsCommitGateHandler:
     instance = RemoteDocsCommitGateHandler()
     instance.project_root_reader = lambda: tmp_path
-    instance.staged_reader = lambda _reading, _cwd, _location: []
+    instance.staged_reader = lambda _reading, _cwd: []
     return instance
 
 
@@ -111,7 +110,7 @@ _LOCATION_PREFIXES = [
     "GIT_WORK_TREE=. git commit -m x",
     "git --git-dir=.git commit -m x",
     "git --work-tree=. commit -m x",
-    "git -c core.worktree={root} commit -m x",
+    "git -c core.worktree=/repo commit -m x",
     "GIT_COMMON_DIR=.git git commit -m x",
     "GIT_OBJECT_DIRECTORY=.git/objects git commit -m x",
     "git --config-env=core.worktree=SOME_ENV commit -m x",
@@ -129,16 +128,11 @@ class TestAnotherGitLocationIsJudgedAndSaidMayNotBeWhatWasChecked:
     def test_a_document_without_provenance_is_still_denied_with_the_advisory(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
         ]
 
-        result = handler.handle(
-            {
-                "tool_name": "Bash",
-                "tool_input": {"command": command.replace("{root}", str(tmp_path))},
-            }
-        )
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
 
         assert result.decision is Decision.DENY
         assert "alternate git location" in _said(result)
@@ -147,16 +141,11 @@ class TestAnotherGitLocationIsJudgedAndSaidMayNotBeWhatWasChecked:
     def test_a_clean_commit_is_allowed_with_the_advisory(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", _VALID)
         ]
 
-        result = handler.handle(
-            {
-                "tool_name": "Bash",
-                "tool_input": {"command": command.replace("{root}", str(tmp_path))},
-            }
-        )
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
 
         assert result.decision is Decision.ALLOW
         assert "alternate git location" in _said(result)
@@ -166,16 +155,14 @@ class TestGate:
     def test_a_commit_with_no_remote_docs_is_allowed(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
-            _write(tmp_path, "src/thing.py", "x = 1\n")
-        ]
+        handler.staged_reader = lambda _reading, _cwd: [_write(tmp_path, "src/thing.py", "x = 1\n")]
 
         assert handler.handle(_commit()).decision is Decision.ALLOW
 
     def test_a_valid_vendored_document_is_allowed(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", _VALID)
         ]
 
@@ -185,7 +172,7 @@ class TestGate:
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
         """This is the heredoc hole: it never passed the Write/Edit gate."""
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
         ]
 
@@ -194,7 +181,7 @@ class TestGate:
     def test_the_denial_names_the_offending_file(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
         ]
 
@@ -205,7 +192,7 @@ class TestGate:
     def test_the_denial_names_the_capture_route(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
         ]
 
@@ -215,7 +202,7 @@ class TestGate:
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
         """One file per retry would make a bulk import a slog."""
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/example.com/a.md", "# prose\n"),
             _write(tmp_path, "remote-docs/example.com/b.md", "# prose\n"),
         ]
@@ -228,7 +215,7 @@ class TestGate:
     def test_a_non_markdown_file_in_the_tree_is_ignored(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "remote-docs/x/data.json", "{}")
         ]
 
@@ -238,16 +225,14 @@ class TestGate:
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
         """Removing a bad document must never be harder than adding one."""
-        handler.staged_reader = lambda _reading, _cwd, _location: [
-            "remote-docs/example.com/gone.md"
-        ]
+        handler.staged_reader = lambda _reading, _cwd: ["remote-docs/example.com/gone.md"]
 
         assert handler.handle(_commit()).decision is Decision.ALLOW
 
     def test_a_markdown_file_outside_the_tree_is_ignored(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
     ) -> None:
-        handler.staged_reader = lambda _reading, _cwd, _location: [
+        handler.staged_reader = lambda _reading, _cwd: [
             _write(tmp_path, "docs/guide.md", "# ours\n")
         ]
 
@@ -676,7 +661,7 @@ class TestResilience:
     ) -> None:
         """A gate that cannot read the index must not block every commit."""
 
-        def boom(_reading: CommitReading, _cwd: str | None, _location: CommitLocation) -> list[str]:
+        def boom(_reading: CommitReading, _cwd: str | None) -> list[str]:
             raise OSError("no git here")
 
         handler.staged_reader = boom

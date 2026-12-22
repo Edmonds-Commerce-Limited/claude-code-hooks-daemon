@@ -64,11 +64,8 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 )
 from claude_code_hooks_daemon.utils.commit_location import (
     ALTERNATE_LOCATION_REPHRASE,
-    CommitLocation,
     alternate_git_location,
     alternate_location_cause,
-    read_commit_location,
-    scan_environment,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.fake_values import (
@@ -1273,7 +1270,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             try:
                 haystacks.extend(
                     self._staged_content_haystacks(
-                        hook_input, commits_all or reading.commits_all, reading, command
+                        hook_input, commits_all or reading.commits_all, reading
                     )
                 )
             except SimulationIncompleteError as incomplete:
@@ -1344,7 +1341,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         return raw.decode(_BODY_FILE_ENCODING, errors=_BODY_FILE_DECODE_ERRORS)
 
     def _staged_content_haystacks(
-        self, hook_input: dict[str, Any], commits_all: bool, reading: CommitReading, command: str
+        self, hook_input: dict[str, Any], commits_all: bool, reading: CommitReading
     ) -> list[_Haystack]:
         """The ADDED lines of every file this commit would record.
 
@@ -1369,9 +1366,6 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         places = [moved if moved is not None else start]
         if not reading.moves_certain and start not in places:
             places.append(start)
-        # A location the command spells out as literals is the one the scan
-        # reads; any other leaves the judgement to where the commit runs.
-        location = read_commit_location(command, reading, start)
         haystacks: list[_Haystack] = []
         judged: set[Path] = set()
         for directory in places:
@@ -1380,23 +1374,15 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 continue
             judged.add(repo.root)
             # The facts layer applies the moves itself, from where the hook runs.
-            haystacks.extend(
-                self._repo_staged_haystacks(repo.root, start, commits_all, reading, location)
-            )
+            haystacks.extend(self._repo_staged_haystacks(repo.root, start, commits_all, reading))
         return haystacks
 
     def _repo_staged_haystacks(
-        self,
-        repo_root: Path,
-        directory: Path,
-        commits_all: bool,
-        reading: CommitReading,
-        location: CommitLocation,
+        self, repo_root: Path, directory: Path, commits_all: bool, reading: CommitReading
     ) -> list[_Haystack]:
         """The added lines of what the commit records in ``repo_root``, run from ``directory``."""
         haystacks: list[_Haystack] = []
-        with simulated_staging(reading, directory, repo_root) as simulated:
-            env = scan_environment(location, simulated)
+        with simulated_staging(reading, directory, repo_root) as env:
             facts = commit_facts(reading, repo_root, directory, index_env=env)
             for scan in self._recorded_passes(commits_all, reading.form, facts):
                 haystacks.extend(
@@ -1405,9 +1391,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                     )
                 )
             if not commits_all:
-                haystacks.extend(
-                    self._resurrected_haystacks(location.work_tree or repo_root, facts)
-                )
+                haystacks.extend(self._resurrected_haystacks(repo_root, facts))
         return haystacks
 
     def _resurrected_haystacks(self, repo_root: Path, facts: GitFactsBase) -> list[_Haystack]:

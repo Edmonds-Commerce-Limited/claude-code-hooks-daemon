@@ -38,12 +38,9 @@ from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.commit_location import (
     ALTERNATE_LOCATION_REPHRASE,
-    CommitLocation,
     alternate_git_location,
     alternate_location_cause,
     commit_runs_in_foreign_repo,
-    read_commit_location,
-    scan_environment,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
@@ -113,13 +110,9 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         )
         # Injection points for tests; production reads the real index.
         self.project_root_reader: Callable[[], Path] = ProjectContext.project_root
-        self.staged_reader: Callable[[CommitReading, str | None, CommitLocation], list[str]] = (
-            self._read_staged
-        )
+        self.staged_reader: Callable[[CommitReading, str | None], list[str]] = self._read_staged
 
-    def _read_staged(
-        self, reading: CommitReading, cwd: str | None, location: CommitLocation
-    ) -> list[str]:
+    def _read_staged(self, reading: CommitReading, cwd: str | None) -> list[str]:
         """Repository-relative paths the commit adds, copies or modifies.
 
         What the commit RECORDS, by its form (ledger 00474 N245): the index for
@@ -129,8 +122,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         see :func:`~claude_code_hooks_daemon.utils.git_facts.commit_facts`.
         """
         project_root = self.project_root_reader()
-        with simulated_staging(reading, cwd, project_root) as simulated:
-            env = scan_environment(location, simulated)
+        with simulated_staging(reading, cwd, project_root) as env:
             facts = commit_facts(reading, project_root, cwd, index_env=env)
             return [
                 change.path
@@ -180,8 +172,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
                 reading, cwd if isinstance(cwd, str) else None, project_root
             ):
                 return GatingResult(decision=Decision.ALLOW)
-            location = read_commit_location(command, reading, cwd if isinstance(cwd, str) else None)
-            staged = self.staged_reader(reading, cwd if isinstance(cwd, str) else None, location)
+            staged = self.staged_reader(reading, cwd if isinstance(cwd, str) else None)
         except SimulationIncompleteError as incomplete:
             return unknown_verdict_allow(
                 HandlerID.REMOTE_DOCS_COMMIT_GATE.config_key,
@@ -199,7 +190,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         for relpath in staged:
             if not relpath.startswith(prefix) or not relpath.endswith(_MARKDOWN_SUFFIX):
                 continue
-            path = (location.work_tree or project_root) / relpath
+            path = project_root / relpath
             try:
                 content = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
