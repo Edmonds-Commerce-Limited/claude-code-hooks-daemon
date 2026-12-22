@@ -18,6 +18,7 @@ import pytest
 
 from claude_code_hooks_daemon.core import scratch_sweep, scratch_walk
 from claude_code_hooks_daemon.core.scratch_apply import ScratchSources, project_config
+from claude_code_hooks_daemon.core.scratch_pointer_records import PointerRecords
 from claude_code_hooks_daemon.core.scratch_retire import (
     RetireResult,
     judge_scratch_root,
@@ -219,3 +220,90 @@ class TestTheWarmVerdictEqualsTheWholeRootOne:
 
         assert result.refused
         assert "depends on" in _text(result, "store")
+
+
+def _root_identity(path: Path) -> tuple[int, int, int]:
+    info = os.lstat(path)
+    return info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _old_store(gp: GitProject) -> Path:
+    """An entry far older than any age hold, with an object store to be pointed at."""
+    old = time.time() - 30 * _DAY
+    gp.tree.file(f"{_SESSION}/store/a.log", b"noise\n", mtime=old)
+    gp.tree.file(f"{_SESSION}/store/objects/pack/p.log", b"noise\n", mtime=old)
+    gp.tree.set_tree_mtime(f"{_SESSION}/store", old)
+    return gp.tree.root / _SESSION / "store"
+
+
+def _spy_lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    asked: list[str] = []
+    original = PointerRecords.lookup
+
+    def spying(self: PointerRecords, root: str, name: str, *args: Any, **kwargs: Any) -> Any:
+        asked.append(name)
+        return original(self, root, name, *args, **kwargs)
+
+    monkeypatch.setattr(PointerRecords, "lookup", spying)
+    return asked
+
+
+def _assert_refused_for_the_pointer(
+    gp: GitProject, asked: list[str], sibling_root: Path, before: tuple[int, int, int]
+) -> None:
+    assert _root_identity(sibling_root) == before, "the sibling's root must look untouched"
+    asked.clear()
+    result = _retire(gp, "store", dry_run=False)
+    assert _SIBLING in asked, "the second retire must consult the sibling's record"
+    assert result.refused
+    assert "depends on" in _text(result, "store")
+    assert (gp.tree.root / _SESSION / "store" / "a.log").exists()
+
+
+class TestARecordProvesTheWholeSiblingTreeUnchanged:
+    """A pointer made deep inside a recorded sibling moves no ancestor-of-root time."""
+
+    def test_a_marker_written_in_an_existing_deep_directory_is_seen(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _old_store(gp)
+        gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time() - _DAY)
+        gp.tree.directory(f"{_SIBLING}/wt/deep/inner", mtime=time.time() - _DAY)
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "warmer.log")
+        sibling = gp.tree.root / _SIBLING
+        before = _root_identity(sibling)
+        (sibling / "wt" / "deep" / "inner" / ".git").write_text(f"gitdir: {store}\n")
+
+        _assert_refused_for_the_pointer(gp, _spy_lookups(monkeypatch), sibling, before)
+
+    def test_an_alternates_file_written_in_a_recorded_clone_is_seen(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _old_store(gp)
+        gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time() - _DAY)
+        clone = gp.clone(f"{_SIBLING}/wt/clone")
+        assert (clone / ".git" / "objects" / "info").is_dir()
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "warmer.log")
+        sibling = gp.tree.root / _SIBLING
+        before = _root_identity(sibling)
+        (clone / ".git" / "objects" / "info" / "alternates").write_text(f"{store}/objects\n")
+
+        _assert_refused_for_the_pointer(gp, _spy_lookups(monkeypatch), sibling, before)
+
+    def test_an_existing_marker_rewritten_to_point_into_the_entry_is_seen(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _old_store(gp)
+        gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time() - _DAY)
+        marker = gp.tree.git_marker(
+            f"{_SIBLING}/wt/sub", gitdir=str(gp.tree.root / _OTHER / "elsewhere")
+        )
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "warmer.log")
+        sibling = gp.tree.root / _SIBLING
+        before = _root_identity(sibling)
+        marker.write_text(f"gitdir: {store}\n")
+
+        _assert_refused_for_the_pointer(gp, _spy_lookups(monkeypatch), sibling, before)
