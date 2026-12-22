@@ -157,6 +157,7 @@ class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
             apply_expired_scratch_quietly,
         )
         from claude_code_hooks_daemon.core.scratch_apply import (
+            SCRATCH_AUTO_APPLY_ENTRY_SHARE,
             SCRATCH_AUTO_APPLY_MAX_INODES,
             SCRATCH_AUTO_APPLY_SECONDS,
         )
@@ -169,6 +170,7 @@ class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
                 "own_session": "sess-1",
                 "budget_seconds": SCRATCH_AUTO_APPLY_SECONDS,
                 "max_inodes": SCRATCH_AUTO_APPLY_MAX_INODES,
+                "entry_share": SCRATCH_AUTO_APPLY_ENTRY_SHARE,
                 "include_worktrees": False,
             }
         ]
