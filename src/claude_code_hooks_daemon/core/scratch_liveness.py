@@ -148,7 +148,8 @@ class ProcessCwdReading:
     #: Unreadable processes of our own user holding no more than its privileges
     #: (:func:`_is_plain_own`): they are named, never read as liveness unknown.
     unreadable_own: tuple[int, ...] = ()
-    #: pid -> command name (``/proc/<pid>/comm``) of each ``unreadable`` pid whose name was readable.
+    #: pid -> printable command name (``/proc/<pid>/comm``): a name for each pid in ``unreadable``,
+    #: ``?`` where it could not be read.
     names: Mapping[int, str] = field(default_factory=dict)
 
 
@@ -264,9 +265,7 @@ def read_process_cwds(
                 unreadable_own.append(pid)
                 continue
             unreadable.append(pid)
-            comm = _process_comm(entry)
-            if comm is not None:
-                names[pid] = comm
+            names[pid] = _process_comm(entry)
     return ProcessCwdReading(
         cwds,
         tuple(sorted(unreadable)),
@@ -278,18 +277,28 @@ def read_process_cwds(
     )
 
 
-def _process_comm(proc_entry: Path) -> str | None:
-    """The command name in ``<proc_entry>/comm`` (world-readable), or None when unreadable."""
+_UNNAMED = "?"
+
+
+def _process_comm(proc_entry: Path) -> str:
+    """The command name in ``<proc_entry>/comm`` (world-readable), safe to print.
+
+    A process sets its own comm, any byte but NUL, so every character that is
+    not printable (a newline, a tab, an escape) becomes ``?``: the name goes
+    into report lines and must not forge one. Empty or unreadable: ``?``.
+    """
     try:
-        return (proc_entry / "comm").read_text(encoding="utf-8", errors="replace").strip() or None
+        raw = (proc_entry / "comm").read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"{proc_entry}/comm unreadable: the process is named '?'",
+            reason=f"{proc_entry}/comm unreadable: the process is named '{_UNNAMED}'",
             level=logging.DEBUG,
         )
-        return None
+        return _UNNAMED
+    name = "".join(char if char.isprintable() else _UNNAMED for char in raw.rstrip("\n"))
+    return name or _UNNAMED
 
 
 #: The ``/proc/<pid>/status`` line naming the real, effective, saved and filesystem uids.
