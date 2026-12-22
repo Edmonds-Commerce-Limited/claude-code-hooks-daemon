@@ -330,15 +330,23 @@ def test_an_exhausted_time_budget_refuses_and_says_so(world: World) -> None:
     assert "time budget" in (verdict.refusal or "")
 
 
-def test_a_batch_time_out_names_the_shared_budget_and_says_run_it_alone(world: World) -> None:
-    """GitHub #1039: a retry of the same batch meets the same shared limit, so never advise it."""
+def _first_proof_spends_it_all(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, DeleteDecision]:
+    """Two superseded candidates; the first proof run uses the whole 50 s budget by itself."""
     world.branch("feat", "main", "a.txt")
     _hold(world, "other", "feat")
     world.branch("more", "main", "b.txt")
     _hold(world, "other2", "more")
     git(world.work, "fetch", "origin", "--prune")
+    now = [0.0]
+
+    def slow_search(*_args: Any, **_kwargs: Any) -> None:
+        now[0] += 100.0
+
+    monkeypatch.setattr(branch_delete_decision, "_search_holders", slow_search)
     config = BranchesConfig()
-    verdicts = decide_deletions(
+    return decide_deletions(
         world.work,
         config,
         "main",
@@ -346,14 +354,29 @@ def test_a_batch_time_out_names_the_shared_budget_and_says_run_it_alone(world: W
         scope=Scope.LOCAL,
         live_tips=live_heads(world.work, config.remote),
         refusals=(),
-        budget=0.0,
+        budget=50.0,
+        clock=lambda: now[0],
     )
-    for name in ("feat", "more"):
-        refusal = verdicts[name].refusal or ""
-        assert verdicts[name].unproven, refusal
-        assert "shared by the 2 branches of this batch" in refusal
-        assert "one branch per command" in refusal
-        assert "retry" not in refusal
+
+
+def test_a_branch_left_too_little_by_earlier_proofs_is_told_to_run_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub #1039: a retry of the same batch meets the same shared limit, so never advise it."""
+    refusal = _first_proof_spends_it_all(world, monkeypatch)["more"].refusal or ""
+    assert "this batch of 2 branches" in refusal
+    assert "began with 0.0 s left of the 50.0 s" in refusal
+    assert "one branch per command" in refusal
+    assert "retry" not in refusal
+
+
+def test_the_branch_that_had_the_whole_budget_keeps_the_lone_wording(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run alone it would meet the same limit, so the batch advice would be false (#1039 F1)."""
+    refusal = _first_proof_spends_it_all(world, monkeypatch)["feat"].refusal or ""
+    assert "batch" not in refusal
+    assert "retry" in refusal
 
 
 def test_a_lone_branch_time_out_keeps_the_retry_advice(world: World) -> None:
