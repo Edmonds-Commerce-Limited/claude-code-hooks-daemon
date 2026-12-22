@@ -504,6 +504,9 @@ class HoldStore:
                 else f"the move failed: {exc}"
             )
             raise self._refuse(name, origin_dir, why, now) from exc
+        # The rename must be durable in both directories before a record says it happened.
+        _fsync_dir(directory)
+        _fsync_dir(origin_dir)
         try:
             after, _size, _foreign = _inventory(content)
         except OSError as exc:
@@ -636,6 +639,9 @@ class HoldStore:
         except (OSError, ClaimRefused) as exc:
             self._revert(hold_id, record, before)
             raise HoldRefused(f"restore refused: {exc}") from exc
+        # The rename must be durable in both directories before a record says it happened.
+        _fsync_dir(content.parent)
+        _fsync_dir(destination_dir)
         record["state"] = STATE_RESTORED
         record["restored_to"] = str(destination)
         self._write_record(hold_id, record)
