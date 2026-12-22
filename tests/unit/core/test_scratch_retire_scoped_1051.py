@@ -284,12 +284,15 @@ class TestAnUnjudgedRowFailsClosed:
         assert not top[_SIBLING].judged
         assert not any(sub.root.endswith(_SIBLING) for sub in report.sessions)
 
-    def test_a_scoped_run_refuses_a_walk_cursor(self, gp: GitProject, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.core.scratch_walk_cursor import WalkCursor
+    def test_a_scoped_run_refuses_a_walk_cursor(self, gp: GitProject) -> None:
+        class _Resuming:
+            """A walk cursor with a recorded position for every root."""
+
+            def start(self, _root: str) -> str:
+                return _SIBLING
 
         gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
-        cursor = WalkCursor(tmp_path / "cursor.json")
-        cursor.record(str(gp.tree.root), _SIBLING)
+        cursor = _Resuming()
 
         with pytest.raises(ValueError, match="cursor"):
             judge_scratch_root(_scoped_sources(gp, frozenset({"done.log"}), walk_cursor=cursor))
@@ -342,14 +345,29 @@ class TestHoldsTheScopeMustKeep:
         assert result.refused
         assert "depends on" in _text(result, "lender")
 
-    def test_a_process_at_the_session_root_holds_a_plain_child(self, gp: GitProject) -> None:
+    def test_a_process_inside_the_named_entry_holds_it(self, gp: GitProject) -> None:
+        gp.tree.file(f"{_SESSION}/done/a.log", b"noise\n", mtime=time.time() - 7200)
+        cwds = {1: gp.tree.root / _SESSION / "done"}
+
+        result = _retire(gp, "done", cwds=cwds)
+
+        assert result.refused
+        assert "in use" in _text(result, "done")
+
+    def test_a_process_at_the_session_root_does_not_hold_a_plain_child(
+        self, gp: GitProject
+    ) -> None:
+        """By design, as on the whole-root judgement: retire is the session's own decision.
+
+        The caller's own working directory is usually its session directory, so a process
+        there holds no child; one inside the entry does, and in-use is read again at delete.
+        """
         gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - 7200)
         cwds = {1: gp.tree.root / _SESSION}
 
         result = _retire(gp, "done.log", cwds=cwds)
 
-        assert result.refused
-        assert (gp.tree.root / _SESSION / "done.log").exists()
+        assert _text(result, "done.log") == "would retire done.log (own plain content, 1 path(s))"
 
 
 class TestTheVerdictEqualsTheWholeRootOne:
