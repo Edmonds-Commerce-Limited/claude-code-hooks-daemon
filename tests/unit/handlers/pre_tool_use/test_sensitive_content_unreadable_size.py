@@ -22,7 +22,7 @@ def test_an_unreadable_working_tree_size_counts_as_one_byte_and_is_logged(
     size = SensitiveContentHandler._binary_looking_size(tmp_path, _WORKING_TREE_PASS, "gone.bin")
     assert size == 1
     record = next(r for r in caplog.records if "gone.bin" in r.getMessage())
-    assert record.levelno == logging.DEBUG
+    assert record.levelno == logging.INFO
     assert record.exc_info is not None
     assert isinstance(record.exc_info[1], FileNotFoundError)
 

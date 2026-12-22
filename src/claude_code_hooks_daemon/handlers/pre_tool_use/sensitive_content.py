@@ -1592,7 +1592,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 _LOGGER,
                 exc,
                 reason=f"{relpath}: size unreadable; fetched and scanned anyway",
-                level=logging.DEBUG,
+                level=logging.INFO,
             )
             return _UNREADABLE_SIZE_BYTES
 
