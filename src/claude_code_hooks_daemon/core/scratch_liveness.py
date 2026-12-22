@@ -193,7 +193,8 @@ def read_process_cwds(
     root and its scratch directory, which differ across a bind mount) stays
     unknown. Our own user's unreadable processes are reported in
     ``unreadable``, and as root nothing is skipped. Among them, one whose every
-    uid is ours and which holds no effective capability (:func:`_is_plain_own`)
+    uid is ours and whose capability sets hold only harmless capabilities
+    (:func:`_is_plain_own`)
     goes in ``unreadable_own`` instead: a desktop agent that made itself
     non-dumpable, which the sweep names but does not read as liveness unknown
     (GitHub #617, #732). One that may hold more than our privileges, as under
@@ -336,18 +337,32 @@ def _runs_as_another_user(
 
 
 #: The ``/proc/<pid>/status`` lines naming the capability sets, in hex, a
-#: process uses or can make effective at will: permitted, effective, ambient.
-_CAP_LINES = ("CapPrm:", "CapEff:", "CapAmb:")
+#: process uses, can make effective at will, or can pass to a child through a
+#: binary's file-inheritable set (a child's permitted set after execve is
+#: (P.inh & F.inh) | F.perm | P.amb): permitted, effective, ambient, inheritable.
+#: The bounding set only limits, so it is not read.
+_CAP_LINES = ("CapPrm:", "CapEff:", "CapAmb:", "CapInh:")
+
+#: The capabilities a process may hold and still be "plain own": a bitmask.
+#: A capability may be added only if it grants no uid/gid change (CAP_SETUID 7,
+#: CAP_SETGID 6), no DAC or ownership override (CAP_DAC_OVERRIDE 1,
+#: CAP_DAC_READ_SEARCH 2, CAP_FOWNER 3, CAP_CHOWN 0), no ptrace (CAP_SYS_PTRACE
+#: 19), no namespace or mount power (CAP_SYS_ADMIN 21), and no capability
+#: setting (CAP_SETPCAP 8, CAP_SETFCAP 31); see capabilities(7).
+#: CAP_WAKE_ALARM (35) only arms CLOCK_REALTIME_ALARM/CLOCK_BOOTTIME_ALARM timers.
+_HARMLESS_CAPABILITIES = 1 << 35
 
 
 def _is_plain_own(proc_entry: Path, reader: int) -> bool:
-    """True when every uid of the process is ``reader`` and it holds no capability it could use.
+    """True when every uid of the process is ``reader`` and its capabilities are all harmless.
 
-    Such a process holds no privilege beyond ours now and cannot raise one, so
-    it cannot start a child that runs as root only. A permitted or ambient
-    capability counts as well as an effective one, because the process can
-    make it effective at will (#741 review). A status that cannot be read, or
-    that lacks a line, proves nothing: False, so the process stays unknown.
+    Each of the permitted, effective, ambient and inheritable sets must lie
+    within ``_HARMLESS_CAPABILITIES``, so the process holds no privilege beyond
+    ours now and cannot raise one or hand one to a child: it cannot start a
+    child that runs as root only. A permitted or ambient capability counts as
+    well as an effective one, because the process can make it effective at
+    will. A status that cannot be read, or that lacks a line, proves nothing:
+    False, so the process stays unknown.
     """
     try:
         text = (proc_entry / "status").read_text(encoding="utf-8", errors="replace")
@@ -372,7 +387,7 @@ def _is_plain_own(proc_entry: Path, reader: int) -> bool:
     if any(not caps.get(label) for label in _CAP_LINES):
         return False
     try:
-        return all(int(caps[label], 16) == 0 for label in _CAP_LINES)
+        return all(int(caps[label], 16) & ~_HARMLESS_CAPABILITIES == 0 for label in _CAP_LINES)
     except ValueError as exc:
         log_and_continue(
             logger, exc, reason=f"{proc_entry}: capability set unparsed", level=logging.DEBUG
