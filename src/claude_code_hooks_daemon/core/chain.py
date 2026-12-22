@@ -442,16 +442,23 @@ class _ChainProgress:
     matched_results: list[HookResult] = field(default_factory=list)
     denials: list[tuple[str, HookResult]] = field(default_factory=list)
     advisories: list[tuple[str, HookResult]] = field(default_factory=list)
-    # How many handlers the loop has begun. The last one begun was still
-    # running when the budget expired; every one after it never started.
-    entered: int = 0
-    # When the last handler begun was entered (the chain clock). Written
-    # BEFORE ``entered`` so a reader that sees the new count sees its start.
-    entered_at: float = 0.0
+    # (how many handlers the loop has begun, when the last of them began on the
+    # chain clock). ONE field, assigned in one statement and read once, so a
+    # reader never pairs one handler's index with the next one's start time.
+    current: tuple[int, float] = (0, 0.0)
     # True once the handler loop has exited (ran out of handlers, or broke at a
     # terminal one). From then on no handler is running or waiting to run, so a
     # budget that expires afterwards (in the commit) cut short nobody's output.
     loop_exited: bool = False
+
+    @property
+    def entered(self) -> int:
+        """How many handlers the loop has begun.
+
+        The last one begun was still running when the budget expired; every
+        one after it never started.
+        """
+        return self.current[0]
 
     def unfinished(self, handlers: "list[Handler]") -> "list[Handler]":
         """The handlers whose output was cut off: none once the loop has exited.
@@ -470,8 +477,7 @@ class _ChainProgress:
         got going), so a guess is never offered. Only BLOCKING handlers are
         listed as not started, capped at ``_NOT_STARTED_NAME_CAP`` names.
         """
-        entered = self.entered
-        entered_at = self.entered_at
+        entered, entered_at = self.current
         if self.loop_exited:
             return "running: none (handlers done)"
         if entered == 0:
@@ -507,8 +513,7 @@ class _ChainProgress:
             matched_results=matched_results,
             denials=denials,
             advisories=advisories,
-            entered=self.entered,
-            entered_at=self.entered_at,
+            current=self.current,
             loop_exited=self.loop_exited,
         )
 
@@ -1278,8 +1283,7 @@ class HandlerChain:
 
         only_handler = probe_only_handler(hook_input)
         for index, handler in enumerate(self.handlers):
-            progress.entered_at = time.perf_counter()
-            progress.entered = index + 1
+            progress.current = (index + 1, time.perf_counter())
             if (
                 deadline_seconds is not None
                 and (time.perf_counter() - deadline_clock_start) >= deadline_seconds
