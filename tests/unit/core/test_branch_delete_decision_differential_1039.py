@@ -112,6 +112,16 @@ def test_a_holder_deleted_on_the_server_only_proves_nothing_in_either_run(world:
     assert _warm_equals_cold(world, ["wip-a"], fetch=False) == frozenset()
 
 
+def test_a_holder_whose_server_tip_moved_proves_nothing_in_either_run(world: World) -> None:
+    """The seventh scenario (Plan 00671 slice escalation): a reused snapshot cannot admit it."""
+    _holder_takes_the_work(world, "holder-3")
+    assert _decide(world, ["wip-a"]) == {"wip-a"}
+    # Moved on the server only, off the patch (a push would move the tracking ref too).
+    main = git(world.origin, "rev-parse", "refs/heads/main")
+    git(world.origin, "update-ref", "refs/heads/holder-3", main)
+    assert _warm_equals_cold(world, ["wip-a"], fetch=False) == frozenset()
+
+
 @pytest.mark.parametrize("first", [Scope.LOCAL, Scope.REMOTE])
 def test_a_scope_switch_gives_the_same_set_as_a_cold_run(world: World, first: Scope) -> None:
     _holder_takes_the_work(world, "holder-3")
