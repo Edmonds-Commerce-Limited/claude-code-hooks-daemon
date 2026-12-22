@@ -95,6 +95,13 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.simple_commands import (
+    SHELL_INTERPRETERS,
+    SimpleCommand,
+    git_subcommand,
+    nested_command_strings,
+    simple_commands,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +109,167 @@ _ISOLATION_KEY = "isolation"
 _ISOLATION_WORKTREE = "worktree"
 _NAME_KEY = "name"
 _SEVERITY = {"allow": 0, "warn": 1, "deny": 2}
-#: The plan scaffolder run as a command word; ``--journal`` writes into an existing plan.
-_MKPLAN = re.compile(r"(?:^|[\s/;&|(])mkplan\.bash\b")
+#: The plan scaffolder, judged only where a command RUNS it (#1058).
+_MKPLAN_NAME = "mkplan.bash"
+_MKPLAN_VERBS: frozenset[str] = frozenset({_MKPLAN_NAME})
+#: How the helper reads a run that makes no plan: ``-h``/``--help`` as its SOLE
+#: argument, ``--journal`` (writes into an existing plan) as its FIRST.
+_HELP_FLAGS: frozenset[str] = frozenset({"-h", "--help"})
 _JOURNAL_FLAG = "--journal"
+#: How deep ``bash -c`` code inside ``bash -c`` code is read; deeper counts as a run.
+_MAX_NESTED_SHELLS = 8
+#: Commands whose every operand is text: the helper's name there runs nothing.
+_PLAIN_TEXT_VERBS: frozenset[str] = frozenset(
+    {
+        "echo",
+        "printf",
+        "teamchat",
+        "cat",
+        "grep",
+        "ls",
+        "wc",
+        "head",
+        "tail",
+        "stat",
+        "realpath",
+        "readlink",
+        "basename",
+        "dirname",
+        "test",
+        "[",
+    }
+)
+#: git subcommands whose message options take text, and those options.
+_GIT_MESSAGE_SUBCOMMANDS: frozenset[str] = frozenset({"commit", "tag", "merge"})
+_GIT_MESSAGE_OPTIONS: frozenset[str] = frozenset({"-m", "--message", "-F", "--file"})
+#: gh options whose value is text.
+_GH_TEXT_OPTIONS: frozenset[str] = frozenset({"--body", "--title", "-b", "-t"})
+#: Commands that run what they read on standard input or are handed as operands.
+_INPUT_RUNNERS: frozenset[str] = frozenset({"xargs", "parallel"})
+#: Shell options whose value is the next word, so that word is not the script.
+_SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
+    {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
+)
+#: A shell option cluster with ``s`` reads the script from stdin (``sh -s``, ``bash -es``).
+_STDIN_SHELL_OPTION = "s"
+#: ``NAME=value`` naming the helper, such as ``GIT_EDITOR=<helper> git commit``.
+_ASSIGNMENT_NAMING_HELPER = re.compile(
+    r"(?:^|[\s;&|(`])[A-Za-z_][A-Za-z0-9_]*=\S*" + re.escape(_MKPLAN_NAME)
+)
+
+
+def runs_new_plan(command: str, depth: int = 0) -> bool:
+    """Whether ``command`` runs the plan scaffolder to make a new plan (#1058).
+
+    The reading fails CLOSED. A command that names the helper counts as a run unless
+    every mention sits in a known TEXT position: a ``git commit``/``tag``/``merge``
+    message value, a ``gh`` body or title, or an operand of a command whose operands
+    are all text (``echo``, ``printf``, ``cat``, ``grep``, a ``teamchat`` body). A
+    mention anywhere else, in an assignment's value, or in a command that also runs a
+    shell script, a stdin shell, ``xargs`` or ``parallel`` is a run. The code a shell
+    is handed (``bash -c '...'``) is read the same way. A run of the helper itself
+    makes no plan only as the helper reads it: ``-h``/``--help`` as its sole
+    argument, ``--journal`` as its first.
+    """
+    if _MKPLAN_NAME not in command:
+        return False
+    if depth > _MAX_NESTED_SHELLS or _ASSIGNMENT_NAMING_HELPER.search(command):
+        return True
+    for lift in (False, True):
+        commands = simple_commands(command, known_verbs=_MKPLAN_VERBS, lift=lift)
+        if any(_runs_other_code(simple) for simple in commands):
+            return True
+        for simple in commands:
+            code = nested_command_strings(simple)
+            if _runs_the_helper(simple, code):
+                return True
+            if any(runs_new_plan(text, depth + 1) for text in code):
+                return True
+    return False
+
+
+def _makes_no_plan(arguments: tuple[str, ...]) -> bool:
+    """Whether the helper, given ``arguments``, takes its help or journal path."""
+    if len(arguments) == 1 and arguments[0] in _HELP_FLAGS:
+        return True
+    return bool(arguments) and arguments[0] == _JOURNAL_FLAG
+
+
+def _shell_script(simple: SimpleCommand) -> str | None:
+    """The script operand a shell is given, past its options; None when it reads stdin."""
+    skip_next = False
+    for operand in simple.file_operands:
+        if skip_next:
+            skip_next = False
+        elif operand in _SHELL_OPTIONS_WITH_VALUE:
+            skip_next = True
+        elif operand.startswith("-") and not operand.startswith("--"):
+            if _STDIN_SHELL_OPTION in operand:
+                return None
+        elif not operand.startswith(("-", "+")):
+            return operand
+    return None
+
+
+def _is_the_helper(word: str) -> bool:
+    return word.rsplit("/", 1)[-1] == _MKPLAN_NAME
+
+
+def _runs_other_code(simple: SimpleCommand) -> bool:
+    """A command whose code cannot be read here: a script or stdin shell, xargs, parallel.
+
+    In a command that names the helper anywhere, its name may reach such a command by
+    a file or a pipe (``echo ... | tee f && bash f``), so that counts as a run.
+    """
+    if simple.verb in _INPUT_RUNNERS:
+        return True
+    if simple.verb not in SHELL_INTERPRETERS or nested_command_strings(simple):
+        return False
+    script = _shell_script(simple)
+    return script is None or not _is_the_helper(script)
+
+
+def _runs_the_helper(simple: SimpleCommand, code: list[str]) -> bool:
+    """Whether one simple command runs the helper, past a run that makes no plan."""
+    if simple.verb == _MKPLAN_NAME:
+        return not _makes_no_plan(simple.file_operands)
+    mentions = [index for index, op in enumerate(simple.operands) if _MKPLAN_NAME in op]
+    if not mentions:
+        return False
+    if simple.verb in SHELL_INTERPRETERS:
+        if code:
+            # The code is read by the caller; the name anywhere else (``$0``) is a run.
+            return any(simple.operands[index] not in code for index in mentions)
+        script = _shell_script(simple)
+        if script is None:
+            return True
+        rest = simple.file_operands[simple.file_operands.index(script) + 1 :]
+        return not _makes_no_plan(rest)
+    return not all(_in_text_position(simple, index) for index in mentions)
+
+
+def _in_text_position(simple: SimpleCommand, index: int) -> bool:
+    """Whether operand ``index`` of ``simple`` is text the command never runs."""
+    if simple.verb in _PLAIN_TEXT_VERBS:
+        return True
+    operand = simple.operands[index]
+    previous = simple.operands[index - 1] if index else ""
+    if simple.verb == "git":
+        return git_subcommand(simple) in _GIT_MESSAGE_SUBCOMMANDS and _is_value_of(
+            operand, previous, _GIT_MESSAGE_OPTIONS
+        )
+    if simple.verb == "gh":
+        return _is_value_of(operand, previous, _GH_TEXT_OPTIONS)
+    return False
+
+
+def _is_value_of(operand: str, previous: str, options: frozenset[str]) -> bool:
+    """Whether ``operand`` is the value of one of ``options`` (``-m X`` or ``--message=X``)."""
+    if previous in options:
+        return True
+    return any(operand.startswith(f"{option}=") for option in options if option.startswith("--"))
+
+
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
 _READ_ONLY_ROUTE = (
     "A dispatch with no worktree isolation still passes when the agent cannot write: "
@@ -312,9 +477,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 )
             )
         command = get_bash_command(hook_input)
-        return (
-            command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
-        )
+        return command is not None and runs_new_plan(command)
 
     def _over_cap_lines(self, hook_input: dict[str, Any]) -> list[str]:
         """Why new work is refused: the open pool is at its refusal point (block mode); else none.

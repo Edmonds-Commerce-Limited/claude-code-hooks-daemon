@@ -193,6 +193,137 @@ class TestAnAuthorisedReleaseIsNeverCappedOnItsDispatches:
         assert handler.matches(_with_cwd(NEW_PLAN, handler)) is True
 
 
+def _bash(command: str) -> dict[str, Any]:
+    return {"session_id": "s1", "tool_name": "Bash", "tool_input": {"command": command}}
+
+
+class TestOnlyRunningTheHelperIsNewWork:
+    """#1058: the helper's file name in a message or argument is not a run of the helper.
+
+    At the cap a commit whose message names the helper was refused, so the plan records
+    whose pull request would free a slot could not be committed: a deadlock.
+    """
+
+    def test_a_commit_message_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = (
+            "git add -- CLAUDE/Plan/00221-x/PLAN.md && git commit -m 'Plan 00221: records' "
+            "-m 'made with CLAUDE/Plan/mkplan.bash' -- CLAUDE/Plan/00221-x/PLAN.md && git push"
+        )
+        assert not _is_refused(handler, _bash(command))
+
+    def test_the_same_commit_inside_bash_c_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = (
+            "bash -c 'set -euo pipefail; cd /workspace && git commit -m \"subject\" "
+            '-m "body naming mkplan.bash" -- PLAN.md && git push\''
+        )
+        assert not _is_refused(handler, _bash(command))
+
+    def test_a_wrapped_commit_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "timeout 28 git commit -m 'made with CLAUDE/Plan/mkplan.bash' -- PLAN.md",
+            "sudo git commit -m 'made with CLAUDE/Plan/mkplan.bash' -- PLAN.md",
+            "git commit -m \"$(printf '%s' 'made with CLAUDE/Plan/mkplan.bash')\" -- PLAN.md",
+        ):
+            assert not _is_refused(handler, _bash(command)), command
+
+    def test_a_run_inside_a_substitution_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        assert _is_refused(handler, _bash('echo "$(CLAUDE/Plan/mkplan.bash new-thing)"'))
+
+    def test_a_message_body_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = "printf '%s\\n' 'run CLAUDE/Plan/mkplan.bash next' | teamchat reply '$x'"
+        assert not _is_refused(handler, _bash(command))
+
+    def test_the_helper_s_help_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for flag in ("--help", "-h"):
+            command = f"CLAUDE/Plan/mkplan.bash {flag} 2>&1 | grep usage | awk '{{print $1}}'"
+            assert not _is_refused(handler, _bash(command)), flag
+
+    def test_a_real_run_is_still_refused_at_the_cap(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        assert _is_refused(handler, _bash('CLAUDE/Plan/mkplan.bash "new-thing"'))
+
+    def test_a_real_run_after_cd_env_or_in_bash_c_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for command in (
+            'cd /workspace && CLAUDE/Plan/mkplan.bash "new-thing"',
+            'env FOO=1 ./CLAUDE/Plan/mkplan.bash "new-thing"',
+            "bash -c 'set -euo pipefail; CLAUDE/Plan/mkplan.bash new-thing'",
+            'bash CLAUDE/Plan/mkplan.bash "new-thing"',
+            'git status && CLAUDE/Plan/mkplan.bash "new-thing"',
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_every_other_route_to_running_it_is_still_refused(self, tmp_path: Path) -> None:
+        """A review found these run the helper; an unknown route must fail closed."""
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "bash -o pipefail CLAUDE/Plan/mkplan.bash p",
+            "bash -O extglob CLAUDE/Plan/mkplan.bash p",
+            "source CLAUDE/Plan/mkplan.bash p",
+            ". CLAUDE/Plan/mkplan.bash p",
+            "echo p | xargs CLAUDE/Plan/mkplan.bash",
+            "echo p | xargs -I{} CLAUDE/Plan/mkplan.bash {}",
+            "find . -maxdepth 0 -exec CLAUDE/Plan/mkplan.bash p \\;",
+            "find . -maxdepth 0 -execdir mkplan.bash p \\;",
+            "echo 'CLAUDE/Plan/mkplan.bash p' | bash",
+            "printf '%s' 'CLAUDE/Plan/mkplan.bash p' | sh",
+            "bash < CLAUDE/Plan/mkplan.bash",
+            "env -S 'CLAUDE/Plan/mkplan.bash p'",
+            "watch -n1 CLAUDE/Plan/mkplan.bash p",
+            "parallel CLAUDE/Plan/mkplan.bash ::: p",
+            "git -c alias.x='!CLAUDE/Plan/mkplan.bash p' x",
+            "sh -c '\"$0\" p' CLAUDE/Plan/mkplan.bash",
+            "awk 'BEGIN{system(\"CLAUDE/Plan/mkplan.bash p\")}'",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_a_program_handed_to_git_gh_or_a_searcher_is_still_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """Round 2 of the review: a mention is harmless only in a known text position."""
+        handler = _handler(tmp_path, 11)
+        helper = "CLAUDE/Plan/mkplan.bash"
+        for command in (
+            f"git -c core.pager={helper} log",
+            f"git -c core.sshCommand={helper} fetch",
+            f"git -c core.editor={helper} commit",
+            f"git rebase --exec {helper} main",
+            f"git bisect run {helper} p",
+            f"git submodule foreach {helper} p",
+            f"git difftool -x {helper} HEAD",
+            f"GIT_EDITOR={helper} git commit",
+            f"PAGER={helper} git log",
+            f"rg --pre {helper} x .",
+            f"rg --pre={helper} x .",
+            f"ugrep --filter='*:{helper}' x .",
+            f"gh alias set --shell x '{helper} p'",
+            f"cat {helper} | sh -s p",
+            f"echo '{helper} p' | tee f && bash f",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_an_exempt_flag_counts_only_where_the_helper_reads_it(self, tmp_path: Path) -> None:
+        """The helper reads -h/--help only as its sole argument, --journal only as its first."""
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "CLAUDE/Plan/mkplan.bash p --title -h",
+            "CLAUDE/Plan/mkplan.bash p --help",
+            "CLAUDE/Plan/mkplan.bash p --journal",
+        ):
+            assert _is_refused(handler, _bash(command)), command
+
+    def test_a_journal_run_after_cd_is_still_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        command = "cd /workspace && CLAUDE/Plan/mkplan.bash --journal 00656 note"
+        assert not _is_refused(handler, _bash(command))
+
+
 class TestTheDenyNamesTheReadOnlyRoute:
     """#780: a diagnosis at the cap is told which dispatches still pass."""
 
