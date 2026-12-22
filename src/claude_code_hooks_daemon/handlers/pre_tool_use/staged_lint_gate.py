@@ -75,7 +75,12 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     normalise_line_continuations,
 )
-from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreign_repo
+from claude_code_hooks_daemon.utils.commit_location import (
+    ALTERNATE_LOCATION_REPHRASE,
+    alternate_git_location,
+    alternate_location_cause,
+    commit_runs_in_foreign_repo,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
@@ -219,7 +224,15 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         project_root = ProjectContext.project_root()
 
-        reading = read_commit_form(get_bash_command(hook_input) or "")
+        command = get_bash_command(hook_input) or ""
+        alternate = alternate_git_location(command)
+        if alternate is not None:
+            return unknown_verdict_allow(
+                HandlerID.STAGED_LINT_GATE.config_key,
+                alternate_location_cause(alternate, "checked"),
+                ALTERNATE_LOCATION_REPHRASE,
+            )
+        reading = read_commit_form(command)
         cwd = hook_input.get(HookInputField.CWD)
         # Where the commit runs, after any `cd`/`-C` move (ledger 00474 N305).
         if commit_runs_in_foreign_repo(

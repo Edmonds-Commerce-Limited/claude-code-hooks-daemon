@@ -62,6 +62,11 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     normalise_line_continuations,
 )
+from claude_code_hooks_daemon.utils.commit_location import (
+    ALTERNATE_LOCATION_REPHRASE,
+    alternate_git_location,
+    alternate_location_cause,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.fake_values import (
     REGISTRY_RELATIVE_PATH,
@@ -518,49 +523,6 @@ class _Haystack(NamedTuple):
     # unknown part is then reported as an advisory (Plan 00478).
     unchecked: str = ""
     unchecked_rephrase: str = INCOMPLETE_SIMULATION_REPHRASE
-
-
-_ALTERNATE_LOCATION_ENV_PREFIXES: Final[tuple[str, ...]] = (
-    "GIT_INDEX_FILE=",
-    "GIT_DIR=",
-    "GIT_WORK_TREE=",
-    "GIT_COMMON_DIR=",
-    "GIT_OBJECT_DIRECTORY=",
-)
-_CONFIG_FLAG: Final[str] = "-c"
-_ALTERNATE_LOCATION_CONFIG_KEY: Final[str] = "core.worktree"
-_ALTERNATE_LOCATION_FLAGS: Final[tuple[str, ...]] = ("--git-dir", "--work-tree")
-_ALTERNATE_LOCATION_REPHRASE: Final[str] = (
-    "Commit from the repository's own directory with its default index so the staged "
-    "content can be scanned, or review the staged content by hand."
-)
-
-
-def _alternate_git_location(command: str) -> str | None:
-    """The first token of ``command`` that points git at another index or repository.
-
-    ``GIT_INDEX_FILE``, ``GIT_DIR``, ``GIT_WORK_TREE``, ``--git-dir`` and
-    ``--work-tree`` change what a commit records without moving the shell, and
-    so do ``-c core.worktree=...``, ``GIT_COMMON_DIR`` and
-    ``GIT_OBJECT_DIRECTORY``, so a scan of the working directory's own index
-    would judge the wrong tree. The caller says so instead of scanning it.
-    ``None`` when there is none.
-
-    Only this command line is read: a variable exported in an EARLIER shell
-    call is not on it, so it cannot be seen here.
-    """
-    tokens = _shell_tokens(command)
-    for position, token in enumerate(tokens):
-        name = token.split("=", 1)[0]
-        if token.startswith(_ALTERNATE_LOCATION_ENV_PREFIXES) or name in _ALTERNATE_LOCATION_FLAGS:
-            return name
-        if (
-            token == _CONFIG_FLAG
-            and position + 1 < len(tokens)
-            and tokens[position + 1].lower().startswith(f"{_ALTERNATE_LOCATION_CONFIG_KEY}=")
-        ):
-            return _ALTERNATE_LOCATION_CONFIG_KEY
-    return None
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -1282,18 +1244,15 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # D-PUB-2).
             haystacks.extend(self._message_file_haystacks(recording, hook_input))
         is_commit, commits_all = _is_git_commit(command)
-        alternate = _alternate_git_location(command) if is_commit else None
+        alternate = alternate_git_location(command) if is_commit else None
         if alternate is not None:
             haystacks.append(
                 _Haystack(
                     subject="alternate git location",
                     text="",
                     public_patterns_apply=False,
-                    unchecked=(
-                        f"this commit names an alternate git location ({alternate}) that "
-                        "this guard does not follow, so its staged content was NOT scanned"
-                    ),
-                    unchecked_rephrase=_ALTERNATE_LOCATION_REPHRASE,
+                    unchecked=alternate_location_cause(alternate, "scanned"),
+                    unchecked_rephrase=ALTERNATE_LOCATION_REPHRASE,
                 )
             )
         elif is_commit:

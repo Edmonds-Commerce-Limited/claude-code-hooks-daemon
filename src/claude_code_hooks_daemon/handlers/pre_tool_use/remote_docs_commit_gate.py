@@ -36,7 +36,12 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreign_repo
+from claude_code_hooks_daemon.utils.commit_location import (
+    ALTERNATE_LOCATION_REPHRASE,
+    alternate_git_location,
+    alternate_location_cause,
+    commit_runs_in_foreign_repo,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     CommitReading,
@@ -141,7 +146,15 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
 
         try:
             cwd = hook_input.get(HookInputField.CWD)
-            reading = read_commit_form(get_bash_command(hook_input) or "")
+            command = get_bash_command(hook_input) or ""
+            alternate = alternate_git_location(command)
+            if alternate is not None:
+                return unknown_verdict_allow(
+                    HandlerID.REMOTE_DOCS_COMMIT_GATE.config_key,
+                    alternate_location_cause(alternate, "checked"),
+                    ALTERNATE_LOCATION_REPHRASE,
+                )
+            reading = read_commit_form(command)
             project_root = self.project_root_reader()
             if commit_runs_in_foreign_repo(
                 reading, cwd if isinstance(cwd, str) else None, project_root
