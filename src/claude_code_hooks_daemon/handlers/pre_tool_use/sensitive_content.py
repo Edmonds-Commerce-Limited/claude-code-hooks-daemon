@@ -1604,6 +1604,10 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         fetched and judged rather than silently dropped.
         """
         if scan.target == _INDEX_TARGET:
+            # `git cat-file -s ":<relpath>"` reads a path that starts "<digit>:"
+            # (a file named "1:x.txt") as a stage number, so the lookup can fail
+            # for it. The failure fallback below is size 1: the path is fetched
+            # and judged anyway, which is the safe direction.
             result = run_git(repo_root, *_BLOB_SIZE_ARGS, f":{relpath}", env=scan.env)
             if result.returncode == 0 and result.stdout.strip().isdigit():
                 return int(result.stdout.strip())

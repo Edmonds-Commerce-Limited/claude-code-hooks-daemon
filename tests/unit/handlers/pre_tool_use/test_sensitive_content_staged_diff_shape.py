@@ -444,7 +444,24 @@ class TestOtherGitLocationSettingsAreAdvisoryOnly:
         assert result.decision == Decision.DENY
 
 
-_SPACED_NAMES =("s.txt ", "two  spaces  ", "a b\tc.txt", " lead and trail ")
+class TestStageNumberShapedNamesAreStillScanned:
+    @pytest.mark.parametrize("name", ["1:x.txt", "2:y.bin"])
+    def test_a_binary_looking_file_named_like_a_stage_lookup_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path, name: str
+    ) -> None:
+        _stage(repo, name, b"\x00\x01" * 50 + b"PROBE-MARKER-9\x00")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_text_file_named_like_a_stage_lookup_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "1:x.txt", _BODY + _HIT)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+
+_SPACED_NAMES = ("s.txt ", "two  spaces  ", "a b\tc.txt", " lead and trail ")
 
 
 class TestSpacesInNamesAreKeptWhenReadingDiffHeaders:
