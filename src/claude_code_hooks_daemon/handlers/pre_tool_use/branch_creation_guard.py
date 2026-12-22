@@ -16,6 +16,7 @@ handler.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -97,6 +98,7 @@ from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     SimpleCommand,
+    git_subcommand,
     nested_command_strings,
     simple_commands,
 )
@@ -110,28 +112,24 @@ _SEVERITY = {"allow": 0, "warn": 1, "deny": 2}
 #: The plan scaffolder, judged only where a command RUNS it (#1058).
 _MKPLAN_NAME = "mkplan.bash"
 _MKPLAN_VERBS: frozenset[str] = frozenset({_MKPLAN_NAME})
-#: A run with one of these makes no plan: ``--journal`` writes into an existing one.
-_NOT_A_NEW_PLAN_FLAGS: frozenset[str] = frozenset({"--journal", "--help", "-h"})
+#: How the helper reads a run that makes no plan: ``-h``/``--help`` as its SOLE
+#: argument, ``--journal`` (writes into an existing plan) as its FIRST.
+_HELP_FLAGS: frozenset[str] = frozenset({"-h", "--help"})
+_JOURNAL_FLAG = "--journal"
 #: How deep ``bash -c`` code inside ``bash -c`` code is read; deeper counts as a run.
 _MAX_NESTED_SHELLS = 8
-#: Commands whose operands are data, never run: the helper's name there runs nothing,
-#: unless the command's output feeds something in its pipeline that runs its input.
-_DATA_VERBS: frozenset[str] = frozenset(
+#: Commands whose every operand is text: the helper's name there runs nothing.
+_PLAIN_TEXT_VERBS: frozenset[str] = frozenset(
     {
         "echo",
         "printf",
-        "git",
-        "gh",
         "teamchat",
-        "grep",
-        "rg",
-        "ugrep",
-        "ls",
         "cat",
+        "grep",
+        "ls",
         "wc",
         "head",
         "tail",
-        "diff",
         "stat",
         "realpath",
         "readlink",
@@ -141,41 +139,60 @@ _DATA_VERBS: frozenset[str] = frozenset(
         "[",
     }
 )
+#: git subcommands whose message options take text, and those options.
+_GIT_MESSAGE_SUBCOMMANDS: frozenset[str] = frozenset({"commit", "tag", "merge"})
+_GIT_MESSAGE_OPTIONS: frozenset[str] = frozenset({"-m", "--message", "-F", "--file"})
+#: gh options whose value is text.
+_GH_TEXT_OPTIONS: frozenset[str] = frozenset({"--body", "--title", "-b", "-t"})
 #: Commands that run what they read on standard input or are handed as operands.
 _INPUT_RUNNERS: frozenset[str] = frozenset({"xargs", "parallel"})
 #: Shell options whose value is the next word, so that word is not the script.
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 )
-#: A git configuration value that defines a shell alias (``alias.x=!cmd``).
-_GIT_SHELL_ALIAS_PREFIX = "alias."
+#: A shell option cluster with ``s`` reads the script from stdin (``sh -s``, ``bash -es``).
+_STDIN_SHELL_OPTION = "s"
+#: ``NAME=value`` naming the helper, such as ``GIT_EDITOR=<helper> git commit``.
+_ASSIGNMENT_NAMING_HELPER = re.compile(
+    r"(?:^|[\s;&|(`])[A-Za-z_][A-Za-z0-9_]*=\S*" + re.escape(_MKPLAN_NAME)
+)
 
 
 def runs_new_plan(command: str, depth: int = 0) -> bool:
     """Whether ``command`` runs the plan scaffolder to make a new plan (#1058).
 
-    The helper's name is judged per simple command, and the reading fails CLOSED: a
-    command whose operands name the helper counts as a run unless its verb only takes
-    data (``git commit -m``, ``echo``, a chat body) and nothing in its pipeline runs
-    its output. The helper as the verb counts (after ``cd ... &&``, assignments and
-    wrappers), as does a shell's script operand, and code a shell is handed is read
-    the same way. A run of the helper itself with ``--journal``, ``--help`` or ``-h``
-    makes no plan.
+    The reading fails CLOSED. A command that names the helper counts as a run unless
+    every mention sits in a known TEXT position: a ``git commit``/``tag``/``merge``
+    message value, a ``gh`` body or title, or an operand of a command whose operands
+    are all text (``echo``, ``printf``, ``cat``, ``grep``, a ``teamchat`` body). A
+    mention anywhere else, in an assignment's value, or in a command that also runs a
+    shell script, a stdin shell, ``xargs`` or ``parallel`` is a run. The code a shell
+    is handed (``bash -c '...'``) is read the same way. A run of the helper itself
+    makes no plan only as the helper reads it: ``-h``/``--help`` as its sole
+    argument, ``--journal`` as its first.
     """
     if _MKPLAN_NAME not in command:
         return False
-    if depth > _MAX_NESTED_SHELLS:
+    if depth > _MAX_NESTED_SHELLS or _ASSIGNMENT_NAMING_HELPER.search(command):
         return True
     for lift in (False, True):
         commands = simple_commands(command, known_verbs=_MKPLAN_VERBS, lift=lift)
-        fed = {simple.group for simple in commands if _runs_its_input(simple)}
+        if any(_runs_other_code(simple) for simple in commands):
+            return True
         for simple in commands:
             code = nested_command_strings(simple)
-            if _runs_the_helper(simple, code, fed_to_a_runner=simple.group in fed):
+            if _runs_the_helper(simple, code):
                 return True
             if any(runs_new_plan(text, depth + 1) for text in code):
                 return True
     return False
+
+
+def _makes_no_plan(arguments: tuple[str, ...]) -> bool:
+    """Whether the helper, given ``arguments``, takes its help or journal path."""
+    if len(arguments) == 1 and arguments[0] in _HELP_FLAGS:
+        return True
+    return bool(arguments) and arguments[0] == _JOURNAL_FLAG
 
 
 def _shell_script(simple: SimpleCommand) -> str | None:
@@ -186,48 +203,71 @@ def _shell_script(simple: SimpleCommand) -> str | None:
             skip_next = False
         elif operand in _SHELL_OPTIONS_WITH_VALUE:
             skip_next = True
+        elif operand.startswith("-") and not operand.startswith("--"):
+            if _STDIN_SHELL_OPTION in operand:
+                return None
         elif not operand.startswith(("-", "+")):
             return operand
     return None
 
 
-def _runs_its_input(simple: SimpleCommand) -> bool:
-    """Whether ``simple`` runs what its pipeline feeds it (``| bash``, ``| xargs``)."""
+def _is_the_helper(word: str) -> bool:
+    return word.rsplit("/", 1)[-1] == _MKPLAN_NAME
+
+
+def _runs_other_code(simple: SimpleCommand) -> bool:
+    """A command whose code cannot be read here: a script or stdin shell, xargs, parallel.
+
+    In a command that names the helper anywhere, its name may reach such a command by
+    a file or a pipe (``echo ... | tee f && bash f``), so that counts as a run.
+    """
     if simple.verb in _INPUT_RUNNERS:
         return True
-    return (
-        simple.verb in SHELL_INTERPRETERS
-        and not nested_command_strings(simple)
-        and _shell_script(simple) is None
-    )
+    if simple.verb not in SHELL_INTERPRETERS or nested_command_strings(simple):
+        return False
+    script = _shell_script(simple)
+    return script is None or not _is_the_helper(script)
 
 
-def _runs_the_helper(simple: SimpleCommand, code: list[str], *, fed_to_a_runner: bool) -> bool:
-    """Whether one simple command runs the helper without a no-new-plan flag."""
+def _runs_the_helper(simple: SimpleCommand, code: list[str]) -> bool:
+    """Whether one simple command runs the helper, past a run that makes no plan."""
     if simple.verb == _MKPLAN_NAME:
-        return not _NOT_A_NEW_PLAN_FLAGS.intersection(simple.operands)
-    mentions = [operand for operand in simple.operands if _MKPLAN_NAME in operand]
+        return not _makes_no_plan(simple.file_operands)
+    mentions = [index for index, op in enumerate(simple.operands) if _MKPLAN_NAME in op]
     if not mentions:
         return False
     if simple.verb in SHELL_INTERPRETERS:
-        return _shell_runs_the_helper(simple, code, mentions)
-    if simple.verb == "git" and any(
-        op.startswith(_GIT_SHELL_ALIAS_PREFIX) and "!" in op for op in mentions
-    ):
-        return True
-    return fed_to_a_runner or simple.verb not in _DATA_VERBS
+        if code:
+            # The code is read by the caller; the name anywhere else (``$0``) is a run.
+            return any(simple.operands[index] not in code for index in mentions)
+        script = _shell_script(simple)
+        if script is None:
+            return True
+        rest = simple.file_operands[simple.file_operands.index(script) + 1 :]
+        return not _makes_no_plan(rest)
+    return not all(_in_text_position(simple, index) for index in mentions)
 
 
-def _shell_runs_the_helper(simple: SimpleCommand, code: list[str], mentions: list[str]) -> bool:
-    """A shell names the helper: as its script, outside its ``-c`` code, or on stdin."""
-    if code:
-        # The code itself is read by the caller; a name anywhere else (``$0``) is a run.
-        return any(mention not in code for mention in mentions)
-    script = _shell_script(simple)
-    if script is None or script.rsplit("/", 1)[-1] != _MKPLAN_NAME:
+def _in_text_position(simple: SimpleCommand, index: int) -> bool:
+    """Whether operand ``index`` of ``simple`` is text the command never runs."""
+    if simple.verb in _PLAIN_TEXT_VERBS:
         return True
-    rest = simple.operands[simple.operands.index(script) + 1 :]
-    return not _NOT_A_NEW_PLAN_FLAGS.intersection(rest)
+    operand = simple.operands[index]
+    previous = simple.operands[index - 1] if index else ""
+    if simple.verb == "git":
+        return git_subcommand(simple) in _GIT_MESSAGE_SUBCOMMANDS and _is_value_of(
+            operand, previous, _GIT_MESSAGE_OPTIONS
+        )
+    if simple.verb == "gh":
+        return _is_value_of(operand, previous, _GH_TEXT_OPTIONS)
+    return False
+
+
+def _is_value_of(operand: str, previous: str, options: frozenset[str]) -> bool:
+    """Whether ``operand`` is the value of one of ``options`` (``-m X`` or ``--message=X``)."""
+    if previous in options:
+        return True
+    return any(operand.startswith(f"{option}=") for option in options if option.startswith("--"))
 
 
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
