@@ -291,12 +291,48 @@ class HoldStore:
             try:
                 data = self._read_record(child.name)
             except HoldRefused as exc:
+                if self._rmdir_if_empty(child):
+                    continue
                 log_and_continue(
                     _LOG, exc, reason=f"hold store: {child.name} is torn; listed, not judged"
                 )
                 continue
             if data["state"] in _IN_FLIGHT:
                 self._settle(child, data)
+
+    @staticmethod
+    def _rmdir_if_empty(directory: Path) -> bool:
+        """Remove ``directory`` if nothing is in it (a crash before its first record).
+
+        ``rmdir`` fails on anything inside, so nothing held can be removed this way.
+        """
+        try:
+            directory.rmdir()
+        except OSError as exc:
+            log_and_continue(_LOG, exc, reason=f"hold store: {directory.name} is not empty; kept")
+            return False
+        return True
+
+    def _drop_lost(self, directory: Path, data: dict[str, object]) -> bool:
+        """Drop a "moving" record that has no content and no origin entry; ``True`` if dropped.
+
+        The record is written to the event log first, then it and the then-empty directory are
+        removed. A directory holding any other node, or a store without an event log, is
+        left as it is.
+        """
+        if self._events is None or [each.name for each in directory.iterdir()] != [RECORD_NAME]:
+            return False
+        self._emit(
+            {
+                "event": "scratch-hold-dropped",
+                "id": directory.name,
+                "record": data,
+                "at": time.time(),
+            }
+        )
+        (directory / RECORD_NAME).unlink()
+        directory.rmdir()
+        return True
 
     def _settle(self, directory: Path, data: dict[str, object]) -> None:
         moving = data["state"] == STATE_MOVING
@@ -321,6 +357,9 @@ class HoldStore:
         if outcome == "":
             self._abandon(directory)
             return
+        if outcome == STATE_CONTESTED and moving and not content:
+            if (target is None or not os.path.lexists(target)) and self._drop_lost(directory, data):
+                return
         data["settled_from"] = data["state"]
         data["state"] = outcome
         self._write_record(directory.name, data)
