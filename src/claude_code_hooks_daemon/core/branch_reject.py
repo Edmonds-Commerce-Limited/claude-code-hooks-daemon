@@ -2764,7 +2764,8 @@ def clean_reasons(text: str) -> str:
 def _check_quotable(label: str, text: str) -> None:
     if STORE_MARKER in text:
         # The store line is the daemon's alone: quoted text carrying it could name a
-        # store of the caller's choosing (#895).
+        # store of the caller's choosing (#895). A stored earlier keep reason that
+        # contains the marker also lands here, so compose raises for that branch.
         raise RejectRefusedError(
             f"{label} {text!r} carries the review store marker; the review prompt names "
             "its own store, so quoted text may not"
@@ -2907,7 +2908,6 @@ def compose_prompt(
     ``store`` is the state store the request is written to; when given it is the prompt's
     second line (:func:`_store_lines`), and the prompt is byte-identical to one composed
     without it apart from that line.
-
 
     Composed from git facts and the stored keep history only, never from caller text.
     Deterministic and without a trailing newline, so its sha256 is a stable identity.

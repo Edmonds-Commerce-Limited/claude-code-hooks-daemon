@@ -517,6 +517,60 @@ class TestAVoteRequestedInAnotherRepository:
         assert handler.handle(_event(transcript, _reply(request))).decision == Decision.ALLOW
         assert _state_files(other_repo, "verdicts") == []
 
+    def test_a_stranded_vote_with_no_pointer_is_logged_with_nonce_and_named_store(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        with caplog.at_level("WARNING"):
+            handler.handle(_event(transcript, _reply(request)))
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert any(
+            request.nonce in r.getMessage() and str(_store(other_repo).root) in r.getMessage()
+            for r in warnings
+        )
+
+    def test_a_stranded_vote_with_a_refused_pointer_is_logged(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        assert _store(root).create_pointer(
+            AgentPointer(AGENT, request.nonce, str(other_repo / "elsewhere"))
+        )
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        with caplog.at_level("WARNING"):
+            handler.handle(_event(transcript, _reply(request)))
+        assert any(
+            r.levelname == "WARNING"
+            and request.nonce in r.getMessage()
+            and str(_store(other_repo).root) in r.getMessage()
+            for r in caplog.records
+        )
+        assert _state_files(other_repo, "verdicts") == []
+
+    def test_a_session_own_prompt_with_no_pointer_logs_no_stranded_warning(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        request, prompt = _requested(root, named=True)
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        with caplog.at_level("WARNING"):
+            handler.handle(_event(transcript, _reply(request)))
+        assert not [r for r in caplog.records if "stranded" in r.getMessage()]
+
     def test_with_no_pointer_only_the_session_store_is_used(
         self,
         handler: BranchRejectVerdictRecorderHandler,

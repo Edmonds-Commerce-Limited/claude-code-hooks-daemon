@@ -27,7 +27,7 @@ PROMPT_MARKER = "[branch-reject review] nonce "
 #: and dispatched from a session in another reaches the requesting store.
 STORE_MARKER = "[branch-reject review] store "
 
-_PROMPT_FIRST_LINE =re.compile(re.escape(PROMPT_MARKER) + r"([0-9a-f]{32})")
+_PROMPT_FIRST_LINE = re.compile(re.escape(PROMPT_MARKER) + r"([0-9a-f]{32})")
 
 
 def prompt_nonce(prompt: str) -> str | None:

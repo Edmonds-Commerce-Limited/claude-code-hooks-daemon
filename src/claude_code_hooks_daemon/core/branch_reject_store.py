@@ -6,13 +6,20 @@ that dispatches the prompt may sit in another repository, so every session-side 
 (the dispatch gate, the binder, the releaser and the recorder) asks this module which
 store to use instead of assuming its own.
 
-The store line is text a dispatcher hands over, so it is trusted only as far as it can
-be checked against the repository it names: the path must be canonical, inside a MAIN
-checkout whose tracked project config leaves the dispatch gate on, and exactly the state
-directory THAT repository's config names. A prompt with no store line (an older
-requester) keeps the session's own store; a store line that is duplicated, misplaced or
-fails any check is refused, never a fallback. The fallback touches no store but the
-session's own.
+The store line is text a dispatcher hands over, so it is checked against the repository
+it names: the path must be canonical, inside a MAIN checkout whose tracked project
+config leaves the dispatch gate on, and exactly the state directory THAT repository's
+config names. A prompt with no store line (an older requester) keeps the session's own
+store; a store line that is duplicated, misplaced or fails any check is refused, never a
+fallback. The fallback touches no store but the session's own.
+
+These checks are not a security boundary. ``git ls-files --error-unmatch`` reads the
+index, so the tracked-config test filters accidents (a stray path, a throwaway
+repository), not an adversary who can stage a file. The protection is that a store
+named by a prompt grants no new power: the named repository's own CLI reads only that
+repository's store, and a store someone makes for themselves governs only itself. A
+submodule's top level is not its superproject's main checkout, so it fails the
+main-checkout test and is refused (fail closed).
 """
 
 from __future__ import annotations
@@ -42,6 +49,14 @@ def _refuse(named: str, why: str) -> RejectRefusedError:
 def session_store(session_root: Path, branches: BranchesConfig) -> RejectStore:
     """The session's own store: its repository's main checkout and the configured state dir."""
     return RejectStore(branch_reject.main_checkout(session_root) / branches.reject.state_dir)
+
+
+def named_store(prompt: str) -> str | None:
+    """The path on the prompt's second-line store line, unvetted; None when it has none."""
+    lines = prompt.split("\n")
+    if len(lines) > _STORE_LINE_INDEX and lines[_STORE_LINE_INDEX].startswith(STORE_MARKER):
+        return lines[_STORE_LINE_INDEX][len(STORE_MARKER) :]
+    return None
 
 
 def resolve_store(prompt: str, session_root: Path, session_branches: BranchesConfig) -> RejectStore:
