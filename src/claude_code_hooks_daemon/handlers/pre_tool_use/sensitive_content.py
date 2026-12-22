@@ -524,7 +524,11 @@ _ALTERNATE_LOCATION_ENV_PREFIXES: Final[tuple[str, ...]] = (
     "GIT_INDEX_FILE=",
     "GIT_DIR=",
     "GIT_WORK_TREE=",
+    "GIT_COMMON_DIR=",
+    "GIT_OBJECT_DIRECTORY=",
 )
+_CONFIG_FLAG: Final[str] = "-c"
+_ALTERNATE_LOCATION_CONFIG_KEY: Final[str] = "core.worktree"
 _ALTERNATE_LOCATION_FLAGS: Final[tuple[str, ...]] = ("--git-dir", "--work-tree")
 _ALTERNATE_LOCATION_REPHRASE: Final[str] = (
     "Commit from the repository's own directory with its default index so the staged "
@@ -536,14 +540,26 @@ def _alternate_git_location(command: str) -> str | None:
     """The first token of ``command`` that points git at another index or repository.
 
     ``GIT_INDEX_FILE``, ``GIT_DIR``, ``GIT_WORK_TREE``, ``--git-dir`` and
-    ``--work-tree`` change what a commit records without moving the shell, so a
-    scan of the working directory's own index would judge the wrong tree. The
-    caller says so instead of scanning it. ``None`` when there is none.
+    ``--work-tree`` change what a commit records without moving the shell, and
+    so do ``-c core.worktree=...``, ``GIT_COMMON_DIR`` and
+    ``GIT_OBJECT_DIRECTORY``, so a scan of the working directory's own index
+    would judge the wrong tree. The caller says so instead of scanning it.
+    ``None`` when there is none.
+
+    Only this command line is read: a variable exported in an EARLIER shell
+    call is not on it, so it cannot be seen here.
     """
-    for token in _shell_tokens(command):
+    tokens = _shell_tokens(command)
+    for position, token in enumerate(tokens):
         name = token.split("=", 1)[0]
         if token.startswith(_ALTERNATE_LOCATION_ENV_PREFIXES) or name in _ALTERNATE_LOCATION_FLAGS:
             return name
+        if (
+            token == _CONFIG_FLAG
+            and position + 1 < len(tokens)
+            and tokens[position + 1].lower().startswith(f"{_ALTERNATE_LOCATION_CONFIG_KEY}=")
+        ):
+            return _ALTERNATE_LOCATION_CONFIG_KEY
     return None
 
 
