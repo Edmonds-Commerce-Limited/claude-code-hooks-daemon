@@ -12,7 +12,7 @@ each hygiene issue.
 - Filed after this map and planned for v3.80.16, not in the table: #1050 (`scratch retire`
   cannot retire a plain file the session wrote; it alone holds the scratch-held
   worktrees) and #1051 (retire, and the reaper, pay a whole-root classification cost).
-- Closed since: #806, on the reporter's v3.80.15 re-run.
+- #806 stays open: a lone proof time-out still happens on v3.80.15 (Plan 00671).
 - Not covered: older hygiene issues below #767. This list is not exhaustive.
 
 ## How to read the release column

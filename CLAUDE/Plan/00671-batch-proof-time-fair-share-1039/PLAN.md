@@ -4,7 +4,7 @@
 **Created**: 2026-12-22
 **Owner**: dev
 **Priority**: Medium
-**GitHub Issue**: #1039 (part 2)
+**GitHub Issue**: #1039 (part 2), #806
 **Recommended Executor**: Opus
 **Execution Strategy**: Single-threaded
 
@@ -19,17 +19,20 @@ refused this way, and nearly all of them finished when run alone. Part 1 of #103
 v3.80.15, made the refusal say that the batch budget ran out and that a smaller batch
 can finish. This plan is part 2: a batch must not starve its tail.
 
-#806 is closed and is not a condition of this plan. The reporter's v3.80.15 re-run left
-no reported failure: the chains were proven by #1038, and the one branch that had timed
-out alone got a correct "not held" refusal in 28 s. This plan is hardening of the batch
-budget, so that a large batch does not starve its tail.
+It also carries #806's lone time-out, which still happens on v3.80.15. Run alone, a
+local branch whose one unique commit is held nowhere was refused because "the superseded
+proof ran out of its time budget", when the true answer was a plain "not merged". The
+chains of rebuilt merges were proven by #1038 in v3.80.15. #806 stays open until a
+v3.80.16 re-run shows no lone time-out.
 
 ## Goals
 
 - In a batch, no branch is refused for time before it has had a fair share of the budget,
   so a branch that is proven alone within its share is also proven in a batch.
 - A single branch whose proof runs long is either proven or refused with a reason that
-  names its shape, never refused only for time when it is alone.
+  names its shape, never refused only for time when it is alone. A branch whose answer
+  is a plain "not merged" (a unique commit with no patch-equivalent on any holder) is
+  refused as not merged early, without first using up the budget.
 
 ## Non-Goals
 
@@ -43,18 +46,25 @@ budget, so that a large batch does not starve its tail.
 
 - [ ] ⬜ **Task 1.1**: Measure how proof time is spread across the branches of a large
   batch, using a fixture of rebuilt merges and plain superseded branches.
-- [ ] ⬜ **Task 1.2**: Choose between a per-branch floor (budget / branches remaining,
-  with unused time carried forward) and a resumable batch, and ask the coordinator for
-  a ruling before building. A floor keeps one command; a resumable batch needs state.
+- [x] ✅ **Task 1.2**: Design chosen by the coordinator (2026-12-22), following the owner's
+  word that time limits must never stop a large batch: a **resumable** batch, not only a
+  per-branch floor. Each branch's verdict is recorded against its tip; each run takes
+  the next slice within the budget; the cheap "no holder has any patch-equivalent" check
+  runs first, so a plain "not merged" never uses up the budget.
+- [ ] ⬜ **Task 1.3**: Design note to the coordinator before any code: where the verdict
+  record lives; its invalidation rule (the tip changes, the holder set changes, the
+  daemon version changes); how a run reports progress and what is left. Check whether
+  the scratch scan already resumes, and bring it into the same design (it feeds #1051).
 
 ### Phase 2: Build
 
 - [ ] ⬜ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
   still proves a later branch that fits within its share.
 - [ ] ⬜ **Task 2.2**: Implement the chosen design in `branch_delete_decision.py`.
-- [ ] ⬜ **Task 2.3**: Red test, from the lone time-out shape recorded on #806 (closed)
-  and with no client branch names: a single branch with a long proof is proven or
-  refused with a reason that names its shape, never refused only for time.
+- [ ] ⬜ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
+  branch names: a single branch with a long proof is proven or refused with a reason
+  that names its shape, never refused only for time; and a branch with one unique
+  commit held nowhere is refused as "not merged" well inside the budget.
 - [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
 - [ ] ⬜ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
@@ -69,9 +79,8 @@ budget, so that a large batch does not starve its tail.
 - [ ] Red tests for both goals pass, and batch CI is green on the release branch.
 - [ ] The fix ships in v3.80.16, with its entry in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED` until then.
-- [ ] A client seat re-runs a large batch on v3.80.16, and #1039 closes only after that
-  re-run. #806 already closed on the reporter's v3.80.15 re-run and is not a condition
-  here.
+- [ ] A client seat re-runs a large batch, and the lone branches, on v3.80.16. #1039 and
+  #806 close only after that re-run.
 
 ## Delivery & Milestones
 
