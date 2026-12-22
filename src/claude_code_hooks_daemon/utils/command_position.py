@@ -1037,6 +1037,8 @@ _SCRIPT_INTERPRETER = re.compile(r"(?:python[0-9.]*|node|ruby|perl|php)")
 #: other option (`-c` code, `-W`/`-X` values, a long option) keeps the segment judged.
 _PYTHON_FLAGS = re.compile(r"-[bBdEiIOPqsSuv]+")
 _PYTHON_MODULE_OPTION = "-m"
+#: A redirect operator opening a word (`>`, `2>>`, `<<<`, `&>`, `>&`), with any fd number.
+_SCRIPT_REDIRECT = re.compile(r"[0-9]*(?:<<<|<<-?|<>|<&|<|>>|>\||>&|>|&>>|&>)")
 
 
 def _is_script_interpreter(head: str) -> bool:
@@ -1079,10 +1081,16 @@ def _blank_script_arguments(segment: str) -> str:
         return segment
     pieces: list[str] = []
     previous_end = 0
+    operand_follows = False
     for position, (start, end) in enumerate(spans):
         pieces.append(segment[previous_end:start])
         word = segment[start:end]
-        pieces.append(_blank_literal(word, (), True) if position > index else word)
+        # A redirect's operand is a path the shell opens, never the script's argument.
+        is_redirect = _SCRIPT_REDIRECT.match(word) is not None
+        if position > index and not is_redirect and not operand_follows:
+            word = _blank_literal(word, (), True)
+        operand_follows = _SCRIPT_REDIRECT.fullmatch(segment[start:end]) is not None
+        pieces.append(word)
         previous_end = end
     pieces.append(segment[previous_end:])
     return "".join(pieces)

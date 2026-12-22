@@ -15,6 +15,7 @@ import pytest
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.utils.command_position import command_position_view
 
 
 def _decision(command: str, cwd: Path) -> Decision:
@@ -41,6 +42,25 @@ class TestAScriptArgumentIsData:
     )
     def test_the_quoted_text_is_not_a_git_command(self, tmp_path: Path, command: str) -> None:
         assert _decision(command, tmp_path) == Decision.ALLOW
+
+
+class TestARedirectOperandIsNotAScriptArgument:
+    """.2's review F1: a quoted redirect operand is a path the shell opens, so it stays in view."""
+
+    @pytest.mark.parametrize(
+        ("command", "kept"),
+        [
+            ("python3 x.py 'a b' > \"out file.txt\"", '"out file.txt"'),
+            ("python3 x.py 'a b' 2>> \"err file.txt\"", '"err file.txt"'),
+            ("python3 x.py 'a b' < \"in file.txt\"", '"in file.txt"'),
+            ("python3 x.py 'a b' >\"out file.txt\"", '>"out file.txt"'),
+            ("python3 x.py 'a b' <<< \"git reset --hard\"", '"git reset --hard"'),
+        ],
+    )
+    def test_the_operand_is_kept_and_the_argument_blanked(self, command: str, kept: str) -> None:
+        view = command_position_view(command)
+        assert kept in view
+        assert "'a b'" not in view
 
 
 class TestAPrintedNoteToTeamchatIsData:
