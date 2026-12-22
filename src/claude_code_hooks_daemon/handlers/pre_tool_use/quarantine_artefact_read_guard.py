@@ -621,15 +621,14 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                     )
                     if mention is not None:
                         return mention
-                if (
-                    index is not None
-                    and index.files
-                    and any(
-                        _glob_under_unknown_directory(expand_known_variables(segment, known))
-                        for known in (states.succeeded, states.failed)
+                if any(
+                    _read_under_unknown_directory_may_match(
+                        expand_known_variables(segment, known), patterns
                     )
+                    for known in (states.succeeded, states.failed)
                 ):
-                    # Where it lands is not known, so it may reach an artefact that exists.
+                    # Where it lands is not known, so the index cannot say what it holds:
+                    # only a name that cannot match a protected pattern clears it.
                     return patterns[0]
                 # With no index the glob was never expanded: say so.
                 glob_unjudged = glob_unjudged or (
@@ -843,18 +842,68 @@ def _segment_forms(segment: str, states: VariableStates) -> list[str]:
     return forms
 
 
-def _glob_under_unknown_directory(form: str) -> bool:
-    """Does ``form`` glob under a directory a variable names that nothing pins?
+_WORD: Final[re.Pattern[str]] = re.compile(r"[^\s;&|<>]+")
+_VARIABLE_REFERENCE: Final[re.Pattern[str]] = re.compile(r"\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)")
+#: Glob characters of a name this guard reads as wildcards; any other special is unknown.
+_NAME_WILDCARDS: Final[str] = "*?"
+_NAME_SPECIALS: Final[frozenset[str]] = frozenset("$\\'\"`(){}[]!~#%^=@:")
+_PATTERN_WILDCARDS: Final[frozenset[str]] = frozenset("*?[]{}")
 
-    ``cat $UNSET/*`` reads whatever that directory holds. It is judged as reaching an
-    artefact: a read guard accepts the false deny, since no index can say what the
-    directory is.
+
+def _literal_ends(name: str, wildcards: frozenset[str] | str) -> tuple[str, str]:
+    """The literal text before the first and after the last wildcard of ``name``, lowered."""
+    lowered = name.lower()
+    positions = [i for i, char in enumerate(lowered) if char in wildcards]
+    if not positions:
+        return lowered, lowered
+    return lowered[: positions[0]], lowered[positions[-1] + 1 :]
+
+
+def _name_cannot_match(name: str, patterns: tuple[str, ...]) -> bool:
+    """Is ``name`` (a final path component) provably unable to match any of ``patterns``?
+
+    True only when every character of ``name`` is literal text or ``*``/``?`` and, for each
+    pattern's own name, the literal start or the literal end of the two cannot agree. Any
+    variable, quote, brace or bracket makes the name unknown, and unknown is False.
+    """
+    if not name or any(char in _NAME_SPECIALS for char in name):
+        return False
+    name_start, name_end = _literal_ends(name, _NAME_WILDCARDS)
+    for pattern in patterns:
+        pattern_name = pattern.rsplit("/", maxsplit=1)[-1]
+        if not pattern_name:
+            return False
+        pattern_start, pattern_end = _literal_ends(pattern_name, _PATTERN_WILDCARDS)
+        starts_agree = name_start.startswith(pattern_start) or pattern_start.startswith(name_start)
+        ends_agree = name_end.endswith(pattern_end) or pattern_end.endswith(name_end)
+        if starts_agree and ends_agree:
+            return False
+    return True
+
+
+def _read_under_unknown_directory_may_match(form: str, patterns: tuple[str, ...]) -> bool:
+    """Might ``form`` read a protected name through a directory a variable leaves unknown?
+
+    ``cat $UNSET/*`` reads whatever that directory holds, wherever it is: the project's
+    index covers only this project, so the verdict rests on the NAME. A word naming a
+    variable and either globbing or carrying a variable inside its final component is
+    cleared only when that final component provably cannot match a protected pattern.
     """
     unquoted = mask_quoted(form, keep_double=False)
-    return any(
-        unquoted[match.end() - 1] in _GLOB_CHARACTERS
-        for match in _VARIABLE_DIRECTORY_GLOB.finditer(form)
-    )
+    for word in _WORD.finditer(form):
+        text = word.group()
+        if not _VARIABLE_REFERENCE.search(text):
+            continue
+        final = text.rsplit("/", maxsplit=1)[-1]
+        globs = any(
+            unquoted[word.start() + match.end() - 1] in _GLOB_CHARACTERS
+            for match in _VARIABLE_DIRECTORY_GLOB.finditer(text)
+        )
+        mixed = bool(_VARIABLE_REFERENCE.search(final)) and not _VARIABLE_REFERENCE.fullmatch(final)
+        expands = any(char in "{[" for char in final)
+        if (globs or mixed or expands) and not _name_cannot_match(final, patterns):
+            return True
+    return False
 
 
 def _segments(command: str) -> list[str]:
