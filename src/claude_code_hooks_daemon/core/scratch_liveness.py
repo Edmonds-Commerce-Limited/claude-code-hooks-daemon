@@ -635,12 +635,19 @@ def default_task_output_roots() -> tuple[Path, ...]:
 
 
 #: A command that may leave a child running after its own shell ends: a single ``&``
-#: (not ``&&``, ``2>&1`` or ``&>``), or a detaching tool. The exit marker proves only
-#: that the top shell ended, so such a record never releases on it.
+#: (not ``&&``, ``2>&1`` or ``&>``), a detaching or scheduling tool, ``tmux``/``screen``
+#: with a ``-d`` option, or any container ``run``/``start``/``compose up`` (a bind
+#: mount is used by the runtime's process, which the /proc scans cannot attribute).
+#: The exit marker proves only that the top shell ended, so such a record never
+#: releases on it.
+_COMMAND_WORD = r"(?:^|[\s;|(`])(?:\S*/)?"
 _DETACHES = re.compile(
     r"(?<![>&<|])&(?![>&])"
-    r"|(?:^|[\s;|(`])(?:\S*/)?(?:nohup|setsid|disown|daemon|daemonize|start-stop-daemon)(?=[\s;)]|$)"
-    r"|(?:^|[\s;|(`])(?:\S*/)?(?:tmux|screen)(?:\s[^;&|\n]*)?\s-[A-Za-z]*d"
+    rf"|{_COMMAND_WORD}(?:nohup|setsid|disown|daemon|daemonize|start-stop-daemon"
+    r"|systemd-run|at|batch|coproc)(?=[\s;)]|$)"
+    rf"|{_COMMAND_WORD}(?:tmux|screen)(?:\s[^;&|\n]*)?\s-[A-Za-z]*d"
+    rf"|{_COMMAND_WORD}(?:docker|podman|nerdctl)(?:\s[^;&|\n]*)?\s(?:run|start|up)(?=[\s;)]|$)"
+    rf"|{_COMMAND_WORD}(?:docker-compose|podman-compose)(?=[\s;)]|$)"
 )
 
 

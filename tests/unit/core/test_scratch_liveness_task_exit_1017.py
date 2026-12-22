@@ -166,6 +166,15 @@ class TestEveryDoubtHolds:
             "tmux new -d run untracked/scratch/x",
             "screen -dm run untracked/scratch/x",
             "daemonize run untracked/scratch/x",
+            "systemd-run --user make -C untracked/scratch/x",
+            "echo 'make -C untracked/scratch/x' | at now",
+            "batch < untracked/scratch/x/job",
+            "coproc make -C untracked/scratch/x",
+            "docker run -d -v untracked/scratch/x:/w img",
+            "podman run --rm -v untracked/scratch/x:/w img",
+            "podman start box && ls untracked/scratch/x",
+            "docker compose up -d --project-directory untracked/scratch/x",
+            "/usr/bin/podman-compose up untracked/scratch/x",
         ],
     )
     def test_a_command_that_detaches_a_child_holds(self, tmp_path: Path, command: str) -> None:
