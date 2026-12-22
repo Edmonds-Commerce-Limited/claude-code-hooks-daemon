@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,12 @@ class TestHeld:
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _hold(repo)
+        # A project config makes the CLI resolve the project through git: it needs a real repo.
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"],
+            check=True,
+        )
         (repo / ".claude" / "hooks-daemon.yaml").write_text("scratch:\n  hold_max_ids: 1\n")
         assert cmd_scratch_sweep(_args(repo, "held")) == 0
         out = capsys.readouterr().out

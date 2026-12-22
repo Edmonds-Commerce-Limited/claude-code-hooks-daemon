@@ -641,13 +641,16 @@ def _delete_due_scratch(
 def _hold_store(sources: ScratchSources) -> Any:
     """The project's hold store, in the main checkout, bounded by the configured limits."""
     from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-    from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldStore
+    from claude_code_hooks_daemon.core.scratch_hold_store import (
+        HoldStore,
+        hold_limits_of,
+        hold_store_path,
+    )
 
     main = sources.store_checkout or sources.repo
-    scratch = sources.config.scratch
     return HoldStore(
-        main / "untracked" / "scratch-held",
-        HoldLimits(scratch.hold_max_ids, scratch.hold_max_bytes),
+        hold_store_path(main),
+        hold_limits_of(sources.config.scratch),
         events_path=main / "untracked" / EVENTS_FILE_NAME,
     )
 

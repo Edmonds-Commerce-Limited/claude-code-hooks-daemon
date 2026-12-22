@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.core.scratch_deletion import append_event
 from claude_code_hooks_daemon.core.scratch_fs_ops import (
@@ -41,7 +41,13 @@ from claude_code_hooks_daemon.core.scratch_fs_ops import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import ScratchConfig
+
 _LOG = logging.getLogger(__name__)
+
+#: The store's directory name under ``untracked/`` in the main checkout.
+HOLD_DIR_NAME: Final[str] = "scratch-held"
 
 #: The directory inside a hold id that receives the moved entry.
 CONTENT_NAME: Final[str] = "content"
@@ -668,8 +674,52 @@ def read_held_share(path: Path, limits: HoldLimits) -> HoldListing:
     return HoldStore(path, limits)._listing()
 
 
+def hold_store_path(main: Path) -> Path:
+    """Where the project's hold store lives: in the main checkout, beside the scratch root."""
+    return main / "untracked" / HOLD_DIR_NAME
+
+
+def hold_limits_of(scratch: ScratchConfig) -> HoldLimits:
+    """The store's limits as configured."""
+    return HoldLimits(scratch.hold_max_ids, scratch.hold_max_bytes)
+
+
+def project_held_share(main: Path, limits: HoldLimits) -> HoldListing | None:
+    """The held share of the project at ``main``, read-only; ``None`` when there is no store."""
+    path = hold_store_path(main)
+    if not path.is_dir() or path.is_symlink():
+        return None
+    return read_held_share(path, limits)
+
+
+def listing_json(listing: HoldListing) -> dict[str, object]:
+    """The listing as a JSON-ready document: the share, the limits and every record."""
+    return {
+        "count": listing.count,
+        "bytes": listing.bytes,
+        "oldest_held_at": listing.oldest_held_at,
+        "limits": {"max_ids": listing.limits.max_ids, "max_bytes": listing.limits.max_bytes},
+        "full": listing.full,
+        "records": [
+            {
+                "id": each.hold_id,
+                "state": each.state,
+                "entry_name": each.entry_name,
+                "origin_dir": each.origin_dir,
+                "bytes": each.bytes,
+                "nodes": each.nodes,
+                "held_at": each.held_at,
+            }
+            for each in listing.records
+        ],
+        "torn": list(listing.torn),
+        "torn_content": [str(each) for each in listing.torn_content],
+    }
+
+
 __all__ = [
     "CONTENT_NAME",
+    "HOLD_DIR_NAME",
     "RECORD_NAME",
     "ROUTE_OUT",
     "STORE_FULL",
@@ -680,6 +730,10 @@ __all__ = [
     "HoldRefused",
     "HoldStore",
     "Restored",
+    "hold_limits_of",
     "hold_status_lines",
+    "hold_store_path",
+    "listing_json",
+    "project_held_share",
     "read_held_share",
 ]
