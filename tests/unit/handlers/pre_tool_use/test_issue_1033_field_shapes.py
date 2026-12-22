@@ -89,9 +89,7 @@ def test_containment_field_shape(tmp_path: Path, which: int) -> None:
         "tool_input": {"command": command},
         "cwd": str(tmp_path),
     }
-    with patch(
-        "claude_code_hooks_daemon.core.project_context.ProjectContext.project_root"
-    ) as root:
+    with patch("claude_code_hooks_daemon.core.project_context.ProjectContext.project_root") as root:
         root.return_value = tmp_path
         guard = ProjectContainmentHandler()
         assert guard.matches(hook_input) is False, guard.handle(hook_input).reason

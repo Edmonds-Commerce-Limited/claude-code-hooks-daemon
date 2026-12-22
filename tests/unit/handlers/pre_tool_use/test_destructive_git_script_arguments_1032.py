@@ -100,7 +100,5 @@ class TestEveryRunnerStaysJudged:
             "python split.py x && git reset --hard",
         ],
     )
-    def test_a_command_that_may_run_the_text_is_denied(
-        self, tmp_path: Path, command: str
-    ) -> None:
+    def test_a_command_that_may_run_the_text_is_denied(self, tmp_path: Path, command: str) -> None:
         assert _decision(command, tmp_path) == Decision.DENY
