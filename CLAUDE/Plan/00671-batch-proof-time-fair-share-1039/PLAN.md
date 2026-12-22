@@ -55,6 +55,13 @@ branch. #806 stays open until both items here are done and re-run downstream.
 - [ ] ⬜ **Task 2.3**: Reproduce the #806 lone time-out from the shape on the issue,
   without the client's branch names, and fix it or word its refusal.
 - [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
+- [ ] ⬜ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
+  test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
+  cap `RUN_TIMEOUT_SECONDS = 900`) faster, or give it a budget that follows the suite,
+  red first. It took 627 s and 558 s in one v3.80.15 release CI round, then 675 s and
+  900.75 s (failing at the cap) in the next, and 832 s on that round's re-run. Its
+  time-out also reports under the staged-content headline, which names the wrong
+  cause.
 
 ## Success Criteria
 
