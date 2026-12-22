@@ -10,6 +10,7 @@ known amount and then blocks, and the dispatcher gives up exactly when that
 handler has started -- so the elapsed figure is exact on any host.
 """
 
+import dataclasses
 import re
 import threading
 from typing import Any
@@ -19,10 +20,11 @@ import pytest
 from claude_code_hooks_daemon.constants.tags import HandlerTag
 from claude_code_hooks_daemon.core import chain as chain_module
 from claude_code_hooks_daemon.core.bounded_dispatch import BoundedDispatcher, DispatchTimeout
-from claude_code_hooks_daemon.core.chain import HandlerChain
+from claude_code_hooks_daemon.core.chain import HandlerChain, _ChainProgress
+from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from tests.dispatch_timeouts import DispatchTestTimeout
-from tests.unit.core.test_chain import MockHandler, _ManualClock
+from tests.unit.core.test_chain import MockHandler, _ExpiresInTheCommitDispatcher, _ManualClock
 
 _SAFETY_BLOCKING = [HandlerTag.SAFETY, HandlerTag.BLOCKING]
 _BLOCKING = [HandlerTag.BLOCKING]
@@ -214,3 +216,68 @@ class TestOverrunNamesTheLateHandler:
             dispatcher.finish()
 
         assert outcome.result.decision == Decision.ALLOW
+
+
+def _loop_enters(progress: _ChainProgress, count: int, at: float) -> None:
+    """Record, as the handler loop does, that handler ``count`` began at ``at``."""
+    if "current" in {f.name for f in dataclasses.fields(progress)}:
+        progress.current = (count, at)
+    else:
+        progress.entered_at = at
+        progress.entered = count
+
+
+class _LoopAdvancesAfterTheFirstRead(_ChainProgress):
+    """A live progress whose loop moves to the next handler right after a read.
+
+    Models the run's thread entering handler 2 between the reader's reads of
+    "which handler" and "when it began".
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.advanced = False
+
+    def __getattribute__(self, name: str) -> Any:
+        value = super().__getattribute__(name)
+        if name in ("entered", "current") and not super().__getattribute__("advanced"):
+            self.advanced = True
+            _loop_enters(self, 2, 9.0)
+        return value
+
+
+class TestOverrunClauseReadsOneEntry:
+    """The running handler's name and its start time come from the same entry."""
+
+    def test_the_name_and_elapsed_come_from_the_same_handler(self) -> None:
+        progress = _LoopAdvancesAfterTheFirstRead()
+        _loop_enters(progress, 1, 1.0)
+        handlers: list[Handler] = [
+            MockHandler("first-guard", priority=10, tags=_SAFETY_BLOCKING),
+            MockHandler("second-guard", priority=20, tags=_SAFETY_BLOCKING),
+        ]
+
+        clause = progress.overrun_clause(handlers, 11.0)
+
+        assert clause.startswith("running: first-guard (10.00s so far)")
+
+
+class TestOverrunAfterTheLoopFinished:
+    """A budget that ends in the post-decision commit has no running handler."""
+
+    def test_the_reason_says_no_handler_is_running(self) -> None:
+        dispatcher = _ExpiresInTheCommitDispatcher()
+        chain = HandlerChain(event_type="PreToolUse")
+        chain.add(dispatcher.commit_handler("committer", priority=10, tags=_SAFETY_BLOCKING))
+
+        try:
+            outcome = chain.execute(
+                {"tool_name": "Bash"}, deadline_seconds=5.0, dispatcher=dispatcher
+            )
+        finally:
+            dispatcher.finish()
+
+        assert outcome.result.decision == Decision.DENY
+        assert outcome.result.reason is not None
+        assert outcome.result.reason.startswith("chain: not judged in time (exceeded its")
+        assert "running: none (handlers done)" in outcome.result.reason
