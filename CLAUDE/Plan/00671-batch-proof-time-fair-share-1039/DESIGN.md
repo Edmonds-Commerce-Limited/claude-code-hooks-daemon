@@ -1,7 +1,21 @@
 # Plan 00671 design note: resumable branch proofs
 
-Task 1.3. It goes to the coordinator for a ruling before any code. The facts it rests on
-come from `subagent-reports/proof-and-scratch-state.md` (file:line for each).
+Task 1.3, amended for Task 1.4. The first version (ccaaf607f) was reviewed read-only by
+seat .2 on Opus for data loss. Its three severe findings, its scratch finding and its
+conditions are folded in below, and the coordinator ruled the invariant. The facts this
+note rests on are in `subagent-reports/proof-and-scratch-state.md` (file:line for each).
+No code starts before the coordinator's ruling on this amended note.
+
+## The invariant
+
+**A saved record may save time or cause a refusal. It may never by itself allow a
+delete.**
+
+Every positive answer that a delete rests on is re-checked live, under the live
+admission filter, in the run that deletes. A record that is stale, corrupt, forged,
+written by an older algorithm or read in the wrong scope can therefore cost re-work or
+keep a branch, but cannot lose one. Every rule below follows from this, and the
+differential test in section 8 tests it.
 
 ## What is wrong now
 
@@ -13,101 +27,171 @@ come from `subagent-reports/proof-and-scratch-state.md` (file:line for each).
   are up to 100 holders, each costing `git cherry`, a merges `rev-list` and an inexact
   `diff-tree | patch-id` pass.
 - Nothing is saved between runs. A re-run meets the same limit at the same place, and a
-  branch alone can still run out (#806: a plain "not merged" answer found only after
-  the whole budget).
+  branch alone can still run out (#806: a plain "not merged" answer found only after the
+  whole budget).
 
-## The design
+## 1. The unit of saved work is one holder check
 
-### 1. The unit of resumable work is one holder check
+A holder check asks which of branch B's unique commits holder H, at tip T, carries.
+The check's answer is recorded as **the set of commits it covers, never "all"**. The
+unique set is relative to the default's tip (`rev-list <tip> ^<default>`, `:1354-1355`),
+so it is recomputed live on every run. A run then:
 
-A branch's proof is a set of holder checks. Each one asks: does holder H at tip T carry
-patch-equivalents of these unique commits of branch B at tip t? Each finished check is
-recorded. A later run skips every check whose key is unchanged and spends its budget
-only on new or changed holders. Progress is therefore monotonic, so a large batch always
-finishes in a bounded number of runs. No result is guessed or reused across a change.
+1. Recomputes B's unique set live.
+2. Reads the records. A holder whose recorded covered set, intersected with the live
+   unique set, covers every unique commit is a **hint**: it is checked first.
+3. Runs the holder checks that have no record, newest first, recording each result.
+4. Before a delete, re-runs live every deciding holder's check (usually one to three,
+   a few seconds), under the live admission filter (section 3).
 
-### 2. Plain "not merged" first, and it is sound
+A run can only add records. So a large batch is finished across runs, and no holder
+check is repeated unless its key changed.
 
-Before any holder walk, for each unique commit of B, take the paths it changes. Ask
-once, across all holders, whether any holder's history ever touched each path:
-`git rev-list -1 <holder tips> -- <path>`.
+## 2. Plain "not merged" first
 
-A patch-equivalent commit must change the same path. So if no holder's history touched
-a path that a unique commit changes, no holder holds that commit, and B is refused as
-"not merged: <commit> changes <path>, which no holder's history touches". This is a
-proof, not a heuristic, and it runs in one path-limited walk instead of up to 100
-holder walks. It answers fd.4's case directly: the branch's commit adds 10 new files
-that no holder has ever had.
+Before any holder walk, a refusal-only check: if some unique commit of B changes a
+path that no holder's history ever touched, no holder can hold a patch-equivalent of
+that commit, and B is refused as "not merged: <commit> changes <path>, which no
+holder's history touches". A wrong answer here can only keep a branch, never delete
+one. It is a sound proof only under these conditions (review item 5):
 
-### 3. The verdict record
+- Paths come from `git diff-tree -r --no-renames` of each **non-merge** unique commit:
+  both sides of a rename, and mode-only changes included.
+- The holder query uses `--full-history`: `git rev-list -1 --full-history <holder tips> -- <path>`. Default history simplification hides a side-branch commit behind a
+  TREESAME merge, and a local holder that contains the commit by identity would be
+  missed.
+- The holder set is a **superset** of the proof's: the default, tags (for a local
+  delete), and every admitted candidate.
+- It is skipped when the unique set is merges only (the #806 rebuilt case) or when a
+  commit changes no path (an empty commit).
+
+A squash or combined commit does not change the answer: a squash is not
+patch-equivalent to its parts under `git cherry` or a verbatim patch-id either. A
+plain-no result is recorded with the scope in its key, like every other record.
+
+## 3. What makes a holder admissible, re-checked live before any delete
+
+Today a holder counts only if all of these hold (review item 3). The live re-check
+before a delete applies all of them again, whatever a record says:
+
+- Its tracking ref equals its **live** `ls-remote` tip (`:1364`). A holder force-pushed
+  or deleted on the server fails this, even when the local ref still matches a record.
+- It is not the branch itself and not any name in this removal pass (`:1362`): no
+  circular proof.
+- It is within the first 100 candidates (`MAX_SUPERSEDED_HOLDERS`, `:1019`).
+- For a remote delete, it is a branch, not a tag. Ancestry counts only from the
+  default, a declared integration line or `release/*` (`_holder_allowed`, `:606-610`).
+
+## 4. The record
 
 - **Location:** `untracked/branch-inventory/superseded-proofs.json`, next to the inventory
   cache, using its pattern (`core/branch_inventory.py:893-901`): a versioned key, and
-  entries pruned on save when their branch tip is gone (`:858-867`). Gitignored, per
-  repository, and safe to delete: deleting it only costs re-work.
-- **Key:** `<PROOF algorithm version>:<branch tip>:<holder name>:<holder tip>`, with the
-  holder check's result as the value: covers all, covers these patch-ids, or covers
-  none. The plain-no result is keyed `<version>:<branch tip>:plain-no:<digest of the sorted holder tips>`.
+  entries pruned on save when their branch tip is gone (`:858-867`). Gitignored and per
+  repository; deleting it only costs re-work.
+- **Key** (review items 1 and 6):
+  `<proof algorithm version>:<git version>:<scope>:<admission config digest>:<branch tip>:<holder name>:<holder tip>`.
+  - The **scope** (LOCAL or REMOTE) is in every key. The two proofs count different
+    things: LOCAL counts commits a holder contains by identity, plus loose merges
+    (`:1396-1399`); REMOTE counts only verbatim patch-equivalents (`:1394-1395`). So a
+    local record must never be read in a remote proof.
+  - The **admission config digest** covers `integration_lines`, the remote's name and
+    the protected names.
+  - The **git version** is in the key because the patch-id output is git's
+    (`--verbatim` needs git 2.40 or later).
+  - Not the daemon version (agreed by .2 and the coordinator): it would discard every
+    record at each release, and the live re-check already makes a forgotten algorithm
+    bump a refusal, not a delete.
+- **Value:** the covered commit set, as full shas.
+- **Writing:** atomic (a temporary file, then rename) under a lock. A file that is torn,
+  unparsable or of an unknown version is read as empty.
 
-### 4. Invalidation
+## 5. Invalidation
 
-| Change                       | Effect                                                                                                                                                                                                                                                                                                                                                                                         |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The branch tip moves         | Every key for the branch misses: the proof starts again for the new tip. The old entries are pruned on save.                                                                                                                                                                                                                                                                                   |
-| A holder moves               | Only that holder's check misses and is re-run. Other holders' results stand: a check is a fact about two fixed tips.                                                                                                                                                                                                                                                                           |
-| A holder is added or removed | A new holder's check runs. A removed holder's result is not counted, because the holder set is read live on each run. A plain-no result misses, because its key digests the holder tips.                                                                                                                                                                                                       |
-| The daemon version changes   | **Recommended:** key on the proof algorithm's own version, bumped by any change to what a check decides, as the inventory cache does with `PROOF_ALGORITHM_VERSION`. Keying on the daemon version would throw away every record at each release (we cut several a week) and gains nothing when the algorithm did not change. If you prefer the daemon version anyway, it is a one-line change. |
+| Change                                  | Effect                                                                                                              |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| The branch tip moves                    | Every key for the branch misses. The old entries are pruned on save.                                                |
+| The default moves, forward or rewound   | No record is stale: the unique set is recomputed live, and a covered set is a fact about two fixed tips.            |
+| A holder moves                          | Only that holder's key misses, and its check runs again.                                                            |
+| A holder joins or leaves                | A new holder's check runs. A gone holder fails the live admission filter, so its record is never used for a delete. |
+| A holder is deleted on the server only  | The live `ls-remote` check rejects it before any delete.                                                            |
+| The scope or admission config changes   | The key misses.                                                                                                     |
+| The algorithm or git version changes    | The key misses.                                                                                                     |
+| The file is corrupt or an older version | It reads as empty; everything is checked again.                                                                     |
 
-A recorded **positive** answer is never trusted for a delete without a check: before a
-delete, the deciding holder is re-read live at its recorded tip. That is one `rev-parse`,
-the same freshness rule the live listing uses today.
-
-### 5. Slices and fairness
+## 6. Slices, fairness and the lock
 
 - Each `decide_deletions` call keeps a wall-clock slice, 20 s today, so a hook-time
-  caller (the stop guard) stays inside its deadline. A slice now ends with work
-  recorded, not lost.
-- Order inside a slice: plain-no checks for every branch first (cheap), then holder
-  checks, taking the branch with the least recorded progress first, not name order.
-  The head can no longer starve the tail.
+  caller stays inside its deadline. A slice now ends with its work recorded.
+- Order inside a slice: the plain-no check for every branch first, then holder checks,
+  taking the branch with the least recorded progress first, not name order.
 - The command-line routes (`delete-branch`, `branch-sweep`, the reaper, branch cleanup)
-  run slices back to back until every branch is judged. They need no hook deadline, so
-  time is never a reason a CLI run ends unfinished. Each slice prints progress
-  ("judged 12 of 40 branches, 230 of 900 holder checks"), and an interrupted run loses
-  only its current check.
-- An unfinished branch's refusal names its progress and says that a re-run continues
-  from there, instead of "ran out of time".
+  run slices back to back until every branch is judged, printing progress after each
+  ("judged 12 of 40 branches, 230 of 900 holder checks").
+- **The lock** (review item 7d): any lock on the main checkout is taken per slice and
+  released between slices, so a long run never holds it for more than one slice.
+  Interrupting a run loses only its current holder check.
+- A branch left unjudged when a run is stopped is refused with its progress and the
+  advice that a re-run continues from there, instead of "ran out of time".
 
-### 6. Scratch, the same design
+## 7. Where records are read on hook-time paths
 
-- The sweep already resumes by entry. `untracked/scratch-sweep-cursor.json`
-  (`core/scratch_walk_cursor.py`, `scratch_sweep.py:540-573`) records where each root's
-  walk continues. Its gaps:
-  - **Retire has no cursor and walks the whole root (#1051).** Under the same design,
-    retire walks only the entries it is asked to retire, plus the session-directory
-    facts it needs. The 68 s whole-root cost for one file goes away.
-  - **Verdicts are not cached per entry.** An entry walked in full gets a record keyed
-    by its path and the walk's newest mtime and entry count. A later run re-walks it only
-    when its directory's mtime has changed. This is a cheaper check, not a skip: a
-    changed entry is always walked again.
-  - **One entry larger than a whole slice stays STUCK** unless the walk can resume
-    inside it. Coordinator ruling (b): a cursor inside the entry ships in this plan,
-    built after the rest (PLAN.md Task 2.7), because an entry that stays STUCK forever
-    would make time a limit again. The sweep reported 19 STUCK entries at session start
-    on 2026-12-22.
-- **#1050:** a plain file classified UNCERTAIN is a classifier bug. It is fixed on its own
+Every reader goes through `decide_deletions`, so the invariant holds for all of them by
+construction; the list is for the review (review item 7c):
+
+- The stop guard (`core/branch_stop_gate.py:568`, `budget=stop_guard_budget()`): one
+  slice; records only order and skip checks, and the guard deletes nothing.
+- The worktree reaper (`core/worktree_reaping.py:366`, `:484`, `:1410`): one branch per
+  call; a delete re-checks its deciding holders live.
+- Branch handover (`core/branch_handover.py:290`, `:381`, `:547`, `:581`) and park
+  (`core/branch_park.py:1309`): as for the reaper.
+- Branch cleanup (`core/branch_cleanup.py:1081`, `:2071`) and the remote proof
+  (`core/remote_branch_proof.py:488`): CLI routes, sliced as in section 6.
+- `daemon/branch_safety.py:1216` (`_local_decision`, from `:1171`): the local-scope
+  decision behind the typed delete route; a delete re-checks its deciding holders live.
+
+## 8. Tests wanted before code (review item 7a)
+
+- **A differential test:** for each row of section 5, plus a scope switch, a holder
+  joining the batch, a default rewind, a holder deleted on the server only, and a
+  corrupt or old-version file, a warm run's decisions equal a cold run's, and never
+  delete more.
+- The plain-no conditions of section 2, each with a red case: a rename, a mode-only
+  change, a commit hidden by history simplification, a merges-only unique set, and an
+  empty commit.
+- An atomic-write and lock test, and a torn file read as empty.
+
+## 9. Scratch, the same design and the same invariant
+
+- The sweep already resumes by entry: `untracked/scratch-sweep-cursor.json`
+  (`core/scratch_walk_cursor.py`, `scratch_sweep.py:540-573`).
+- **Retire has no cursor and walks the whole root (#1051).** Retire walks only the
+  entries it is asked to retire, plus the session-directory facts it needs.
+- **Per-entry records may skip work only for entries the sweep keeps** (review item 4).
+  A directory's mtime does not change when a file in a subdirectory changes, so a record
+  keyed by it can be stale while an agent writes inside the entry. Any entry about to be
+  removed or archived is walked live first. A record can only spare re-walking an entry
+  that is being kept.
+- **One entry larger than a whole slice** gets a cursor inside it, so it is walked
+  across runs instead of staying STUCK. Coordinator ruling (b): it ships in this plan,
+  built after the rest (PLAN.md Task 2.7). Its removal still needs a live walk to the
+  end. The sweep reported 19 STUCK entries at session start on 2026-12-22.
+- **#1050**, a plain file classified UNCERTAIN, is a classifier bug, fixed on its own
   terms before this.
 
-### 7. Order of the work, with red tests first
+## 10. Order of the work, red tests first
 
-1. The plain-no check (closes fd.4's case alone; Task 2.3).
-2. The holder-check record and resume, inside `decide_deletions` (Tasks 2.1-2.2).
-3. CLI slicing until done, with progress lines (Task 2.4).
-4. Scratch retire on the cursor and per-entry records (with #1051).
-5. The 900 s holding-area test cap (Task 2.5) is separate and stays before the cut.
+1. The plain-no check, with its conditions (Task 2.3).
+2. The record, the live re-check and resume inside `decide_deletions`, with the
+   differential test (Tasks 2.1-2.2).
+3. CLI slices until done, with progress and the per-slice lock.
+4. Scratch retire on the cursor, with records for kept entries only (Task 2.6, with
+   #1051).
+5. The cursor inside one scratch entry (Task 2.7).
+
+The 900 s holding-area test cap (Task 2.5) is a separate small PR before the cut.
 
 ## Not in scope, noted
 
 `write_merge_proofs` (`core/branch_inventory.py:915`) has no caller in `src` or
-`tests`, so the inventory's `proofs` key is read but never written. It is either a gap
-or dead code; it is reported separately and not folded into this plan.
+`tests`, so the inventory's `proofs` key is read but never written. It is filed as its
+own issue and not folded into this plan.
