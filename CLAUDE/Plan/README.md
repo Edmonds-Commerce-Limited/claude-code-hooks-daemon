@@ -38,6 +38,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code; Phase 6: opt-in coordinator approval of a rhetorical removal (leaked or merged-but-blocking) and a verified human yes for #937, v3.80.8 group)
 
+- [00671: batch proof time fair share 1039](00671-batch-proof-time-fair-share-1039/PLAN.md) - Not Started, Medium (#1039 part 2 and the residue of #806, for v3.80.16: a `delete-branch` batch gives each branch a fair share of the proof budget so its tail is not refused unjudged; plus the one #806 branch that times out even alone; design ruling asked of the coordinator before code)
+
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
 - [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)
@@ -334,11 +336,11 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Plan Statistics
 
-- **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 671 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 557 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
 
-- **Active**: 89 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 90 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
