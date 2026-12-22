@@ -113,12 +113,13 @@ _GIT_COMMIT_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"{COMMAND_POSITION}{GIT_INVOCATION}commit(?=\s|$)"
 )
 
-# `git diff --name-status` letters: Added, Copied, Modified, Renamed. A Deleted
+# `git diff --name-status` letters: Added, Copied, Modified, Renamed, Type-changed
+# (a symlink becoming a regular file or the reverse). A Deleted
 # path has nothing left on disk to check; a Renamed entry's path is its
 # destination, whose content is checked like any other staged file. The staged
 # change list the commit facts provide detects renames, so `R` must be here;
 # the plain listing in `staged_lint_report` turns rename detection off instead.
-_RECORDED_STATUSES: Final[str] = "ACMR"
+_RECORDED_STATUSES: Final[str] = "ACMRT"
 
 
 def _is_git_commit_command(command: str) -> bool:
