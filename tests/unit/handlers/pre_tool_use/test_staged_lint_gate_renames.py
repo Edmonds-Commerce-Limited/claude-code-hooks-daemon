@@ -173,3 +173,24 @@ class TestStagedLintReportCoversRenames:
 
         assert report is not None
         assert "new.py" in report
+
+
+class TestPathspecCommitLintsARenamedFile:
+    def test_a_pathspec_commit_naming_both_sides_of_a_rename_lints_the_destination(
+        self, handler: StagedLintGateHandler, repo: Path
+    ) -> None:
+        _rename_and_break(repo)
+        target = (
+            "claude_code_hooks_daemon.handlers.pre_tool_use.staged_lint_gate."
+            "ProjectContext.project_root"
+        )
+        hook_input = {
+            "tool_name": "Bash",
+            "tool_input": {"command": 'git commit -m "x" old.py new.py'},
+        }
+
+        with patch(target, return_value=repo):
+            result = handler.handle(hook_input)
+
+        assert result.decision == Decision.DENY
+        assert "new.py" in (result.reason or "")
