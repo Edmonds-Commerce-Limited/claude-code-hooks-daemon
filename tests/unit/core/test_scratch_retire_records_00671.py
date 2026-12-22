@@ -1,0 +1,222 @@
+"""Retire's cost does not grow with the entries it was not asked about (Plan 00671 Task 2.6, #1051).
+
+A scoped retire still walks every other entry of the scratch root for the git pointers that
+could lead into a named entry. A per-entry record of that walk spares the next retire the
+walk, for an entry the retire KEEPS only. An entry about to be removed is always walked live:
+a directory's mtime does not change when a file in a subdirectory does, so a record can be
+stale while an agent writes inside the entry. That is the data-loss invariant pinned here.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from claude_code_hooks_daemon.core import scratch_sweep
+from claude_code_hooks_daemon.core.scratch_apply import ScratchSources, project_config
+from claude_code_hooks_daemon.core.scratch_retire import (
+    RetireResult,
+    judge_scratch_root,
+    retire_entries,
+)
+from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, pending_verdict
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+from tests.support.scratch_tree import GitProject, build_git_project, commit_file
+from tests.unit.core.test_scratch_retire_scoped_1051 import _SHAPES, _noise_elsewhere
+
+_SESSION = "s-20200101T000000Z-aaaaaaaa"
+_SIBLING = "s-20190101T000000Z-cccccccc"
+_CWD = Path("/elsewhere")
+_DAY = 86400.0
+
+
+@pytest.fixture
+def gp(tmp_path: Path) -> GitProject:
+    gp = build_git_project(tmp_path)
+    (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+    return gp
+
+
+def _retire(
+    gp: GitProject,
+    *entries: str,
+    cwds: dict[int, Path] | None = None,
+    dry_run: bool = True,
+    scandir: Any = os.scandir,
+) -> RetireResult:
+    return retire_entries(
+        gp.project,
+        gp.tree.root / _SESSION,
+        list(entries),
+        dry_run=dry_run,
+        process_cwds=lambda: cwds or {1: _CWD},
+        scandir=scandir,
+    )
+
+
+def _text(result: RetireResult, entry: str) -> str:
+    return next(line.text for line in result.lines if line.entry == entry)
+
+
+def _unrelated(gp: GitProject, count: int) -> None:
+    for index in range(count):
+        for leaf in ("a.log", "sub/b.log", "sub/deep/c.log"):
+            gp.tree.file(f"{_SIBLING}/e{index:03d}/{leaf}", b"noise\n", mtime=time.time() - _DAY)
+        gp.tree.file(f"{_SESSION}/n{index:03d}/x.log", b"noise\n", mtime=time.time() - _DAY)
+
+
+class TestWarmRecordsSpareTheWalkOfKeptEntries:
+    def test_a_second_retire_walks_only_the_named_entry_and_the_session(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _unrelated(gp, 6)
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "done.log")
+        walked: list[tuple[str, str]] = []
+        original = scratch_sweep.walk_entry
+
+        def counting(root: Path, name: str, **kwargs: Any) -> Any:
+            walked.append((root.name, name))
+            return original(root, name, **kwargs)
+
+        monkeypatch.setattr(scratch_sweep, "walk_entry", counting)
+
+        result = _retire(gp, "done.log")
+
+        assert "would retire" in _text(result, "done.log")
+        assert set(walked) <= {("scratch", _SESSION), (_SESSION, "done.log")}, walked
+
+    def test_the_cost_of_a_warm_retire_does_not_grow_with_unrelated_entries(
+        self, tmp_path: Path
+    ) -> None:
+        listings: dict[int, int] = {}
+        for count in (3, 30):
+            gp = build_git_project(tmp_path / f"n{count}")
+            (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+            _unrelated(gp, count)
+            gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - _DAY)
+            _retire(gp, "done.log")
+            calls: list[str] = []
+
+            def counting(path: str, calls: list[str] = calls) -> Any:
+                calls.append(path)
+                return os.scandir(path)
+
+            result = _retire(gp, "done.log", scandir=counting)
+            assert "would retire" in _text(result, "done.log")
+            listings[count] = len(calls)
+
+        assert listings[30] == listings[3], listings
+
+
+class TestARecordNeverSparesTheWalkOfAnEntryAboutToGo:
+    def test_a_fresh_file_deep_in_a_recorded_entry_stops_its_removal(
+        self, gp: GitProject
+    ) -> None:
+        """Data-loss invariant: a record says "safe", a file then lands deep inside the entry."""
+        old = time.time() - _DAY
+        gp.tree.file(f"{_SESSION}/subject/a/b/old.log", b"noise\n", mtime=old)
+        gp.tree.file(f"{_SESSION}/other.log", b"noise\n", mtime=old)
+        gp.tree.set_tree_mtime(f"{_SESSION}/subject", old)
+        # The first retire keeps ``subject`` (it names ``other.log``) and so may record it.
+        assert "would retire" in _text(_retire(gp, "other.log"), "other.log")
+        top = (gp.tree.root / _SESSION / "subject").stat().st_mtime_ns
+        # A repository made deep inside moves its own parents' mtimes, never the entry's.
+        nested = gp.clone(f"{_SESSION}/subject/a/b/repo")
+        commit_file(nested, "new.txt", "unpushed work\n")
+        assert (gp.tree.root / _SESSION / "subject").stat().st_mtime_ns == top
+
+        result = _retire(gp, "subject", dry_run=False)
+
+        assert result.refused
+        assert (nested / "new.txt").exists()
+        assert (gp.tree.root / _SESSION / "subject" / "a" / "b" / "old.log").exists()
+
+
+def _whole_root_row(gp: GitProject, cwds: dict[int, Path]) -> EntryRow:
+    sources = ScratchSources(
+        repo=gp.project,
+        config=project_config(gp.project),
+        budget_seconds=60.0,
+        max_inodes=100000,
+        scandir=os.scandir,
+        wall_clock=time.time,
+        budget_clock=time.monotonic,
+        process_cwds=lambda: cwds,
+        git_runner=None,
+        classify_young_repos=True,
+        retiring=True,
+        priority_session=_SESSION,
+    )
+    report, why = judge_scratch_root(sources)
+    assert report is not None, why
+    sub = next(sub for sub in report.sessions if Path(sub.root).name == _SESSION)
+    return next(row for row in sub.rows if row.name == "subject")
+
+
+def _in_ttl(gp: GitProject) -> None:
+    gp.tree.file(f"{_SESSION}/subject/a.log", b"noise\n")
+
+
+def _expired(gp: GitProject) -> None:
+    gp.tree.file(f"{_SESSION}/subject/a.log", b"noise\n", mtime=time.time() - 30 * _DAY)
+    gp.tree.set_tree_mtime(f"{_SESSION}/subject", time.time() - 30 * _DAY)
+
+
+_DIFFERENTIAL_SHAPES = {**_SHAPES, "in-ttl": _in_ttl, "expired": _expired}
+
+
+class TestTheWarmVerdictEqualsTheWholeRootOne:
+    @pytest.mark.parametrize("shape", sorted(_DIFFERENTIAL_SHAPES))
+    @pytest.mark.parametrize("noisy", [False, True])
+    def test_the_named_entrys_verdict_is_the_same_with_records(
+        self, gp: GitProject, shape: str, noisy: bool
+    ) -> None:
+        _DIFFERENTIAL_SHAPES[shape](gp)
+        if noisy:
+            _noise_elsewhere(gp)
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        cwds = {1: gp.tree.root / _SESSION / "subject"} if shape == "in-use" else {1: _CWD}
+        _retire(gp, "warmer.log", cwds=cwds)
+        row = _whole_root_row(gp, cwds)
+
+        text = _text(_retire(gp, "subject", cwds=cwds), "subject")
+
+        verdict = pending_verdict(row)
+        if verdict is Verdict.DISPOSABLE:
+            assert text == "would retire subject"
+        elif verdict is Verdict.UNCERTAIN and row.plain_nodes:
+            assert text.startswith("would retire subject (own plain") or "changed" in text
+        else:
+            from claude_code_hooks_daemon.core.scratch_retire import held_description
+
+            assert held_description(row) in text
+
+    def test_another_sessions_entry_is_still_refused_with_records_present(
+        self, gp: GitProject
+    ) -> None:
+        gp.tree.file(f"{_SIBLING}/other.log", b"noise\n", mtime=time.time() - _DAY)
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "warmer.log")
+
+        result = _retire(gp, str(gp.tree.root / _SIBLING / "other.log"))
+
+        assert result.refused
+        assert (gp.tree.root / _SIBLING / "other.log").exists()
+
+    def test_a_pointer_into_the_named_entry_from_a_recorded_sibling_still_holds(
+        self, gp: GitProject
+    ) -> None:
+        gp.tree.file(f"{_SESSION}/store/HEAD", b"ref: refs/heads/main\n")
+        gp.tree.git_marker(f"{_SIBLING}/wt", gitdir=str(gp.tree.root / _SESSION / "store"))
+        gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
+        _retire(gp, "warmer.log")
+
+        result = _retire(gp, "store")
+
+        assert result.refused
+        assert "depends on" in _text(result, "store")
