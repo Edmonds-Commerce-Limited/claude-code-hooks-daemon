@@ -2873,6 +2873,22 @@
       "nullable": true,
       "type": "int"
      },
+     "hold_hours": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "hold_max_bytes": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "hold_max_ids": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "hold_pass_max_bytes": {
+      "kind": "scalar",
+      "type": "int"
+     },
      "keep": {
       "fields": {
        "max_hours": {
