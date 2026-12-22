@@ -1118,13 +1118,18 @@ def session_hold_reasons(
 #: ``&``. A ``&`` or ``|`` that is part of a redirection (``2>&1``, ``&>f``, ``>|f``) is not.
 _STATEMENT_BREAK = re.compile(r"&&|\|\||;|\n|(?<![>&<])\|(?!\|)|(?<![>&<|])&(?![>&])")
 
-#: A statement that runs the daemon's ``scratch retire``: optional ``NAME=value`` words and
-#: command wrappers, then a ``hooks-daemon`` wrapper (any path) or the CLI module. A
-#: statement that only MENTIONS it (``echo scratch retire x``) does not match.
+#: A statement that runs the daemon's ``scratch retire``: an optional subshell or brace-group
+#: opener, ``NAME=value`` words (the value may be quoted) and command wrappers, then a
+#: ``hooks-daemon`` wrapper (any path, bare or quoted) or the CLI module, its global options,
+#: and ``scratch retire``. A statement that only MENTIONS it (``echo scratch retire x``)
+#: does not match.
 _RETIRE_STATEMENT = re.compile(
-    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"^\s*(?:[({]\s*)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+)*"
     r"(?:(?:timeout|nice|nohup|env|command|exec|time|stdbuf|ionice)(?:\s+-{1,2}\S+)*(?:\s+\d+\S*)?\s+)*"
-    r"(?:\S*/)?(?:hooks-daemon|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
+    r"(?:\"(?:[^\"]*/)?hooks-daemon\"|'(?:[^']*/)?hooks-daemon'|(?:\S*/)?hooks-daemon"
+    r"|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
+    r"(?:\s+--?[A-Za-z][\w-]*(?:=\S+|\s+(?!-)(?!scratch\b)\S+)?)*"
     r"\s+scratch\s+retire\b"
 )
 

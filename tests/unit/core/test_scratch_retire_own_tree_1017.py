@@ -121,6 +121,13 @@ class TestOwnBackgroundRecord:
             "/workspace/bin/hooks-daemon scratch retire {entry}",
             "cd /workspace && timeout 500 bin/hooks-daemon scratch retire {entry} > out.txt 2>&1",
             "bin/hooks-daemon scratch retire {entry} --dry-run && bin/hooks-daemon scratch retire {entry}",
+            # The five shapes the v3.80.14 pattern missed (#1017, second half).
+            '"$CLAUDE_PROJECT_DIR/.claude/hooks-daemon/bin/hooks-daemon" scratch retire {entry}',
+            "'/work space/bin/hooks-daemon' scratch retire {entry}",
+            'KEEP_RUNNING_BECAUSE="slow retire" bin/hooks-daemon scratch retire {entry}',
+            "bin/hooks-daemon --project-root /workspace scratch retire {entry}",
+            "( bin/hooks-daemon scratch retire {entry} )",
+            "{{ bin/hooks-daemon scratch retire {entry}; }}",
         ],
     )
     def test_a_record_that_only_retires_the_entry_does_not_hold_it(
@@ -143,6 +150,11 @@ class TestOwnBackgroundRecord:
             "echo scratch retire {entry}",
             "bin/hooks-daemon scratch retire {entry} > {entry}/out.txt 2>&1",
             "bin/hooks-daemon scratch retire {entry} 2>{entry}/err.txt",
+            # The widened shapes still keep a real use beside the retire.
+            "( cd {entry} && make ); bin/hooks-daemon scratch retire {entry}",
+            "{{ tail -f {entry}/a.log; }}; bin/hooks-daemon scratch retire {entry}",
+            'OUT="{entry}/x" bin/hooks-daemon scratch list',
+            "bin/hooks-daemon --project-root {entry} scratch list",
         ],
     )
     def test_a_record_that_also_uses_the_entry_still_holds_it(
