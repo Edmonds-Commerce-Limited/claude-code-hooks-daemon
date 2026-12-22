@@ -103,6 +103,31 @@ class TestAStagingThatCannotBeSimulatedIsAnAdvisory:
         assert_unknown_verdict(result, caplog, "remote_docs_commit_gate", "separate command")
 
 
+class TestAnotherGitLocationIsSaidNotChecked:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "GIT_INDEX_FILE=/elsewhere/index git commit -m x",
+            "GIT_DIR=/elsewhere/.git git commit -m x",
+            "git --work-tree=/elsewhere commit -m x",
+            "git -c core.worktree=/elsewhere commit -m x",
+            "GIT_COMMON_DIR=/elsewhere git commit -m x",
+            "GIT_OBJECT_DIRECTORY=/elsewhere git commit -m x",
+        ],
+    )
+    def test_the_commit_is_allowed_with_a_not_checked_advisory(
+        self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
+    ) -> None:
+        handler.staged_reader = lambda _reading, _cwd: [
+            _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
+        ]
+
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
+
+        assert result.decision is Decision.ALLOW
+        assert "not checked" in " ".join(result.context or [])
+
+
 class TestGate:
     def test_a_commit_with_no_remote_docs_is_allowed(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
