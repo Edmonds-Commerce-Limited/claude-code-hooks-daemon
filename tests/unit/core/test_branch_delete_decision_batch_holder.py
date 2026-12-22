@@ -121,9 +121,10 @@ def test_the_wording_search_never_spends_a_later_names_budget(
     _hold(world, "other", "zfeat")
     names = ["a-held", "b-holder", "zfeat"]
     reached_wording = False
-    # The plain pass shares the batch deadline on this hook path, so the budgets at which the
-    # wording search is reached start later than when it had a clock of its own.
-    for budget in range(60, 110):
+    # The plain pass shares the batch deadline on this hook path, so the wording search is
+    # reached only from about 60 s; the low budgets stay in the sweep because the verdicts
+    # must also match where branches fall to out-of-time on that shared deadline.
+    for budget in range(30, 110):
         with_wording = _decide_ticking(world, names, float(budget))
         with monkeypatch.context() as patch:
             patch.setattr(branch_delete_decision, "_batch_holder", lambda *a, **k: None)

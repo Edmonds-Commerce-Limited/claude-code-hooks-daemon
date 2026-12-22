@@ -632,7 +632,9 @@ def decide_deletions(
         batch_deadline = None if _ceiling_run() else began + budget
         for name in order:
             # Only time the batch has really spent counts: a zero budget still lets the cheap
-            # plain pass answer, as the plain pass is never refused for a budget.
+            # plain pass answer, as the plain pass is never refused for a budget. So the
+            # first branch's plain pass may run past a budget under the chain default; the
+            # overrun is bounded to that one branch, as every later one shares the deadline.
             if batch_deadline is not None and clock() >= batch_deadline and clock() > began:
                 needs_walk.append(name)
                 continue
