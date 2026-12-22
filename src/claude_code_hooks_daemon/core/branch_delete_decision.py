@@ -625,10 +625,9 @@ def decide_deletions(
         # branch it answers stays a member of ``batch``, so it is still no one's holder.
         judged_first: dict[str, DeleteDecision] = {}
         needs_walk: list[str] = []
-        pass_deadline = clock() + Timeout.CHAIN_DEADLINE_DEFAULT
         for name in order:
             try:
-                judged_first[name] = decide(name, pass_deadline, "only")
+                judged_first[name] = decide(name, clock() + Timeout.CHAIN_DEADLINE_DEFAULT, "only")
             except WalkDeferred:
                 needs_walk.append(name)
         deadline = clock() + budget
@@ -700,6 +699,8 @@ class ProofRun:
     cut: int = 0
     #: The slice's time budget for :func:`decide_deletions`; None leaves its own default.
     budget: float | None = None
+    #: The longest a slice may grow to; a slice that ran this long and was cut says so.
+    ceiling: float | None = None
     #: What the slices of one run share, and whether this slice reads admission live.
     session: ProofSession | None = None
     live: bool = True
@@ -725,19 +726,38 @@ _RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=N
 
 @contextmanager
 def proof_run(
-    session: ProofSession | None = None, *, live: bool = True, budget: float | None = None
+    session: ProofSession | None = None,
+    *,
+    live: bool = True,
+    budget: float | None = None,
+    ceiling: float | None = None,
 ) -> Iterator[ProofRun]:
     """Collect, over every :func:`decide_deletions` call inside the block, what it left unjudged.
 
     ``session`` carries a run's snapshots from slice to slice; a slice that is not ``live``
-    reuses them, and a ``live`` slice reads them again. ``budget`` is the slice's time.
+    reuses them, and a ``live`` slice reads them again. ``budget`` is the slice's time and
+    ``ceiling`` the longest a slice may grow to.
     """
-    run = ProofRun(budget=budget, session=session, live=live)
+    run = ProofRun(budget=budget, ceiling=ceiling, session=session, live=live)
     token = _RUN.set(run)
     try:
         yield run
     finally:
         _RUN.reset(token)
+
+
+def _ceiling_run() -> bool:
+    """Whether the current slice belongs to a growing ``delete-branch`` run (has a ceiling)."""
+    run = _RUN.get()
+    return run is not None and run.ceiling is not None
+
+
+def _ceiling_reached(slice_seconds: float) -> float | None:
+    """The slice ceiling when this slice ran at it, else None."""
+    run = _RUN.get()
+    if run is not None and run.ceiling is not None and slice_seconds >= run.ceiling:
+        return run.ceiling
+    return None
 
 
 def _note_unfinished(name: str, exc: SupersededOutOfTime) -> None:
@@ -815,6 +835,7 @@ def _decide_one(
     plain: PlainMode = "both",
 ) -> DeleteDecision:
     """``name``'s verdict; ``plain="only"`` raises :class:`WalkDeferred` instead of walking."""
+    entered = clock()
     never = never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
@@ -901,6 +922,10 @@ def _decide_one(
     if proof is None and live_tips is not None and default_fresh and name not in held_names:
         earlier = proofs.spent
         started = clock()
+        if plain != "only" and _ceiling_run():
+            # A delete-branch slice is time for the holder walk: what this branch spent
+            # before it (its ancestry proofs, which no record saves) does not use it up.
+            proofs.credit += started - entered
         try:
             held = _superseded(
                 repo,
@@ -912,7 +937,7 @@ def _decide_one(
                 tracking,
                 live_tips,
                 scope,
-                deadline,
+                deadline + proofs.credit,
                 clock,
                 plain=plain,
             )
@@ -920,6 +945,16 @@ def _decide_one(
             plain_no = exc
             _note_settled(name)
         except SupersededOutOfTime as exc:
+            if not exc.shape and _ceiling_reached(proofs.total) is not None:
+                # A refusal at the ceiling names the branch's shape even when the slice's time
+                # was gone before the search counted it: counted here, outside the deadline.
+                holders = sum(
+                    1
+                    for h in live_tips
+                    if h not in {name, "HEAD", *batch}
+                    and live_tips[h] == tracking.get(f"{prefix}{h}")
+                )
+                exc.shape = _branch_shape(repo, judged, default_ref, holders)
             _note_unfinished(name, exc)
             return finish(
                 DeleteDecision(
@@ -933,6 +968,7 @@ def _decide_one(
                         left=max(deadline - started, 0.0),
                         total=proofs.total,
                         progress=exc,
+                        ceiling=_ceiling_reached(proofs.total),
                     ),
                     unproven=True,
                 )
@@ -1356,6 +1392,9 @@ class _ProofBudget:
 
     total: float
     spent: float = 0.0
+    #: Seconds the branches' own non-walk work took, added to the walk deadline in a
+    #: ``delete-branch`` slice (see :func:`_ceiling_run`).
+    credit: float = 0.0
 
 
 def _out_of_time_refusal(
@@ -1366,6 +1405,7 @@ def _out_of_time_refusal(
     left: float,
     total: float,
     progress: SupersededOutOfTime | None = None,
+    ceiling: float | None = None,
 ) -> str:
     """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
 
@@ -1378,7 +1418,20 @@ def _out_of_time_refusal(
     ``total``) had less than the whole. Re-running the same batch meets the same limit;
     deciding the branch on its own gives it all of ``total``. A branch whose proof had
     the whole budget gets no such advice: alone it would meet the same limit.
+
+    ``ceiling`` is set when the slice ran at the slice ceiling (``delete-branch`` grows a
+    slice up to it): a slice that long recorded nothing, so a single holder check exceeds
+    it, and the refusal says so. It never blames a shared batch budget.
     """
+    if ceiling is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} exceeds the slice ceiling of {ceiling:g} s: a slice at the ceiling "
+            f"recorded nothing, so a single holder check ({shape}) takes longer than that "
+            "and a re-run would stop here again; raise branches.delete.slice_ceiling_seconds "
+            "(a project decision, since it lets one delete-branch run take longer) or prove "
+            "it another way"
+        )
     if progress is not None and progress.total > 0:
         return (
             f"{name} is not yet judged: {progress.done} of {progress.total} holder checks "
@@ -1675,8 +1728,25 @@ def _superseded(
             plain=plain,
         )
     if held is None and clock() >= deadline:
+        if plain == "only":
+            # The plain pass was cut before it could answer: the branch is walked, not refused.
+            raise WalkDeferred
         raise SupersededOutOfTime
     return held
+
+
+def _shape_text(unique: int, merges: int, holders: int) -> str:
+    """A branch's shape as a refusal words it: unique commits, merges and holders."""
+    return f"{unique} unique commit(s), {merges} merge(s), {holders} holder(s)"
+
+
+def _branch_shape(repo: Path, tip: str, default_ref: str, holders: int) -> str:
+    """:func:`_shape_text` for ``tip``, counted outside any deadline; blank when git fails."""
+    unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
+    merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
+    if unique is None or merges is None:
+        return ""
+    return _shape_text(len(unique), len(merges), min(holders, MAX_SUPERSEDED_HOLDERS))
 
 
 def _search_holders(
@@ -1767,7 +1837,7 @@ def _search_holders(
         item for item in held_ids if usable.get(item[0]) and usable[item[0]].covered & universe
     ]
     ordered = [*hinted, *(item for item in held_ids if item not in hinted)]
-    shape = f"{len(unique)} unique commit(s), {len(merges)} merge(s), {len(held_ids)} holder(s)"
+    shape = _shape_text(len(unique), len(merges), len(held_ids))
     settled = 0
     ours: Mapping[str, str] | None = None
     ours_made = False

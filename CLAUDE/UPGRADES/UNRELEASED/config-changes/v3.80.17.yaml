@@ -1,0 +1,27 @@
+# Drafted for Plan 00671 (GitHub #1039): delete-branch grows its slice instead of stalling.
+version: "3.80.17"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: branches.delete.slice_ceiling_seconds
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00671, GitHub #1039). The longest one `delete-branch` proof
+        slice may grow to, in seconds. A slice that cut branches and recorded no
+        holder check doubles the next one's time, from the 20 s hook budget up
+        to this ceiling; a branch whose single holder check needs more than the
+        ceiling is refused naming it. Default 60; a value below the 20 s hook
+        budget is rejected at config load. Raising it is a project decision: a
+        larger value lets one `delete-branch` run take longer. A hook call is
+        never grown.
+      example_yaml: |
+        branches:
+          delete:
+            slice_ceiling_seconds: 60
+  renamed: []
+  removed: []
+  changed: []

@@ -95,9 +95,7 @@ def small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
 
     real_decide = branch_delete_decision.decide_deletions
     monkeypatch.setattr(branch_delete_decision, "_inexact", charged)
-    monkeypatch.setattr(
-        branch_safety, "decide_deletions", partial(real_decide, clock=clock, budget=5.0)
-    )
+    monkeypatch.setattr(branch_safety, "decide_deletions", partial(real_decide, clock=clock))
 
 
 def _run(world: World, between: Callable[[], object] | None = None) -> DeletionReport:
@@ -118,6 +116,8 @@ def _run(world: World, between: Callable[[], object] | None = None) -> DeletionR
         skip_refused=True,
         until_judged=True,
         progress=progress,
+        slice_budget=5.0,
+        slice_ceiling=5.0,
     )
 
 
@@ -176,6 +176,8 @@ def test_the_checkouts_and_listing_are_read_only_by_the_live_slices(
         skip_refused=True,
         until_judged=True,
         progress=lines.append,
+        slice_budget=5.0,
+        slice_ceiling=5.0,
     )
     assert len(lines) >= 3, lines
     assert len(reads) <= 2, reads

@@ -44,7 +44,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchDeleteConfig, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_records
 from claude_code_hooks_daemon.core.branch_delete_decision import (
@@ -1394,6 +1394,12 @@ def _explain_worktree_refusal(
 #: the loop has already stopped, so this only bounds a run that keeps finding more.
 MAX_PROOF_SLICES: Final[int] = 500
 
+#: The ceiling a slice may grow to when the caller names none: the default of
+#: ``branches.delete.slice_ceiling_seconds``, read from the config model.
+DEFAULT_SLICE_CEILING: Final[float] = float(
+    BranchDeleteConfig.model_fields["slice_ceiling_seconds"].default
+)
+
 
 def _classify_in_slices(
     names: Sequence[str],
@@ -1401,10 +1407,17 @@ def _classify_in_slices(
     *,
     until_judged: bool,
     progress: Callable[[str], None] | None,
+    slice_budget: float,
+    slice_ceiling: float,
 ) -> tuple[BranchClassification, ...]:
     """``classify_all(live)``, repeated slice by slice while it leaves branches unjudged.
 
-    A slice that recorded no new holder check ends the loop: a re-run would do nothing more.
+    After each slice, with ``cut`` the branches left unjudged and ``recorded`` the new
+    holder checks it recorded: nothing cut ends the loop; a slice that recorded something
+    runs the next at the same time (a moving run is not slowed); one that recorded nothing
+    doubles the next, from ``slice_budget`` up to ``slice_ceiling``, and at the ceiling
+    ends the loop (a single check exceeds it; the branches left say so). Without
+    ``until_judged`` (a hook call) there is one slice, at ``slice_budget``, never grown.
     The first slice reads admission (the remote listing, the refs, the worktrees) live and
     the slices after it reuse that read, which only orders holders and chooses which to
     check. The LAST slice is always live, and every verdict returned is its: a loop that
@@ -1417,9 +1430,12 @@ def _classify_in_slices(
     session = ProofSession()
     live = True
     limit = MAX_PROOF_SLICES if until_judged else 1
+    budget = slice_budget
     for number in range(limit):
         live = live or number == limit - 1
-        with proof_run(session, live=live) as run:
+        with proof_run(
+            session, live=live, budget=budget, ceiling=slice_ceiling if until_judged else None
+        ) as run:
             classifications = classify_all(live)
         recorded_total += run.recorded
         if progress is not None and until_judged:
@@ -1427,12 +1443,17 @@ def _classify_in_slices(
                 f"judged {len(names) - len(run.unfinished)} of {len(names)} branches, "
                 f"{recorded_total} holder checks recorded"
             )
-        if run.cut == 0 or run.recorded == 0:
-            if live:
-                break
-            live = True
-            continue
-        live = False
+        ended = run.cut == 0
+        if not ended and run.recorded == 0:
+            if budget >= slice_ceiling:
+                ended = True
+            else:
+                budget = min(budget * 2, slice_ceiling)
+        if ended and live:
+            break
+        # A loop that ends on a reused slice takes one more, live; otherwise the next
+        # slice reuses what the first read.
+        live = ended
     return classifications
 
 
@@ -1453,6 +1474,8 @@ def delete_branches(
     ignore_worktree: bool = False,
     until_judged: bool = False,
     progress: Callable[[str], None] | None = None,
+    slice_budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
+    slice_ceiling: float = DEFAULT_SLICE_CEILING,
 ) -> DeletionReport:
     """Classify every branch, then delete the batch.
 
@@ -1495,6 +1518,12 @@ def delete_branches(
             stops the loop. Off, one slice is made and an unjudged branch says a re-run
             continues from where it got to.
         progress: Told one line after each slice (``judged 2 of 3 branches, ...``).
+        slice_budget: The first slice's time, the hook budget by default. With
+            ``until_judged`` a slice that recorded nothing doubles the next one's time up
+            to ``slice_ceiling`` (``branches.delete.slice_ceiling_seconds``); a slice that
+            recorded something keeps its time. Without it the single slice is never grown.
+        slice_ceiling: The longest a slice may grow to; a branch still needing more is
+            refused naming it.
         ignore_worktree: Classify as if no linked worktree held the branch, for a dry
             run that only admits a review (``branch-reject request``). Only a dry run
             may pass it (``ValueError`` otherwise); a voted delete finds its own
@@ -1553,6 +1582,8 @@ def delete_branches(
         classify_slice,
         until_judged=until_judged,
         progress=progress,
+        slice_budget=slice_budget,
+        slice_ceiling=slice_ceiling,
     )
 
     from claude_code_hooks_daemon.core import branch_reject

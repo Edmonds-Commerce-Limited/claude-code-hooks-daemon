@@ -66,9 +66,7 @@ def small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
 
     real_decide = branch_delete_decision.decide_deletions
     monkeypatch.setattr(branch_delete_decision, "_inexact", charged)
-    monkeypatch.setattr(
-        branch_safety, "decide_deletions", partial(real_decide, clock=clock, budget=5.0)
-    )
+    monkeypatch.setattr(branch_safety, "decide_deletions", partial(real_decide, clock=clock))
 
 
 def _run(world: World, **kwargs: Any) -> DeletionReport:
@@ -80,6 +78,8 @@ def _run(world: World, **kwargs: Any) -> DeletionReport:
         dry_run=True,
         remote="origin",
         skip_refused=True,
+        slice_budget=5.0,
+        slice_ceiling=5.0,
         **kwargs,
     )
 

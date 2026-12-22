@@ -9020,6 +9020,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             skip_refused=True,
             until_judged=True,
             progress=lambda line: print(line, file=sys.stderr),
+            slice_ceiling=branches.delete.slice_ceiling_seconds,
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)

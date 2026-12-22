@@ -41,7 +41,7 @@ class _Clock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     """The fake clock every ``decide_deletions`` call of this module reads."""
     fake = _Clock()
-    real = branch_safety.decide_deletions
+    real = branch_delete_decision.decide_deletions
 
     def on_clock(*args: Any, **kwargs: Any) -> Any:
         return real(*args, clock=fake, **kwargs)
@@ -58,26 +58,27 @@ def _charge(
     The cost is charged BEFORE the work, as real time passes while git runs: a check the
     slice's time cannot hold is cut by the git deadline and records nothing.
     """
-    real_inexact = branch_delete_decision._inexact
-    real_decide_one = branch_delete_decision._decide_one
+    real_cherry = branch_delete_decision._cherry
+    real_never = branch_delete_decision.never_a_candidate
 
     def check(*args: Any, **kwargs: Any) -> Any:
         clock.now += per_check
-        return real_inexact(*args, **kwargs)
+        return real_cherry(*args, **kwargs)
 
     def branch(*args: Any, **kwargs: Any) -> Any:
+        # The first step of a branch's decision: its fixed cost is inside the decision.
         clock.now += per_branch
-        return real_decide_one(*args, **kwargs)
+        return real_never(*args, **kwargs)
 
-    monkeypatch.setattr(branch_delete_decision, "_inexact", check)
-    monkeypatch.setattr(branch_delete_decision, "_decide_one", branch)
+    monkeypatch.setattr(branch_delete_decision, "_cherry", check)
+    monkeypatch.setattr(branch_delete_decision, "never_a_candidate", branch)
 
 
 @pytest.fixture
 def budgets(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     """The time of each slice, in order."""
     seen: list[float | None] = []
-    real = branch_safety.proof_run
+    real = branch_delete_decision.proof_run
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         seen.append(kwargs.get("budget"))
@@ -142,8 +143,10 @@ def test_the_task_1_1_fixture_below_the_fixed_cost_has_every_branch_judged(
 ) -> None:
     """A slice shorter than one branch's fixed cost used to stall with branches unjudged."""
     world = build_batch_world(World(tmp_path))
-    _charge(monkeypatch, clock, per_check=0.002, per_branch=0.05)
-    report = _run(world, list(BATCH), budget=0.04, ceiling=64.0)
+    # One branch's fixed cost (0.02 s) is twice the 0.01 s slice: the first slice records
+    # nothing, and only a grown slice holds a branch's fixed cost and some of its checks.
+    _charge(monkeypatch, clock, per_check=0.0005, per_branch=0.02)
+    report = _run(world, list(BATCH), budget=0.01, ceiling=64.0)
     text = _details(report)
     assert "not yet judged" not in text, text
     assert "time budget" not in text, text

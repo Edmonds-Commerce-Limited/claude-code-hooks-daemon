@@ -76,5 +76,6 @@ def test_a_superseded_timeout_is_never_the_only_reason(
 
     with patch.object(branch_delete_decision, "_superseded", out_of_time):
         text = _refusal(clone, AGENT, capsys)
-    assert "ran out of its time budget" in text
+    # delete-branch grows its slice to the ceiling before it gives up, and says so.
+    assert "exceeds the slice ceiling" in text
     assert f"own remote copy origin/{AGENT} is at exactly this tip" in text
