@@ -219,6 +219,24 @@ class TestAVoteRequestedInAnotherRepository:
         assert _files(root) == [f"pointers/{agent_key('agent-a1')}.json"]
         assert str(_store(other_repo).root) in caplog.text
 
+    def test_a_pointer_that_cannot_be_written_leaves_the_dispatch_unbound(
+        self,
+        handler: BranchRejectAgentBinderHandler,
+        root: Path,
+        other_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        nonce = _dispatched(other_repo)
+        prompt = f"{PROMPT_MARKER}{nonce}\n{STORE_MARKER}{_store(other_repo).root}\nReview."
+
+        def broken(self: RejectStore, pointer: AgentPointer) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(RejectStore, "create_pointer", broken)
+        assert handler.handle(_event(nonce, prompt=prompt)).decision == Decision.ALLOW
+        assert _agent_id(other_repo, nonce) == ""
+        assert _files(root) == []
+
     def test_an_unvetted_store_binds_nothing_and_files_no_pointer(
         self, handler: BranchRejectAgentBinderHandler, root: Path, other_repo: Path
     ) -> None:

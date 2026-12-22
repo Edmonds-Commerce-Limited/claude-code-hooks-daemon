@@ -120,17 +120,21 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
             root = self._project_root()
             store = resolve_store(_text(tool_input_of(hook_input), _PROMPT_FIELD), root, self._branches)
             logger.info("branch-reject agent binder: binding in store %s", store.root)
-            bound = bind_agent(
+            own = session_store(root, self._branches)
+            if store.root != own.root:
+                # The recorder runs in the session and finds the requesting store here.
+                # Filed BEFORE the bind: a pointer that cannot be written leaves the
+                # dispatch unbound and releasable, never bound with no way to chain its
+                # verdict. A pointer for a dispatch that then fails to bind is harmless:
+                # the recorder's identification requires the bound dispatch.
+                own.create_pointer(AgentPointer(agent_id, nonce, str(store.root)))
+            bind_agent(
                 store,
                 nonce,
                 session_id=session_id,
                 tool_use_id=tool_use_id,
                 agent_id=agent_id,
             )
-            own = session_store(root, self._branches)
-            if bound and store.root != own.root:
-                # The recorder runs in the session and finds the requesting store here.
-                own.create_pointer(AgentPointer(agent_id, nonce, str(store.root)))
         except RejectRefusedError as exc:
             log_and_continue(
                 logger,
