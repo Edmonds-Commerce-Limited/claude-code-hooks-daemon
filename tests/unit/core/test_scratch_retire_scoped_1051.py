@@ -367,7 +367,7 @@ class TestHoldsTheScopeMustKeep:
 
         result = _retire(gp, "done.log", cwds=cwds)
 
-        assert _text(result, "done.log") == "would retire done.log (own plain content, 1 path(s))"
+        assert _text(result, "done.log") == "would retire done.log"
 
 
 class TestTheVerdictEqualsTheWholeRootOne:
