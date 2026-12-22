@@ -894,21 +894,18 @@ class TestStagedContentSurface:
         command = "git commit -m 'fix the -a flag handling'"
         assert handler.matches(_commit_input(repo, command)) is False
 
-    def test_binary_blob_is_skipped(self, repo: Path, tmp_path: Path) -> None:
-        handler = _wordlist(tmp_path, "alpha-term")
-        _stage(repo, "blob.bin", b"\x00\x01alpha-term\x00\xff")
-
-        assert handler.matches(_commit_input(repo)) is False
-
     def test_oversized_file_is_skipped_by_stated_bound(self, repo: Path, tmp_path: Path) -> None:
         """A file whose added lines exceed the per-file bound is stood down
-        (logged), never scanned partially and never a timeout in the field."""
+        (logged and warned about), never scanned partially and never denied."""
         handler = _wordlist(tmp_path, "alpha-term")
         filler = "x" * 100 + "\n"
         big = filler * (sensitive_content_module.MAX_STAGED_FILE_BYTES // len(filler) + 2)
         _stage(repo, "big.txt", big + "alpha-term\n")
 
-        assert handler.matches(_commit_input(repo)) is False
+        result = handler.handle(_commit_input(repo))
+
+        assert result.decision == Decision.ALLOW
+        assert "big.txt" in " ".join(result.context or [])
 
     def test_a_non_ascii_staged_path_is_named_by_its_real_name(
         self, repo: Path, tmp_path: Path
@@ -1441,7 +1438,7 @@ class TestStagedContentIsBoundedBeforeItIsRead:
         with patch.object(sensitive_content_module, "MAX_STAGED_FILE_BYTES", 2):
             _stage(repo, "big.txt", "one\ntwo\nthree\n")
             with caplog.at_level(logging.INFO, logger=sensitive_content_module.__name__):
-                assert handler.matches(_commit_input(repo)) is False
+                assert handler.handle(_commit_input(repo)).decision == Decision.ALLOW
 
         assert "big.txt" in caplog.text
         assert "per-file bound" in caplog.text
@@ -1469,30 +1466,23 @@ class TestStagedContentIsBoundedBeforeItIsRead:
         assert spy.requested("tests/fixtures/sample.txt") is False
         assert spy.requested("notes/clean.md") is True
 
-    def test_a_binary_blob_is_never_requested_from_git(self, repo: Path, tmp_path: Path) -> None:
-        """``--numstat`` reports ``-`` for a binary path, which settles it."""
+    def test_a_binary_blob_within_the_bound_has_its_bytes_scanned(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Binary or not, a staged file's added bytes are scanned, bounded by size."""
         handler = _wordlist(tmp_path, "alpha-term")
         _stage(repo, "blob.bin", b"\x00\x01alpha-term\x00\xff")
-        _stage(repo, "notes/clean.md", "nothing to see\n")
 
-        spy = _GitSpy()
-        with patch(
-            "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content.run_git",
-            new=spy,
-        ):
-            assert handler.matches(_commit_input(repo)) is False
+        assert handler.handle(_commit_input(repo)).decision == Decision.DENY
 
-        assert spy.requested("blob.bin") is False
-        assert spy.requested("notes/clean.md") is True
-
-    def test_the_commit_bound_stops_fetching_and_names_the_first_unscanned_path(
-        self, repo: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_the_commit_bound_stops_fetching_and_names_the_unscanned_path(
+        self, repo: Path, tmp_path: Path
     ) -> None:
         """Past the whole-commit bound nothing further is fetched at all.
 
         ``a.txt`` fits both bounds and is fetched; ``b.txt``'s line count alone
         passes what is left of the budget, so it is stood down before git is
-        asked for it, and the ONE stand-down line names it.
+        asked for it, and the ONE advisory names it.
         """
         handler = _wordlist(tmp_path, "alpha-term")
         _stage(repo, "a.txt", "1\n2\n3\n")
@@ -1505,14 +1495,13 @@ class TestStagedContentIsBoundedBeforeItIsRead:
                 "claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content.run_git",
                 new=spy,
             ),
-            caplog.at_level(logging.INFO, logger=sensitive_content_module.__name__),
         ):
-            assert handler.matches(_commit_input(repo)) is False
+            result = handler.handle(_commit_input(repo))
 
+        assert result.decision == Decision.ALLOW
         assert spy.requested("a.txt") is True
         assert spy.requested("b.txt") is False
-        assert caplog.text.count("exceeds the commit bound") == 1
-        assert "past b.txt" in caplog.text
+        assert "b.txt" in " ".join(result.context or [])
 
     def test_a_large_selection_is_chunked_rather_than_one_giant_argv(
         self, repo: Path, tmp_path: Path
@@ -1588,10 +1577,13 @@ class TestNumstatParsing:
 
         assert sensitive_content_module._numstat_added_lines(output) == {"notes/café.md": 1}
 
-    def test_a_binary_blob_reports_no_added_lines(self) -> None:
+    def test_a_binary_blob_reports_an_unknown_count(self) -> None:
         output = "-\t-\tblob.bin\x001\t0\tone.txt\x00"
 
-        assert sensitive_content_module._numstat_added_lines(output) == {"one.txt": 1}
+        assert sensitive_content_module._numstat_added_lines(output) == {
+            "blob.bin": sensitive_content_module._UNKNOWN_LINE_COUNT,
+            "one.txt": 1,
+        }
 
     def test_a_rename_record_is_read_from_its_destination(self) -> None:
         """The empty path field means two more fields follow: source, then

@@ -192,7 +192,7 @@ class TestRenamedFilesAreScanned:
 
         assert handler.matches(_commit(repo)) is False
 
-    def test_a_binary_file_renamed_is_skipped_without_a_crash(
+    def test_a_binary_file_renamed_and_edited_has_its_added_bytes_scanned(
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
         blob = b"\x00\x01\x02" * 300
@@ -202,5 +202,15 @@ class TestRenamedFilesAreScanned:
         _git(repo, "mv", "blob.bin", "blob2.bin")
         (repo / "blob2.bin").write_bytes(blob + b"PROBE-MARKER-7\x00")
         _git(repo, "add", "blob2.bin")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_binary_file_renamed_unchanged_is_allowed_without_a_crash(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        (repo / "blob.bin").write_bytes(b"\x00\x01\x02" * 300)
+        _git(repo, "add", "blob.bin")
+        _git(repo, "commit", "-q", "-m", "blob")
+        _git(repo, "mv", "blob.bin", "blob2.bin")
 
         assert handler.handle(_commit(repo)).decision == Decision.ALLOW

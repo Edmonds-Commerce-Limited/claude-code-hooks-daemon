@@ -69,7 +69,9 @@ def handler() -> SensitiveContentHandler:
     return gate
 
 
-def _commit(repo: Path, command: str = "git commit -m x", cwd: Path | None = None) -> dict[str, Any]:
+def _commit(
+    repo: Path, command: str = "git commit -m x", cwd: Path | None = None
+) -> dict[str, Any]:
     return {
         "tool_name": "Bash",
         "tool_input": {"command": command},

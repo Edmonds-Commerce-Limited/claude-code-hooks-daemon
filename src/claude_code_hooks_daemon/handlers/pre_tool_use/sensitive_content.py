@@ -251,7 +251,8 @@ _END_OF_OPTIONS: Final[str] = "--"
 MAX_STAGED_FILE_BYTES: Final[int] = 512 * 1024
 MAX_STAGED_TOTAL_BYTES: Final[int] = 4 * 1024 * 1024
 
-# `git diff --diff-filter=ACM`: Added, Copied, Modified. A deleted path
+# `git diff --diff-filter=ACMT`: Added, Copied, Modified, Type-changed (a
+# symlink becoming a regular file or the reverse). A deleted path
 # introduces no content. `--no-renames` turns a rename into a delete plus an
 # add, so a renamed file's destination is an addition and all its lines are
 # scanned (rename status `R` is not in ACM). `--no-ext-diff` and
@@ -259,8 +260,19 @@ MAX_STAGED_TOTAL_BYTES: Final[int] = 4 * 1024 * 1024
 # driver's rendering of it. `--unified=0` drops context lines so only the
 # ADDED lines (`+`) are ever read -- removing a term must never be blocked,
 # and unchanged neighbours are not this commit's doing.
-_DIFF_FILTER: Final[str] = "ACM"
-_DIFF_FLAGS: Final[tuple[str, ...]] = ("--no-renames", "--no-ext-diff", "--no-textconv")
+_DIFF_FILTER: Final[str] = "ACMT"
+# `--text` stops a `-diff`/`binary` attribute turning a text file into
+# "Binary files differ"; the explicit prefixes make the patch headers the same
+# whatever `diff.noprefix` or `diff.mnemonicPrefix` say.
+_DIFF_FLAGS: Final[tuple[str, ...]] = (
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--text",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+_DIFF_HUNK_PREFIX: Final[str] = "@@"
 
 # What a commit records, as a `git diff` target: the index for a plain
 # commit, the working tree against HEAD for `git commit -a`.
@@ -278,6 +290,16 @@ _NUMSTAT_FLAG: Final[str] = "--numstat"
 _NUL_TERMINATED_FLAG: Final[str] = "-z"
 _NUMSTAT_FIELD_SEPARATOR: Final[str] = "\t"
 _NUMSTAT_FIELD_COUNT: Final[int] = 3
+_NUMSTAT_BINARY_COUNT: Final[str] = "-"
+_UNKNOWN_LINE_COUNT: Final[int] = -1
+_PER_FILE_BOUND_REASON: Final[str] = "over the per-file size bound"
+_COMMIT_BOUND_REASON: Final[str] = "past the whole-commit size bound"
+_STAND_DOWN_NAMED_PATHS: Final[int] = 3
+_STAND_DOWN_REPHRASE: Final[str] = (
+    "Review the unscanned files by hand or commit them separately; this guard "
+    "warns on a size stand-down and never blocks on it."
+)
+_BLOB_SIZE_ARGS: Final[tuple[str, ...]] = ("cat-file", "-s")
 _NUL: Final[str] = "\0"
 _UNIFIED_ZERO_FLAG: Final[str] = "--unified=0"
 
@@ -422,9 +444,10 @@ class _DispatchKey(NamedTuple):
 class _StagedSelection(NamedTuple):
     """Which staged paths are worth fetching, decided from line counts alone.
 
-    ``stood_down_at`` is the first path a bound kept out of the fetch, so the
-    scan can report ONE stand-down naming the first file it did not judge --
-    whether the sizing pass or the exact byte count is what stopped it.
+    ``not_scanned`` lists every path a bound kept out of the fetch with the
+    bound that did it, so the scan reports ONE advisory naming how many files
+    it did not judge and the first few -- whether the sizing pass or the exact
+    byte count is what stopped them.
 
     ``narrowable`` is False when some selected path cannot be handed back to
     git as a pathspec, in which case the whole diff is fetched and filtered
@@ -434,7 +457,7 @@ class _StagedSelection(NamedTuple):
     """
 
     paths: list[str]
-    stood_down_at: str | None
+    not_scanned: list[tuple[str, str]]
     narrowable: bool
 
 
@@ -489,6 +512,7 @@ class _Haystack(NamedTuple):
     # be read. It carries no text to scan, so the rest is still judged, and the
     # unknown part is then reported as an advisory (Plan 00478).
     unchecked: str = ""
+    unchecked_rephrase: str = INCOMPLETE_SIMULATION_REPHRASE
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -609,22 +633,34 @@ def _unquote_diff_path(raw: str) -> str:
 def _added_lines_by_path(diff_output: str) -> dict[str, str]:
     """Map each path in a ``--unified=0`` diff to its ADDED lines only.
 
-    A binary blob prints no ``+`` lines (git says "Binary files differ"), so
-    it maps to an empty string and is never scanned -- the skip is inherent,
-    not a special case.
+    The diff is requested with ``--text``, so git prints a file's added lines
+    whatever its attributes say or its first bytes hold: binary or not, every
+    file's added bytes are scanned, bounded only by size.
+
+    Structure is told from content by position, never by prefix: a ``+++ ``
+    line is a file header only between a ``diff --git`` line and the first
+    hunk, because inside a hunk an added line that itself begins ``++ `` prints
+    as ``+++ ``. The output is split on newlines only, since
+    :meth:`str.splitlines` would also split on a form feed or other separator
+    inside an added line and drop the rest of it.
     """
     added: dict[str, str] = {}
     current: str | None = None
-    for line in diff_output.splitlines():
+    in_file_header = False
+    for line in diff_output.split("\n"):
         if line.startswith(_DIFF_HEADER_PREFIX):
             current = None
+            in_file_header = True
             continue
-        if line.startswith(_DIFF_FILE_HEADER_PREFIX):
+        if line.startswith(_DIFF_HUNK_PREFIX):
+            in_file_header = False
+            continue
+        if in_file_header and line.startswith(_DIFF_FILE_HEADER_PREFIX):
             target = line[len(_DIFF_FILE_HEADER_PREFIX) :].strip()
             current = _unquote_diff_path(target).removeprefix(_DIFF_PATH_PREFIX)
             added.setdefault(current, "")
             continue
-        if current is not None and line.startswith(_DIFF_ADDED_PREFIX):
+        if current is not None and not in_file_header and line.startswith(_DIFF_ADDED_PREFIX):
             added[current] += line[len(_DIFF_ADDED_PREFIX) :] + "\n"
     return added
 
@@ -742,8 +778,11 @@ def _numstat_added_lines(numstat_output: str) -> dict[str, int]:
     carries content. Reading straight through would take the source for a
     whole record and mis-frame every record after it.
 
-    A binary blob reports ``-`` for both counts and is dropped, the same skip
-    the patch parser gets for free from a blob printing no ``+`` lines.
+    A path git calls binary reports ``-`` for both counts, and ``--numstat``
+    ignores ``--text``, so a ``-diff`` or ``binary`` attribute makes a plain
+    text file report it too. The count is then unknown
+    (:data:`_UNKNOWN_LINE_COUNT`): the caller sizes the blob and the patch
+    pass, which does honour ``--text``, decides whether it holds a NUL byte.
     """
     added: dict[str, int] = {}
     fields = numstat_output.split(_NUL)
@@ -762,6 +801,8 @@ def _numstat_added_lines(numstat_output: str) -> dict[str, int]:
             index += 2
         if count.isdigit():
             added[path] = int(count)
+        elif count == _NUMSTAT_BINARY_COUNT:
+            added[path] = _UNKNOWN_LINE_COUNT
     return added
 
 
@@ -1423,16 +1464,20 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         )
         if result.returncode != 0:
             _LOGGER.debug("sensitive_content: staged diff unavailable in %s", repo_root)
-            return _StagedSelection(paths=[], stood_down_at=None, narrowable=True)
+            return _StagedSelection(paths=[], not_scanned=[], narrowable=True)
 
         paths: list[str] = []
+        not_scanned: list[tuple[str, str]] = []
         narrowable = True
         budget = 0
+        over_budget = False
         # Resolved once for the whole selection rather than per path: the
         # pattern set is the same for every file in one commit.
         protected_patterns = sfm.resolve_configured_patterns()
-        for relpath, lines in _numstat_added_lines(result.stdout).items():
-            if lines <= 0 or relpath in scan.skip:
+        # Sorted, so which files fit the commit bound never depends on the
+        # order git lists them in (`diff.orderFile` and friends).
+        for relpath, lines in sorted(_numstat_added_lines(result.stdout).items()):
+            if lines == 0 or relpath in scan.skip:
                 continue
             abs_path = str(repo_root / relpath)
             if self._is_excluded(abs_path) or self._is_secret_list_itself(abs_path):
@@ -1446,18 +1491,43 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # reason.
             if sfm.path_is_protected(abs_path, protected_patterns):
                 continue
+            if lines == _UNKNOWN_LINE_COUNT:
+                # Git calls it binary: size the blob so a large one is never
+                # fetched. Binary or not, its bytes are scanned within the bound.
+                lines = self._binary_looking_size(repo_root, scan, relpath)
             if lines > MAX_STAGED_FILE_BYTES:
                 _LOGGER.info(
                     "sensitive_content: staged %s exceeds the per-file bound; not scanned",
                     relpath,
                 )
+                not_scanned.append((relpath, _PER_FILE_BOUND_REASON))
                 continue
-            if budget + lines > MAX_STAGED_TOTAL_BYTES:
-                return _StagedSelection(paths=paths, stood_down_at=relpath, narrowable=narrowable)
+            if over_budget or budget + lines > MAX_STAGED_TOTAL_BYTES:
+                over_budget = True
+                not_scanned.append((relpath, _COMMIT_BOUND_REASON))
+                continue
             budget += lines
             narrowable = narrowable and _REPLACEMENT_CHARACTER not in relpath
             paths.append(relpath)
-        return _StagedSelection(paths=paths, stood_down_at=None, narrowable=narrowable)
+        return _StagedSelection(paths=paths, not_scanned=not_scanned, narrowable=narrowable)
+
+    @staticmethod
+    def _binary_looking_size(repo_root: Path, scan: _ScanPass, relpath: str) -> int:
+        """Bytes the commit records for a path git reports as binary.
+
+        The index blob for a staged target, the file on disk for a working-tree
+        one. A size that cannot be read counts as one byte, so the path is
+        fetched and judged rather than silently dropped.
+        """
+        if scan.target == _INDEX_TARGET:
+            result = run_git(repo_root, *_BLOB_SIZE_ARGS, f":{relpath}", env=scan.env)
+            if result.returncode == 0 and result.stdout.strip().isdigit():
+                return int(result.stdout.strip())
+            return 1
+        try:
+            return (repo_root / relpath).stat().st_size
+        except OSError:
+            return 1
 
     def _staged_added_lines(
         self, repo_root: Path, scan: _ScanPass, selection: _StagedSelection
@@ -1488,7 +1558,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             if result.returncode != 0:
                 _LOGGER.debug("sensitive_content: staged diff unavailable in %s", repo_root)
                 return
-            for relpath, added in _added_lines_by_path(result.stdout).items():
+            for relpath, added in sorted(_added_lines_by_path(result.stdout).items()):
                 if added and relpath in wanted:
                     yield relpath, added
 
@@ -1505,7 +1575,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         """
         haystacks: list[_Haystack] = []
         total = 0
-        stood_down_at = selection.stood_down_at
+        not_scanned = list(selection.not_scanned)
         for relpath, added in self._staged_added_lines(repo_root, scan, selection):
             size = len(added.encode(_BODY_FILE_ENCODING, errors=_BODY_FILE_DECODE_ERRORS))
             if size > MAX_STAGED_FILE_BYTES:
@@ -1513,10 +1583,11 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                     "sensitive_content: staged %s exceeds the per-file bound; not scanned",
                     relpath,
                 )
+                not_scanned.append((relpath, _PER_FILE_BOUND_REASON))
                 continue
             if total + size > MAX_STAGED_TOTAL_BYTES:
-                stood_down_at = relpath
-                break
+                not_scanned.append((relpath, _COMMIT_BOUND_REASON))
+                continue
             total += size
             haystacks.append(
                 _Haystack(
@@ -1526,13 +1597,31 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                     public_patterns_apply=not self._records_faithful_copy(repo_root, scan, relpath),
                 )
             )
-        if stood_down_at is not None:
-            _LOGGER.info(
-                "sensitive_content: staged content past %s exceeds the commit bound; "
-                "remaining files not scanned",
-                stood_down_at,
-            )
+        if not_scanned:
+            haystacks.append(self._stand_down_haystack(not_scanned))
         return haystacks
+
+    @staticmethod
+    def _stand_down_haystack(not_scanned: list[tuple[str, str]]) -> _Haystack:
+        """The advisory marker for files a size bound kept out of the scan.
+
+        Carries no text, so everything that WAS read is still judged and a
+        finding is never hidden behind it. The paths are named the way a
+        public-pattern deny names a location, withheld when a path itself
+        matches a rule is handled by the caller's ``_safe_location``.
+        """
+        named = ", ".join(
+            f"{path} ({reason})" for path, reason in not_scanned[:_STAND_DOWN_NAMED_PATHS]
+        )
+        more = len(not_scanned) - _STAND_DOWN_NAMED_PATHS
+        tail = f" and {more} more" if more > 0 else ""
+        return _Haystack(
+            subject="staged content bounds",
+            text="",
+            public_patterns_apply=False,
+            unchecked=f"{len(not_scanned)} staged file(s) were NOT scanned: {named}{tail}",
+            unchecked_rephrase=_STAND_DOWN_REPHRASE,
+        )
 
     def _records_faithful_copy(self, repo_root: Path, scan: _ScanPass, relpath: str) -> bool:
         """Whether the version of ``relpath`` this commit records is a faithful vendored copy.
@@ -1804,9 +1893,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         # What could not be read warns; what WAS read is still judged below, so a
         # positive finding never hides behind a gap (Plan 00478).
         # (cause, rephrase) pairs: each advisory remedy matches its own cause.
-        unchecked = [
-            (hay.unchecked, INCOMPLETE_SIMULATION_REPHRASE) for hay in haystacks if hay.unchecked
-        ]
+        unchecked = [(hay.unchecked, hay.unchecked_rephrase) for hay in haystacks if hay.unchecked]
         transcript_path = hook_input.get(HookInputField.TRANSCRIPT_PATH)
 
         for hay in haystacks:
