@@ -72,7 +72,13 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     UnscannedOnBudgetError,
     fail_closed_finding,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    VariableStates,
+    expand_known_variables,
+    mask_quoted,
+    split_unquoted,
+    variable_states,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +200,11 @@ _REVEALING_VERB_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple
 # `cat` is the one verb that is ALSO a common authoring idiom
 # (`cat > file <<EOF`). When a redirect marker is present anywhere in the
 # segment, treat the whole segment as authoring rather than revealing.
+#: A glob under a directory a variable names: ``$P/*``, ``"$P"/*``, ``${P}/*.md``.
+_VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
+    r"""\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)["']?[^\s;&|<>]*[*?\[]"""
+)
+_GLOB_CHARACTERS: Final[str] = "*?["
 _AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
 _REDIRECT_MARKER: Final[str] = ">"
 
@@ -585,6 +596,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if not command:
             return None
         glob_unjudged = False
+        states = variable_states(command)
         for segment in _segments(command):
             for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
                 if not verb_pattern.search(segment):
@@ -601,9 +613,20 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 # deliberately, since a false positive there is far cheaper
                 # than the false negative it guards against.
                 index = self._index(patterns)
-                mention = sfm.find_protected_mention_strict(segment, patterns, cwd=cwd, index=index)
-                if mention is not None:
-                    return mention
+                # A variable the command sets is read as its value, in each
+                # state of the command, and any form that matches denies.
+                for form in _segment_forms(segment, states):
+                    mention = sfm.find_protected_mention_strict(
+                        form, patterns, cwd=cwd, index=index
+                    )
+                    if mention is not None:
+                        return mention
+                if any(
+                    _glob_under_unknown_directory(expand_known_variables(segment, known))
+                    for known in (states.succeeded, states.failed)
+                ):
+                    # Where it lands is not known, so it may reach an artefact.
+                    return patterns[0]
                 # With no index the glob was never expanded: say so.
                 glob_unjudged = glob_unjudged or (
                     index is None and sfm.has_name_agnostic_glob(segment)
@@ -803,6 +826,31 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 requires_main_thread=True,
             ),
         ]
+
+
+def _segment_forms(segment: str, states: VariableStates) -> list[str]:
+    """``segment`` as written, then with the variables of each state of the command
+    spelled out, where that differs. A variable a state does not pin stays as written."""
+    forms = [segment]
+    for known in (states.succeeded, states.failed):
+        form = expand_known_variables(segment, known)
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+
+def _glob_under_unknown_directory(form: str) -> bool:
+    """Does ``form`` glob under a directory a variable names that nothing pins?
+
+    ``cat $UNSET/*`` reads whatever that directory holds. It is judged as reaching an
+    artefact: a read guard accepts the false deny, since no index can say what the
+    directory is.
+    """
+    unquoted = mask_quoted(form, keep_double=False)
+    return any(
+        unquoted[match.end() - 1] in _GLOB_CHARACTERS
+        for match in _VARIABLE_DIRECTORY_GLOB.finditer(form)
+    )
 
 
 def _segments(command: str) -> list[str]:
