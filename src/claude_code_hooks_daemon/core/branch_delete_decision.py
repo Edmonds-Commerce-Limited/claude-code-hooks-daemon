@@ -737,11 +737,7 @@ def _decide_one(
                     name=name,
                     allowed=False,
                     tip=tip,
-                    refusal=(
-                        f"{name} is not proven held: the superseded proof ran out of its "
-                        "time budget before it found every commit on another branch; "
-                        "retry, or prove it another way"
-                    ),
+                    refusal=_out_of_time_refusal(name, len(batch)),
                     unproven=True,
                 )
             )
@@ -1015,6 +1011,26 @@ _PEELED: Final[str] = "^{}"
 
 class SupersededOutOfTime(Exception):
     """The superseded proof used its whole time budget without finding a holder."""
+
+
+def _out_of_time_refusal(name: str, batch_size: int) -> str:
+    """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
+
+    The budget belongs to the whole batch, so in a batch the branches judged last get
+    only what the earlier ones left. Re-running the same batch meets the same limit;
+    deciding the branch on its own gives it the whole budget.
+    """
+    head = (
+        f"{name} is not proven held: the superseded proof ran out of its time budget "
+        "before it found every commit on another branch"
+    )
+    if batch_size > 1:
+        return (
+            f"{head}; that budget is shared by the {batch_size} branches of this batch, so "
+            "this branch was not fully judged; decide it one branch per command, or prove "
+            "it another way"
+        )
+    return f"{head}; retry, or prove it another way"
 
 
 @dataclass(frozen=True)

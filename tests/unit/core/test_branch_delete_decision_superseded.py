@@ -330,6 +330,55 @@ def test_an_exhausted_time_budget_refuses_and_says_so(world: World) -> None:
     assert "time budget" in (verdict.refusal or "")
 
 
+def test_a_batch_time_out_names_the_shared_budget_and_says_run_it_alone(world: World) -> None:
+    """GitHub #1039: a retry of the same batch meets the same shared limit, so never advise it."""
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    world.branch("more", "main", "b.txt")
+    _hold(world, "other2", "more")
+    git(world.work, "fetch", "origin", "--prune")
+    config = BranchesConfig()
+    verdicts = decide_deletions(
+        world.work,
+        config,
+        "main",
+        ["feat", "more"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, config.remote),
+        refusals=(),
+        budget=0.0,
+    )
+    for name in ("feat", "more"):
+        refusal = verdicts[name].refusal or ""
+        assert verdicts[name].unproven, refusal
+        assert "shared by the 2 branches of this batch" in refusal
+        assert "one branch per command" in refusal
+        assert "retry" not in refusal
+
+
+def test_a_lone_branch_time_out_keeps_the_retry_advice(world: World) -> None:
+    """Run alone, the branch had the whole budget, so the batch wording would be wrong."""
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    git(world.work, "fetch", "origin", "--prune")
+    config = BranchesConfig()
+    refusal = (
+        decide_deletions(
+            world.work,
+            config,
+            "main",
+            ["feat"],
+            scope=Scope.LOCAL,
+            live_tips=live_heads(world.work, config.remote),
+            refusals=(),
+            budget=0.0,
+        )["feat"].refusal
+        or ""
+    )
+    assert "batch" not in refusal
+    assert "retry" in refusal
+
+
 def test_a_wording_search_never_costs_a_later_branch_its_superseded_proof(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
