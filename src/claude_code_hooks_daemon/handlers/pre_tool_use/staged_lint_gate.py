@@ -80,6 +80,8 @@ from claude_code_hooks_daemon.utils.commit_location import (
     alternate_git_location,
     alternate_location_cause,
     commit_runs_in_foreign_repo,
+    read_commit_location,
+    scan_environment,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
@@ -254,8 +256,12 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         # linted and the commit goes through, as it always did.
         # A same-command `git add` is applied to a copy of the index first
         # (ledger 00474 N246), so a file it stages is recorded too.
+        # A location the command spells out as literals is the index and tree
+        # this reads; any other is judged from where the commit runs.
+        location = read_commit_location(command, reading, cwd if isinstance(cwd, str) else None)
         try:
-            with simulated_staging(reading, cwd, project_root) as env:
+            with simulated_staging(reading, cwd, project_root) as simulated:
+                env = scan_environment(location, simulated)
                 facts = commit_facts(reading, project_root, cwd, index_env=env)
                 recorded = [
                     change.path
@@ -270,7 +276,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 INCOMPLETE_SIMULATION_REPHRASE,
             )
 
-        lintable = self.lintable_files(project_root, recorded)
+        lintable = self.lintable_files(location.work_tree or project_root, recorded)
         if not lintable:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
