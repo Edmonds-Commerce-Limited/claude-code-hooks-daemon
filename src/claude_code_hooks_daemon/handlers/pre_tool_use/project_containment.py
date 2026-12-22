@@ -40,6 +40,7 @@ separate handler rather than weakening an existing one to make room.
 
 import json
 import logging
+import os
 import shlex
 import tempfile
 from collections.abc import Sequence
@@ -645,7 +646,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
             ]
             for path in outside:
                 written = doubt.written_as.get(path, path)
-                named = path if written == path else f"`{written}` is {path}"
+                landed = os.path.normpath(path)
+                named = landed if written == landed else f"`{written}` is {landed}"
                 parts.append(f"{named}, outside the root {root}")
             if parts:
                 lines.append(f"if `{doubt.label}` fails, {'; '.join(parts)}")

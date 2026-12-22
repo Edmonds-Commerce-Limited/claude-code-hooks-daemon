@@ -81,7 +81,7 @@ class TestTheFailureStateOnlyAdvises:
         assert decision == Decision.ALLOW
         assert "cd sub" in advisory
         assert "../y" in advisory
-        assert "/y" in advisory
+        assert "`../y` is /y," in advisory
         assert "outside" in advisory
 
     def test_one_advisory_line_per_doubt_not_per_target(
