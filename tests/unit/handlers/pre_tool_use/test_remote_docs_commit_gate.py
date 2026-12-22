@@ -103,19 +103,28 @@ class TestAStagingThatCannotBeSimulatedIsAnAdvisory:
         assert_unknown_verdict(result, caplog, "remote_docs_commit_gate", "separate command")
 
 
-class TestAnotherGitLocationIsSaidNotChecked:
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "GIT_INDEX_FILE=/elsewhere/index git commit -m x",
-            "GIT_DIR=/elsewhere/.git git commit -m x",
-            "git --work-tree=/elsewhere commit -m x",
-            "git -c core.worktree=/elsewhere commit -m x",
-            "GIT_COMMON_DIR=/elsewhere git commit -m x",
-            "GIT_OBJECT_DIRECTORY=/elsewhere git commit -m x",
-        ],
-    )
-    def test_the_commit_is_allowed_with_a_not_checked_advisory(
+_LOCATION_PREFIXES = [
+    "GIT_INDEX_FILE=.git/index git commit -m x",
+    "GIT_DIR=.git git commit -m x",
+    "GIT_WORK_TREE=. git commit -m x",
+    "git --git-dir=.git commit -m x",
+    "git --work-tree=. commit -m x",
+    "git -c core.worktree=/repo commit -m x",
+    "GIT_COMMON_DIR=.git git commit -m x",
+    "GIT_OBJECT_DIRECTORY=.git/objects git commit -m x",
+    "git --config-env=core.worktree=SOME_ENV commit -m x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=/repo git commit -m x",
+    "GIT_CONFIG_PARAMETERS=\"'core.worktree=/repo'\" git commit -m x",
+]
+
+
+def _said(result: Any) -> str:
+    return "\n".join([result.reason or "", *(result.context or [])])
+
+
+class TestAnotherGitLocationIsJudgedAndSaidMayNotBeWhatWasChecked:
+    @pytest.mark.parametrize("command", _LOCATION_PREFIXES)
+    def test_a_document_without_provenance_is_still_denied_with_the_advisory(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
     ) -> None:
         handler.staged_reader = lambda _reading, _cwd: [
@@ -124,8 +133,21 @@ class TestAnotherGitLocationIsSaidNotChecked:
 
         result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
 
+        assert result.decision is Decision.DENY
+        assert "alternate git location" in _said(result)
+
+    @pytest.mark.parametrize("command", _LOCATION_PREFIXES)
+    def test_a_clean_commit_is_allowed_with_the_advisory(
+        self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
+    ) -> None:
+        handler.staged_reader = lambda _reading, _cwd: [
+            _write(tmp_path, "remote-docs/example.com/p.md", _VALID)
+        ]
+
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
+
         assert result.decision is Decision.ALLOW
-        assert "not checked" in " ".join(result.context or [])
+        assert "alternate git location" in _said(result)
 
 
 class TestGate:

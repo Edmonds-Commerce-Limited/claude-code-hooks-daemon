@@ -416,24 +416,6 @@ class TestACommitInAnotherIndexOrRepoIsJudgedOrWarnedAbout:
 class TestOtherGitLocationSettingsAreAdvisoryOnly:
     """A setting that moves what git records is named in a visible advisory, never a deny."""
 
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "git -c core.worktree=/elsewhere commit -m x",
-            "GIT_COMMON_DIR=/elsewhere git commit -m x",
-            "GIT_OBJECT_DIRECTORY=/elsewhere git commit -m x",
-        ],
-    )
-    def test_the_commit_is_allowed_with_a_not_scanned_advisory(
-        self, handler: SensitiveContentHandler, repo: Path, command: str
-    ) -> None:
-        _stage(repo, "s.txt", _BODY + _HIT)
-
-        result = handler.handle(_commit(repo, command))
-
-        assert result.decision == Decision.ALLOW
-        assert "NOT scanned" in " ".join(result.context or [])
-
     def test_an_unrelated_config_override_is_still_scanned(
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
