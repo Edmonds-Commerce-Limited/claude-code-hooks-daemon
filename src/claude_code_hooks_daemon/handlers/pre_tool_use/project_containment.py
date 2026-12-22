@@ -45,7 +45,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.constants.handlers import HandlerID
@@ -85,11 +85,13 @@ from claude_code_hooks_daemon.utils.scratch_dir import (
     acceptance_path,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    VariableStates,
     body_may_run,
     heredoc_consumers,
     known_variables,
     split_unquoted,
     substitute_known_variables,
+    variable_states,
 )
 
 #: Repo-relative home for scratch, shared with `pipe_blocker` so the handler
@@ -236,6 +238,43 @@ class NotJudgedError(Exception):
     def __init__(self, targets: list[str]) -> None:
         listed = ", ".join(f"`{target}`" for target in targets)
         super().__init__(f"the write target {listed} is not known until the command runs")
+
+
+@dataclass
+class _Doubt:
+    """What one conditional step puts in doubt: the write targets of the state where
+    it did not run (GitHub #1033).
+
+    ``label`` names the step (``cd sub``). ``paths`` are the targets that state places,
+    ``written_as`` how the command wrote each, and ``unresolved`` the targets it cannot
+    place at all.
+    """
+
+    label: str
+    paths: list[str]
+    written_as: dict[str, str]
+    unresolved: list[str]
+
+
+class _Reading(NamedTuple):
+    """A command's write targets read in one state: placed paths, targets it cannot
+    place, and how the command wrote each path."""
+
+    paths: list[str]
+    unresolved: list[str]
+    written_as: dict[str, str]
+
+
+class ConditionalDoubtError(Exception):
+    """Write targets that land outside the root, or are unknown, only if a conditional
+    step of the command does not run (GitHub #1033).
+
+    RETURNED, never raised to the chain: only the state where every step ran decides a
+    deny, so the call is allowed, with an advisory naming the step and the path.
+    """
+
+    def __init__(self, lines: list[str]) -> None:
+        super().__init__("; ".join(lines))
 
 
 class UnreadableCommandError(Exception):
@@ -452,8 +491,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         as the third element, which ``handle()`` allows with an advisory.
         """
         try:
-            named_targets, unreadable, unresolved = self._named_targets(hook_input)
-            if not named_targets and not unresolved:
+            named_targets, unreadable, unresolved, doubts = self._named_targets(hook_input)
+            if not named_targets and not unresolved and not doubts:
                 # Nothing to judge. Returning before the root is resolved (Plan
                 # 00466 N90) matters because resolving it can itself fail
                 # (`ProjectContext.project_root()` raises when uninitialised)
@@ -472,6 +511,9 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 return [], None, UnreadableCommandError(unreadable)
             if unresolved:
                 return [], None, NotJudgedError(unresolved)
+            doubt_lines = self._doubt_lines(hook_input, root, doubts)
+            if doubt_lines:
+                return [], None, ConditionalDoubtError(doubt_lines)
             return offending, root, None
         except UnreadableCommandError as exc:
             return [], None, exc
@@ -497,10 +539,18 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
             return None
         return candidate
 
-    def _named_targets(self, hook_input: dict[str, Any]) -> tuple[list[str], str | None, list[str]]:
+    def _named_targets(
+        self, hook_input: dict[str, Any]
+    ) -> tuple[list[str], str | None, list[str], list[_Doubt]]:
         """Paths this tool call plainly names as a write target, any command
-        text the shared tokeniser could not read (Plan 00466 N120), and each
-        target whose value is unknown until the command runs (N215)."""
+        text the shared tokeniser could not read (Plan 00466 N120), each
+        target whose value is unknown until the command runs (N215), and what
+        a conditional step of the command puts in doubt.
+
+        The first three are read where every ``&&`` step ran, and decide a deny.
+        The last is the same command where some conditional step did not run
+        (``cd sub && make; cp x ../y`` when ``cd sub`` fails): it only advises
+        (GitHub #1033)."""
         targets: list[str] = []
 
         tool_name = hook_input.get(HookInputField.TOOL_NAME, "")
@@ -518,29 +568,110 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         # "nothing".
         command = get_bash_command(hook_input)
         cwd = hook_input.get(HookInputField.CWD)
+        states = variable_states(command) if command else None
+        succeeded = states.succeeded if states is not None else None
+        # Where some conditional step did not run, a variable it set is unknown
+        # unless every read of it sits in that step's own `&&` chain, which does
+        # not run either.
+        failed = {**states.failed, **known_variables(command or "")} if states else {}
+        doubts: list[_Doubt] = []
         moving = self._steps_after_a_cd(command, cwd)
         if moving:
             # A relative target is joined to the directory the chain's `cd`
             # moves reach (ledger 00474 N403), so the whole-command reading
             # below leaves it unjoined and each step is read where it runs.
-            paths, unreadable, unresolved = self._bash_targets(command or "", None)
+            paths, unreadable, unresolved = self._bash_targets(command or "", None, succeeded)
             targets.extend(paths)
-            step_paths, step_unresolved = self._targets_after_cds(moving, command or "", str(cwd))
+            step_paths, step_unresolved, doubts = self._targets_after_cds(
+                moving, command or "", str(cwd), states
+            )
             targets.extend(step_paths)
             unresolved.extend(u for u in step_unresolved if u not in unresolved)
         else:
-            paths, unreadable, unresolved = self._bash_targets(command or "", cwd)
+            paths, unreadable, unresolved = self._bash_targets(command or "", cwd, succeeded)
             targets.extend(paths)
-        return targets, unreadable, unresolved
+            if states is not None and failed != states.succeeded:
+                doubt = self._doubt(
+                    self._bash_readings(command or "", cwd, failed),
+                    self._variable_label(states, failed),
+                    paths,
+                    unresolved,
+                )
+                doubts = [doubt] if doubt is not None else []
+        return targets, unreadable, unresolved, doubts
 
-    def _bash_targets(self, command: str, cwd: Any) -> tuple[list[str], str | None, list[str]]:
+    @staticmethod
+    def _variable_label(states: VariableStates, failed: dict[str, str]) -> str:
+        """The steps the variables that only the all-succeeded state holds depend on."""
+        guards = [guard for name, guard in states.guards.items() if name not in failed]
+        return ", ".join(dict.fromkeys(guards))
+
+    @staticmethod
+    def _doubt(
+        reading: _Reading, label: str, placed: list[str], unplaced: list[str]
+    ) -> _Doubt | None:
+        """What ``reading`` (one state) holds that the all-succeeded state does not.
+
+        ``placed`` and ``unplaced`` are the targets that state already judged, which
+        are not in doubt a second time. None when nothing is left.
+        """
+        paths = [path for path in reading.paths if path not in placed]
+        unresolved = [target for target in reading.unresolved if target not in unplaced]
+        if not paths and not unresolved:
+            return None
+        return _Doubt(label, paths, reading.written_as, unresolved)
+
+    def _bash_readings(self, command: str, cwd: Any, known: dict[str, str]) -> _Reading:
+        """``command`` read from ``cwd`` with the variables ``known`` holds."""
+        paths, _unreadable, unresolved, written_as = self._bash_targets_written_as(
+            command, cwd, known
+        )
+        return _Reading(paths, unresolved, written_as)
+
+    def _doubt_lines(
+        self, hook_input: dict[str, Any], root: Path, doubts: list[_Doubt]
+    ) -> list[str]:
+        """One advisory line per conditional step that puts a write in doubt.
+
+        A target the failure state places inside the root, or one the all-succeeded
+        state judges, is no doubt. A doubt names the step and each target: where
+        the command wrote it, and where it lands.
+        """
+        lines: list[str] = []
+        for doubt in doubts:
+            outside = self._offending_targets(hook_input, root, doubt.paths)
+            parts = [
+                f"`{target}` is not known until the command runs" for target in doubt.unresolved
+            ]
+            for path in outside:
+                written = doubt.written_as.get(path, path)
+                named = path if written == path else f"`{written}` is {path}"
+                parts.append(f"{named}, outside the root {root}")
+            if parts:
+                lines.append(f"if `{doubt.label}` fails, {'; '.join(parts)}")
+        return lines
+
+    def _bash_targets(
+        self, command: str, cwd: Any, known: dict[str, str] | None = None
+    ) -> tuple[list[str], str | None, list[str]]:
         """``(paths, unreadable, unresolved)`` for ``command`` read from ``cwd``.
 
         A relative target is joined to ``cwd``; with no ``cwd`` it is left out of
         ``paths`` (or left relative), which :meth:`_is_outside` never denies.
+        ``known`` is the variables to read it with (one state of the command),
+        by default the ones that hold in every state.
         """
+        paths, unreadable, unresolved, _written_as = self._bash_targets_written_as(
+            command, cwd, known
+        )
+        return paths, unreadable, unresolved
+
+    def _bash_targets_written_as(
+        self, command: str, cwd: Any, known: dict[str, str] | None = None
+    ) -> tuple[list[str], str | None, list[str], dict[str, str]]:
+        """:meth:`_bash_targets`, and how the command wrote each path."""
         if not command:
-            return [], None, []
+            return [], None, [], {}
         targets: list[str] = []
         scan_input: dict[str, Any] = {
             HookInputField.TOOL_NAME: ToolName.BASH,
@@ -548,8 +679,9 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         }
         if cwd is not None:
             scan_input[HookInputField.CWD] = cwd
-        scan = scan_bash_write_targets(scan_input)
+        scan = scan_bash_write_targets(scan_input, known=known)
         targets.extend(scan.paths)
+        written_as = dict(scan.written_as)
         unresolved = list(scan.unresolved)
 
         # Shapes that accessor deliberately does not resolve. Its premise is
@@ -570,7 +702,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         # denied, while `curl ... -o ../../../tmp/x.sh` stayed relative and
         # `_is_outside` treats every relative path as never-outside -- an ALLOW
         # for a write that lands in exactly the same place.
-        known = known_variables(command)
+        if known is None:
+            known = known_variables(command)
         for target, runs in self._destination_targets(command):
             if is_device_path(target):
                 continue
@@ -583,9 +716,11 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 if runs and target not in unresolved:
                     unresolved.append(target)
                 continue
-            targets.append(self._resolve_against_cwd(substituted, cwd))
+            resolved = self._resolve_against_cwd(substituted, cwd)
+            targets.append(resolved)
+            written_as.setdefault(resolved, target)
 
-        return targets, scan.unreadable, unresolved
+        return targets, scan.unreadable, unresolved, written_as
 
     @staticmethod
     def _steps_after_a_cd(command: str | None, cwd: Any) -> list[SimpleCommand]:
@@ -600,26 +735,35 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         return steps if any(step.directory for step in steps) else []
 
     def _targets_after_cds(
-        self, steps: list[SimpleCommand], command: str, cwd: str
-    ) -> tuple[list[str], list[str]]:
-        """``(paths, unresolved)`` for each step of ``command`` read where it runs.
+        self, steps: list[SimpleCommand], command: str, cwd: str, states: VariableStates | None
+    ) -> tuple[list[str], list[str], list[_Doubt]]:
+        """``(paths, unresolved, doubts)`` for each step of ``command`` read where it runs.
 
         The directory is that of the step's ``cd`` chain, read from the shell's
         own start (``cwd``) by the one reading git judgement uses
-        (:func:`landing_directories`): a chain that may not have taken effect
-        (``cd a || cd b``) is read both ways. A chain that cannot be placed
-        (``cd "$UNKNOWN"``) leaves the step's relative targets unresolved, which
-        is an advisory and not a deny (Plan 00483 A1). A step before any ``cd``
-        runs in ``cwd`` itself.
+        (:func:`landing_directories`). Two states are read: where every move
+        took effect, with the variables of the all-succeeded state, which decide
+        a deny; and where a move that may not have taken effect (``cd sub &&
+        make; cp x ../y``, ``cd a || cd b``) did not, with the variables that
+        hold there, which only advise (GitHub #1033, see :class:`_Doubt`). A
+        chain that cannot be placed (``cd "$UNKNOWN"``) leaves the step's
+        relative targets unresolved, which is an advisory and not a deny (Plan
+        00483 A1). A step before any ``cd`` runs in ``cwd`` itself.
+
+        A ``cd`` to a literal that does not exist at hook time is still read as
+        succeeding: it is not judged as failed, because ``mkdir -p d && cd d``
+        makes it at run time.
         """
         start = Path(cwd)
-        known = known_variables(command)
-        assignments = "".join(f"{name}={shlex.quote(value)}; " for name, value in known.items())
+        succeeded = states.succeeded if states is not None else {}
+        failed = {**states.failed, **known_variables(command)} if states is not None else {}
+        label = self._variable_label(states, failed) if states is not None else ""
         paths: list[str] = []
         unresolved: list[str] = []
+        doubts: dict[str, _Doubt] = {}
         for step in steps:
-            text = assignments + self._step_text(step)
-            placed, problem = placed_moves(self._literal_moves(step.directory, known), start)
+            text = self._assignments(succeeded) + self._step_text(step)
+            placed, problem = placed_moves(self._literal_moves(step.directory, succeeded), start)
             if problem is not None:
                 unresolved.extend(
                     f"{target} (relative to a cd the daemon cannot place)"
@@ -627,11 +771,68 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 )
                 continue
             optional = 0 if step.moves_certain else len(step.directory)
-            for directory in landing_directories(placed, optional, start):
-                step_paths, _unreadable, step_unresolved = self._bash_targets(text, str(directory))
-                paths.extend(step_paths)
-                unresolved.extend(step_unresolved)
-        return paths, unresolved
+            every_move = [str(d) for d in landing_directories(placed, 0, start)]
+            step_paths: list[str] = []
+            step_unresolved: list[str] = []
+            for directory in every_move:
+                found, _unreadable, not_known = self._bash_targets(text, directory)
+                step_paths.extend(found)
+                step_unresolved.extend(not_known)
+            paths.extend(step_paths)
+            unresolved.extend(step_unresolved)
+            # The state where a conditional step did not run.
+            moves_label = " && ".join(f"cd {move}" for move in step.directory if move is not None)
+            for directory, step_label in self._failure_landings(
+                placed, optional, start, every_move, moves_label, failed != succeeded, label
+            ):
+                reading = self._bash_readings(
+                    self._assignments(failed) + self._step_text(step), directory, failed
+                )
+                doubt = self._doubt(reading, step_label, step_paths, step_unresolved)
+                if doubt is not None:
+                    self._merge_doubt(doubts, doubt)
+        return paths, unresolved, list(doubts.values())
+
+    @staticmethod
+    def _assignments(known: dict[str, str]) -> str:
+        """``known`` written as the leading assignments of a command."""
+        return "".join(f"{name}={shlex.quote(value)}; " for name, value in known.items())
+
+    @staticmethod
+    def _failure_landings(
+        placed: Sequence[str | None],
+        optional: int,
+        start: Path,
+        every_move: list[str],
+        moves_label: str,
+        variables_differ: bool,
+        variables_label: str,
+    ) -> list[tuple[str, str]]:
+        """``(directory, label)`` for each place a step runs when a conditional step did not.
+
+        The directories the moves may leave it in other than the all-succeeded
+        one, labelled with the moves; and, where the variables differ, the
+        all-succeeded directory too, labelled with the steps they depend on.
+        """
+        others = [
+            (str(directory), moves_label)
+            for directory in landing_directories(placed, optional, start)
+            if str(directory) not in every_move
+        ]
+        if not variables_differ:
+            return others
+        return others + [(directory, variables_label) for directory in every_move]
+
+    @staticmethod
+    def _merge_doubt(doubts: dict[str, _Doubt], doubt: _Doubt) -> None:
+        """Fold ``doubt`` into the one already held for its step."""
+        held = doubts.setdefault(doubt.label, _Doubt(doubt.label, [], {}, []))
+        held.paths.extend(path for path in doubt.paths if path not in held.paths)
+        for path, written in doubt.written_as.items():
+            held.written_as.setdefault(path, written)
+        held.unresolved.extend(
+            target for target in doubt.unresolved if target not in held.unresolved
+        )
 
     @staticmethod
     def _literal_moves(
@@ -1026,7 +1227,7 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
     @staticmethod
     def _advise_not_judged(error: Exception) -> GatingResult:
         """The ALLOW, with an advisory, for a call that could not be judged."""
-        if isinstance(error, (NotJudgedError, UnreadableCommandError)):
+        if isinstance(error, (NotJudgedError, UnreadableCommandError, ConditionalDoubtError)):
             what = str(error)
         else:
             what = f"an internal error ({type(error).__name__})"
