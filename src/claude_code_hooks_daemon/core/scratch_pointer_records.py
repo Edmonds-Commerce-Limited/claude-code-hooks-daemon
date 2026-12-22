@@ -49,6 +49,10 @@ RECORDS_FILE_NAME = "scratch-retire-pointer-records.json"
 #: How long a record may spare a walk.
 RECORD_MAX_AGE_SECONDS = 300.0
 
+#: An entry with any checked mtime or ctime this close to the walk's wall-clock time is not
+#: recorded: a second change inside the timestamp resolution could leave the times unchanged.
+RACY_WINDOW_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class PointerRecord:
@@ -106,6 +110,19 @@ def record_checks(
         or node.path in pointer_files
         or node.path == ALTERNATES_PATH
         or node.path.endswith(f"/{ALTERNATES_PATH}")
+    )
+
+
+def is_racy(checks: Iterable[tuple[str, int, int, int]], walk_time: float) -> bool:
+    """True when any checked path changed within :data:`RACY_WINDOW_SECONDS` of ``walk_time``.
+
+    A change made that close to the walk can be followed by another that leaves the same
+    mtime and ctime, so such an entry proves nothing and is left unrecorded.
+    """
+    window_ns = int(RACY_WINDOW_SECONDS * 1_000_000_000)
+    walk_ns = int(walk_time * 1_000_000_000)
+    return any(
+        walk_ns - max(mtime_ns, ctime_ns) < window_ns for _path, _ino, mtime_ns, ctime_ns in checks
     )
 
 
@@ -210,9 +227,11 @@ class PointerRecords:
 
 
 __all__ = [
+    "RACY_WINDOW_SECONDS",
     "RECORDS_FILE_NAME",
     "RECORD_MAX_AGE_SECONDS",
     "PointerRecord",
     "PointerRecords",
+    "is_racy",
     "record_checks",
 ]

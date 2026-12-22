@@ -34,6 +34,8 @@ _SIBLING = "s-20190101T000000Z-cccccccc"
 _OTHER = "s-20180101T000000Z-dddddddd"
 _CWD = Path("/elsewhere")
 _DAY = 86400.0
+#: A walk clock far enough ahead that files made by the test are outside the racy window.
+_SETTLED = 100.0
 
 
 @pytest.fixture
@@ -49,7 +51,9 @@ def _retire(
     cwds: dict[int, Path] | None = None,
     dry_run: bool = True,
     scandir: Any = os.scandir,
+    offset: float = 0.0,
 ) -> RetireResult:
+    """Retire ``entries``; ``offset`` shifts the walk clock past the racy-timestamp window."""
     return retire_entries(
         gp.project,
         gp.tree.root / _SESSION,
@@ -57,6 +61,7 @@ def _retire(
         dry_run=dry_run,
         process_cwds=lambda: cwds or {1: _CWD},
         scandir=scandir,
+        wall_clock=lambda: time.time() + offset,
     )
 
 
@@ -77,7 +82,7 @@ class TestWarmRecordsSpareTheWalkOfKeptEntries:
     ) -> None:
         _unrelated(gp, 6)
         gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - _DAY)
-        _retire(gp, "done.log")
+        _retire(gp, "done.log", offset=_SETTLED)
         walked: list[tuple[str, str]] = []
         original = scratch_walk.walk_entry
 
@@ -87,7 +92,7 @@ class TestWarmRecordsSpareTheWalkOfKeptEntries:
 
         monkeypatch.setattr(scratch_sweep, "walk_entry", counting, raising=True)
 
-        result = _retire(gp, "done.log")
+        result = _retire(gp, "done.log", offset=_SETTLED)
 
         assert "would retire" in _text(result, "done.log")
         assert set(walked) <= {("scratch", _SESSION), (_SESSION, "done.log")}, walked
@@ -101,14 +106,14 @@ class TestWarmRecordsSpareTheWalkOfKeptEntries:
             (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
             _unrelated(gp, count)
             gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - _DAY)
-            _retire(gp, "done.log")
+            _retire(gp, "done.log", offset=_SETTLED)
             calls: list[str] = []
 
             def counting(path: str, calls: list[str] = calls) -> Any:
                 calls.append(path)
                 return os.scandir(path)
 
-            result = _retire(gp, "done.log", scandir=counting)
+            result = _retire(gp, "done.log", scandir=counting, offset=_SETTLED)
             assert "would retire" in _text(result, "done.log")
             listings[count] = len(calls)
 
@@ -309,17 +314,6 @@ class TestARecordProvesTheWholeSiblingTreeUnchanged:
         _assert_refused_for_the_pointer(gp, _spy_lookups(monkeypatch), sibling, before)
 
 
-def _retire_at(gp: GitProject, offset: float, *entries: str, dry_run: bool = True) -> RetireResult:
-    return retire_entries(
-        gp.project,
-        gp.tree.root / _SESSION,
-        list(entries),
-        dry_run=dry_run,
-        process_cwds=lambda: {1: _CWD},
-        wall_clock=lambda: time.time() + offset,
-    )
-
-
 def _count_walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     walked: list[str] = []
     original = scratch_walk.walk_entry
@@ -365,9 +359,9 @@ class TestARacyTimestampIsNeverRecorded:
     ) -> None:
         gp.tree.file(f"{_SIBLING}/wt/a.log", b"noise\n", mtime=time.time() - _DAY)
         gp.tree.file(f"{_SESSION}/warmer.log", b"noise\n", mtime=time.time() - _DAY)
-        _retire_at(gp, 100.0, "warmer.log")
+        _retire(gp, "warmer.log", offset=_SETTLED)
         walked = _count_walks(monkeypatch)
 
-        _retire_at(gp, 100.0, "warmer.log")
+        _retire(gp, "warmer.log", offset=_SETTLED)
 
         assert _SIBLING not in walked, walked

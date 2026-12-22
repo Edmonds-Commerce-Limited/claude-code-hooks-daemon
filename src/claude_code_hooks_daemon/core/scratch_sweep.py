@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
 from claude_code_hooks_daemon.core.scratch_pointer_records import (
     PointerRecord,
     PointerRecords,
+    is_racy,
     record_checks,
 )
 from claude_code_hooks_daemon.core.scratch_references import (
@@ -1380,17 +1381,19 @@ def _walked_for_pointers(
     walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
     stats = walk.value
     pointers = _entry_pointers(root, resolved_root, name, walk)
+    checks = record_checks(stats.nodes, stats.git_markers)
     if (
         records is not None
         and walk.complete
         and stats.kind in (NodeKind.DIRECTORY, NodeKind.FILE)
         and not pointers.unknown
+        and not is_racy(checks, now)
     ):
         records.store(
             key,
             name,
             PointerRecord(
-                checks=record_checks(stats.nodes, stats.git_markers),
+                checks=checks,
                 root_ctime_ns=stats.root_ctime_ns,
                 recorded_at=now,
                 kind=stats.kind.value,
