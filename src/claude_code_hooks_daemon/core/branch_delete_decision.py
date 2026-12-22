@@ -719,6 +719,7 @@ def _decide_one(
     if proof is None and until_merged is not None:
         return finish(_refuse(name, f"{name} {until_merged}", tip))
     held: _Held | None = None
+    plain_no: PlainNotMerged | None = None
     if proof is None and live_tips is not None and default_fresh and name not in held_names:
         earlier = proofs.spent
         started = clock()
@@ -736,6 +737,8 @@ def _decide_one(
                 deadline,
                 clock,
             )
+        except PlainNotMerged as exc:
+            plain_no = exc
         except SupersededOutOfTime:
             return finish(
                 DeleteDecision(
@@ -790,6 +793,8 @@ def _decide_one(
                 clock,
             )
         unproven_why = _unproven_reason(name, scope, live_tips, batch, default_note)
+        if plain_no is not None:
+            unproven_why = f"{unproven_why}; {plain_no.wording()}"
         if live_tips is not None and default_note is None:
             # Wording only (#1014): a holder skipped for a stale tracking ref is named, with
             # the fix. Searched after every verdict is made, on the time left over.
@@ -883,11 +888,11 @@ def _held_labels(
             clock,
             with_tags=False,
         )
-    except SupersededOutOfTime as exc:
+    except (SupersededOutOfTime, PlainNotMerged) as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"no time left to name where {name}'s work is held; unworded",
+            reason=f"no time left, or no holder, to name where {name}'s work is held; unworded",
             level=logging.DEBUG,
         )
         return ()
@@ -1024,6 +1029,93 @@ _PEELED: Final[str] = "^{}"
 
 class SupersededOutOfTime(Exception):
     """The superseded proof used its whole time budget without finding a holder."""
+
+
+#: Most unique commits, and most paths in all, the plain not-merged check looks at. It only
+#: ever refuses, so a branch past either bound is simply walked as before.
+MAX_PLAIN_NO_COMMITS: Final[int] = 20
+MAX_PLAIN_NO_PATHS: Final[int] = 40
+
+
+class PlainNotMerged(Exception):
+    """A unique commit changes a path that no holder's history ever touched (Plan 00671).
+
+    No holder can then carry a patch-equivalent of that commit, so the branch is not
+    merged: a refusal found without walking a single holder.
+    """
+
+    def __init__(self, commit: str, path: str) -> None:
+        super().__init__(f"{commit} changes {path}")
+        self.commit = commit
+        self.path = path
+
+    def wording(self) -> str:
+        """The refusal's tail: the commit, the path and why no holder can hold it."""
+        return (
+            f"not merged: {self.commit[:12]} changes {self.path}, which no holder's "
+            "history touches"
+        )
+
+
+def _commit_paths(repo: Path, sha: str) -> list[str] | None:
+    """Every path a non-merge commit changes, both sides of a rename; None when git fails."""
+    done = run_git(
+        repo,
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--root",
+        "--name-only",
+        sha,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if done.returncode != 0:
+        return None
+    return [path for path in done.stdout.split("\0") if path]
+
+
+def _plain_not_merged(
+    repo: Path, commits: Collection[str], refs: Sequence[str]
+) -> PlainNotMerged | None:
+    """The first unique commit whose path no ref's history touches, else None.
+
+    ``refs`` must be a superset of every holder any proof could use. History is read with
+    ``--full-history``: the default simplification hides a side-branch commit behind a
+    merge that is TREESAME to the other parent, and a holder containing that commit by
+    identity would be missed. Refusal-only: any doubt (git failing, an empty commit, a
+    bound reached) returns None and the holders are walked.
+    """
+    chosen = sorted(commits)[:MAX_PLAIN_NO_COMMITS]
+    changed: dict[str, list[str]] = {}
+    for sha in chosen:
+        paths = _commit_paths(repo, sha)
+        if not paths:
+            return None
+        changed[sha] = paths
+    budget = MAX_PLAIN_NO_PATHS
+    for sha in chosen:
+        for path in changed[sha][:budget]:
+            seen = run_git(
+                repo,
+                "--literal-pathspecs",
+                "rev-list",
+                "-1",
+                "--full-history",
+                *refs,
+                "--",
+                path,
+                timeout=Timeout.GIT_CONTEXT,
+            )
+            if seen.returncode != 0:
+                return None
+            if not seen.stdout.strip():
+                return PlainNotMerged(sha, path)
+        budget -= len(changed[sha][:budget])
+        if budget <= 0:
+            return None
+    return None
 
 
 @dataclass
@@ -1377,6 +1469,21 @@ def _search_holders(
         candidates += [
             (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
+    if unique:
+        # Every holder any proof could use, and the batch's names too (a name of this run
+        # may hold the path, which only words the refusal): a superset, so it only refuses.
+        everywhere = [
+            default_ref,
+            *(
+                f"{prefix}{h}"
+                for h in sorted(live_tips)
+                if h not in {name, "HEAD"} and f"{prefix}{h}" in tracking
+            ),
+            *(ref for ref, _label, branch in candidates if branch is None),
+        ]
+        plain = _plain_not_merged(repo, unique, list(dict.fromkeys(everywhere)))
+        if plain is not None:
+            raise plain
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
     labels: list[str] = []
@@ -1445,11 +1552,11 @@ def _batch_holder(
         held = _superseded(
             repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
         )
-    except SupersededOutOfTime as exc:
+    except (SupersededOutOfTime, PlainNotMerged) as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"ran out of time naming the in-run holder of {name}; refusal unworded",
+            reason=f"no in-run holder of {name} can be named (out of time, or held nowhere)",
             level=logging.DEBUG,
         )
         holders: tuple[str, ...] = ()
