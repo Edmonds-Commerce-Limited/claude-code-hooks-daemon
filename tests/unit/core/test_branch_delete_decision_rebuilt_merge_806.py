@@ -211,6 +211,46 @@ def test_a_chain_merging_a_topic_main_lacks_is_not_held(world: World) -> None:
     assert verdict.unproven
 
 
+def _diamond_ci_merge(world: World, *, arm_extra: str | None = None) -> None:
+    """Push ``ci/topic``: the merge of two rebuilt merges, ``main+one`` and ``main+two``.
+
+    Neither arm is on main, so the top merge waits for both. ``arm_extra`` folds a file
+    into the second arm's merge commit (an evil merge in one arm only).
+    """
+    world.branch("one", "main", "one.txt")
+    world.branch("two", "main", "two.txt")
+    for arm, topic in (("arm-one", "one"), ("arm-two", "two")):
+        git(world.work, "checkout", "-b", arm, "main")
+        git(world.work, "merge", "--no-ff", "-m", f"ci merge of {topic}", topic)
+    if arm_extra is not None:
+        (world.work / arm_extra).write_text(arm_extra)
+        git(world.work, "add", arm_extra)
+        git(world.work, "commit", "--amend", "--no-edit")
+    git(world.work, "checkout", "-b", "ci/topic", "arm-one")
+    git(world.work, "merge", "--no-ff", "-m", "ci merge of both arms", "arm-two")
+    git(world.work, "push", "-u", "origin", "ci/topic")
+    git(world.work, "checkout", "main")
+    world.commit("later.txt")
+    git(world.work, "merge", "--no-ff", "-m", "land one", "one")
+    git(world.work, "merge", "--no-ff", "-m", "land two", "two")
+    git(world.work, "push", "origin", "main")
+
+
+def test_a_diamond_of_rebuilt_merges_is_held_once_both_arms_are(world: World) -> None:
+    _diamond_ci_merge(world)
+    verdict = world.decide(["ci/topic"], Scope.REMOTE)["ci/topic"]
+    assert verdict.allowed, verdict.refusal
+    assert len(verdict.rebuilt_merges) == 3
+
+
+def test_a_diamond_with_a_change_of_its_own_in_one_arm_is_not_held(world: World) -> None:
+    """Proving the top on one arm alone would let the other arm's own change through."""
+    _diamond_ci_merge(world, arm_extra="hand-made.txt")
+    verdict = world.decide(["ci/topic"], Scope.REMOTE)["ci/topic"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
 def test_a_plain_commit_beside_the_merge_is_not_held(world: World) -> None:
     _ci_merge(world)
     git(world.work, "checkout", "ci/topic")
