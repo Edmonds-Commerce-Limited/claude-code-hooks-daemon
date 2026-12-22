@@ -1669,12 +1669,15 @@ def _search_holders(
         if not ours_made:
             # The branch's own patch ids are the same for every holder: diff them once.
             ours, ours_made = _verbatim_ids(repo, unique), True
-        verdict = _cherry(repo, ref, tip)
-        unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{ref}")
+        # Checked at the commit the record is keyed on, never the ref name: a holder that
+        # moves after the run's snapshot must not be recorded under a tip it was not run at.
+        target = holder_tips[ref] or ref
+        verdict = _cherry(repo, target, tip)
+        unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{target}")
         if verdict is None or unheld is None:
             continue
         plus, equivalent = verdict
-        inexact, sound = _inexact(repo, ref, tip, equivalent, ours)
+        inexact, sound = _inexact(repo, target, tip, equivalent, ours)
         equivalent = equivalent - inexact
         full = set(unique & equivalent)
         if scope is Scope.LOCAL:

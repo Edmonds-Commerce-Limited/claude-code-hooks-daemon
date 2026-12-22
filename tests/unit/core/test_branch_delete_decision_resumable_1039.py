@@ -166,8 +166,9 @@ def test_a_changed_tip_loses_its_record_and_an_unchanged_one_keeps_it(
     walks.clear()
     _slice(world, ["wip-a", "wip-b"], clock, budget=1000.0)
     # Only the holder that moved (wip-a, now a holder of the unchanged wip-b) is new to it.
-    again = {ref for tip, ref in walks if tip == tip_b}
-    assert again <= {"refs/remotes/origin/wip-a"}, f"an unchanged tip was walked: {again}"
+    again = {holder for tip, holder in walks if tip == tip_b}
+    moved = git(world.work, "rev-parse", "refs/remotes/origin/wip-a")
+    assert again <= {moved}, f"an unchanged tip was walked: {again}"
     assert len([1 for tip, _ref in walks if tip == new_tip_a]) >= HOLDERS
 
 
