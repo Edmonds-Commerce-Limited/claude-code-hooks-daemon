@@ -51,6 +51,14 @@ ceiling says the branch exceeds the ceiling, never that the batch budget ran out
    covers a single holder check longer than the base budget: it completes once the slice
    grows past it.
 
+   **Worst-case run time.** When the ceiling is reached on a slice that reused admission,
+   the loop runs one more slice, live, also at the ceiling, because every verdict must come
+   from a live slice. A run can therefore spend up to 2 x the ceiling (120 s at the
+   default) beyond the last growth step, on top of the slices that grew up to it
+   (20 + 40 at the default). The time before a slice's holder walk (ancestry proofs, which
+   no record saves) is credited to that slice's walk, but the credit is capped so that the
+   slice budget plus the credit never passes the ceiling.
+
    The refusal at the ceiling names the branch, its shape, the ceiling, and that a slice
    at the ceiling recorded nothing (a single check exceeds it). It never says "batch
    budget". The release note says a large batch can now take minutes, and that the

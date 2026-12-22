@@ -76,7 +76,7 @@ v3.80.16 re-run shows no lone time-out.
 - [x] ✅ **Task 2.4**: Independent read-only review by seat .2 on Opus. Approved at
   `eb794f85d` (2026-12-22): no delete route trusts a record
   ([LIVE-RECHECK.md](LIVE-RECHECK.md)); the holder-tip race it found is fixed red first.
-- [x] ✅ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
+- [ ] ⬜ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
   the batch's fixed cost stalls the loop: [SLICE-ESCALATION.md](SLICE-ESCALATION.md),
   ruled by the coordinator (2026-12-22). Reviewed by .2 as a design change, then built
   red first (branch `fix/00671-escalation`; profile in MEASUREMENT.md), then reviewed

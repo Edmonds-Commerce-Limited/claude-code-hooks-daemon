@@ -623,14 +623,31 @@ def decide_deletions(
         # The plain not-merged pass first, over every branch, on its own time: a cheap answer
         # never waits behind a costly branch, and is never refused for the slice's budget. A
         # branch it answers stays a member of ``batch``, so it is still no one's holder.
+        # Outside a ceiling run (the hook routes) there is ONE deadline for the whole batch,
+        # set before the plain pass, so N branches never take N times the budget: a branch the
+        # plain pass has no time left for goes to the walk, which refuses it out of time.
         judged_first: dict[str, DeleteDecision] = {}
         needs_walk: list[str] = []
+        began = clock()
+        batch_deadline = None if _ceiling_run() else began + budget
         for name in order:
+            # Only time the batch has really spent counts: a zero budget still lets the cheap
+            # plain pass answer, as the plain pass is never refused for a budget. So the
+            # first branch's plain pass may run past a budget under the chain default; the
+            # overrun is bounded to that one branch, as every later one shares the deadline.
+            if batch_deadline is not None and clock() >= batch_deadline and clock() > began:
+                needs_walk.append(name)
+                continue
+            plain_until = (
+                batch_deadline
+                if batch_deadline is not None and clock() > began
+                else clock() + Timeout.CHAIN_DEADLINE_DEFAULT
+            )
             try:
-                judged_first[name] = decide(name, clock() + Timeout.CHAIN_DEADLINE_DEFAULT, "only")
+                judged_first[name] = decide(name, plain_until, "only")
             except WalkDeferred:
                 needs_walk.append(name)
-        deadline = clock() + budget
+        deadline = batch_deadline if batch_deadline is not None else clock() + budget
         for name in needs_walk:
             judged_first[name] = decide(name, deadline, "skip")
         decisions = {name: judged_first[name] for name in names}
@@ -925,7 +942,13 @@ def _decide_one(
         if plain != "only" and _ceiling_run():
             # A delete-branch slice is time for the holder walk: what this branch spent
             # before it (its ancestry proofs, which no record saves) does not use it up.
-            proofs.credit += started - entered
+            # The credit is capped so no slice's walk runs past the ceiling: the budget plus
+            # every credit stays within ``ceiling``.
+            run = _RUN.get()
+            assert run is not None and run.ceiling is not None  # _ceiling_run() said so
+            proofs.credit = min(
+                proofs.credit + (started - entered), max(run.ceiling - proofs.total, 0.0)
+            )
         try:
             held = _superseded(
                 repo,

@@ -2668,7 +2668,10 @@ class BranchDeleteConfig(BaseModel):
     (``Timeout.CHAIN_DEADLINE_DEFAULT``) up to this ceiling; a branch whose single holder
     check needs more than the ceiling is refused naming it. Raising it is a project
     decision: a larger value lets one ``delete-branch`` run take longer, and the run holds
-    no lock between slices. A value below the hook budget is rejected at load.
+    no lock between slices. A value below the hook budget is rejected at load. A slice's
+    holder walk never passes the ceiling (time spent before the walk is credited to it only
+    up to the ceiling); a run's total is bounded by up to two slices at the ceiling (the
+    last one live) plus the slices that grew to it.
     """
 
     model_config = ConfigDict(extra="forbid")
