@@ -7,6 +7,7 @@ content.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from collections.abc import Callable
@@ -355,6 +356,121 @@ class TestRenameDurability:
         between = self._between_rename_and_last_record(events, directory / "record.json")
         assert f"fsync {directory}" in between
         assert f"fsync {scratch}" in between
+
+
+class TestStepsAfterTheRenameRefuseNotRaise:
+    """An OSError after the rename is a refusal; the record stays for the next reconcile."""
+
+    def _fail_fsync_of(self, monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+        real = scratch_hold_store._fsync_dir
+
+        def fsync_dir(path: Path) -> None:
+            if path == target:
+                raise OSError(errno.EIO, "fsync failed")
+            real(path)
+
+        monkeypatch.setattr(scratch_hold_store, "_fsync_dir", fsync_dir)
+
+    def _fail_record(self, store: HoldStore, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+        real = store._write_record
+
+        def write(hold_id: str, data: dict[str, object]) -> None:
+            if data["state"] == state:
+                raise OSError(errno.EIO, "record write failed")
+            real(hold_id, data)
+
+        monkeypatch.setattr(store, "_write_record", write)
+
+    def _only_id(self, store: HoldStore) -> str:
+        (directory,) = [each for each in store.path.iterdir() if each.is_dir()]
+        return directory.name
+
+    def _assert_hold_left_for_reconcile(
+        self, store: HoldStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hold_id = self._only_id(store)
+        assert (store.path / hold_id / "content" / "a.txt").read_text() == "hello"
+        assert _read(store, hold_id)["state"] == "moving"
+        monkeypatch.undo()
+        assert store.list().count == 1
+        assert _read(store, hold_id)["state"] == "held"
+
+    def _assert_restore_left_for_reconcile(
+        self, store: HoldStore, scratch: Path, hold_id: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert _read(store, hold_id)["state"] == "restoring"
+        monkeypatch.undo()
+        assert store.list().count == 0
+        assert _read(store, hold_id)["state"] == "restored"
+
+    def test_a_hold_whose_origin_directory_sync_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        self._fail_fsync_of(monkeypatch, scratch)
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.hold(scratch, "note", now=NOW)
+        self._assert_hold_left_for_reconcile(store, monkeypatch)
+
+    def test_a_hold_whose_id_directory_sync_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        real = scratch_hold_store._fsync_dir
+        real_rename = Path.rename
+        moved: list[Path] = []
+
+        def rename(self: Path, target: Path) -> Path:
+            moved.append(target)
+            return real_rename(self, target)
+
+        def fsync_dir(path: Path) -> None:
+            if moved and path == moved[0].parent:
+                raise OSError(errno.EIO, "fsync failed")
+            real(path)
+
+        monkeypatch.setattr(Path, "rename", rename)
+        monkeypatch.setattr(scratch_hold_store, "_fsync_dir", fsync_dir)
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.hold(scratch, "note", now=NOW)
+        self._assert_hold_left_for_reconcile(store, monkeypatch)
+
+    def test_a_hold_whose_held_record_write_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        self._fail_record(store, monkeypatch, "held")
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.hold(scratch, "note", now=NOW)
+        self._assert_hold_left_for_reconcile(store, monkeypatch)
+
+    def test_a_restore_whose_destination_sync_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+        self._fail_fsync_of(monkeypatch, scratch)
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.restore(record.hold_id)
+        self._assert_restore_left_for_reconcile(store, scratch, record.hold_id, monkeypatch)
+
+    def test_a_restore_whose_id_directory_sync_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+        self._fail_fsync_of(monkeypatch, store.path / record.hold_id)
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.restore(record.hold_id)
+        self._assert_restore_left_for_reconcile(store, scratch, record.hold_id, monkeypatch)
+
+    def test_a_restore_whose_restored_record_write_fails_is_refused(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+        self._fail_record(store, monkeypatch, "restored")
+        with pytest.raises(HoldRefused, match="moved; the record will be settled"):
+            store.restore(record.hold_id)
+        self._assert_restore_left_for_reconcile(store, scratch, record.hold_id, monkeypatch)
 
 
 class TestEmptyIdDirectory:
