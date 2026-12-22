@@ -38,6 +38,25 @@ def _unreadable(proc: Path, pid: int, uid: int | None) -> Path:
     return entry
 
 
+class TestUnreadableProcessesAreNamed:
+    """#617: the reason for an unknown must say which processes, by command name."""
+
+    def test_an_unreadable_process_is_named_by_its_comm(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 7, _ME)
+        (entry / "comm").write_text("zypak-sandbox\n", encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (7,)
+        assert reading.names == {7: "zypak-sandbox"}
+
+    def test_an_unreadable_comm_is_left_out(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 8, _ME)
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (8,)
+        assert 8 not in reading.names
+
+
 class TestOtherUsersAreSkipped:
     def test_an_unreadable_process_of_another_user_is_skipped_and_counted(
         self, tmp_path: Path
