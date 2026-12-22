@@ -87,7 +87,9 @@ class TestEveryQuarantineGiveUpNamesItsRoute:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def _stopped(*_args: Any, **_kwargs: Any) -> Any:
-            raise recursive_search.BudgetStoppedSearchError("d", "the walk cap", [object()])
+            raise recursive_search.BudgetStoppedSearchError(
+                "d", "the walk cap", [recursive_search.Read(root="/p")]
+            )
 
         def _reached(_reads: Any, _index: Any, *, on_stopped: Any, on_fail_closed: Any) -> Any:
             on_fail_closed("a link loop")

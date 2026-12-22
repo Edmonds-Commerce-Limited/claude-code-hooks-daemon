@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core.scratch_liveness import read_background_records
+from claude_code_hooks_daemon.core.scratch_liveness import PROC_ROOT, read_background_records
 
 _NOW = 2_000_000_000.0
 _SESSION = "00000000-0000-0000-0000-000000000000"
@@ -43,9 +43,20 @@ def _task_file(root: Path, *, slug: str = "-workspace", task: str = _TASK) -> Pa
     return path
 
 
-def _read(state: Path, root: Path, **kwargs: object) -> tuple[str, ...]:
+def _read(
+    state: Path,
+    root: Path,
+    *,
+    proc_root: Path = PROC_ROOT,
+    release_finished: bool = False,
+) -> tuple[str, ...]:
     records = read_background_records(
-        state, now=_NOW, max_age_hours=24, task_output_roots=(root,), **kwargs
+        state,
+        now=_NOW,
+        max_age_hours=24,
+        task_output_roots=(root,),
+        proc_root=proc_root,
+        release_finished=release_finished,
     )
     assert not records.error, records.error
     return (*records.commands, *records.finished)
@@ -107,7 +118,12 @@ class TestEveryDoubtHolds:
 
     @pytest.mark.parametrize(
         "last",
-        ["[exited with code]", "[exited with code x]", "exited with code 0", "[exited with code 0] x"],
+        [
+            "[exited with code]",
+            "[exited with code x]",
+            "exited with code 0",
+            "[exited with code 0] x",
+        ],
     )
     def test_a_line_that_only_resembles_the_marker_holds(self, tmp_path: Path, last: str) -> None:
         state = tmp_path / "bg.jsonl"
