@@ -378,7 +378,7 @@ R-BASH-SAFE-MODE-PRELUDE-MISSING: a sequenced Bash invocation with no `set` safe
 R-FLAGGABLE-CONTENT-CHANNEL: a content-revealing git/grep command shape over a flaggable path - Delegate the WHOLE review to the quarantine subagent instead
 R-LINT-FAILURE: a written/authored file that fails its language's lint check - Fix the reported problems with Edit — do not re-Write the file from scratch
 R-SECRET-READ: Read/Write/Edit/NotebookEdit/Grep targeting a protected path - Use `bin/hooks-daemon secret-meta <path>` for metadata, or ask the user
-R-GH-PR-VIEW-NO-COMMENTS: `gh pr view` without `--comments` - Use --json with body and comments (--comments alone omits the body)
+R-GH-PR-VIEW-NO-COMMENTS: `gh pr view` without `--json …comments` - Use --json with body and comments (--comments alone omits the body)
 R-SUBAGENT-CROSS-WORKTREE-WRITE: a subagent's Write/Edit/NotebookEdit into another checkout of its repository - Write only inside your own worktree; report any cross-branch need to the coordinator
 R-SUBAGENT-FULL-QA: a full-suite QA run inside a sub-agent (a declared `full_qa_patterns` command) - Run targeted QA on what you changed, commit, and hand the commit to the coordinator
 R-WRITE-OUTSIDE-PROJECT-ROOT: a write whose target is outside the repository root - Write it inside the repository — your session directory under `untracked/scratch/` for consumed, short-lived files; file anything worth keeping where git carries it
@@ -392,10 +392,11 @@ artifact_publish_blocker: publishing an artefact via the `Artifact` tool [R-ARTI
 ask_user_question_blocker: AskUserQuestion while running unattended [R-ASK-USER-QUESTION-UNJUSTIFIED R-SEAT-ASK-QUESTION]
 auto_approve_reads: a permission request for a tool that is not Read, Glob or Grep [R-PERMISSION-REQUEST-NON-READ-TOOL]
 bash_safe_mode: a sequenced Bash invocation with no `set` safety prelude [R-BASH-SAFE-MODE-PRELUDE-MISSING]
-branch_creation_guard: creating a branch while the open work branches are past `branches.wip.cap` plus `wip.creation_grace` (it only warns below that point, so with a grace of 0 it denies at the cap) [R-BRANCH-WIP-CAP R-BRANCH-DORMANT R-BRANCH-PARKED-POOL R-BRANCH-MERGED-POOL R-BRANCH-SINGLE-BRANCH-MODE]
+branch_creation_guard: creating a branch while the open work branches are past `branches.wip.cap` plus `wip.creation_grace` (it only warns below that point, so with a grace of 0 it denies at the cap) [R-BRANCH-WIP-CAP R-BRANCH-DORMANT R-BRANCH-PARKED-POOL R-BRANCH-MERGED-POOL R-BRANCH-SINGLE-BRANCH-MODE R-BRANCH-RESCUE-CAP]
 branch_reject_dispatch_gate: a branch-reject reviewer dispatch the gate cannot admit [R-BRANCH-REJECT-DISPATCH]
 branch_stop_guard: a stop that leaves a dirty worktree, unpushed commits or a merged branch behind [R-BRANCH-STOP-GUARD]
 branch_subagent_stop_guard: a stop that leaves a dirty worktree, unpushed commits or a merged branch behind [R-BRANCH-SUBAGENT-STOP-GUARD]
+ci_batching_guard: `gh pr create` to main for a branch that is not `batch/*` or `release/*`: always in `unconditional` mode, and in `conditional` mode (the default) while another pull request to main has CI queued or in progress [R-CI-BATCH-PR-CREATE]
 comment_size: a comment growing past its configured size limit [R-COMMENT-SIZE]
 conflict_marker_commit_gate: a commit whose added lines carry a merge-conflict marker [R-CONFLICT-MARKER-COMMIT R-CONFLICT-MARKER-SCAN-TIMED-OUT]
 cron_stop_enforcer: a Stop while a declared `persistent_crons` job is missing from `session_crons` or due a refresh [R-CRON-STOP-DECLARED]
@@ -411,8 +412,8 @@ docs_qa_edit: a documentation Write/Edit violates a block-level docs QA check [R
 enforce_llm_qa: running `run_all.sh` directly [R-ENFORCE-LLM-QA]
 failsafe_cron_blockage_suppressor: A delivered failsafe-cron tick, while the session is in the awaiting-human mode [R-FAILSAFE-CRON-SUPPRESSED R-FAILSAFE-CRON-BACKED-OFF R-DECLARED-CRON-SUPPRESSED]
 flaggable_content_channel_guard: a content-revealing git/grep command shape over a flaggable path [R-FLAGGABLE-CONTENT-CHANNEL]
-gh_issue_comments: `gh issue view` without `--comments` [R-GH-ISSUE-VIEW-NO-COMMENTS]
-gh_pr_comments: `gh pr view` without `--comments` [R-GH-PR-VIEW-NO-COMMENTS]
+gh_issue_comments: `gh issue view` without `--json …comments` [R-GH-ISSUE-VIEW-NO-COMMENTS]
+gh_pr_comments: `gh pr view` without `--json …comments` [R-GH-PR-VIEW-NO-COMMENTS]
 git_message_backtick: an unescaped backtick in a double-quoted git commit/tag message [R-GIT-MESSAGE-BACKTICK]
 git_stash: `git stash` / `git stash push` / `git stash save` [R-GIT-STASH-PUSH]
 github_auto_close_keywords: a GitHub closing keyword + issue reference in a git/gh message [R-GH-AUTO-CLOSE-KEYWORD]
