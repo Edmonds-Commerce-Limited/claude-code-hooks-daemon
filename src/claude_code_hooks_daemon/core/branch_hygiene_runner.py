@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     apply_expired_scratch,
     project_config,
 )
+from claude_code_hooks_daemon.core.scratch_walk import CLI_SWEEP_ROUTE
 from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_worktrees,
@@ -154,10 +155,13 @@ def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> Scratch
     )
 
 
-def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> int:
-    """How many expired scratch entries ``step`` removed; 0 when it refuses or fails.
+def _scratch_outcome(
+    step: ScratchStep, repo: Path, session_id: str | None
+) -> tuple[int, tuple[str, ...]]:
+    """What ``step`` did: expired entries removed, and the entries it left STUCK by name.
 
-    A failure here is logged and never stops the branch-hygiene part of the run.
+    Nothing when it refuses or fails. A failure here is logged and never stops the
+    branch-hygiene part of the run.
     """
     try:
         result = step(repo, session_id)
@@ -168,12 +172,12 @@ def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> i
             reason="branch hygiene: the expired-scratch step failed; branches are still swept",
             level=logging.WARNING,
         )
-        return 0
+        return 0, ()
     if result.refusal:
         logger.warning("branch hygiene: scratch apply refused: %s", result.refusal)
     for error in result.errors:
         logger.warning("branch hygiene: scratch entry not deleted: %s", error)
-    return result.deleted
+    return result.deleted, tuple(name for name, _why in result.stuck)
 
 
 def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
@@ -191,9 +195,12 @@ def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
 
 
 def run_summary(
-    removal: HandoverRemoval, scratch_removed: int, pruned: tuple[Path, ...] = ()
+    removal: HandoverRemoval,
+    scratch_removed: int,
+    pruned: tuple[Path, ...] = (),
+    stuck: tuple[str, ...] = (),
 ) -> str | None:
-    """The run's ONE line: branches, expired scratch count and pruned registrations, or None."""
+    """The run's ONE line: branches, scratch, stuck entries and pruned registrations, or None."""
     parts: list[str] = []
     branches = removal.summary()
     if branches is not None:
@@ -203,6 +210,12 @@ def run_summary(
         scratch = f"removed {scratch_removed} expired scratch {noun}"
         parts.append(
             f"{scratch[0].upper()}{scratch[1:]}." if parts else f"Scratch hygiene: {scratch}."
+        )
+    if stuck:
+        lead = "Scratch hygiene: " if not parts else ""
+        parts.append(
+            f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} not judged "
+            f"this run and never removed ({', '.join(stuck)}); {CLI_SWEEP_ROUTE}."
         )
     if pruned:
         noun = "registration" if len(pruned) == 1 else "registrations"
@@ -451,10 +464,12 @@ class HygieneRunner:
                     "guard keeps every finding",
                     level=logging.WARNING,
                 )
+            scratch_removed, stuck = _scratch_outcome(self._scratch, repo, session_id)
             line = run_summary(
                 removal,
-                _scratch_removed(self._scratch, repo, session_id),
+                scratch_removed,
                 _pruned_registrations(self._prune, repo),
+                stuck,
             )
             with self._lock:
                 self._running.discard(key)

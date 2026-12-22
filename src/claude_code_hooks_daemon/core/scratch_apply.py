@@ -73,6 +73,9 @@ class ScratchApplyResult:
     #: removed for these, and ``held_bytes`` is their total size.
     held: tuple[str, ...] = ()
     held_bytes: int = 0
+    #: ``(entry, reason)`` for each entry this run did not walk to the end: never judged, never
+    #: removed. The reason names the CLI sweep, which walks it whole.
+    stuck: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -819,6 +822,11 @@ def apply_expired_scratch(
             for name in part.held
         ),
         held_bytes=sum(part.held_bytes for _label, part in parts),
+        stuck=tuple(
+            (name if label == "." else f"{label}:{name}", why)
+            for label, part in parts
+            for name, why in part.stuck
+        ),
     )
 
 
@@ -833,6 +841,7 @@ def _apply_one_root(
     """Classify and sweep ONE root; a refusal (incomplete classification) removes nothing."""
     from claude_code_hooks_daemon.core import scratch_sweep
     from claude_code_hooks_daemon.core.scratch_deletion import remove_empty_sessions
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
@@ -870,6 +879,11 @@ def _apply_one_root(
         empty_sessions=empty,
         held=result.held,
         held_bytes=result.held_bytes,
+        stuck=tuple(
+            (row.name, "; ".join(row.reasons))
+            for row in fresh.rows
+            if row.verdict is Verdict.STUCK and not row.walk_complete
+        ),
     )
 
 
