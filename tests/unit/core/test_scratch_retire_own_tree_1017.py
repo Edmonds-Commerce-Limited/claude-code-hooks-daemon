@@ -155,6 +155,14 @@ class TestOwnBackgroundRecord:
             "{{ tail -f {entry}/a.log; }}; bin/hooks-daemon scratch retire {entry}",
             'OUT="{entry}/x" bin/hooks-daemon scratch list',
             "bin/hooks-daemon --project-root {entry} scratch list",
+            # A retire of ANOTHER entry never hides what its own words point into (.2's review).
+            "bin/hooks-daemon --log-file {entry}/retire.log scratch retire other",
+            'LOG="{entry}/x.log" bin/hooks-daemon scratch retire other',
+            "LOG={entry}/x.log bin/hooks-daemon scratch retire other",
+            "env --chdir={entry} bin/hooks-daemon scratch retire other",
+            "bin/hooks-daemon scratch retire $(cat {entry}/list)",
+            "bin/hooks-daemon scratch retire `cat {entry}/list`",
+            "bin/hooks-daemon scratch retire other < <(cat {entry}/list)",
         ],
     )
     def test_a_record_that_also_uses_the_entry_still_holds_it(

@@ -1130,8 +1130,12 @@ _RETIRE_STATEMENT = re.compile(
     r"(?:\"(?:[^\"]*/)?hooks-daemon\"|'(?:[^']*/)?hooks-daemon'|(?:\S*/)?hooks-daemon"
     r"|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
     r"(?:\s+--?[A-Za-z][\w-]*(?:=\S+|\s+(?!-)(?!scratch\b)\S+)?)*"
-    r"\s+scratch\s+retire\b"
+    r"(?P<verb>\s+scratch\s+retire\b)"
 )
+
+#: A command or process substitution: whatever it runs is a use, so a statement holding
+#: one is never read as a retire alone.
+_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
 
 
 #: A file redirection's target: ``>f``, ``>>f``, ``2>f``, ``&>f``, ``>|f``, ``<f``. A
@@ -1144,15 +1148,19 @@ def without_retire_statements(command: str) -> str:
 
     A retire's own background record names the entry it retires; that is not a use
     of the entry. Every other statement of the command is kept, so a command that
-    also tails, writes or tests inside the entry still holds it. A retire
-    statement's own redirection targets are kept too: a retire writing its output
-    into the entry is using it.
+    also tails, writes or tests inside the entry still holds it. Of a retire
+    statement only the names it retires are dropped: everything before
+    ``scratch retire`` (assignments, wrapper and global options and their values) and
+    its redirection targets are kept, so a retire never hides a path it logs to,
+    runs in or writes into. A statement holding a substitution is never a retire alone.
     """
     kept: list[str] = []
     for part in _STATEMENT_BREAK.split(command):
-        if not _RETIRE_STATEMENT.match(part):
+        found = _RETIRE_STATEMENT.match(part)
+        if found is None or _SUBSTITUTION.search(part):
             kept.append(part)
             continue
+        kept.append(part[: found.start("verb")])
         kept.extend(f"> {target}" for target in _REDIRECT_TARGET.findall(part))
     return " ; ".join(kept)
 
