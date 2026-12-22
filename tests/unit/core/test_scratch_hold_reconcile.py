@@ -458,7 +458,15 @@ class TestStepsAfterTheRenameRefuseNotRaise:
         self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         record = _held(store, scratch)
-        self._fail_fsync_of(monkeypatch, store.path / record.hold_id)
+        directory = store.path / record.hold_id
+        real = scratch_hold_store._fsync_dir
+
+        def fsync_dir(path: Path) -> None:
+            if path == directory and not (directory / "content").exists():
+                raise OSError(errno.EIO, "fsync failed")
+            real(path)
+
+        monkeypatch.setattr(scratch_hold_store, "_fsync_dir", fsync_dir)
         with pytest.raises(HoldRefused, match="moved; the record will be settled"):
             store.restore(record.hold_id)
         self._assert_restore_left_for_reconcile(store, scratch, record.hold_id, monkeypatch)
@@ -471,6 +479,25 @@ class TestStepsAfterTheRenameRefuseNotRaise:
         with pytest.raises(HoldRefused, match="moved; the record will be settled"):
             store.restore(record.hold_id)
         self._assert_restore_left_for_reconcile(store, scratch, record.hold_id, monkeypatch)
+
+
+class TestInventoryAfterTheRenameStillPutsBack:
+    def test_an_unreadable_tree_after_the_move_is_put_back_not_left_moving(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(scratch)
+        real = scratch_hold_store._inventory
+
+        def inventory(root: Path) -> object:
+            if store.path in root.parents:
+                raise OSError(errno.EIO, "unreadable")
+            return real(root)
+
+        monkeypatch.setattr(scratch_hold_store, "_inventory", inventory)
+        with pytest.raises(HoldRefused, match="unreadable.*put back|put back"):
+            store.hold(scratch, "note", now=NOW)
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert [each for each in store.path.iterdir() if each.is_dir()] == []
 
 
 class TestEmptyIdDirectory:

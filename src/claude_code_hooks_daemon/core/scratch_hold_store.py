@@ -544,8 +544,13 @@ class HoldStore:
             )
             raise self._refuse(name, origin_dir, why, now) from exc
         # The rename must be durable in both directories before a record says it happened.
-        _fsync_dir(directory)
-        _fsync_dir(origin_dir)
+        # An OSError from here on leaves the content where it is and the record "moving";
+        # the next reconcile settles it to held.
+        try:
+            _fsync_dir(directory)
+            _fsync_dir(origin_dir)
+        except OSError as exc:
+            raise self._moved_refusal(name, origin_dir, now, exc) from exc
         try:
             after, _size, _foreign = _inventory(content)
         except OSError as exc:
@@ -555,7 +560,10 @@ class HoldStore:
         if after != before:
             raise self._put_back(directory, origin_dir, name, record, now, "it differs")
         record["state"] = STATE_HELD
-        self._write_record(hold_id, record)
+        try:
+            self._write_record(hold_id, record)
+        except OSError as exc:
+            raise self._moved_refusal(name, origin_dir, now, exc) from exc
         self._emit(
             {
                 "event": "scratch-hold",
@@ -569,6 +577,12 @@ class HoldStore:
             }
         )
         return HeldRecord(hold_id, name, str(origin_dir), now, size, len(before), STATE_HELD)
+
+    def _moved_refusal(self, name: str, origin_dir: Path, now: float, exc: OSError) -> HoldRefused:
+        """Refuse a hold whose rename succeeded but whose later step failed; nothing is undone."""
+        return self._refuse(
+            name, origin_dir, f"moved; the record will be settled on the next list: {exc}", now
+        )
 
     def _abandon(self, directory: Path) -> None:
         """Drop the scaffolding of a hold that moved nothing: a record and an empty directory."""
@@ -679,11 +693,16 @@ class HoldStore:
             self._revert(hold_id, record, before)
             raise HoldRefused(f"restore refused: {exc}") from exc
         # The rename must be durable in both directories before a record says it happened.
-        _fsync_dir(content.parent)
-        _fsync_dir(destination_dir)
-        record["state"] = STATE_RESTORED
-        record["restored_to"] = str(destination)
-        self._write_record(hold_id, record)
+        # An OSError from here on leaves the content at the destination and the record
+        # "restoring"; the next reconcile settles it to restored.
+        try:
+            _fsync_dir(content.parent)
+            _fsync_dir(destination_dir)
+            record["state"] = STATE_RESTORED
+            record["restored_to"] = str(destination)
+            self._write_record(hold_id, record)
+        except OSError as exc:
+            raise HoldRefused(f"moved; the record will be settled on the next list: {exc}") from exc
         return Restored(destination, changed)
 
     def _revert(self, hold_id: str, record: dict[str, object], state: str) -> None:
