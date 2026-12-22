@@ -444,6 +444,41 @@ class TestOtherGitLocationSettingsAreAdvisoryOnly:
         assert result.decision == Decision.DENY
 
 
+class TestOtherRecordedShapesAreJudgedWithoutCrashing:
+    def test_a_clean_filter_output_is_what_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, ".gitattributes", "*.txt filter=probe\n")
+        _git(repo, "config", "filter.probe.clean", "sh -c 'cat; echo PROBE-MARKER-5'")
+        _stage(repo, "s.txt", _BODY)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_mode_only_change_adds_nothing(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "run.sh", _BODY)
+        _git(repo, "commit", "-q", "-m", "script")
+        (repo / "run.sh").chmod(0o755)
+        _git(repo, "add", "run.sh")
+
+        assert handler.handle(_commit(repo)).decision == Decision.ALLOW
+        assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.ALLOW
+
+    def test_a_submodule_pointer_change_adds_nothing_to_scan(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _git(
+            repo,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,sub",
+        )
+
+        assert handler.handle(_commit(repo)).decision == Decision.ALLOW
+
+
 class TestStageNumberShapedNamesAreStillScanned:
     @pytest.mark.parametrize("name", ["1:x.txt", "2:y.bin"])
     def test_a_binary_looking_file_named_like_a_stage_lookup_is_scanned(
