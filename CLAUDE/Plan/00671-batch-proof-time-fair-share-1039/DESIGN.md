@@ -90,9 +90,11 @@ the same freshness rule the live listing uses today.
     by its path and the walk's newest mtime and entry count. A later run re-walks it only
     when its directory's mtime has changed. This is a cheaper check, not a skip: a
     changed entry is always walked again.
-  - **One entry larger than a whole slice stays STUCK.** It would need a cursor inside
-    the entry. I propose that as a follow-on, and only if a real entry needs it. The
-    sweep's current STUCK entries are 19, from session start today.
+  - **One entry larger than a whole slice stays STUCK** unless the walk can resume
+    inside it. Coordinator ruling (b): a cursor inside the entry ships in this plan,
+    built after the rest (PLAN.md Task 2.7), because an entry that stays STUCK forever
+    would make time a limit again. The sweep reported 19 STUCK entries at session start
+    on 2026-12-22.
 - **#1050:** a plain file classified UNCERTAIN is a classifier bug. It is fixed on its own
   terms before this.
 

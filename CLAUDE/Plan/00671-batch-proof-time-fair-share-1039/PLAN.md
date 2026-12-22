@@ -51,16 +51,22 @@ v3.80.16 re-run shows no lone time-out.
   per-branch floor. Each branch's verdict is recorded against its tip; each run takes
   the next slice within the budget; the cheap "no holder has any patch-equivalent" check
   runs first, so a plain "not merged" never uses up the budget.
-- [ ] ⬜ **Task 1.3**: Design note to the coordinator before any code: where the verdict
-  record lives; its invalidation rule (the tip changes, the holder set changes, the
-  daemon version changes); how a run reports progress and what is left. Check whether
-  the scratch scan already resumes, and bring it into the same design (it feeds #1051).
+- [x] ✅ **Task 1.3**: Design note, [DESIGN.md](DESIGN.md), sent to the coordinator
+  (2026-12-22): the record's location, invalidation and progress reporting, with the
+  scratch scan in the same design. The research behind it is in
+  [subagent-reports/proof-and-scratch-state.md](subagent-reports/proof-and-scratch-state.md).
+- [ ] ⬜ **Task 1.4**: Seat .2 reviews DESIGN.md on Opus for data loss (stale records,
+  rewound or removed holders, renames, force-moved tips), then the coordinator rules.
+  The coordinator leans to points 1-4 as written, keyed by the proof algorithm version.
+  No design code starts before the ruling.
 
 ### Phase 2: Build
 
 - [ ] ⬜ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
-  still proves a later branch that fits within its share.
-- [ ] ⬜ **Task 2.2**: Implement the chosen design in `branch_delete_decision.py`.
+  still has every branch judged by re-runs, with no holder check repeated.
+- [ ] ⬜ **Task 2.2**: Implement the ruled design: the plain-no check, then the
+  holder-check record and resume in `branch_delete_decision.py`, then CLI slices until
+  every branch is judged.
 - [ ] ⬜ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
   branch names: a single branch with a long proof is proven or refused with a reason
   that names its shape, never refused only for time; and a branch with one unique
@@ -72,7 +78,13 @@ v3.80.16 re-run shows no lone time-out.
   red first. It took 627 s and 558 s in one v3.80.15 release CI round, then 675 s and
   900.75 s (failing at the cap) in the next, and 832 s on that round's re-run. Its
   time-out also reports under the staged-content headline, which names the wrong
-  cause.
+  cause; the fix names the time-out. Coordinator ruling: its own small PR, after #895,
+  reviewed by .2.
+- [ ] ⬜ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
+  (with #1051).
+- [ ] ⬜ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
+  cursor inside one scratch entry, so an entry larger than one slice is walked across
+  runs instead of staying STUCK.
 
 ## Success Criteria
 
