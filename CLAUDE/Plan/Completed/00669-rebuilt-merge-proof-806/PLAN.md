@@ -33,6 +33,8 @@ default lacks, or a plain commit beside the merge.
 
 ## Non-Goals
 
+- #1039 part 2 (fair share of the batch budget) and the #806 branch that times out even
+  alone. Both are carried by [Plan 00671](../../00671-batch-proof-time-fair-share-1039/PLAN.md).
 - #1004's own-copy wording, which waits on this fix and a downstream re-run.
 - Falling back to a conceded vote after a timed-out proof (a separate ask on #806).
 
