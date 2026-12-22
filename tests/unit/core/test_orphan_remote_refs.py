@@ -155,6 +155,18 @@ def test_a_symref_made_plain_after_the_proof_is_not_deleted(repo: Path) -> None:
     assert _tip(repo, "refs/remotes/backup/HEAD") == _tip(repo, "side")
 
 
+def test_a_plain_ref_made_symbolic_after_the_proof_never_deletes_its_target(repo: Path) -> None:
+    """The plain route must delete the ref itself, never the ref a later symref names."""
+    proven_tip = _tip(repo, "main~1")
+    _git(repo, "update-ref", "refs/remotes/backup/x", proven_tip)
+    found = find_orphans(repo, remote="origin", default="main")
+    _git(repo, "update-ref", "refs/heads/keep", proven_tip)
+    _git(repo, "update-ref", "-d", "refs/remotes/backup/x")
+    _git(repo, "symbolic-ref", "refs/remotes/backup/x", "refs/heads/keep")
+    delete_orphans(repo, found.proven)
+    assert _tip(repo, "refs/heads/keep") == proven_tip
+
+
 class TestARefDirectlyUnderRemotes:
     """This repository holds refs/remotes/pr349, with no remote segment at all."""
 

@@ -30,8 +30,9 @@ ALLOWED: dict[str, str] = {
     ),
     "core/orphan_remote_refs.py": (
         "removes only refs/remotes/ refs that no configured remote owns, which delete-branch "
-        "cannot reach, each by compare-and-swap on the tip its ancestry proof read; it never "
-        "deletes a local branch or pushes a delete"
+        "cannot reach, each by a --no-deref compare-and-swap on the tip its ancestry proof "
+        "read, so a ref made symbolic since is never followed; it never deletes a local "
+        "branch or pushes a delete"
     ),
 }
 

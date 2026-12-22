@@ -109,9 +109,10 @@ def delete_orphans(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Remove each proven orphan; returns the refs removed and a line for each that was not.
 
-    A plain ref goes only while it still points at the tip its proof read. A symbolic
-    ref is removed with ``symbolic-ref --delete``, which refuses a ref that is no longer
-    symbolic, so one replaced by a plain ref since the proof stays.
+    A plain ref goes only while it still points at the tip its proof read, and by
+    ``--no-deref``, so a ref made symbolic since the proof is never followed to the ref it
+    names. A symbolic ref is removed with ``symbolic-ref --delete``, which refuses a ref
+    that is no longer symbolic, so one replaced by a plain ref since the proof stays.
     """
     deleted: list[str] = []
     failed: list[str] = []
@@ -119,7 +120,7 @@ def delete_orphans(
         args: tuple[str, ...] = (
             ("symbolic-ref", "--delete", orphan.ref)
             if orphan.symbolic
-            else ("update-ref", "-d", orphan.ref, orphan.tip)
+            else ("update-ref", "--no-deref", "-d", orphan.ref, orphan.tip)
         )
         done = run_git(repo, *args, timeout=Timeout.GIT_CONTEXT)
         if done.returncode == 0:
