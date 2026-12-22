@@ -13,10 +13,12 @@ sweep still holds it. The removal deletes only the inventory judged, each node r
 before it goes (:mod:`~claude_code_hooks_daemon.core.scratch_own_plain`), and content changed
 under five minutes ago is refused without ``allow_young``. Removal is final: no archive.
 
-No cached inventory is read. The whole scratch root is classified, as the sweep does, because
-what protects an entry (another entry's repository pointing into it, a tracked file naming
-it) can sit outside the session directory. A classification that is incomplete refuses every
-entry. Content that cannot be read is a refusal, never a skip.
+No cached inventory is read. Only the named entries are judged (GitHub #1051); every other
+entry of the scratch root is walked for the git pointers that could lead into them and
+nothing more (no liveness, no git state), because what protects an entry (another entry's
+repository pointing into it, a tracked file naming it) can sit outside the session
+directory. The root-wide inputs are read as the sweep reads them. A classification that is
+incomplete refuses every entry. Content that cannot be read is a refusal, never a skip.
 """
 
 from __future__ import annotations
@@ -417,6 +419,7 @@ def retire_entries(
             classify_young_repos=True,
             retiring=True,
             priority_session=session.name,
+            scoped_entries=frozenset(candidates.values()),
             proc_root=proc_root,
             own_pid=own_pid,
         )

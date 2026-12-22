@@ -106,6 +106,10 @@ class ScratchSources:
     #: it first and on budgets of its own, so other sessions spending the shared budget
     #: cannot leave it unjudged (GitHub #975). None: every entry shares the budget.
     priority_session: str | None = None
+    #: ``scratch retire``: the entries of ``priority_session`` it judges (GitHub #1051). Every
+    #: other entry is only walked for the git pointers that could protect these. None: the
+    #: whole root is judged.
+    scoped_entries: frozenset[str] | None = None
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
@@ -305,6 +309,7 @@ class ScratchSources:
             ignore_pids=self.waiting_pids(),
             priority_session=self.priority_session,
             priority_budget=None if self.priority_session is None else fresh_budget,
+            scoped_entries=self.scoped_entries,
         )
 
 
