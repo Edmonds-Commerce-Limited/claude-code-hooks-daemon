@@ -251,11 +251,16 @@ _END_OF_OPTIONS: Final[str] = "--"
 MAX_STAGED_FILE_BYTES: Final[int] = 512 * 1024
 MAX_STAGED_TOTAL_BYTES: Final[int] = 4 * 1024 * 1024
 
-# `git diff --diff-filter=ACM`: Added, Copied, Modified. A deleted or
-# renamed-away path introduces no content. `--unified=0` drops context lines
-# so only the ADDED lines (`+`) are ever read -- removing a term must never
-# be blocked, and unchanged neighbours are not this commit's doing.
+# `git diff --diff-filter=ACM`: Added, Copied, Modified. A deleted path
+# introduces no content. `--no-renames` turns a rename into a delete plus an
+# add, so a renamed file's destination is an addition and all its lines are
+# scanned (rename status `R` is not in ACM). `--no-ext-diff` and
+# `--no-textconv` keep the patch the raw blob text rather than a configured
+# driver's rendering of it. `--unified=0` drops context lines so only the
+# ADDED lines (`+`) are ever read -- removing a term must never be blocked,
+# and unchanged neighbours are not this commit's doing.
 _DIFF_FILTER: Final[str] = "ACM"
+_DIFF_FLAGS: Final[tuple[str, ...]] = ("--no-renames", "--no-ext-diff", "--no-textconv")
 
 # What a commit records, as a `git diff` target: the index for a plain
 # commit, the working tree against HEAD for `git commit -a`.
@@ -663,6 +668,7 @@ def _diff_additions(
         "diff",
         "--no-color",
         _UNIFIED_ZERO_FLAG,
+        *_DIFF_FLAGS,
         f"--diff-filter={_DIFF_FILTER}",
         NO_RELATIVE,
         *target,
@@ -1408,6 +1414,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             "--no-color",
             _NUMSTAT_FLAG,
             _NUL_TERMINATED_FLAG,
+            *_DIFF_FLAGS,
             f"--diff-filter={_DIFF_FILTER}",
             NO_RELATIVE,
             scan.target,
@@ -1460,9 +1467,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         Lazily, so the whole-commit bound can stop the walk BEFORE the next
         git call is made rather than after its output is already in hand. A
         chunk can report a path the selection dropped, so each one is checked
-        against the selection: restricting the pathspec also restricts what
-        git can pair for rename detection, and an unpaired destination is
-        reported as an ordinary addition.
+        against the selection: a chunk is a pathspec-restricted diff, and the
+        selection is the only authority on which paths are scanned.
         """
         wanted = set(selection.paths)
         for chunk in _pathspec_chunks(selection.paths, narrowable=selection.narrowable):
@@ -1471,6 +1477,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 "diff",
                 "--no-color",
                 _UNIFIED_ZERO_FLAG,
+                *_DIFF_FLAGS,
                 f"--diff-filter={_DIFF_FILTER}",
                 NO_RELATIVE,
                 scan.target,

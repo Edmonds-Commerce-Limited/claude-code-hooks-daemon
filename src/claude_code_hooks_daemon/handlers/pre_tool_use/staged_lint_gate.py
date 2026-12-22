@@ -113,9 +113,12 @@ _GIT_COMMIT_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"{COMMAND_POSITION}{GIT_INVOCATION}commit(?=\s|$)"
 )
 
-# `git diff --name-status` letters: Added, Copied, Modified. A Deleted or
-# Renamed-away path has nothing left on disk to check.
-_RECORDED_STATUSES: Final[str] = "ACM"
+# `git diff --name-status` letters: Added, Copied, Modified, Renamed. A Deleted
+# path has nothing left on disk to check; a Renamed entry's path is its
+# destination, whose content is checked like any other staged file. The staged
+# change list the commit facts provide detects renames, so `R` must be here;
+# the plain listing in `staged_lint_report` turns rename detection off instead.
+_RECORDED_STATUSES: Final[str] = "ACMR"
 
 
 def _is_git_commit_command(command: str) -> bool:
@@ -590,7 +593,13 @@ def staged_lint_report(root: Path, options: Mapping[str, Any]) -> str | None:
         RuntimeError: git could not list the staged files, so nothing was judged.
     """
     listed = run_git(
-        root, "diff", "--cached", "--name-only", f"--diff-filter={_RECORDED_STATUSES}", "-z"
+        root,
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        f"--diff-filter={_RECORDED_STATUSES}",
+        "-z",
     )
     if listed.returncode != 0:
         raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")

@@ -163,6 +163,25 @@ class TestRenamedFilesAreScanned:
         assert result.decision == Decision.DENY
         assert "new_b.txt" in (result.reason or "")
 
+    def test_a_textconv_driver_does_not_change_what_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _git(repo, "config", "diff.hide.textconv", "echo clean")
+        (repo / ".gitattributes").write_text("*.txt diff=hide\n")
+        (repo / "old.txt").write_text(_BODY + _HIT)
+        _git(repo, "add", "old.txt")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_an_external_diff_driver_does_not_change_what_is_scanned(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _git(repo, "config", "diff.external", "true")
+        (repo / "old.txt").write_text(_BODY + _HIT)
+        _git(repo, "add", "old.txt")
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
     def test_an_empty_file_renamed_is_allowed_without_a_crash(
         self, handler: SensitiveContentHandler, repo: Path
     ) -> None:
