@@ -16,7 +16,6 @@ handler.
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -95,6 +94,12 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.simple_commands import (
+    SHELL_INTERPRETERS,
+    SimpleCommand,
+    nested_command_strings,
+    simple_commands,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +107,48 @@ _ISOLATION_KEY = "isolation"
 _ISOLATION_WORKTREE = "worktree"
 _NAME_KEY = "name"
 _SEVERITY = {"allow": 0, "warn": 1, "deny": 2}
-#: The plan scaffolder run as a command word; ``--journal`` writes into an existing plan.
-_MKPLAN = re.compile(r"(?:^|[\s/;&|(])mkplan\.bash\b")
-_JOURNAL_FLAG = "--journal"
+#: The plan scaffolder, judged only where a command RUNS it (#1058).
+_MKPLAN_NAME = "mkplan.bash"
+_MKPLAN_VERBS: frozenset[str] = frozenset({_MKPLAN_NAME})
+#: A run with one of these makes no plan: ``--journal`` writes into an existing one.
+_NOT_A_NEW_PLAN_FLAGS: frozenset[str] = frozenset({"--journal", "--help", "-h"})
+#: How deep ``bash -c`` code inside ``bash -c`` code is read; deeper counts as a run.
+_MAX_NESTED_SHELLS = 8
+
+
+def runs_new_plan(command: str, depth: int = 0) -> bool:
+    """Whether ``command`` runs the plan scaffolder to make a new plan (#1058).
+
+    Only a command that RUNS the helper counts: as the verb (after ``cd ... &&``,
+    assignments, ``env``, ``timeout`` and the like), as the script a shell is given
+    (``bash mkplan.bash``), or inside the code a shell is handed (``bash -c '...'``).
+    The helper's name inside an argument, such as a commit message or a chat body,
+    runs nothing. A run with ``--journal``, ``--help`` or ``-h`` makes no plan.
+    """
+    if _MKPLAN_NAME not in command:
+        return False
+    if depth > _MAX_NESTED_SHELLS:
+        return True
+    for lift in (False, True):
+        for simple in simple_commands(command, known_verbs=_MKPLAN_VERBS, lift=lift):
+            if _runs_the_helper(simple):
+                return True
+            if any(runs_new_plan(code, depth + 1) for code in nested_command_strings(simple)):
+                return True
+    return False
+
+
+def _runs_the_helper(simple: SimpleCommand) -> bool:
+    """Whether one simple command runs the helper without a no-new-plan flag."""
+    operands = simple.operands
+    if simple.verb != _MKPLAN_NAME:
+        script = next((op for op in operands if not op.startswith("-")), None)
+        if simple.verb not in SHELL_INTERPRETERS or script is None:
+            return False
+        if script.rsplit("/", 1)[-1] != _MKPLAN_NAME or "-c" in operands:
+            return False
+        operands = operands[operands.index(script) + 1 :]
+    return not _NOT_A_NEW_PLAN_FLAGS.intersection(operands)
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
 _READ_ONLY_ROUTE = (
     "A dispatch with no worktree isolation still passes when the agent cannot write: "
@@ -312,9 +356,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 )
             )
         command = get_bash_command(hook_input)
-        return (
-            command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
-        )
+        return command is not None and runs_new_plan(command)
 
     def _over_cap_lines(self, hook_input: dict[str, Any]) -> list[str]:
         """Why new work is refused: the open pool is at its refusal point (block mode); else none.

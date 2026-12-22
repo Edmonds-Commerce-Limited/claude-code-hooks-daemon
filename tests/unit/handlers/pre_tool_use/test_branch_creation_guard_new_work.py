@@ -220,6 +220,19 @@ class TestOnlyRunningTheHelperIsNewWork:
         )
         assert not _is_refused(handler, _bash(command))
 
+    def test_a_wrapped_commit_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        for command in (
+            "timeout 28 git commit -m 'made with CLAUDE/Plan/mkplan.bash' -- PLAN.md",
+            "sudo git commit -m 'made with CLAUDE/Plan/mkplan.bash' -- PLAN.md",
+            "git commit -m \"$(printf '%s' 'made with CLAUDE/Plan/mkplan.bash')\" -- PLAN.md",
+        ):
+            assert not _is_refused(handler, _bash(command)), command
+
+    def test_a_run_inside_a_substitution_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        assert _is_refused(handler, _bash('echo "$(CLAUDE/Plan/mkplan.bash new-thing)"'))
+
     def test_a_message_body_naming_the_helper_is_not_new_work(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         command = "printf '%s\\n' 'run CLAUDE/Plan/mkplan.bash next' | teamchat reply '$x'"
