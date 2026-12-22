@@ -940,7 +940,13 @@ def _decide_one(
         if plain != "only" and _ceiling_run():
             # A delete-branch slice is time for the holder walk: what this branch spent
             # before it (its ancestry proofs, which no record saves) does not use it up.
-            proofs.credit += started - entered
+            # The credit is capped so no slice's walk runs past the ceiling: the budget plus
+            # every credit stays within ``ceiling``.
+            run = _RUN.get()
+            assert run is not None and run.ceiling is not None  # _ceiling_run() said so
+            proofs.credit = min(
+                proofs.credit + (started - entered), max(run.ceiling - proofs.total, 0.0)
+            )
         try:
             held = _superseded(
                 repo,
