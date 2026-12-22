@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
 )
 from claude_code_hooks_daemon.core.branch_reject_markers import STORE_MARKER
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 _STORE_LINE_INDEX = 1
 
@@ -137,7 +138,7 @@ def _main_checkout_holding(named: str) -> Path:
 def _tracked_config(named: str, repo: Path) -> Config:
     """``repo``'s project config, which must be tracked and leave the dispatch gate on."""
     config_path = Config.project_config_path(repo)
-    relative = config_path.relative_to(repo).as_posix()
+    relative = path_relative_to(config_path, repo).as_posix()
     tracked = config_path.is_file() and (
         run_git(repo, "ls-files", "--error-unmatch", "--", relative).returncode == 0
     )

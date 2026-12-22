@@ -548,7 +548,7 @@ class TestARequestFromAnotherRepository:
         _commit_config(
             other_repo, 'version: "2.0"\nbranches:\n  reject:\n    state_dir: custom/reject-state\n'
         )
-        store =RejectStore(other_repo / "custom" / "reject-state")
+        store = RejectStore(other_repo / "custom" / "reject-state")
         nonce, prompt = _request_into(store)
         assert handler.handle(_event(prompt)).decision == Decision.ALLOW
         assert store.read_dispatch(nonce) is not None
