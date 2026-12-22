@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.14] - 2026-12-21
+
+_Patch release: a linked worktree never builds, starts or talks to a daemon; removing a worktree of the daemon's own repository deletes its regenerable runtime files; `gh api` calls that change branch protection or rulesets are no longer read as remote branch deletes, but a DELETE of either is still refused; relay deploys replace the binary atomically; and `delete-branch`, the quarantine guard and `branch-sweep` each get a fix. No config keys added, removed or renamed; no handlers removed or renamed. One behaviour change to note: a Claude session whose project is a worktree of the daemon's own repository now runs without the daemon's guards (fail open, with advice to run from the main checkout)._
+
+### Changed
+
+- A linked git worktree, or a clone of the daemon placed inside one, never builds a venv, starts a daemon or talks to one an older version left there. The hooks skip the relay and give the "Not active in this linked git worktree" advice before any start, and `bin/hooks-daemon` refuses every verb there with exit 5, so the pre-push check falls back to the main checkout. A Claude session launched with a worktree of the daemon's own repository as its project therefore runs without the daemon's guards (fail open, with advice to run from the main checkout), where it used to start its own daemon; sub-agents in worktrees keep the main checkout's guards. The release acceptance gate (RELEASING.md Step 12.0) runs in a scratch clone inside the main checkout instead of the release worktree (Plan 00670; Addresses #1020).
+
+- In a linked worktree of the daemon's own repository, the removal gate (`worktree-reap`, `branch-sweep --clean`) treats these daemon runtime entries directly under `untracked/` as regenerable and deletes them with the worktree: `venv-*/`, `bin/`, `docs-qa/`, `*.lock`, `*.pid`, `*.sock` (only when no process holds it bound) and the interpreter and exec-bit caches. Anything a person put in `untracked/bin/` there is now deleted on removal. An entry that is a symlink or holds a git repository is still kept, as are every other name (spend ledger, cache sidecar, repair notes), everything outside `untracked/`, scratch, and every client project (Plan 00670; Addresses #1006).
+
+- The same gate now also deletes, in those worktrees only:
+
+  - the lint and test caches (`.mypy_cache/`, `.pytest_cache/` and `.ruff_cache/` at the root, and any `__pycache__/` outside `untracked/` holding only compiled files);
+  - `src/*.egg-info/`;
+  - `.claude/hooks-daemon/` when it holds only the `bin/hooks-daemon` link to the worktree's own tracked wrapper;
+  - under `untracked/`: `lsp-venv` (a directory, or a link to a sibling `venv-*`), `relay-build/`, `qa/`, `logs/`, `branch-inventory/`, `sweep-cache/`, `truth-changes/`, `stop-events.jsonl`, `cleanup_status.json`, the `.venv-bootstrap-*` log and result, `events-*.location`, and the named cache files;
+  - `tools/` holding only `shellcheck-*`;
+  - `relay-repair/` holding only its own state, log and lock files while neither lock is held;
+  - `release-artifacts/` when its body is the published body of the release it names and every other file is an asset of that release with the same GitHub sha256 digest (this asks GitHub, and keeps the entry when it cannot);
+  - `agent-reports/` when each file is byte-identical to a blob already on `origin/main` or an `origin/release/*` line.
+
+  Anything a person put in `untracked/logs/`, `qa/` or the other named directories (incident logs, for example) is now deleted on removal (Addresses #1006).
+
+### Fixed
+
+- R-GIT-PUSH-DELETE-REMOTE no longer refuses a `gh api` call that changes a setting and moves no ref (Addresses #1024; related: #851, #729, #757). That covers:
+
+  - a branch's protection or one of its documented sub-paths (`required_status_checks`, `/contexts`, `required_pull_request_reviews`, `required_signatures`, `enforce_admins`, `restrictions` and its `apps`, `teams` and `users`);
+  - a repository's or organisation's rulesets;
+  - a POST, PUT or PATCH, with any field or `--input` body, sent to them, also under `timeout <duration>`. A DELETE of protection or of a ruleset is refused, because it removes the cover against force pushes and branch deletes. A ruleset DELETE used to pass as a plain non-ref call.
+
+  A `branches/<name>/rename` route, a `git/refs` route, GraphQL, an expansion, a `..`, a second endpoint, and `timeout` in front of anything that can touch a ref are judged as before.
+
+- The same guard no longer refuses a message whose `printf` or `echo` text names `gh` and a delete word when that text is piped only to programs that read it, such as `teamchat` behind `timeout` and `cut`. Text piped on to a shell or `xargs` is still judged (#757 class).
+
+- An upgrade or provision while a hook runs through the relay no longer fails with `OSError: Text file busy`. Both relay deploy routes (build and download) wrote over the running binary in place. They now write the new relay to a temporary file beside it, make that executable and rename it over the old one, and a running relay keeps its old file. A deploy that cannot be put in place is reported as not deployed, with the "relay binary not updated" banner (repeated at the end of the upgrade), and leaves no temporary file behind. Where the relay path is a symlink (a symlink-mode worktree seed), the deploy now replaces the link with a real file, where it used to write through the link into the main checkout's binary. The advice in the banner, `bash .claude/provision.sh`, now also works while the relay runs, because provision goes through the same deploy (Addresses #528).
+
+- `delete-branch` proves a branch whose only commits off the default are clean merges of parents the default holds (a `ci/<topic>` merge later replaced by another merge of the same topic) without the patch-equivalence search that ran out of time on it; a merge carrying its own change still refuses (Plan 00669; Addresses #806).
+
+- `quarantine_artefact_read_guard` no longer denies a command whose argument holds a run of more than 255 bytes with no slash (a long `--reasons` text, for example): a path component past the file system's name limit names no file, so it is judged as missing instead of failing closed (Addresses #1023).
+
+- `branch-sweep --clean --remote` removes a remote-tracking ref that no configured remote owns (left by a removed remote) when the default branch's tracking ref holds its tip, and the local default branch too when there is one, by compare-and-swap on the tip it proved; a symbolic one is removed without touching its target, and any other is kept with its reason. Such refs had no route before (Addresses #1025).
+
 ## [3.80.13] - 2026-12-21
 
 _Patch release: `scratch retire` judges its own session first and no longer counts its own command as a user, install and upgrade exit 4 when the relay step fails, `verdicts.jsonl` and `stop-events.jsonl` record why a deny or stop went the way it did, the Stop path's git budgets follow host load, and a run of branch-hygiene and guard fixes lands. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._

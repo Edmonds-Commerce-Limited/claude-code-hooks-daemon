@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-21T16:15:44.343553+00:00'
+fetched_at: '2026-12-21T21:38:27.647654+00:00'
 fidelity: converted
-source_sha256: 03c3e8f51ccfd98ba3c7f3a5e8ebd8340de232e48f9d44e6cb939a2c7921493f
+source_sha256: 2656c9974f6c015a67e828d6b44e14378d19e0ddf03629b9bb277370d97a686c
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -217,6 +217,8 @@ your-project/
 ```
 
 Rules without [`paths` frontmatter](#path-specific-rules) are loaded at launch with the same priority as `.claude/CLAUDE.md`.
+
+A subdirectory's `.claude/rules/` files load [on demand](#how-claude-md-files-load), like that subdirectory's CLAUDE.md.
 
 Project rules are skipped if you exclude `project` from [`--setting-sources`](https://code.claude.com/docs/en/cli-reference). Before v2.1.211, rules that load on demand, including path-scoped rules and rules in nested `.claude/rules/` directories, loaded even when `project` was excluded.
 
@@ -682,9 +684,9 @@ Before v2.1.309, Claude Code didn't apply this limit to files that load on deman
 
 ### Instructions seem lost after `/compact`
 
-Project-root CLAUDE.md survives compaction: after `/compact`, Claude re-reads it from disk and re-injects it into the session. Nested CLAUDE.md files in subdirectories and rules with [`paths:` frontmatter](#path-specific-rules) load again on demand.
+Project-root CLAUDE.md survives compaction: after `/compact`, Claude re-reads it from disk and re-injects it into the session. Rules with [`paths:` frontmatter](#path-specific-rules) load again on demand, and so do a subdirectory's CLAUDE.md and `.claude/rules/` files.
 
-If an instruction disappeared after compaction, it was given only in conversation, lives in a nested CLAUDE.md that hasn't reloaded yet, or is a path-scoped rule that hasn't matched a file since. Add conversation-only instructions to CLAUDE.md to make them persist. See [What survives compaction](https://code.claude.com/docs/en/context-window.md#what-survives-compaction) for the full breakdown.
+If an instruction disappeared after compaction, it was given only in conversation or is in a file that loads on demand and hasn't loaded again yet. Add conversation-only instructions to CLAUDE.md to make them persist. See [What survives compaction](https://code.claude.com/docs/en/context-window.md#what-survives-compaction).
 
 See [Write effective instructions](#write-effective-instructions) for guidance on size, structure, and specificity.
 

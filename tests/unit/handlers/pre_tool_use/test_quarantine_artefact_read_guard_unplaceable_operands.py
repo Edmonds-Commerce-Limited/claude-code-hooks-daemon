@@ -196,3 +196,17 @@ def test_the_reported_controls_stay_allowed_with_no_advisory(
     result = handler.handle(payload)
     assert result.decision == Decision.ALLOW
     assert not result.context
+
+
+#: GitHub #1023: about 100 plain words with no slash, one component past NAME_MAX.
+_LONG_PROSE = " ".join(["one two three four five six seven eight nine ten"] * 10) + " end"
+
+
+@pytest.mark.parametrize("fixture", ["empty_project", "project_with_artefact"])
+def test_an_argument_too_long_to_be_a_file_name_is_allowed(
+    handler: QuarantineArtefactReadGuardHandler, request: pytest.FixtureRequest, fixture: str
+) -> None:
+    root: Path = request.getfixturevalue(fixture)
+    command = f"bin/hooks-daemon branch-reject request probe --reasons '{_LONG_PROSE}'"
+    payload = _hook_input("Bash", {"command": command}, cwd=root)
+    assert handler.handle(payload).decision == Decision.ALLOW

@@ -109,11 +109,13 @@ class TestNestedRepositoriesKeepTheWorktree:
 
 
 class TestSelfInstallRuntimeStoresAreNotLetThrough:
+    # ``untracked/bin/`` left this list with GitHub #1006 (coordinator ruling B on owner
+    # rule Q44): it is a named daemon runtime directory, regenerable unless it holds a
+    # repository or is a symlink (tests/unit/core/test_worktree_daemon_runtime.py).
     @pytest.mark.parametrize(
         "relative",
         [
             "untracked/cache-sidecar/rows.jsonl",
-            "untracked/bin/tool.sh",
             "untracked/relay-repair/notes.txt",
         ],
     )

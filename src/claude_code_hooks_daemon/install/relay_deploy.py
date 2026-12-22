@@ -24,6 +24,7 @@ import platform
 import shutil
 import subprocess  # nosec B404 - subprocess used only for the trusted, hardcoded rustc build invocation (no shell, no user input)
 import sys
+import tempfile
 import traceback
 import urllib.parse
 import urllib.request
@@ -403,6 +404,41 @@ def _reject_if_defective(target: Path, result: RelayDeployResult) -> RelayDeploy
     )
 
 
+def _install_executable(target: Path, data: bytes) -> str | None:
+    """Put ``data`` at ``target`` as an executable, atomically; None, or why it failed.
+
+    The bytes go to a temporary file beside ``target``, are flushed to disk, made
+    executable and renamed over it. Opening a running relay for writing fails with ETXTBSY
+    on Linux, whereas a rename leaves a process executing the old file on its old inode
+    (#528). On a failure the temporary file is removed and ``target`` is untouched.
+    """
+    try:
+        handle, temp_name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+    except OSError as exc:
+        return f"could not create a temporary file beside {target}: {exc}"
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.chmod(0o755)
+        temp.replace(target)
+    except OSError as exc:
+        _discard(temp)
+        return f"could not put the new relay in place at {target}: {exc}"
+    return None
+
+
+def _discard(temp: Path) -> None:
+    try:
+        temp.unlink(missing_ok=True)
+    except OSError as exc:
+        log_and_continue(_LOG, exc, reason=f"relay_deploy: {temp} could not be removed")
+
+
 def deploy_relay_from_build(
     daemon_dir: Path,
     project_root: Path,
@@ -461,8 +497,13 @@ def deploy_relay_from_build(
 
     target = resolve_relay_binary_path(project_root, transport)
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(built, target)
-    target.chmod(0o755)
+    try:
+        built_bytes = built.read_bytes()
+    except OSError as exc:
+        return RelayDeployResult(False, "build", (f"the built relay {built} is unreadable: {exc}",))
+    failure = _install_executable(target, built_bytes)
+    if failure is not None:
+        return RelayDeployResult(False, "build", (failure,))
     _write_route_marker(target, "build")
     return _reject_if_defective(
         target,
@@ -573,8 +614,9 @@ def deploy_relay_from_download(
 
     target = resolve_relay_binary_path(project_root, transport)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(binary_bytes)
-    target.chmod(0o755)
+    failure = _install_executable(target, binary_bytes)
+    if failure is not None:
+        return RelayDeployResult(False, "download", (failure,))
     _write_route_marker(target, "download")
     _write_digest_marker(target, actual_digest)
     return _reject_if_defective(

@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/permissions
-fetched_at: '2026-12-21T16:15:45.074692+00:00'
+fetched_at: '2026-12-21T21:38:28.122465+00:00'
 fidelity: converted
-source_sha256: 2219ae9df2cf0a002784c86c1fa19f4febcebfe4bd29b043123b802bf783c70f
+source_sha256: cbd1aec0e9dbded73030b2c1a77279f5e80394a536b38a689066d330e19d4ccb
 licence: unreviewed
 stale_after: '2027-03-21'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -599,8 +599,8 @@ Each row shows what a rule does in the `allow` list and in the `deny` list:
 
 | Rule | In `allow` | In `deny` |
 | :- | :- | :- |
-| `WebFetch` | Claude fetches without prompting you. Doesn't change which hosts sandboxed commands can reach. | Claude Code removes the `WebFetch` tool. Doesn't change which hosts sandboxed commands can reach. |
-| `WebFetch(domain:*)` | Claude fetches without prompting you, and sandboxed commands can reach any host. | Claude Code keeps the tool and refuses each fetch, and sandboxed commands can't reach any host. |
+| `WebFetch` | Claude fetches without a permission prompt. Doesn't change which hosts sandboxed commands can reach. | Claude Code removes the `WebFetch` tool. Doesn't change which hosts sandboxed commands can reach. |
+| `WebFetch(domain:*)` | Claude fetches without a permission prompt, and sandboxed commands can reach any host that your [sandbox settings](https://code.claude.com/docs/en/sandbox-reference.md#hosts-outside-your-allowed-domains) don't refuse. | Claude Code keeps the tool and refuses each fetch, and sandboxed commands can't reach any host. |
 
 The two forms also differ on reads of [artifacts](https://code.claude.com/docs/en/artifacts.md), the pages the Artifact tool publishes on claude.ai. A bare `WebFetch` deny or ask rule doesn't apply to Artifact tool reads. A `domain:` rule covering `claude.ai` or the `*.claudeusercontent.com` content host, such as `WebFetch(domain:claude.ai)` or `WebFetch(domain:*)`, denies each read or prompts before it.
 

@@ -319,12 +319,18 @@ def _checkout_guard_open(untracked_dir: Path, project_root: Path, *, honour_no_r
     answer. Builtins only, so this costs no spawn.
 
     For the relay guard, ``--no-relay`` re-entry also skips the block.
+
+    A checkout whose ``.git`` is a file (a linked worktree; a submodule too, which
+    only costs it the fast path) skips the block as well: a worktree never talks to
+    a daemon, not even one an older version left running in it (GitHub #1020).
+    ``init.sh`` then gives the worktree's own advice. One file test, no spawn.
     """
     below_root = _untracked_dir_below_root(untracked_dir, project_root)
     no_relay = '"${1:-}" != "--no-relay" && ' if honour_no_relay else ""
     return (
         '_rl_src="${BASH_SOURCE[0]}"\n'
-        f'if [[ {no_relay}"$_rl_src" == /*{_HOOKS_DIR_SEGMENT}* ]]; then\n'
+        f'if [[ {no_relay}"$_rl_src" == /*{_HOOKS_DIR_SEGMENT}* '
+        f'&& ! -f "${{_rl_src%{_HOOKS_DIR_SEGMENT}*}}/.git" ]]; then\n'
         f'    _rl_root="${{_rl_src%{_HOOKS_DIR_SEGMENT}*}}"\n'
         f'    _rl_dir="$_rl_root/{below_root}"\n'
     )
@@ -727,13 +733,15 @@ _PORTABLE_PATH_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/etc/", "/dev/", "/proc/
 #: were added because a naive `/foo/bar` match reported ordinary shell as
 #: machine-specific:
 #:
-#: - It must not FOLLOW a name character. `$_rl_dir/events` and
-#:   `CLAUDE/LLM-INSTALL.md` are a variable expansion and a relative path; only
-#:   their tail looks absolute.
+#: - It must not FOLLOW a name character or a closing brace. `$_rl_dir/events`,
+#:   `${_rl_root}/.git` and `CLAUDE/LLM-INSTALL.md` are two variable expansions
+#:   and a relative path; only their tail looks absolute.
 #: - Its first component must contain an alphanumeric, so the `/-` inside
 #:   `${_rl_sfx// /-}` — a substitution pattern, not a path — is not one.
 _ABSOLUTE_PATH = re.compile(
-    r"(?<![A-Za-z0-9_.$])" r"/[A-Za-z0-9._+-]*[A-Za-z0-9][A-Za-z0-9._+-]*" r"(?:/[A-Za-z0-9._+-]+)*"
+    r"(?<![A-Za-z0-9_.$}])"
+    r"/[A-Za-z0-9._+-]*[A-Za-z0-9][A-Za-z0-9._+-]*"
+    r"(?:/[A-Za-z0-9._+-]+)*"
 )
 
 

@@ -1308,22 +1308,31 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
-Run it in the release worktree, at the head CI is testing, with that worktree's
-own daemon running. The live-daemon tests talk to the daemon of the checkout they
-run in, and with none running there the gate fails them. Start it first from the
-worktree root (`./bin/hooks-daemon restart`), and resolve the interpreter for
-the worktree rather than for `/workspace`. This leaves the shared checkout and
-its daemon, which other sessions' hooks use, untouched.
+Run it in a throwaway clone, checked out at exactly the head CI is testing,
+with that clone's own daemon running. Record that commit in the release
+report. The live-daemon tests talk to the daemon of the checkout they run in,
+and with none running there the gate fails them. Never run the gate in the
+release worktree. A linked worktree never builds or starts a daemon (GitHub
+#1020), so `init.sh` and `bin/hooks-daemon` both refuse there. Also put the
+clone inside the main checkout's scratch directory, not inside a worktree,
+because a clone inside a worktree is refused the same way. This leaves the
+shared checkout and its daemon, which other sessions' hooks use, untouched.
 
 Every fix pushed to the release branch makes a new head, and the gate runs
-again on it: a pass on an earlier head does not carry over.
+again on it in a fresh clone: a pass on an earlier head does not carry over.
 
 ```bash
+# A clone at the exact release head, in this session's scratch directory
+# (inside the main checkout, never inside a worktree).
+HEAD_SHA="$(git -C untracked/worktrees/release-X.Y.Z rev-parse HEAD)"
+GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')"
+git clone --quiet /workspace "$GATE/clone" && cd "$GATE/clone" && git checkout --quiet --detach "$HEAD_SHA"
 # pytest needs the daemon's venv interpreter. Resolve it through the CANONICAL
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
 # banned pattern to warn against — no agent shell ever sets it; Plan 00192).
-# Run from the release worktree's root; the next line starts its daemon.
+# `repair` builds the clone's own venv; `restart` starts the clone's own daemon.
+./bin/hooks-daemon repair
 ./bin/hooks-daemon restart
 source scripts/lib/resolve_venv.sh
 PY="$(resolve_venv_python "$PWD")"
@@ -1335,6 +1344,8 @@ PY="$(resolve_venv_python "$PWD")"
 HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
 # Expected: 0 failed, 0 skipped. The pass COUNT is deliberately not stated —
 # see below.
+# Stop the clone's daemon when the gate is done; the scratch sweep removes the clone.
+./bin/hooks-daemon stop
 ```
 
 **Why no expected counts** (Plan 00250 Task 1.2). This block used to carry a
