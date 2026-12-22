@@ -343,3 +343,71 @@ class TestSizeStandDownsAreVisible:
         _stage(repo, "b.txt", "clean padding line here\n")
 
         assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+
+class TestACommitInAnotherIndexOrRepoIsJudgedOrWarnedAbout:
+    """The gate judges the index or repository the commit records, or says it did not."""
+
+    @staticmethod
+    def _judged_or_warned(result: Any) -> bool:
+        return result.decision == Decision.DENY or bool(result.context)
+
+    @staticmethod
+    def _other_repo(tmp_path: Path) -> Path:
+        other = tmp_path / "other"
+        other.mkdir()
+        _git(other, "init", "-q")
+        _git(other, "config", "user.email", "probe@example.invalid")
+        _git(other, "config", "user.name", "T")
+        _git(other, "config", "commit.gpgsign", "false")
+        (other / "README.md").write_text("# other\n")
+        _git(other, "add", "-A")
+        _git(other, "commit", "-q", "-m", "initial")
+        _stage(other, "s.txt", _BODY + _HIT)
+        return other
+
+    def test_an_alternate_index_file_is_judged_or_warned_about(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        alternate = repo / "alt.index"
+        (repo / "s.txt").write_text(_BODY + _HIT)
+        subprocess.run(
+            ["git", "-C", str(repo), "add", "s.txt"],
+            check=True,
+            capture_output=True,
+            env={**__import__("os").environ, "GIT_INDEX_FILE": str(alternate)},
+            timeout=git_setup_timeout(),
+        )
+
+        result = handler.handle(_commit(repo, f"GIT_INDEX_FILE={alternate} git commit -m x"))
+
+        assert self._judged_or_warned(result)
+
+    def test_git_dash_c_another_repository_is_judged_or_warned_about(
+        self, handler: SensitiveContentHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        other = self._other_repo(tmp_path)
+
+        result = handler.handle(_commit(repo, f"git -C {other} commit -m x"))
+
+        assert self._judged_or_warned(result)
+
+    def test_a_git_dir_and_work_tree_pair_is_judged_or_warned_about(
+        self, handler: SensitiveContentHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        other = self._other_repo(tmp_path)
+
+        result = handler.handle(
+            _commit(repo, f"git --git-dir={other}/.git --work-tree={other} commit -m x")
+        )
+
+        assert self._judged_or_warned(result)
+
+    def test_the_git_dir_environment_variable_is_judged_or_warned_about(
+        self, handler: SensitiveContentHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        other = self._other_repo(tmp_path)
+
+        result = handler.handle(_commit(repo, f"GIT_DIR={other}/.git git commit -m x"))
+
+        assert self._judged_or_warned(result)
