@@ -104,22 +104,74 @@ def empty_project(
     "command",
     [
         "cat $UNSET/*",
+        "cat $QDIR/*",
         "cat $HOME/notes/*.md",
-        "head -n 5 ${LOGDIR}/x*.log",
+        "cat $X/*.md",
+        "cat $X/*",
         "P=$(pwd) && cat $P/*",
     ],
 )
-def test_a_glob_under_an_unknown_directory_is_allowed_when_no_protected_file_exists(
+def test_a_glob_that_may_match_a_protected_name_is_denied_with_no_file_in_the_project(
+    handler: QuarantineArtefactReadGuardHandler,
+    empty_project: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "a-opus-security-DETAIL.md").write_text("raw")
+    monkeypatch.setenv("QDIR", str(outside))
+    assert _decision(handler, empty_project, command) == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $X/*.log",
+        "cat $X/*.txt",
+        "cat ${LOGDIR}/x*.json",
+        'cat "$X"/*.log',
+        "cat $X/sub/*.txt",
+        "cat $D/*.log",
+    ],
+)
+def test_a_glob_whose_name_cannot_match_a_protected_pattern_is_allowed(
     handler: QuarantineArtefactReadGuardHandler, empty_project: Path, command: str
 ) -> None:
+    handler._mode = "replace"
+    handler._quarantine_artefact_globs = ["*-DETAIL.md"]
     assert _decision(handler, empty_project, command) == Decision.ALLOW
 
 
-def test_a_glob_under_an_unknown_directory_is_not_judged_without_an_index(
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $X/*.md",
+        "cat $X/*",
+        "cat $X*.log",
+        "cat ${X}.log",
+        "cat $D/$N*.log",
+        "cat $D/{a,b}.log",
+        "cat $D/[ab]*.log",
+        "cat $X/*.[lm]*",
+    ],
+)
+def test_a_glob_that_may_match_a_protected_pattern_is_denied_when_unsure(
+    handler: QuarantineArtefactReadGuardHandler, empty_project: Path, command: str
+) -> None:
+    handler._mode = "replace"
+    handler._quarantine_artefact_globs = ["*-DETAIL.md"]
+    assert _decision(handler, empty_project, command) == Decision.DENY
+
+
+def test_a_glob_under_an_unknown_directory_is_denied_without_an_index(
     handler: QuarantineArtefactReadGuardHandler,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(guard, "resolve_project_root", lambda: None)
-    verdict = handler._bash_mention("cat $UNSET/*", handler._effective_globs(), str(tmp_path))
-    assert verdict == guard._NOT_JUDGED_PATTERN
+    verdict = handler._bash_mention(
+        "cat $HOME/notes/*.md", handler._effective_globs(), str(tmp_path)
+    )
+    assert verdict is not None
+    assert verdict != guard._NOT_JUDGED_PATTERN
