@@ -1,0 +1,297 @@
+"""Crash durability of the hold store: fsync order and reconcile (GitHub #1060, S1, item B).
+
+A crash can stop a hold or a restore between its steps. Every record is reconciled under the
+store lock, on ``list`` and on ``hold``, from what is actually on disk; no branch deletes
+content.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core import scratch_hold_store
+from claude_code_hooks_daemon.core.scratch_hold_store import (
+    HeldRecord,
+    HoldLimits,
+    HoldRefused,
+    HoldStore,
+)
+
+NOW = 1_800_000_000.0
+
+
+@pytest.fixture
+def scratch(tmp_path: Path) -> Path:
+    root = tmp_path / "main" / "untracked" / "scratch"
+    root.mkdir(parents=True)
+    return root
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> HoldStore:
+    return HoldStore(tmp_path / "main" / "untracked" / "scratch-held", HoldLimits(10, 10**6))
+
+
+def _entry(scratch: Path, name: str = "note") -> Path:
+    entry = scratch / name
+    entry.mkdir()
+    (entry / "a.txt").write_text("hello")
+    return entry
+
+
+def _record_path(store: HoldStore, hold_id: str) -> Path:
+    return store.path / hold_id / "record.json"
+
+
+def _read(store: HoldStore, hold_id: str) -> dict[str, object]:
+    loaded: dict[str, object] = json.loads(_record_path(store, hold_id).read_text())
+    return loaded
+
+
+def _patch(store: HoldStore, hold_id: str, **fields: object) -> None:
+    data = _read(store, hold_id)
+    data.update(fields)
+    _record_path(store, hold_id).write_text(json.dumps(data))
+
+
+def _held(store: HoldStore, scratch: Path) -> HeldRecord:
+    _entry(scratch)
+    return store.hold(scratch, "note", now=NOW)
+
+
+def _give_back(store: HoldStore, record: HeldRecord, scratch: Path) -> None:
+    """Put the content back at the origin: the rename never happened."""
+    (store.path / record.hold_id / "content").rename(scratch / record.entry_name)
+
+
+def _reconcile_via_list(store: HoldStore, scratch: Path) -> None:
+    store.list()
+
+
+def _reconcile_via_hold(store: HoldStore, scratch: Path) -> None:
+    _entry(scratch, "other")
+    store.hold(scratch, "other", now=NOW)
+
+
+VIA = pytest.mark.parametrize(
+    "reconcile", [_reconcile_via_list, _reconcile_via_hold], ids=["list", "hold"]
+)
+Reconcile = Callable[[HoldStore, Path], None]
+
+
+class TestRecordDurability:
+    def _watch(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        events: list[str] = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+
+        def fsync(fd: int) -> None:
+            events.append(f"fsync {Path(f'/proc/self/fd/{fd}').readlink()}")
+            real_fsync(fd)
+
+        def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            events.append(f"replace {dst}")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        monkeypatch.setattr(os, "replace", replace)
+        return events
+
+    def test_the_temp_file_is_synced_before_the_replace_and_the_id_directory_after(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events = self._watch(monkeypatch)
+        record = _held(store, scratch)
+        directory = str(store.path / record.hold_id)
+        replace = events.index(f"replace {directory}/record.json")
+        assert f"fsync {directory}/record.json.tmp" in events[:replace]
+        assert f"fsync {directory}" in events[replace:]
+
+    def test_the_store_directory_is_synced_after_it_is_created(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events = self._watch(monkeypatch)
+        _held(store, scratch)
+        assert f"fsync {store.path}" in events
+
+
+class TestReconcile:
+    @VIA
+    def test_moving_with_content_becomes_held(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="moving")
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "held"
+        assert (store.path / record.hold_id / "content" / "a.txt").read_text() == "hello"
+
+    @VIA
+    def test_moving_with_no_content_drops_only_the_scaffolding(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _give_back(store, record, scratch)
+        _patch(store, record.hold_id, state="moving")
+        reconcile(store, scratch)
+        assert not (store.path / record.hold_id).exists()
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+
+    @VIA
+    def test_moving_with_content_and_the_origin_name_taken_is_contested(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="moving")
+        _entry(scratch)
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "contested"
+        assert (store.path / record.hold_id / "content" / "a.txt").exists()
+        assert (scratch / "note" / "a.txt").exists()
+
+    @VIA
+    def test_moving_with_content_in_neither_place_is_contested_and_kept(
+        self, store: HoldStore, scratch: Path, tmp_path: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        (store.path / record.hold_id / "content").rename(tmp_path / "elsewhere")
+        _patch(store, record.hold_id, state="moving")
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "contested"
+
+    @VIA
+    def test_restoring_with_no_content_is_restored(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="restoring", restoring_to=str(scratch / "note"))
+        (store.path / record.hold_id / "content").rename(scratch / "note")
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "restored"
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert all(each.hold_id != record.hold_id for each in store.list().records)
+
+    @VIA
+    def test_restoring_with_content_and_no_destination_is_held(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="restoring", restoring_to=str(scratch / "note"))
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "held"
+        assert (store.path / record.hold_id / "content" / "a.txt").exists()
+
+    @VIA
+    def test_restoring_with_content_and_the_destination_present_is_contested(
+        self, store: HoldStore, scratch: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="restoring", restoring_to=str(scratch / "note"))
+        _entry(scratch)
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "contested"
+        assert (store.path / record.hold_id / "content" / "a.txt").exists()
+        assert (scratch / "note" / "a.txt").exists()
+
+    @VIA
+    def test_restoring_with_content_in_neither_place_is_contested_and_kept(
+        self, store: HoldStore, scratch: Path, tmp_path: Path, reconcile: Reconcile
+    ) -> None:
+        record = _held(store, scratch)
+        _patch(store, record.hold_id, state="restoring", restoring_to=str(scratch / "note"))
+        (store.path / record.hold_id / "content").rename(tmp_path / "elsewhere")
+        reconcile(store, scratch)
+        assert _read(store, record.hold_id)["state"] == "contested"
+
+    def test_listing_an_absent_store_does_not_create_it(self, store: HoldStore) -> None:
+        assert store.list().count == 0
+        assert not store.path.exists()
+
+
+class TestTornRecords:
+    def _tear(self, store: HoldStore, scratch: Path, text: str) -> HeldRecord:
+        record = _held(store, scratch)
+        _record_path(store, record.hold_id).write_text(text)
+        return record
+
+    @pytest.mark.parametrize("text", ["", '{"state": "hel'])
+    def test_a_torn_record_with_content_is_listed_with_its_path(
+        self, store: HoldStore, scratch: Path, text: str
+    ) -> None:
+        record = self._tear(store, scratch, text)
+        listing = store.list()
+        assert record.hold_id in listing.torn
+        assert listing.torn_content == (store.path / record.hold_id / "content",)
+
+    def test_a_torn_record_restores_to_an_explicit_destination_and_name(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        record = self._tear(store, scratch, "")
+        restored = store.restore(record.hold_id, to=scratch, name="back")
+        assert restored.path == scratch / "back"
+        assert (scratch / "back" / "a.txt").read_text() == "hello"
+        assert store.list().count == 0
+
+    def test_a_torn_record_needs_both_a_destination_and_a_name(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        record = self._tear(store, scratch, "")
+        with pytest.raises(HoldRefused, match="destination"):
+            store.restore(record.hold_id)
+        with pytest.raises(HoldRefused, match="destination"):
+            store.restore(record.hold_id, to=scratch)
+        assert (store.path / record.hold_id / "content" / "a.txt").exists()
+
+    def test_a_torn_restore_never_replaces_a_name_that_is_taken(
+        self, store: HoldStore, scratch: Path
+    ) -> None:
+        record = self._tear(store, scratch, "")
+        _entry(scratch, "back")
+        with pytest.raises(HoldRefused, match="exists"):
+            store.restore(record.hold_id, to=scratch, name="back")
+        assert (store.path / record.hold_id / "content" / "a.txt").exists()
+
+
+class TestRestoreRecordsItsIntent:
+    def test_restoring_and_its_destination_are_on_disk_before_the_rename(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+        seen: list[dict[str, object]] = []
+        real = scratch_hold_store._rename_between
+
+        def watching(src_dir: Path, src: str, dst_dir: Path, dst: str) -> None:
+            seen.append(_read(store, record.hold_id))
+            real(src_dir, src, dst_dir, dst)
+
+        monkeypatch.setattr(scratch_hold_store, "_rename_between", watching)
+        store.restore(record.hold_id)
+        assert seen[0]["state"] == "restoring"
+        assert seen[0]["restoring_to"] == str(scratch / "note")
+        assert _read(store, record.hold_id)["state"] == "restored"
+
+    def test_a_restore_that_stops_after_the_rename_reads_as_restored(
+        self, store: HoldStore, scratch: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = _held(store, scratch)
+
+        real_write = store._write_record
+
+        def write(hold_id: str, data: dict[str, object]) -> None:
+            if data["state"] == "restored":
+                raise KeyboardInterrupt("the process stopped after the rename")
+            real_write(hold_id, data)
+
+        monkeypatch.setattr(store, "_write_record", write)
+        with pytest.raises(KeyboardInterrupt):
+            store.restore(record.hold_id)
+        monkeypatch.undo()
+        assert _read(store, record.hold_id)["state"] == "restoring"
+        assert store.list().count == 0
+        assert _read(store, record.hold_id)["state"] == "restored"
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
