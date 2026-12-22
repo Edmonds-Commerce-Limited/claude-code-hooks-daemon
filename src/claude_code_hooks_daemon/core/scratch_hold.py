@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, walk_entry
 from claude_code_hooks_daemon.core.worktree_side import read_origin_marker
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import read_gitdir_value
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 _LOG = logging.getLogger(__name__)
 
@@ -112,8 +113,7 @@ def _is_under(target: str, base: Path) -> bool:
     text = target.removesuffix(_DELETED_SUFFIX)
     if not text.startswith("/"):
         return False
-    path = Path(text)
-    return path == base or base in path.parents
+    return path_is_relative_to(Path(text), base)
 
 
 def _own_pid(directory: Path) -> bool:

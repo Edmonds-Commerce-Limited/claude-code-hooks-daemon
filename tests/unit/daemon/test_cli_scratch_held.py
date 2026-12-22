@@ -18,7 +18,7 @@ from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_sweep
 NOW = 1_800_000_000.0
 
 
-def _args(repo: Path, action: str, **extra: object) -> argparse.Namespace:
+def _args(repo: Path, action: str | None, **extra: object) -> argparse.Namespace:
     values: dict[str, object] = {
         "project_root": repo,
         "scratch_action": action,
