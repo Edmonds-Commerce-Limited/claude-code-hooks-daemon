@@ -114,41 +114,122 @@ _MKPLAN_VERBS: frozenset[str] = frozenset({_MKPLAN_NAME})
 _NOT_A_NEW_PLAN_FLAGS: frozenset[str] = frozenset({"--journal", "--help", "-h"})
 #: How deep ``bash -c`` code inside ``bash -c`` code is read; deeper counts as a run.
 _MAX_NESTED_SHELLS = 8
+#: Commands whose operands are data, never run: the helper's name there runs nothing,
+#: unless the command's output feeds something in its pipeline that runs its input.
+_DATA_VERBS: frozenset[str] = frozenset(
+    {
+        "echo",
+        "printf",
+        "git",
+        "gh",
+        "teamchat",
+        "grep",
+        "rg",
+        "ugrep",
+        "ls",
+        "cat",
+        "wc",
+        "head",
+        "tail",
+        "diff",
+        "stat",
+        "realpath",
+        "readlink",
+        "basename",
+        "dirname",
+        "test",
+        "[",
+    }
+)
+#: Commands that run what they read on standard input or are handed as operands.
+_INPUT_RUNNERS: frozenset[str] = frozenset({"xargs", "parallel"})
+#: Shell options whose value is the next word, so that word is not the script.
+_SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
+    {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
+)
+#: A git configuration value that defines a shell alias (``alias.x=!cmd``).
+_GIT_SHELL_ALIAS_PREFIX = "alias."
 
 
 def runs_new_plan(command: str, depth: int = 0) -> bool:
     """Whether ``command`` runs the plan scaffolder to make a new plan (#1058).
 
-    Only a command that RUNS the helper counts: as the verb (after ``cd ... &&``,
-    assignments, ``env``, ``timeout`` and the like), as the script a shell is given
-    (``bash mkplan.bash``), or inside the code a shell is handed (``bash -c '...'``).
-    The helper's name inside an argument, such as a commit message or a chat body,
-    runs nothing. A run with ``--journal``, ``--help`` or ``-h`` makes no plan.
+    The helper's name is judged per simple command, and the reading fails CLOSED: a
+    command whose operands name the helper counts as a run unless its verb only takes
+    data (``git commit -m``, ``echo``, a chat body) and nothing in its pipeline runs
+    its output. The helper as the verb counts (after ``cd ... &&``, assignments and
+    wrappers), as does a shell's script operand, and code a shell is handed is read
+    the same way. A run of the helper itself with ``--journal``, ``--help`` or ``-h``
+    makes no plan.
     """
     if _MKPLAN_NAME not in command:
         return False
     if depth > _MAX_NESTED_SHELLS:
         return True
     for lift in (False, True):
-        for simple in simple_commands(command, known_verbs=_MKPLAN_VERBS, lift=lift):
-            if _runs_the_helper(simple):
+        commands = simple_commands(command, known_verbs=_MKPLAN_VERBS, lift=lift)
+        fed = {simple.group for simple in commands if _runs_its_input(simple)}
+        for simple in commands:
+            code = nested_command_strings(simple)
+            if _runs_the_helper(simple, code, fed_to_a_runner=simple.group in fed):
                 return True
-            if any(runs_new_plan(code, depth + 1) for code in nested_command_strings(simple)):
+            if any(runs_new_plan(text, depth + 1) for text in code):
                 return True
     return False
 
 
-def _runs_the_helper(simple: SimpleCommand) -> bool:
+def _shell_script(simple: SimpleCommand) -> str | None:
+    """The script operand a shell is given, past its options; None when it reads stdin."""
+    skip_next = False
+    for operand in simple.file_operands:
+        if skip_next:
+            skip_next = False
+        elif operand in _SHELL_OPTIONS_WITH_VALUE:
+            skip_next = True
+        elif not operand.startswith(("-", "+")):
+            return operand
+    return None
+
+
+def _runs_its_input(simple: SimpleCommand) -> bool:
+    """Whether ``simple`` runs what its pipeline feeds it (``| bash``, ``| xargs``)."""
+    if simple.verb in _INPUT_RUNNERS:
+        return True
+    return (
+        simple.verb in SHELL_INTERPRETERS
+        and not nested_command_strings(simple)
+        and _shell_script(simple) is None
+    )
+
+
+def _runs_the_helper(simple: SimpleCommand, code: list[str], *, fed_to_a_runner: bool) -> bool:
     """Whether one simple command runs the helper without a no-new-plan flag."""
-    operands = simple.operands
-    if simple.verb != _MKPLAN_NAME:
-        script = next((op for op in operands if not op.startswith("-")), None)
-        if simple.verb not in SHELL_INTERPRETERS or script is None:
-            return False
-        if script.rsplit("/", 1)[-1] != _MKPLAN_NAME or "-c" in operands:
-            return False
-        operands = operands[operands.index(script) + 1 :]
-    return not _NOT_A_NEW_PLAN_FLAGS.intersection(operands)
+    if simple.verb == _MKPLAN_NAME:
+        return not _NOT_A_NEW_PLAN_FLAGS.intersection(simple.operands)
+    mentions = [operand for operand in simple.operands if _MKPLAN_NAME in operand]
+    if not mentions:
+        return False
+    if simple.verb in SHELL_INTERPRETERS:
+        return _shell_runs_the_helper(simple, code, mentions)
+    if simple.verb == "git" and any(
+        op.startswith(_GIT_SHELL_ALIAS_PREFIX) and "!" in op for op in mentions
+    ):
+        return True
+    return fed_to_a_runner or simple.verb not in _DATA_VERBS
+
+
+def _shell_runs_the_helper(simple: SimpleCommand, code: list[str], mentions: list[str]) -> bool:
+    """A shell names the helper: as its script, outside its ``-c`` code, or on stdin."""
+    if code:
+        # The code itself is read by the caller; a name anywhere else (``$0``) is a run.
+        return any(mention not in code for mention in mentions)
+    script = _shell_script(simple)
+    if script is None or script.rsplit("/", 1)[-1] != _MKPLAN_NAME:
+        return True
+    rest = simple.operands[simple.operands.index(script) + 1 :]
+    return not _NOT_A_NEW_PLAN_FLAGS.intersection(rest)
+
+
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
 _READ_ONLY_ROUTE = (
     "A dispatch with no worktree isolation still passes when the agent cannot write: "
