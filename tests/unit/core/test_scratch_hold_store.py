@@ -168,6 +168,76 @@ class TestLimits:
         assert store.list().count == 1
 
 
+class TestHeldShare:
+    """A full store names the held share and the route out (GitHub #1060, S1)."""
+
+    def test_a_refusal_at_the_byte_limit_names_the_held_share_and_the_route(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        store = _store(tmp_path, events, size=15)
+        _entry(scratch, "one")
+        _entry(scratch, "two")
+        store.hold(scratch, "one", now=NOW)
+        with pytest.raises(HoldRefused) as caught:
+            store.hold(scratch, "two", now=NOW)
+        text = str(caught.value)
+        assert "held share" in text
+        assert "15 bytes" in text
+        assert "restore-held" in text
+        assert "nothing expires held content" in text
+        reason = str(next(e for e in _events(events) if e["event"] == "scratch-hold-refused"))
+        assert "restore-held" in reason
+
+    def test_a_refusal_at_the_id_limit_names_the_route_too(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        store = _store(tmp_path, events, ids=1)
+        _entry(scratch, "one")
+        _entry(scratch, "two")
+        store.hold(scratch, "one", now=NOW)
+        with pytest.raises(HoldRefused, match="restore-held"):
+            store.hold(scratch, "two", now=NOW)
+
+    def test_the_listing_knows_when_a_limit_is_reached(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        _entry(scratch, "one")
+        store = _store(tmp_path, events, size=15)
+        assert not store.list().full
+        store.hold(scratch, "one", now=NOW)
+        assert store.list().full
+
+    def test_read_held_share_reads_without_creating_or_locking_the_store(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "main" / "untracked" / "scratch-held"
+        listing = scratch_hold_store.read_held_share(path, HoldLimits(3, 9))
+        assert (listing.count, listing.bytes, listing.limits) == (0, 0, HoldLimits(3, 9))
+        assert not path.exists()
+
+    def test_read_held_share_counts_what_is_held(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        _entry(scratch, "one")
+        store = _store(tmp_path, events)
+        store.hold(scratch, "one", now=NOW)
+        listing = scratch_hold_store.read_held_share(store.path, store.limits)
+        assert (listing.count, listing.bytes) == (1, 15)
+
+    def test_the_status_line_shows_ids_and_bytes_beside_their_own_limits(self) -> None:
+        listing = scratch_hold_store.HoldListing(2, 30, NOW, HoldLimits(500, 1000), ())
+        (line,) = scratch_hold_store.hold_status_lines(listing)
+        assert "held: 2 ids / 30 bytes (limits 500 ids / 1000 bytes)" in line
+        assert "not counted in the scratch cap" in line
+        assert "restore-held" not in line
+
+    def test_a_full_store_status_names_the_route_out(self) -> None:
+        listing = scratch_hold_store.HoldListing(2, 30, NOW, HoldLimits(2, 1000), ())
+        text = " ".join(scratch_hold_store.hold_status_lines(listing))
+        assert "restore-held" in text
+        assert "nothing expires held content" in text
+
+
 class TestList:
     def test_an_empty_store_lists_nothing_and_shows_the_limits(
         self, tmp_path: Path, events: Path

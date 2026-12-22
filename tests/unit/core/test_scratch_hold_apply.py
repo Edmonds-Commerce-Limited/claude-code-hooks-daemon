@@ -171,6 +171,58 @@ def test_at_the_id_limit_the_next_hold_is_refused_as_store_full(
     assert len(remaining) == 1
 
 
+def test_the_per_pass_byte_budget_skips_further_holds_and_reports_them(
+    gp: GitProject, worktree: Path, proc: Path
+) -> None:
+    now = time.time() + 3 * _DAY
+    (gp.project / ".claude" / "hooks-daemon.yaml").write_text(
+        "scratch:\n  hold_pass_max_bytes: 15\n"
+    )
+    _note(worktree, "one", now)
+    _note(worktree, "two", now)
+    result = _apply(gp, now, proc)
+    assert len(result.held) == 1
+    assert result.held_bytes == len(b"plain note")
+    assert sum(1 for _name, why in result.skipped if "per-pass byte budget" in why) == 1
+    assert result.deleted == 0
+    remaining = [p for p in (worktree / "untracked" / "scratch").iterdir() if p.is_dir()]
+    assert len(remaining) == 1
+    assert (remaining[0] / "note.txt").read_bytes() == b"plain note"
+    assert _events(gp, "scratch-hold-refused") == []
+
+
+def test_a_skipped_hold_is_taken_by_the_next_pass(
+    gp: GitProject, worktree: Path, proc: Path
+) -> None:
+    now = time.time() + 3 * _DAY
+    (gp.project / ".claude" / "hooks-daemon.yaml").write_text(
+        "scratch:\n  hold_pass_max_bytes: 15\n"
+    )
+    _note(worktree, "one", now)
+    _note(worktree, "two", now)
+    _apply(gp, now, proc)
+    second = _apply(gp, now, proc)
+    assert len(second.held) == 1
+    assert _store(gp).list().count == 2
+
+
+def test_the_budget_is_shared_by_every_root_of_one_pass(
+    gp: GitProject, worktree: Path, proc: Path
+) -> None:
+    now = time.time() + 3 * _DAY
+    other = gp.tree.base / "wt-two"
+    git(gp.project, "worktree", "add", "-q", "-b", "topic2", str(other))
+    mark_origin(other, gp.project)
+    (gp.project / ".claude" / "hooks-daemon.yaml").write_text(
+        "scratch:\n  hold_pass_max_bytes: 15\n"
+    )
+    _note(worktree, "one", now)
+    _note(other, "two", now)
+    result = _apply(gp, now, proc)
+    assert len(result.held) == 1
+    assert sum(1 for _name, why in result.skipped if "per-pass byte budget" in why) == 1
+
+
 def test_one_entrys_oserror_does_not_end_the_pass(
     gp: GitProject, worktree: Path, proc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,8 +261,7 @@ def test_the_status_lines_show_held_ids_bytes_the_oldest_and_the_limits(
     _note(worktree, "note", now)
     _apply(gp, now, proc)
     text = "\n".join(hold_status_lines(_store(gp).list()))
-    assert "1 of 500 ids" in text
-    assert f"{len(b'plain note')} of 1000000000 bytes" in text
+    assert f"held: 1 ids / {len(b'plain note')} bytes (limits 500 ids / 1000000000 bytes)" in text
     assert "oldest held" in text
 
 
@@ -218,4 +269,7 @@ def test_the_status_lines_of_an_empty_store_say_nothing_is_held() -> None:
     from claude_code_hooks_daemon.core.scratch_hold_store import HoldListing, hold_status_lines
 
     empty = HoldListing(0, 0, None, HoldLimits(5, 9), ())
-    assert hold_status_lines(empty) == ["Held scratch: 0 of 5 ids, 0 of 9 bytes; oldest held: none"]
+    assert hold_status_lines(empty) == [
+        "Held scratch: held: 0 ids / 0 bytes (limits 5 ids / 9 bytes); oldest held: none; "
+        "not counted in the scratch cap"
+    ]
