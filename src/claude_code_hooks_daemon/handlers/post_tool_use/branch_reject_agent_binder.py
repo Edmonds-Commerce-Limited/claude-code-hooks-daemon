@@ -118,7 +118,9 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
         tool_use_id = _text(hook_input, HookInputField.TOOL_USE_ID)
         try:
             root = self._project_root()
-            store = resolve_store(_text(tool_input_of(hook_input), _PROMPT_FIELD), root, self._branches)
+            store = resolve_store(
+                _text(tool_input_of(hook_input), _PROMPT_FIELD), root, self._branches
+            )
             logger.info("branch-reject agent binder: binding in store %s", store.root)
             own = session_store(root, self._branches)
             if store.root != own.root:

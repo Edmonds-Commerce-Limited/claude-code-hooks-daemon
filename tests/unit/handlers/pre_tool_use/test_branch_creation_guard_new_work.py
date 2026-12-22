@@ -215,7 +215,7 @@ class TestOnlyRunningTheHelperIsNewWork:
     def test_the_same_commit_inside_bash_c_is_not_new_work(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         command = (
-            "bash -c 'set -euo pipefail; cd /workspace && git commit -m \"subject\" "
+            'bash -c \'set -euo pipefail; cd /workspace && git commit -m "subject" '
             '-m "body naming mkplan.bash" -- PLAN.md && git push\''
         )
         assert not _is_refused(handler, _bash(command))

@@ -123,9 +123,7 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
                     store = resolve_store_path(pointer.store, root, self._branches)
                     repo = store_repository(store)
                 except RejectRefusedError:
-                    self._warn_if_stranded(
-                        facts.first_user_text, session, "its pointer is refused"
-                    )
+                    self._warn_if_stranded(facts.first_user_text, session, "its pointer is refused")
                     raise
             logger.info("branch-reject verdict recorder: recording in store %s", store.root)
             # Only a vote-3 complete consults these: its cited work must resolve, in the
