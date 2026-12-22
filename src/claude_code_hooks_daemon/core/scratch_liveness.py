@@ -22,9 +22,10 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 from bisect import bisect_left
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -571,6 +572,23 @@ class _Record:
     pid: int | None
     pid_start: int | None
     recorded_at: float | None
+    session_id: str | None = None
+    task_id: str | None = None
+
+
+#: The record fields naming a ``run_in_background`` task's session and task id.
+SESSION_ID_KEY = "session_id"
+TASK_ID_KEY = "background_task_id"
+
+#: An id usable as one path component: anything else (a ``/``, ``..``, a glob
+#: character) never locates a task file, so the record keeps its hold.
+_PLAIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+def _plain_id(record: Mapping[str, object], key: str) -> str | None:
+    """``record[key]`` when it is a plain id string, else None (never an error)."""
+    value = record.get(key)
+    return value if isinstance(value, str) and _PLAIN_ID.fullmatch(value) else None
 
 
 def _parse_record(record: object) -> _Record | None:
@@ -585,7 +603,149 @@ def _parse_record(record: object) -> _Record | None:
     pid = _optional_int(record, PID_KEY)
     if pid is not None and pid <= 0:
         raise ValueError(f"has a non-positive {PID_KEY}")
-    return _Record(command, pid, _optional_int(record, PID_START_KEY), _optional_time(record))
+    return _Record(
+        command,
+        pid,
+        _optional_int(record, PID_START_KEY),
+        _optional_time(record),
+        _plain_id(record, SESSION_ID_KEY),
+        _plain_id(record, TASK_ID_KEY),
+    )
+
+
+#: The line Claude Code appends to a ``run_in_background`` task's output file when the
+#: command ends. The output layout (:func:`default_task_output_roots`) is undocumented:
+#: a change to it only ever makes this find nothing, which keeps today's hold.
+_TASK_EXIT_MARKER = re.compile(r"\[exited with code -?\d+\]")
+
+#: How much of a task output file's end is read for the marker.
+_TASK_TAIL_BYTES = 4096
+
+
+def default_task_output_roots() -> tuple[Path, ...]:
+    """Where Claude Code keeps per-session task output: ``<tmp>/claude-<uid>``.
+
+    Undocumented, read only as a positive end signal (#1017): a root that is absent
+    or laid out differently locates no task file, and the record keeps its hold.
+    """
+    uid = os.getuid()
+    bases = [os.environ.get("CLAUDE_CODE_TMPDIR"), "/tmp"]
+    roots = [Path(base) / f"claude-{uid}" for base in bases if base]
+    return tuple(dict.fromkeys(roots))
+
+
+#: A command that may leave a child running after its own shell ends: a single ``&``
+#: (not ``&&``, ``2>&1`` or ``&>``), a detaching or scheduling tool, ``tmux``/``screen``
+#: with a ``-d`` option, or any container ``run``/``start``/``compose up`` (a bind
+#: mount is used by the runtime's process, which the /proc scans cannot attribute).
+#: The exit marker proves only that the top shell ended, so such a record never
+#: releases on it.
+_COMMAND_WORD = r"(?:^|[\s;|(`])(?:\S*/)?"
+_DETACHES = re.compile(
+    r"(?<![>&<|])&(?![>&])"
+    rf"|{_COMMAND_WORD}(?:nohup|setsid|disown|daemon|daemonize|start-stop-daemon"
+    r"|systemd-run|at|batch|coproc)(?=[\s;)]|$)"
+    rf"|{_COMMAND_WORD}(?:tmux|screen)(?:\s[^;&|\n]*)?\s-[A-Za-z]*d"
+    rf"|{_COMMAND_WORD}(?:docker|podman|nerdctl)(?:\s[^;&|\n]*)?\s(?:run|start|up)(?=[\s;)]|$)"
+    rf"|{_COMMAND_WORD}(?:docker-compose|podman-compose)(?=[\s;)]|$)"
+)
+
+
+def _private_dir(path: Path, uid: int) -> bool:
+    """Whether ``path`` is a real directory ``uid`` owns that no other user may write."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{path} could not be read", level=logging.DEBUG)
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == uid
+        and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    )
+
+
+def _task_output(record: _Record, roots: Sequence[Path]) -> Path | None:
+    """The one private task output file of ``record``; None when not exactly one is sure.
+
+    Every directory from a root down to the file must be :func:`_private_dir`, so no
+    other local user can plant or redirect it. A candidate that exists but fails that is
+    a doubt, which leaves the task unidentified.
+    """
+    if record.session_id is None or record.task_id is None:
+        return None
+    uid = os.getuid()
+    found: list[Path] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        if not _private_dir(root, uid):
+            return None
+        try:
+            slugs = [Path(entry.path) for entry in os.scandir(root)]
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{root} could not be listed", level=logging.DEBUG)
+            return None
+        for slug in slugs:
+            output = slug / record.session_id / "tasks" / f"{record.task_id}.output"
+            if not os.path.lexists(output):
+                continue
+            chain = (slug, slug / record.session_id, output.parent)
+            if not all(_private_dir(directory, uid) for directory in chain):
+                return None
+            found.append(output)
+    return found[0] if len(found) == 1 else None
+
+
+def _read_tail(path: Path) -> str | None:
+    """The last :data:`_TASK_TAIL_BYTES` of a regular file we own, never via a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{path} could not be opened", level=logging.DEBUG)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        start = max(info.st_size - _TASK_TAIL_BYTES, 0)
+        handle.seek(start)
+        data = handle.read()
+    if start > 0:
+        # The cut may fall inside a line, or inside a character: drop that partial line.
+        data = data.partition(b"\n")[2]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        log_and_continue(logger, exc, reason=f"{path} is not UTF-8", level=logging.DEBUG)
+        return None
+
+
+def _task_exited(record: _Record, roots: Sequence[Path]) -> bool:
+    """Whether the task output proves ``record``'s command ended; False on every doubt.
+
+    The file is ``<root>/<project slug>/<session>/tasks/<task>.output``. The slug is
+    not recorded, so exactly one private file (:func:`_task_output`) must match across
+    the roots; its last non-blank line must be the exit marker. A command that detaches
+    a child (:data:`_DETACHES`) never releases, because the marker shows only that its
+    own shell ended. A missing, unreadable, unparsable, shared or ambiguous file, or any
+    other last line, proves nothing. One case remains: a command with no pid that is
+    still running and whose last output line is exactly the marker text is released.
+    """
+    if _DETACHES.search(record.command):
+        return False
+    output = _task_output(record, roots)
+    if output is None:
+        return False
+    try:
+        tail = _read_tail(output)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{output} could not be read", level=logging.DEBUG)
+        return False
+    if tail is None:
+        return False
+    lines = [line.strip() for line in tail.splitlines() if line.strip()]
+    return bool(lines) and _TASK_EXIT_MARKER.fullmatch(lines[-1]) is not None
 
 
 def _dated(records: list[_Record], file_mtime: float) -> list[float]:
@@ -612,8 +772,14 @@ def read_background_records(
     max_age_hours: int = DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS,
     proc_root: Path = PROC_ROOT,
     release_finished: bool = False,
+    task_output_roots: Sequence[Path] | None = None,
 ) -> BackgroundRecords:
     """The commands of the tracker's records that may still be running.
+
+    A record whose process is not shown alive and whose ``run_in_background`` task
+    output ends with Claude Code's exit marker (:func:`_task_exited`, under
+    ``task_output_roots``, default :func:`default_task_output_roots`) has ended and
+    holds nothing (#1017). Short of that proof the rules below apply unchanged.
 
     A record naming a pid holds while that process is alive (and, when its
     start time was recorded, is the same process, not a reused pid). Every
@@ -651,13 +817,14 @@ def read_background_records(
             records.append(parsed)
     clock = time.time() if now is None else now
     limit = max_age_hours * _SECONDS_PER_HOUR
+    roots = default_task_output_roots() if task_output_roots is None else task_output_roots
     commands: list[str] = []
     finished: list[str] = []
     for record, dated in zip(records, _dated(records, file_mtime), strict=True):
         alive = record.pid is not None and _process_alive(record.pid, record.pid_start, proc_root)
         if alive:
             commands.append(record.command)
-        elif clock - dated < limit:
+        elif clock - dated < limit and not _task_exited(record, roots):
             (finished if release_finished else commands).append(record.command)
     return BackgroundRecords(tuple(commands), finished=tuple(finished))
 
@@ -1118,15 +1285,26 @@ def session_hold_reasons(
 #: ``&``. A ``&`` or ``|`` that is part of a redirection (``2>&1``, ``&>f``, ``>|f``) is not.
 _STATEMENT_BREAK = re.compile(r"&&|\|\||;|\n|(?<![>&<])\|(?!\|)|(?<![>&<|])&(?![>&])")
 
-#: A statement that runs the daemon's ``scratch retire``: optional ``NAME=value`` words and
-#: command wrappers, then a ``hooks-daemon`` wrapper (any path) or the CLI module. A
-#: statement that only MENTIONS it (``echo scratch retire x``) does not match.
+#: A statement that runs the daemon's ``scratch retire``: an optional subshell or brace-group
+#: opener, ``NAME=value`` words (the value may be quoted) and command wrappers, then a
+#: ``hooks-daemon`` wrapper (any path, bare or quoted) or the CLI module, its global options,
+#: and ``scratch retire``. A statement that only MENTIONS it (``echo scratch retire x``)
+#: does not match. Everything after the verb is dropped, which is safe only while every
+#: retire word there is a retire target or carries no path (entry names, ``--worktree
+#: <path>``, ``--dry-run``): a retire option taking another path must be kept here.
 _RETIRE_STATEMENT = re.compile(
-    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"^\s*(?:[({]\s*)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+)*"
     r"(?:(?:timeout|nice|nohup|env|command|exec|time|stdbuf|ionice)(?:\s+-{1,2}\S+)*(?:\s+\d+\S*)?\s+)*"
-    r"(?:\S*/)?(?:hooks-daemon|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
-    r"\s+scratch\s+retire\b"
+    r"(?:\"(?:[^\"]*/)?hooks-daemon\"|'(?:[^']*/)?hooks-daemon'|(?:\S*/)?hooks-daemon"
+    r"|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
+    r"(?:\s+--?[A-Za-z][\w-]*(?:=\S+|\s+(?!-)(?!scratch\b)\S+)?)*"
+    r"(?P<verb>\s+scratch\s+retire\b)"
 )
+
+#: A command or process substitution: whatever it runs is a use, so a statement holding
+#: one is never read as a retire alone.
+_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
 
 
 #: A file redirection's target: ``>f``, ``>>f``, ``2>f``, ``&>f``, ``>|f``, ``<f``. A
@@ -1139,15 +1317,19 @@ def without_retire_statements(command: str) -> str:
 
     A retire's own background record names the entry it retires; that is not a use
     of the entry. Every other statement of the command is kept, so a command that
-    also tails, writes or tests inside the entry still holds it. A retire
-    statement's own redirection targets are kept too: a retire writing its output
-    into the entry is using it.
+    also tails, writes or tests inside the entry still holds it. Of a retire
+    statement only the names it retires are dropped: everything before
+    ``scratch retire`` (assignments, wrapper and global options and their values) and
+    its redirection targets are kept, so a retire never hides a path it logs to,
+    runs in or writes into. A statement holding a substitution is never a retire alone.
     """
     kept: list[str] = []
     for part in _STATEMENT_BREAK.split(command):
-        if not _RETIRE_STATEMENT.match(part):
+        found = _RETIRE_STATEMENT.match(part)
+        if found is None or _SUBSTITUTION.search(part):
             kept.append(part)
             continue
+        kept.append(part[: found.start("verb")])
         kept.extend(f"> {target}" for target in _REDIRECT_TARGET.findall(part))
     return " ; ".join(kept)
 

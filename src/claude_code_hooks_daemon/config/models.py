@@ -3058,7 +3058,10 @@ class ScratchConfig(BaseModel):
         description=(
             "Upper limit on how long a tracked background command keeps the scratch "
             "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
-            "holds past it"
+            "holds past it. A run_in_background record stops holding sooner only on "
+            "proof that it ended: its Claude Code task output file ends with the "
+            "'[exited with code N]' marker. That file layout is undocumented, so a "
+            "change to it only ever falls back to this limit"
         ),
     )
     finished_quiet_seconds: Annotated[int, Field(ge=0)] | None = Field(
