@@ -656,3 +656,40 @@ class TestRenamedDocumentsAreJudged:
         result = self._real(repo).handle(self._bash(f"git commit -m x notes/p.md {self._DEST}"))
 
         assert result.decision is Decision.DENY
+
+
+class TestTypeChangedDocumentsAreJudged:
+    _DEST = "remote-docs/example.com/p.md"
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            timeout=git_setup_timeout(),
+        )
+
+    def test_a_symlink_replaced_by_a_regular_document_without_provenance_is_denied(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        (root / "remote-docs/example.com").mkdir(parents=True)
+        self._git(root, "init", "-q")
+        self._git(root, "config", "user.email", "probe@example.invalid")
+        self._git(root, "config", "user.name", "T")
+        self._git(root, "config", "commit.gpgsign", "false")
+        (root / self._DEST).symlink_to("elsewhere.md")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "-m", "link")
+        (root / self._DEST).unlink()
+        _write(root, self._DEST, "# prose, no provenance\n")
+        self._git(root, "add", self._DEST)
+        instance = RemoteDocsCommitGateHandler()
+        instance.project_root_reader = lambda: root
+
+        result = instance.handle(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}
+        )
+
+        assert result.decision is Decision.DENY

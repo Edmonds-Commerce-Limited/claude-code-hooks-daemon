@@ -194,3 +194,20 @@ class TestPathspecCommitLintsARenamedFile:
 
         assert result.decision == Decision.DENY
         assert "new.py" in (result.reason or "")
+
+
+class TestTypeChangedFilesAreLinted:
+    def test_a_symlink_replaced_by_a_broken_regular_file_is_denied(
+        self, handler: StagedLintGateHandler, repo: Path
+    ) -> None:
+        (repo / "link.py").symlink_to("old.py")
+        _git(repo, "add", "link.py")
+        _git(repo, "commit", "-q", "-m", "link")
+        (repo / "link.py").unlink()
+        (repo / "link.py").write_text(_BROKEN_TAIL)
+        _git(repo, "add", "link.py")
+
+        result = _handle(handler, repo)
+
+        assert result.decision == Decision.DENY
+        assert "link.py" in (result.reason or "")
