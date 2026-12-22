@@ -72,7 +72,15 @@ class TestFlagSurface:
         flags = {opt for action in sweep._actions for opt in action.option_strings}
         assert flags == {"-h", "--help", "--json", "--root", "--budget-seconds", "--max-inodes"}
         (sub,) = [a for a in sweep._actions if isinstance(a, argparse._SubParsersAction)]
-        assert set(sub.choices) == {"restore", "keep", "status", "references", "purge-archives"}
+        assert set(sub.choices) == {
+            "restore",
+            "keep",
+            "status",
+            "references",
+            "purge-archives",
+            "held",
+            "restore-held",
+        }
 
         def surface(name: str) -> tuple[set[str], list[str]]:
             actions = sub.choices[name]._actions
