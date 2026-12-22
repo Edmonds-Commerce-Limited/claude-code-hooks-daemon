@@ -225,6 +225,22 @@ class _UnplacedOperandsError(Exception):
         )
 
 
+class _UnknownDirectoryError(Exception):
+    """A glob under a directory a variable names that nothing in the command pins.
+
+    Raised once every placed read is judged and none reaches a protected file; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, globs: list[str]) -> None:
+        named = ", ".join(f"`{glob}`" for glob in dict.fromkeys(globs))
+        super().__init__(named)
+        self.reason = (
+            f"a glob under a directory a variable names ({named}); that directory could "
+            "not be placed, so the read was not judged"
+        )
+
+
 #: The placement failures that stopped only on time or size (GitHub #994, owner rule 41):
 #: a doubt about what the command reaches, so they warn rather than deny.
 _BUDGET_STOPS: Final[tuple[type[ResolutionFailedError], ...]] = (
@@ -356,7 +372,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
-        except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
+        except (_UnplacedOperandsError, _ScanStoppedError, _UnknownDirectoryError) as doubt:
             return _Matched(_NOT_JUDGED_PATTERN, doubt.reason)
         except _LinkWalkFailedClosedError as closed:
             return _give_up(self._effective_globs(), closed.reason, closed.cause)
@@ -596,6 +612,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if not command:
             return None
         glob_unjudged = False
+        unknown_directories: list[str] = []
         states = variable_states(command)
         for segment in _segments(command):
             for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
@@ -621,12 +638,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                     )
                     if mention is not None:
                         return mention
-                if any(
-                    _glob_under_unknown_directory(expand_known_variables(segment, known))
-                    for known in (states.succeeded, states.failed)
-                ):
-                    # Where it lands is not known, so it may reach an artefact.
-                    return patterns[0]
+                # Where such a glob lands is not known, so it cannot be judged: it is
+                # allowed with an advisory once nothing else denies the command.
+                for known in (states.succeeded, states.failed):
+                    unknown_directories.extend(
+                        _unknown_directory_globs(expand_known_variables(segment, known))
+                    )
                 # With no index the glob was never expanded: say so.
                 glob_unjudged = glob_unjudged or (
                     index is None and sfm.has_name_agnostic_glob(segment)
@@ -641,6 +658,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if not reads:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
+            if unknown_directories:
+                raise _UnknownDirectoryError(unknown_directories)
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
         index = self._index(patterns)
         if index is None:
@@ -661,6 +680,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if unplaced:
             # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
             raise _UnplacedOperandsError(unplaced)
+        if unknown_directories:
+            raise _UnknownDirectoryError(unknown_directories)
         return None
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -839,18 +860,18 @@ def _segment_forms(segment: str, states: VariableStates) -> list[str]:
     return forms
 
 
-def _glob_under_unknown_directory(form: str) -> bool:
-    """Does ``form`` glob under a directory a variable names that nothing pins?
+def _unknown_directory_globs(form: str) -> list[str]:
+    """The words of ``form`` that glob under a directory a variable names that nothing pins.
 
-    ``cat $UNSET/*`` reads whatever that directory holds. It is judged as reaching an
-    artefact: a read guard accepts the false deny, since no index can say what the
-    directory is.
+    ``cat $UNSET/*`` reads whatever that directory holds, wherever it is: no index can
+    say what it is, so the read cannot be judged. Each word is returned up to its glob.
     """
     unquoted = mask_quoted(form, keep_double=False)
-    return any(
-        unquoted[match.end() - 1] in _GLOB_CHARACTERS
+    return [
+        match.group()
         for match in _VARIABLE_DIRECTORY_GLOB.finditer(form)
-    )
+        if unquoted[match.end() - 1] in _GLOB_CHARACTERS
+    ]
 
 
 def _segments(command: str) -> list[str]:
