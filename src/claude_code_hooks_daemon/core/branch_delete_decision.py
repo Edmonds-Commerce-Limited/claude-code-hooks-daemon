@@ -976,7 +976,9 @@ def _decide_one(
         else:
             _note_settled(name)
         finally:
-            proofs.spent += clock() - started
+            if plain != "only":
+                # The plain pass runs on its own time and is no part of the walk's budget.
+                proofs.spent += clock() - started
     if held is not None:
         decision = DeleteDecision(
             name,
