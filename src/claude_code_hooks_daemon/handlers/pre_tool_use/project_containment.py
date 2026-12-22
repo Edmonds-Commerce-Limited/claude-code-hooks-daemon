@@ -40,7 +40,6 @@ separate handler rather than weakening an existing one to make room.
 
 import json
 import logging
-import os
 import shlex
 import tempfile
 from collections.abc import Sequence
@@ -267,11 +266,12 @@ class _Reading(NamedTuple):
 
 
 class ConditionalDoubtError(Exception):
-    """Write targets that land outside the root, or are unknown, only if a conditional
-    step of the command does not run (GitHub #1033).
+    """Write targets that are unknown only if a conditional step of the command does not
+    run (GitHub #1033).
 
-    RETURNED, never raised to the chain: only the state where every step ran decides a
-    deny, so the call is allowed, with an advisory naming the step and the path.
+    RETURNED, never raised to the chain. Every state is judged: a target the failure
+    state places outside the root has already denied, so this carries only the targets
+    that state cannot place, and the call is allowed with an advisory naming the step.
     """
 
     def __init__(self, lines: list[str]) -> None:
@@ -512,7 +512,7 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 return [], None, UnreadableCommandError(unreadable)
             if unresolved:
                 return [], None, NotJudgedError(unresolved)
-            doubt_lines = self._doubt_lines(hook_input, root, doubts)
+            doubt_lines = self._doubt_lines(doubts)
             if doubt_lines:
                 return [], None, ConditionalDoubtError(doubt_lines)
             return offending, root, None
@@ -633,26 +633,19 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         )
         return _Reading(paths, unresolved, written_as)
 
-    def _doubt_lines(
-        self, hook_input: dict[str, Any], root: Path, doubts: list[_Doubt]
-    ) -> list[str]:
-        """One advisory line per conditional step that puts a write in doubt.
+    @staticmethod
+    def _doubt_lines(doubts: list[_Doubt]) -> list[str]:
+        """One advisory line per conditional step that leaves a write target unplaced.
 
-        A target the failure state places inside the root, or one the all-succeeded
-        state judges, is no doubt. A doubt names the step and each target: where
-        the command wrote it, and where it lands.
+        A target the failure state places is judged with the deny targets and has
+        already denied if it lands outside the root, so only the targets that state
+        cannot place are named here.
         """
         lines: list[str] = []
         for doubt in doubts:
-            outside = self._offending_targets(hook_input, root, doubt.paths)
             parts = [
                 f"`{target}` is not known until the command runs" for target in doubt.unresolved
             ]
-            for path in outside:
-                written = doubt.written_as.get(path, path)
-                landed = os.path.normpath(path)
-                named = landed if written == landed else f"`{written}` is {landed}"
-                parts.append(f"{named}, outside the root {root}")
             if parts:
                 lines.append(f"if `{doubt.label}` fails, {'; '.join(parts)}")
         return lines
