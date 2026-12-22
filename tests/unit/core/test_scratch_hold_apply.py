@@ -130,6 +130,22 @@ def test_an_entry_in_the_main_checkouts_own_scratch_is_not_held(
     assert any("UNCERTAIN" in why for _name, why in result.skipped)
 
 
+def test_a_referenced_entry_in_a_marked_linked_worktree_is_reported_and_never_moved(
+    gp: GitProject, worktree: Path, proc: Path
+) -> None:
+    """REFERENCED: a tracked file names the entry. Only UNCERTAIN is ever held."""
+    now = time.time() + 3 * _DAY
+    entry = _note(worktree, "note", now)
+    (worktree / "NOTES.md").write_text("The findings are in untracked/scratch/note/note.txt\n")
+    git(worktree, "add", "NOTES.md")
+    git(worktree, "commit", "-q", "-m", "name the scratch entry")
+    result = _apply(gp, now, proc)
+    assert (entry / "note.txt").read_bytes() == b"plain note"
+    assert result.held == ()
+    assert any("REFERENCED" in why for _name, why in result.skipped)
+    assert not (gp.project / "untracked" / "scratch-held").exists()
+
+
 def test_a_worktree_without_an_origin_marker_keeps_its_entry(gp: GitProject, proc: Path) -> None:
     now = time.time() + 3 * _DAY
     path = gp.tree.base / "wt-unmarked"

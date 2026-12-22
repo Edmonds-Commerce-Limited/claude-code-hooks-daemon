@@ -6,6 +6,8 @@ import contextlib
 import errno
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,6 +15,7 @@ import pytest
 
 from claude_code_hooks_daemon.core import scratch_hold_store
 from claude_code_hooks_daemon.core.scratch_hold_store import (
+    HoldBudgetSpent,
     HoldLimits,
     HoldRefused,
     HoldStore,
@@ -499,6 +502,70 @@ class TestRefusalsLeaveTheEntryIntact:
         monkeypatch.setattr(scratch_hold_store, "_device_of", fake)
         with pytest.raises(HoldRefused, match="filesystem"):
             store.hold(scratch, "note", now=NOW)
+        assert (scratch / "note" / "a.txt").read_text() == "hello"
+        assert store.list().count == 0
+
+    def test_a_spent_pass_budget_defers_the_entry_and_records_no_refusal(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        """HoldBudgetSpent is a deferral: nothing moves, no id is made, no refusal is logged."""
+        _entry(scratch)
+        store = _store(tmp_path, events)
+        with pytest.raises(HoldBudgetSpent, match="per-pass byte budget"):
+            store.hold(scratch, "note", now=NOW, budget_bytes=3)
+        assert (scratch / "note" / "sub" / "b.txt").read_text() == "hellohello"
+        assert store.list().count == 0
+        assert [p for p in store.path.iterdir() if p.name.startswith("h-")] == []
+        assert [e for e in _events(events) if e["event"] == "scratch-hold-refused"] == []
+        record = store.hold(scratch, "note", now=NOW, budget_bytes=100)
+        assert record.bytes == len("hello") * 3
+
+    def test_a_node_on_another_device_inside_the_entry_refuses_the_whole_entry(
+        self, tmp_path: Path, scratch: Path, events: Path
+    ) -> None:
+        """A real tmpfs mounted inside the entry, in a user and mount namespace of its own."""
+        _entry(scratch)
+        store = _store(tmp_path, events)
+        probe = subprocess.run(["unshare", "-rm", "true"], capture_output=True, check=False)
+        if probe.returncode != 0:
+            pytest.skip("unshare -rm is not permitted here: no mount namespace to mount a tmpfs in")
+        script = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from pathlib import Path\n"
+            "from claude_code_hooks_daemon.core.scratch_hold_store import "
+            "HoldLimits, HoldRefused, HoldStore\n"
+            "try:\n"
+            "    HoldStore(Path(sys.argv[2]), HoldLimits(10, 10**6)).hold("
+            "Path(sys.argv[3]), 'note', now=1.8e9)\n"
+            "except HoldRefused as exc:\n"
+            "    print('REFUSED', exc)\n"
+            "    sys.exit(0)\n"
+            "sys.exit(3)\n"
+        )
+        source_root = Path(scratch_hold_store.__file__).resolve().parents[2]
+        done = subprocess.run(
+            [
+                "unshare",
+                "-rm",
+                "sh",
+                "-c",
+                'mount -t tmpfs tmpfs "$1/note/sub" || exit 77; exec "$2" -c "$3" "$4" "$5" "$1"',
+                "sh",
+                str(scratch),
+                sys.executable,
+                script,
+                str(source_root),
+                str(store.path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode == 77:
+            pytest.skip("mounting a tmpfs is not permitted in this user namespace")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "another filesystem" in done.stdout
         assert (scratch / "note" / "a.txt").read_text() == "hello"
         assert store.list().count == 0
 
