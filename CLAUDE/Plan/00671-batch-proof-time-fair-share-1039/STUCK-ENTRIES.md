@@ -76,7 +76,16 @@ the daemon's STUCK report, and keeping the root cursor's rotation, cover what wa
 A cursor stays a fallback for an entry above the CLI budget, which this project does not
 have.
 
-## Can a held session skip its whole-entry walk? (Task 2.7 (c), investigation only)
+## Can a held session skip its whole-entry walk? (Task 2.7 (c), a FOLLOW-UP, not built)
+
+Status: a follow-up, not built. Consequence that stands whether or not it is built: under
+the #608 rule an unwalked entry defers every git-holding actionable row of its root. The
+live session folder exceeds 25% of the 5 s budget, so it is always capped in the daemon
+pass, and git-holding siblings are deferred in EVERY daemon pass. That was already true
+before, when it consumed the whole deadline, so nothing gets worse. But the daemon pass
+will never clear git-holding entries while that session is large; only the CLI sweep
+(`bin/hooks-daemon scratch-sweep`) will. (c) would not change that, because a skipped walk
+is equally unwalked. The deferral reason now names the CLI sweep.
 
 Line numbers are at `a3e212893`, in `src/claude_code_hooks_daemon/core/`.
 

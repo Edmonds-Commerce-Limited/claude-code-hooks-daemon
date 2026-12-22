@@ -937,7 +937,8 @@ def _with_dependencies(
         more = f" (and {len(unwalked) - 1} more)" if len(unwalked) > 1 else ""
         deferred = (
             f"{unwalked[0]}{more} was not walked to the end and may point into an entry "
-            "holding git data, so such entries are held this run"
+            "holding git data, so such entries are held this run; the CLI sweep "
+            "(`bin/hooks-daemon scratch-sweep`) handles them, so do not wait on the daemon pass"
         )
     exposed = frozenset(
         row.name for row, pointers in judged if deferred and pointers.holds_git_data
