@@ -1,10 +1,10 @@
 ---
 source_url: https://defence-before-fix.github.io/
-fetched_at: '2026-12-21T21:38:38.866801+00:00'
+fetched_at: '2026-12-22T07:47:05.975689+00:00'
 fidelity: converted
 source_sha256: 7b562047f977abe98b0dfa5ced06234c20e38ae3203c530e1b955faebf97ea2b
 licence: CC-BY-4.0
-stale_after: '2027-03-21'
+stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (llms-link)
 ---
 

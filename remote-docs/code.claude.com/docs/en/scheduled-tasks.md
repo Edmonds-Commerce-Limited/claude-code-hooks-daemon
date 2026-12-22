@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/scheduled-tasks.md
-fetched_at: '2026-12-21T21:38:35.316213+00:00'
+fetched_at: '2026-12-22T07:47:02.493269+00:00'
 fidelity: converted
-source_sha256: d6641aef333306ed651a8aaebb9091ccb6c35cf54efa05eab931e8eeed2f6a31
+source_sha256: 9e570e4a70b89f3810973e885498c2e5d6fd0fa52a085a2de83537a6a01b852c
 licence: unreviewed
-stale_after: '2027-03-21'
+stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -224,7 +224,7 @@ For example, `7,37 * * * *` schedules a task for 7 and 37 minutes past the hour,
 
 #### When a one-shot task runs early
 
-A one-shot task scheduled on the hour or at 15, 30, or 45 minutes past can run up to 5 minutes early. When the timing matters, schedule it for any other minute, such as `3 9 * * *`.
+A one-shot task scheduled for `:00` or `:30` can run up to 90 seconds early. When the timing matters, schedule it for any other minute, such as `3 9 * * *`.
 
 ### When a recurring task expires
 
