@@ -53,6 +53,10 @@ from claude_code_hooks_daemon.core.scratch_own_plain import (
     newest_change_seconds,
     remove_inventory,
 )
+from claude_code_hooks_daemon.core.scratch_pointer_records import (
+    RECORDS_FILE_NAME,
+    PointerRecords,
+)
 from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
 from claude_code_hooks_daemon.core.scratch_sweep import (
     EntryRow,
@@ -63,6 +67,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 from claude_code_hooks_daemon.core.scratch_walk import Node
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
@@ -202,6 +207,8 @@ def judge_scratch_root(sources: ScratchSources) -> tuple[SweepReport | None, str
     if refusal:
         return None, refusal
     report = sources.classify(sweep_root)
+    if sources.pointer_records is not None:
+        sources.pointer_records.save(sources.wall_clock())
     blocking = blocking_reasons(report)
     if blocking:
         return None, "the classification is incomplete: " + "; ".join(blocking)
@@ -420,6 +427,7 @@ def retire_entries(
             retiring=True,
             priority_session=session.name,
             scoped_entries=frozenset(candidates.values()),
+            pointer_records=PointerRecords(get_untracked_dir(repo) / RECORDS_FILE_NAME),
             proc_root=proc_root,
             own_pid=own_pid,
         )

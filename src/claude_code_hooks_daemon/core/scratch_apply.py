@@ -120,6 +120,10 @@ class ScratchSources:
     #: other entry is only walked for the git pointers that could protect these. None: the
     #: whole root is judged.
     scoped_entries: frozenset[str] | None = None
+    #: ``scratch retire``: a :class:`~claude_code_hooks_daemon.core.scratch_pointer_records.PointerRecords`
+    #: that spares the pointer walk of the entries it keeps (Plan 00671 Task 2.6). Only read
+    #: with ``scoped_entries``; None: every entry is walked.
+    pointer_records: Any = None
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
@@ -321,6 +325,7 @@ class ScratchSources:
             priority_session=self.priority_session,
             priority_budget=None if self.priority_session is None else fresh_budget,
             scoped_entries=self.scoped_entries,
+            pointer_records=self.pointer_records if self.scoped_entries is not None else None,
         )
 
 

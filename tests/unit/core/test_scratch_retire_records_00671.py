@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import scratch_sweep
+from claude_code_hooks_daemon.core import scratch_sweep, scratch_walk
 from claude_code_hooks_daemon.core.scratch_apply import ScratchSources, project_config
 from claude_code_hooks_daemon.core.scratch_retire import (
     RetireResult,
@@ -30,6 +30,7 @@ from tests.unit.core.test_scratch_retire_scoped_1051 import _SHAPES, _noise_else
 
 _SESSION = "s-20200101T000000Z-aaaaaaaa"
 _SIBLING = "s-20190101T000000Z-cccccccc"
+_OTHER = "s-20180101T000000Z-dddddddd"
 _CWD = Path("/elsewhere")
 _DAY = 86400.0
 
@@ -66,7 +67,7 @@ def _unrelated(gp: GitProject, count: int) -> None:
     for index in range(count):
         for leaf in ("a.log", "sub/b.log", "sub/deep/c.log"):
             gp.tree.file(f"{_SIBLING}/e{index:03d}/{leaf}", b"noise\n", mtime=time.time() - _DAY)
-        gp.tree.file(f"{_SESSION}/n{index:03d}/x.log", b"noise\n", mtime=time.time() - _DAY)
+        gp.tree.file(f"{_OTHER}/n{index:03d}/x.log", b"noise\n", mtime=time.time() - _DAY)
 
 
 class TestWarmRecordsSpareTheWalkOfKeptEntries:
@@ -77,13 +78,13 @@ class TestWarmRecordsSpareTheWalkOfKeptEntries:
         gp.tree.file(f"{_SESSION}/done.log", b"noise\n", mtime=time.time() - _DAY)
         _retire(gp, "done.log")
         walked: list[tuple[str, str]] = []
-        original = scratch_sweep.walk_entry
+        original = scratch_walk.walk_entry
 
         def counting(root: Path, name: str, **kwargs: Any) -> Any:
             walked.append((root.name, name))
             return original(root, name, **kwargs)
 
-        monkeypatch.setattr(scratch_sweep, "walk_entry", counting)
+        monkeypatch.setattr(scratch_sweep, "walk_entry", counting, raising=True)
 
         result = _retire(gp, "done.log")
 
@@ -114,9 +115,7 @@ class TestWarmRecordsSpareTheWalkOfKeptEntries:
 
 
 class TestARecordNeverSparesTheWalkOfAnEntryAboutToGo:
-    def test_a_fresh_file_deep_in_a_recorded_entry_stops_its_removal(
-        self, gp: GitProject
-    ) -> None:
+    def test_a_fresh_file_deep_in_a_recorded_entry_stops_its_removal(self, gp: GitProject) -> None:
         """Data-loss invariant: a record says "safe", a file then lands deep inside the entry."""
         old = time.time() - _DAY
         gp.tree.file(f"{_SESSION}/subject/a/b/old.log", b"noise\n", mtime=old)

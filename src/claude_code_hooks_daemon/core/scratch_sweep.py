@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import logging
 import os
 import re
 import stat
@@ -51,6 +52,7 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
     finished_released,
     session_hold_reasons,
 )
+from claude_code_hooks_daemon.core.scratch_pointer_records import PointerRecord, PointerRecords
 from claude_code_hooks_daemon.core.scratch_references import (
     References,
     ReferenceSet,
@@ -95,11 +97,13 @@ from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASO
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
 )
 
+_LOG = logging.getLogger(__name__)
 _SECONDS_PER_HOUR = 3600.0
 _NANOSECONDS_PER_SECOND = 1_000_000_000
 
@@ -396,6 +400,7 @@ def run_sweep(
     priority_session: str | None = None,
     priority_budget: Callable[[], WalkBudget] | None = None,
     scoped_entries: frozenset[str] | None = None,
+    pointer_records: PointerRecords | None = None,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -441,6 +446,10 @@ def run_sweep(
     three times one budget) and walks the session twice. Only ``scratch retire``
     sets it.
 
+    ``pointer_records`` (scoped runs only) spares the walk of an entry that is kept: a young
+    record of an unchanged entry root stands in for its pointer walk, never for the priority
+    session's own row and never for a judged entry. A complete, clean walk is recorded.
+
     ``scoped_entries`` (with ``priority_session``) names the children of that session
     directory to judge; nothing else is judged (GitHub #1051). Every other entry, and
     every other session directory, is still walked, but only for the git pointers that
@@ -478,6 +487,7 @@ def run_sweep(
             priority_session,
             priority_budget,
             scoped_entries,
+            pointer_records,
         ),
         hash_budget or HashBudget(),
         None,
@@ -506,6 +516,8 @@ class _Context:
     priority_budget: Callable[[], WalkBudget] | None = None
     #: The priority session's children judged; None: every entry is (see run_sweep).
     scope: frozenset[str] | None = None
+    #: Records that spare the pointer walk of an entry a scoped run only keeps (Plan 00671 2.6).
+    records: PointerRecords | None = None
 
     def judges(self, name: str, container: _Container | None) -> bool:
         """True when entry ``name`` of this root is judged, False when only walked for pointers."""
@@ -614,8 +626,16 @@ def _run(
                 filing,
             )
         else:
+            # The entry that holds the judged ones is always walked live, never from a record.
+            holds_judged = container is None and name == ctx.priority
             judged_by_name[name] = _walked_for_pointers(
-                root, resolved_root, name, now, entry_budget, scandir
+                root,
+                resolved_root,
+                name,
+                now,
+                entry_budget,
+                scandir,
+                None if holds_judged else ctx.records,
             )
         if own is None and not already_spent and budget.spent_reason and index + 1 < len(order):
             # The entry that spent the budget is retried only once the walk wraps
@@ -1340,16 +1360,86 @@ def _walked_for_pointers(
     now: float,
     budget: WalkBudget,
     scandir: ScandirFn,
+    records: PointerRecords | None = None,
 ) -> tuple[EntryRow, _Pointers]:
     """Walk entry ``name`` for its git pointers alone (a scoped sweep, GitHub #1051).
 
     No liveness, age, git or reference reading: the entry is a STUCK placeholder, so nothing
     acts on it, and its pointers still protect (or, unread or unwalked, hold) the entries
     that are judged. The walk and its budget are the ones a judged entry gets.
+
+    ``records`` (Plan 00671 Task 2.6) spares the walk of an entry that is only KEPT: the caller
+    passes it for no entry that holds a judged one. A young record of an unchanged entry root
+    stands in for the walk; a complete, clean walk is recorded for the next run.
     """
+    key = str(root)
+    info = _lstat_or_none(root / name) if records is not None else None
+    if records is not None and info is not None:
+        found = records.lookup(key, name, info, now)
+        if found is not None:
+            return _placeholder_from_record(name, found)
     walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
     stats = walk.value
-    row = EntryRow(
+    pointers = _entry_pointers(root, resolved_root, name, walk)
+    if (
+        records is not None
+        and info is not None
+        and walk.complete
+        and stats.kind in (NodeKind.DIRECTORY, NodeKind.FILE)
+        and not pointers.unknown
+    ):
+        records.store(
+            key,
+            name,
+            PointerRecord(
+                ino=info.st_ino,
+                mtime_ns=info.st_mtime_ns,
+                ctime_ns=info.st_ctime_ns,
+                recorded_at=now,
+                kind=stats.kind.value,
+                git_markers=stats.git_markers,
+                directories=stats.directories,
+                files=stats.files,
+                bytes=stats.bytes,
+                into=pointers.into,
+                holds_git_data=pointers.holds_git_data,
+            ),
+        )
+    return _placeholder_row(name, stats, walk.complete), pointers
+
+
+def _lstat_or_none(path: Path) -> os.stat_result | None:
+    """``lstat`` of ``path``; None when it cannot be read (then there is no record to trust)."""
+    try:
+        return os.lstat(path)
+    except OSError as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{path}: not recorded, walked live", level=logging.DEBUG
+        )
+        return None
+
+
+def _placeholder_from_record(name: str, record: PointerRecord) -> tuple[EntryRow, _Pointers]:
+    """The placeholder row and pointers a young record of an unchanged entry stands for."""
+    row = _placeholder_row(
+        name,
+        EntryStats(
+            name=name,
+            kind=NodeKind(record.kind),
+            root_ctime_ns=record.ctime_ns,
+            directories=record.directories,
+            files=record.files,
+            bytes=record.bytes,
+            git_markers=record.git_markers,
+        ),
+        True,
+    )
+    return row, _Pointers(record.into, (), holds_git_data=record.holds_git_data)
+
+
+def _placeholder_row(name: str, stats: EntryStats, walk_complete: bool) -> EntryRow:
+    """The STUCK row an entry a scoped sweep only walked gets."""
+    return EntryRow(
         name=name,
         kind=stats.kind,
         verdict=Verdict.STUCK,
@@ -1357,7 +1447,7 @@ def _walked_for_pointers(
         proofs=(),
         repository=RepositoryMarker.UNKNOWN,
         git_markers=stats.git_markers,
-        walk_complete=walk.complete,
+        walk_complete=walk_complete,
         directories=stats.directories,
         files=stats.files,
         bytes=stats.bytes,
@@ -1367,7 +1457,6 @@ def _walked_for_pointers(
         uncovered_count=0,
         judged=False,
     )
-    return row, _entry_pointers(root, resolved_root, name, walk)
 
 
 def _quiet_seconds(stats: EntryStats, age_seconds: float, now: float) -> float:
