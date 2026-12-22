@@ -22,6 +22,11 @@ REVIEW_AGENT_TYPES = frozenset({REVIEWER_AGENT_TYPE, DECIDER_AGENT_TYPE})
 #: The first line of every review prompt is this marker followed by the nonce.
 PROMPT_MARKER = "[branch-reject review] nonce "
 
+#: The second line of a prompt composed with a store names the absolute path of the
+#: state store its request was written to (#895), so a vote requested in one repository
+#: and dispatched from a session in another reaches the requesting store.
+STORE_MARKER = "[branch-reject review] store "
+
 _PROMPT_FIRST_LINE = re.compile(re.escape(PROMPT_MARKER) + r"([0-9a-f]{32})")
 
 

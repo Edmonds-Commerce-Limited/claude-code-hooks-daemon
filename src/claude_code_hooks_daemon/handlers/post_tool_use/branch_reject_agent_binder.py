@@ -48,6 +48,12 @@ def _text(mapping: dict[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def tool_input_of(hook_input: dict[str, Any]) -> dict[str, Any]:
+    """The call's ``tool_input`` mapping; empty when it is not one."""
+    tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+    return tool_input if isinstance(tool_input, dict) else {}
+
+
 def _nonce(hook_input: dict[str, Any]) -> str | None:
     tool_input = hook_input.get(HookInputField.TOOL_INPUT)
     if not isinstance(tool_input, dict):
@@ -90,9 +96,13 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Bind the agent id when the record is unbound and the call matches; always allow."""
         from claude_code_hooks_daemon.core.branch_reject import (
-            RejectStore,
+            AgentPointer,
+            RejectRefusedError,
             bind_agent,
-            main_checkout,
+        )
+        from claude_code_hooks_daemon.core.branch_reject_store import (
+            resolve_store,
+            session_store,
         )
 
         nonce = _nonce(hook_input)
@@ -107,15 +117,30 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
         session_id = _text(hook_input, HookInputField.SESSION_ID)
         tool_use_id = _text(hook_input, HookInputField.TOOL_USE_ID)
         try:
-            store = RejectStore(
-                main_checkout(self._project_root()) / self._branches.reject.state_dir
-            )
+            root = self._project_root()
+            store = resolve_store(_text(tool_input_of(hook_input), _PROMPT_FIELD), root, self._branches)
+            logger.info("branch-reject agent binder: binding in store %s", store.root)
+            own = session_store(root, self._branches)
+            if store.root != own.root:
+                # The recorder runs in the session and finds the requesting store here.
+                # Filed BEFORE the bind: a pointer that cannot be written leaves the
+                # dispatch unbound and releasable, never bound with no way to chain its
+                # verdict. A pointer for a dispatch that then fails to bind is harmless:
+                # the recorder's identification requires the bound dispatch.
+                own.create_pointer(AgentPointer(agent_id, nonce, str(store.root)))
             bind_agent(
                 store,
                 nonce,
                 session_id=session_id,
                 tool_use_id=tool_use_id,
                 agent_id=agent_id,
+            )
+        except RejectRefusedError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a prompt naming a store the resolver refuses is never bound; an unbound dispatch chains no verdict",
+                level=logging.WARNING,
             )
         except (OSError, RuntimeError) as exc:
             log_and_continue(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,10 @@ from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
+    STORE_MARKER,
     Inventory,
     RejectError,
+    RejectRefusedError,
     RejectRequest,
     RejectStore,
     compose_prompt,
@@ -330,6 +333,321 @@ class TestFailsClosed:
         result = handler.handle(_event(prompt))
         assert result.decision == Decision.DENY
         assert _dispatches(root) == []
+
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "PATH": "/usr/bin:/bin",
+}
+_MINIMAL_CONFIG = 'version: "2.0"\n'
+
+
+def _commit_config(repo: Path, text: str = _MINIMAL_CONFIG, *, track: bool = True) -> None:
+    """Write ``repo``'s project config and, when ``track``, commit it."""
+    config = repo / ".claude" / "hooks-daemon.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(text, encoding="utf-8")
+    if track:
+        subprocess.run(["git", "-C", str(repo), "add", str(config)], check=True, env=_GIT_ENV)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "-m", "config"], check=True, env=_GIT_ENV
+        )
+
+
+def _git_repo(path: Path) -> Path:
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path.resolve()
+
+
+@pytest.fixture
+def other_repo(tmp_path: Path) -> Path:
+    """A second repository, where the vote was requested (#895), with a tracked config."""
+    project = _git_repo(tmp_path / "other")
+    _commit_config(project)
+    return project
+
+
+def _rewrite_request(store: RejectStore, nonce: str, prompt: str) -> None:
+    """Record ``nonce``'s request again for a hand-edited ``prompt``, as a forger would."""
+    path = store.root / "requests" / f"{nonce}.json"
+    if path.exists():
+        path.unlink()
+    store.write_request(
+        RejectRequest(
+            nonce=nonce,
+            branch="feat",
+            tip="1" * 40,
+            default_sha="2" * 40,
+            inventory=Inventory(commits=("3" * 40,), paths=("src/feature.py",)),
+            reviewers_required=1,
+            prompt_sha256=prompt_digest(prompt),
+            created_at=NOW,
+        )
+    )
+
+
+def _request_in(repo: Path) -> tuple[str, str]:
+    """A request recorded in ``repo``'s own store, its prompt naming that store."""
+    return _request_into(_store(repo))
+
+
+def _request_into(store: RejectStore) -> tuple[str, str]:
+    """A request recorded in ``store``, its prompt naming that store."""
+    nonce = new_id()
+    prompt = compose_prompt(
+        nonce=nonce,
+        branch="feat",
+        tip="1" * 40,
+        default_sha="2" * 40,
+        commits=(("3" * 40, "add feature"),),
+        paths=("src/feature.py",),
+        reasons="superseded by the merged rewrite",
+        store=store.root,
+    )
+    store.write_request(
+        RejectRequest(
+            nonce=nonce,
+            branch="feat",
+            tip="1" * 40,
+            default_sha="2" * 40,
+            inventory=Inventory(commits=("3" * 40,), paths=("src/feature.py",)),
+            reviewers_required=1,
+            prompt_sha256=prompt_digest(prompt),
+            created_at=NOW,
+        )
+    )
+    return nonce, prompt
+
+
+class TestARequestFromAnotherRepository:
+    """#895: a vote requested in a repository with no seat is dispatched from a session
+    whose project is another repository, and its records go to the requesting store."""
+
+    def test_it_is_admitted_and_recorded_in_the_requesting_store(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        nonce, prompt = _request_in(other_repo)
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.ALLOW, result.reason
+        assert _store(other_repo).read_dispatch(nonce) is not None
+        assert _dispatches(root) == []
+
+    def test_the_prompt_names_the_store_on_its_second_line(self, other_repo: Path) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        assert prompt.splitlines()[1] == f"{STORE_MARKER}{_store(other_repo).root}"
+
+    def test_reasons_carrying_the_store_marker_are_refused(self, other_repo: Path) -> None:
+        with pytest.raises(RejectRefusedError, match="store"):
+            compose_prompt(
+                nonce=new_id(),
+                branch="feat",
+                tip="1" * 40,
+                default_sha="2" * 40,
+                commits=(("3" * 40, "add feature"),),
+                paths=("src/feature.py",),
+                reasons=f"superseded {STORE_MARKER}/elsewhere/untracked/branch-reject-state",
+                store=_store(other_repo).root,
+            )
+
+    def test_a_store_line_pointed_elsewhere_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        moved = prompt.replace(str(_store(other_repo).root), str(_store(root).root))
+        result = handler.handle(_event(moved))
+        assert result.decision == Decision.DENY
+        assert _dispatches(root) == []
+        assert _dispatches(other_repo) == []
+
+    @pytest.mark.parametrize(
+        "named",
+        [
+            "untracked/branch-reject-state",
+            "/nonexistent-root-for-895/untracked/branch-reject-state",
+        ],
+    )
+    def test_a_store_outside_any_main_checkout_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path, named: str
+    ) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        lines = prompt.splitlines()
+        lines[1] = f"{STORE_MARKER}{named}"
+        result = handler.handle(_event("\n".join(lines)))
+        assert result.decision == Decision.DENY
+        assert "store" in (result.reason or "")
+        assert _dispatches(root) == []
+        assert _dispatches(other_repo) == []
+
+    def test_a_store_not_at_the_configured_state_dir_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        lines = prompt.splitlines()
+        lines[1] = f"{STORE_MARKER}{other_repo / 'elsewhere'}"
+        result = handler.handle(_event("\n".join(lines)))
+        assert result.decision == Decision.DENY
+        assert _dispatches(other_repo) == []
+
+    def test_a_prompt_with_two_store_lines_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        nonce, prompt = _request_in(other_repo)
+        doubled = f"{prompt}\n{STORE_MARKER}{_store(root).root}"
+        _rewrite_request(_store(other_repo), nonce, doubled)
+        result = handler.handle(_event(doubled))
+        assert result.decision == Decision.DENY
+        assert "more than one" in (result.reason or "")
+        assert _dispatches(other_repo) == []
+
+    def test_a_symlinked_store_into_another_repository_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        nonce, prompt = _request_in(root)
+        linked = other_repo / BranchesConfig().reject.state_dir
+        linked.parent.mkdir(parents=True, exist_ok=True)
+        linked.symlink_to(_store(root).root)
+        lines = prompt.splitlines()
+        lines[1] = f"{STORE_MARKER}{linked}"
+        relinked = "\n".join(lines)
+        _rewrite_request(_store(root), nonce, relinked)
+        result = handler.handle(_event(relinked))
+        assert result.decision == Decision.DENY
+        assert _dispatches(root) == []
+
+    def test_a_non_canonical_store_path_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, other_repo: Path
+    ) -> None:
+        nonce, prompt = _request_in(other_repo)
+        state_dir = BranchesConfig().reject.state_dir
+        lines = prompt.splitlines()
+        lines[1] = f"{STORE_MARKER}{other_repo}/untracked/../{state_dir}"
+        dotted = "\n".join(lines)
+        _rewrite_request(_store(other_repo), nonce, dotted)
+        assert handler.handle(_event(dotted)).decision == Decision.DENY
+        assert _dispatches(other_repo) == []
+
+    def test_a_store_in_a_linked_worktree_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, other_repo: Path, tmp_path: Path
+    ) -> None:
+        linked = tmp_path / "linked"
+        subprocess.run(
+            ["git", "-C", str(other_repo), "worktree", "add", "-q", str(linked)], check=True
+        )
+        _nonce, prompt = _request_in(linked.resolve())
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.DENY
+        assert _dispatches(linked.resolve()) == []
+
+    def test_the_requesting_repository_s_own_state_dir_is_used(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        _commit_config(
+            other_repo, 'version: "2.0"\nbranches:\n  reject:\n    state_dir: custom/reject-state\n'
+        )
+        store =RejectStore(other_repo / "custom" / "reject-state")
+        nonce, prompt = _request_into(store)
+        assert handler.handle(_event(prompt)).decision == Decision.ALLOW
+        assert store.read_dispatch(nonce) is not None
+        # The session's default state_dir under the other repository names no store.
+        lines = prompt.splitlines()
+        lines[1] = f"{STORE_MARKER}{_store(other_repo).root}"
+        assert handler.handle(_event("\n".join(lines))).decision == Decision.DENY
+
+    def test_a_prompt_without_a_store_line_uses_the_session_store(
+        self, handler: BranchRejectDispatchGateHandler, root: Path
+    ) -> None:
+        nonce, prompt = _request(root)
+        assert not prompt.splitlines()[1].startswith(STORE_MARKER)
+        assert handler.handle(_event(prompt)).decision == Decision.ALLOW
+        assert _store(root).read_dispatch(nonce) is not None
+
+    def test_a_store_in_a_fresh_repository_with_no_tracked_config_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, tmp_path: Path
+    ) -> None:
+        throwaway = _git_repo(tmp_path / "throwaway")
+        _nonce, prompt = _request_in(throwaway)
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.DENY
+        assert "tracked" in (result.reason or "")
+        assert _dispatches(throwaway) == []
+
+    def test_a_store_whose_config_file_is_untracked_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, tmp_path: Path
+    ) -> None:
+        loose = _git_repo(tmp_path / "loose-config")
+        _commit_config(loose, track=False)
+        _nonce, prompt = _request_in(loose)
+        assert handler.handle(_event(prompt)).decision == Decision.DENY
+        assert _dispatches(loose) == []
+
+    def test_a_store_whose_config_disables_the_gate_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, tmp_path: Path
+    ) -> None:
+        off = _git_repo(tmp_path / "gate-off")
+        _commit_config(
+            off,
+            'version: "2.0"\nhandlers:\n  pre_tool_use:\n'
+            "    branch_reject_dispatch_gate:\n      enabled: false\n",
+        )
+        _nonce, prompt = _request_in(off)
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.DENY
+        assert "disabled" in (result.reason or "")
+        assert _dispatches(off) == []
+
+    def test_a_misplaced_store_line_is_denied_and_never_falls_back(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        # The request sits in the SESSION's store under the very prompt dispatched, so a
+        # fallback to the session store would admit it.
+        nonce, prompt = _request(root)
+        lines = prompt.splitlines()
+        lines.insert(3, f"{STORE_MARKER}{_store(other_repo).root}")
+        misplaced = "\n".join(lines)
+        _rewrite_request(_store(root), nonce, misplaced)
+        result = handler.handle(_event(misplaced))
+        assert result.decision == Decision.DENY
+        assert "second line" in (result.reason or "")
+        assert _dispatches(root) == []
+        assert _dispatches(other_repo) == []
+
+    def test_a_cross_repository_dispatch_logs_the_store_it_used(
+        self,
+        handler: BranchRejectDispatchGateHandler,
+        other_repo: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        with caplog.at_level("INFO"):
+            assert handler.handle(_event(prompt)).decision == Decision.ALLOW
+        assert str(_store(other_repo).root) in caplog.text
+
+    def test_two_sessions_dispatching_one_prompt_admit_exactly_one(
+        self, handler: BranchRejectDispatchGateHandler, other_repo: Path
+    ) -> None:
+        """Two daemons writing into B's store at once cannot both create the record."""
+        nonce, prompt = _request_in(other_repo)
+        outcomes: list[Decision] = []
+        barrier = threading.Barrier(2)
+
+        def dispatch() -> None:
+            barrier.wait()
+            outcomes.append(handler.handle(_event(prompt)).decision)
+
+        threads = [threading.Thread(target=dispatch) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert outcomes.count(Decision.ALLOW) == 1
+        assert outcomes.count(Decision.DENY) == 1
+        record = _store(other_repo).read_dispatch(nonce)
+        assert record is not None
+        assert record.agent_id == ""
 
 
 class TestNeverTouchesTheLedger:
