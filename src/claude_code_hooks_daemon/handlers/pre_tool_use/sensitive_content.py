@@ -688,7 +688,9 @@ def _added_lines_by_path(diff_output: str) -> dict[str, str]:
             in_file_header = False
             continue
         if in_file_header and line.startswith(_DIFF_FILE_HEADER_PREFIX):
-            target = line[len(_DIFF_FILE_HEADER_PREFIX) :].strip()
+            # Git ends the header of a name holding a space with ONE tab. That
+            # tab is the only thing to remove: a space is part of the name.
+            target = line[len(_DIFF_FILE_HEADER_PREFIX) :].removesuffix("\t")
             current = _unquote_diff_path(target).removeprefix(_DIFF_PATH_PREFIX)
             added.setdefault(current, "")
             continue
