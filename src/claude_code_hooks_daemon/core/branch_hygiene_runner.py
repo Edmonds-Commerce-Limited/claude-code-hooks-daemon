@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     read_owned,
 )
 from claude_code_hooks_daemon.core.scratch_apply import (
+    SCRATCH_AUTO_APPLY_ENTRY_SHARE,
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
     ScratchApplyResult,
@@ -147,6 +148,7 @@ def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> Scratch
         own_session=session_id,
         budget_seconds=SCRATCH_AUTO_APPLY_SECONDS,
         max_inodes=SCRATCH_AUTO_APPLY_MAX_INODES,
+        entry_share=SCRATCH_AUTO_APPLY_ENTRY_SHARE,
         # A daemon thread on a 5 s budget: the worktrees' roots wait for the housekeeping verb.
         include_worktrees=False,
     )

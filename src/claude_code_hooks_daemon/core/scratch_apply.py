@@ -43,6 +43,10 @@ SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 #: and a bounded inode count, not the CLI's. A walk cut short resumes from the walk cursor.
 SCRATCH_AUTO_APPLY_SECONDS: Final[float] = 5.0
 SCRATCH_AUTO_APPLY_MAX_INODES: Final[int] = 100_000
+#: The fraction of that deadline one entry may spend, so a large entry first in the rotation
+#: cannot starve its siblings. An entry that reaches it is STUCK and names the CLI sweep.
+#: A constant, not config. The CLI sweep has no such cap.
+SCRATCH_AUTO_APPLY_ENTRY_SHARE: Final[float] = 0.25
 #: The label the apply's own lines carry.
 APPLY_LABEL: Final[str] = "scratch-sweep-apply"
 
@@ -131,6 +135,9 @@ class ScratchSources:
     #: ``scratch retire --worktree``: object stores whose every commit the project's own
     #: history holds are not kept back (see ``ProjectGit.release_landed_objects``).
     release_landed_objects: bool = False
+    #: The fraction of the walk deadline one entry may spend (the daemon's automatic pass);
+    #: None: an entry may spend all of it, as the CLI does.
+    entry_share: float | None = None
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -305,7 +312,10 @@ class ScratchSources:
 
         def fresh_budget() -> WalkBudget:
             return WalkBudget(
-                seconds=self.budget_seconds, max_inodes=self.max_inodes, clock=self.budget_clock
+                seconds=self.budget_seconds,
+                max_inodes=self.max_inodes,
+                clock=self.budget_clock,
+                entry_share=self.entry_share,
             )
 
         return scratch_sweep.run_sweep(
@@ -682,6 +692,7 @@ def apply_expired_scratch(
     git_runner: Callable[..., Any] | None = None,
     include_worktrees: bool = True,
     hold_proc_root: Path | None = None,
+    entry_share: float | None = None,
 ) -> ScratchApplyResult:
     """Delete the project's due scratch entries and say what happened; print nothing.
 
@@ -716,6 +727,8 @@ def apply_expired_scratch(
             Events still go to the main checkout's file.
         hold_proc_root: The process table the hold reads for open files and working
             directories (tests); None is ``/proc``.
+        entry_share: The fraction of the time budget one entry may spend; None is all of it.
+            Only the daemon's automatic pass sets it.
 
     Returns:
         What was removed, skipped and refused, or the refusal.
@@ -755,6 +768,7 @@ def apply_expired_scratch(
         progress=progress,
         walk_cursor=WalkCursor(get_untracked_dir(repo) / CURSOR_FILE_NAME),
         hold_proc_root=hold_proc_root,
+        entry_share=entry_share,
     )
     main = _apply_one_root(sources, sweep_root, say, own_session, main_root=True)
     if main.refusal or not include_worktrees:

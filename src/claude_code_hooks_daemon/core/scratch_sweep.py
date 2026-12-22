@@ -611,6 +611,8 @@ def _run(
         already_spent = bool(budget.spent_reason)
         own = ctx.own_budgets(name, container)
         entry_budget, entry_hashing = own if own is not None else (budget, hashing)
+        if own is None:
+            budget.begin_entry()
         if ctx.judges(name, container):
             judged_by_name[name] = _judge_entry(
                 root,
