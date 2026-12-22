@@ -36,7 +36,12 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreign_repo
+from claude_code_hooks_daemon.utils.commit_location import (
+    ALTERNATE_LOCATION_REPHRASE,
+    alternate_git_location,
+    alternate_location_cause,
+    commit_runs_in_foreign_repo,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     CommitReading,
@@ -50,14 +55,20 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     SimulationIncompleteError,
     simulated_staging,
 )
-from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.unknown_verdict import (
+    unknown_verdict_allow,
+    with_unknown_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
 _MARKDOWN_SUFFIX: Final[str] = ".md"
 _FALLBACK_REMOTE_DOCS_DIR: Final[str] = "remote-docs"
-# Added, Copied, Modified: a Deleted path is not a document being introduced.
-_INTRODUCED_STATUSES: Final[str] = "ACM"
+# Added, Copied, Modified, Renamed, Type-changed (a symlink replaced by a
+# regular file): a Deleted path is not a document being
+# introduced. A Renamed entry's path is its destination, which is what lands
+# in the tree, so a document moved in is judged like one added.
+_INTRODUCED_STATUSES: Final[str] = "ACMRT"
 
 
 def _rule_staged_provenance() -> Rule:
@@ -133,12 +144,29 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         return is_git_commit(tokenise_command(command))
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Deny when a staged remote-docs file lacks valid provenance."""
+        """Deny when a staged remote-docs file lacks valid provenance.
+
+        A commit naming another git location is judged from where it runs all
+        the same, with an advisory that this may not be what it records.
+        """
+        command = get_bash_command(hook_input) or ""
+        result = self._judge(hook_input, command)
+        alternate = alternate_git_location(command)
+        if alternate is None:
+            return result
+        return with_unknown_verdict(
+            result,
+            HandlerID.REMOTE_DOCS_COMMIT_GATE.config_key,
+            alternate_location_cause(alternate, "checked"),
+            ALTERNATE_LOCATION_REPHRASE,
+        )
+
+    def _judge(self, hook_input: dict[str, Any], command: str) -> GatingResult:
         from claude_code_hooks_daemon.remote_docs.provenance import parse_provenance
 
         try:
             cwd = hook_input.get(HookInputField.CWD)
-            reading = read_commit_form(get_bash_command(hook_input) or "")
+            reading = read_commit_form(command)
             project_root = self.project_root_reader()
             if commit_runs_in_foreign_repo(
                 reading, cwd if isinstance(cwd, str) else None, project_root

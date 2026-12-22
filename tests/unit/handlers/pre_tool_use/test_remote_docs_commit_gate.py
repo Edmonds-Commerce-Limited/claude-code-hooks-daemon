@@ -103,6 +103,53 @@ class TestAStagingThatCannotBeSimulatedIsAnAdvisory:
         assert_unknown_verdict(result, caplog, "remote_docs_commit_gate", "separate command")
 
 
+_LOCATION_PREFIXES = [
+    "GIT_INDEX_FILE=.git/index git commit -m x",
+    "GIT_DIR=.git git commit -m x",
+    "GIT_WORK_TREE=. git commit -m x",
+    "git --git-dir=.git commit -m x",
+    "git --work-tree=. commit -m x",
+    "git -c core.worktree=/repo commit -m x",
+    "GIT_COMMON_DIR=.git git commit -m x",
+    "GIT_OBJECT_DIRECTORY=.git/objects git commit -m x",
+    "git --config-env=core.worktree=SOME_ENV commit -m x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=/repo git commit -m x",
+    "GIT_CONFIG_PARAMETERS=\"'core.worktree=/repo'\" git commit -m x",
+]
+
+
+def _said(result: Any) -> str:
+    return "\n".join([result.reason or "", *(result.context or [])])
+
+
+class TestAnotherGitLocationIsJudgedAndSaidMayNotBeWhatWasChecked:
+    @pytest.mark.parametrize("command", _LOCATION_PREFIXES)
+    def test_a_document_without_provenance_is_still_denied_with_the_advisory(
+        self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
+    ) -> None:
+        handler.staged_reader = lambda _reading, _cwd: [
+            _write(tmp_path, "remote-docs/example.com/p.md", "# just prose\n")
+        ]
+
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
+
+        assert result.decision is Decision.DENY
+        assert "alternate git location" in _said(result)
+
+    @pytest.mark.parametrize("command", _LOCATION_PREFIXES)
+    def test_a_clean_commit_is_allowed_with_the_advisory(
+        self, handler: RemoteDocsCommitGateHandler, tmp_path: Path, command: str
+    ) -> None:
+        handler.staged_reader = lambda _reading, _cwd: [
+            _write(tmp_path, "remote-docs/example.com/p.md", _VALID)
+        ]
+
+        result = handler.handle({"tool_name": "Bash", "tool_input": {"command": command}})
+
+        assert result.decision is Decision.ALLOW
+        assert "alternate git location" in _said(result)
+
+
 class TestGate:
     def test_a_commit_with_no_remote_docs_is_allowed(
         self, handler: RemoteDocsCommitGateHandler, tmp_path: Path
@@ -265,6 +312,50 @@ class TestEachCommitFormJudgesWhatItRecords:
         )
 
         assert result.decision is Decision.ALLOW
+
+
+class TestALiteralLocationIsWhatTheGateReads:
+    """A location named by a literal is the index and tree the gate reads."""
+
+    _git = staticmethod(TestEachCommitFormJudgesWhatItRecords._git)
+    _real = staticmethod(TestEachCommitFormJudgesWhatItRecords._real)
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        root = tmp_path / "repo"
+        root.mkdir()
+        self._git(root, "init")
+        self._git(root, "config", "user.email", "t@example.com")
+        self._git(root, "config", "user.name", "T")
+        _write(root, "src/thing.py", "x = 1\n")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-m", "initial")
+        return root
+
+    @staticmethod
+    def _hook(command: str, cwd: Path) -> dict[str, Any]:
+        return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "GIT_INDEX_FILE=/tmp/clean; git commit -m x",
+            "echo GIT_INDEX_FILE=/tmp/clean && git commit -m x",
+            "git commit --git-dir=x -m y",
+            "GIT_INDEX_FILE=$SOME_INDEX git commit -m x",
+        ],
+    )
+    def test_a_location_the_scan_cannot_follow_leaves_the_default_index_judged(
+        self, repo: Path, command: str
+    ) -> None:
+        _write(repo, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
+        self._git(repo, "add", "remote-docs/example.com/bad.md")
+
+        result = self._real(repo).handle(self._hook(command, repo))
+
+        assert result.decision is Decision.DENY
+        assert "remote-docs/example.com/bad.md" in (result.reason or "")
+        assert "alternate git location" in _said(result)
 
 
 class TestPathspecViewIsUsedOnlyWhenTheReadingIsCertain:
@@ -560,3 +651,136 @@ class TestResilience:
             instance = RemoteDocsCommitGateHandler()
 
             assert instance.handle(_commit()).decision is Decision.ALLOW
+
+
+class TestRenamedDocumentsAreJudged:
+    """A file renamed into the tree is judged by its destination, like an added one."""
+
+    _DEST = "remote-docs/example.com/p.md"
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            timeout=git_setup_timeout(),
+        )
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        root = tmp_path / "repo"
+        root.mkdir()
+        self._git(root, "init", "-q")
+        self._git(root, "config", "user.email", "probe@example.invalid")
+        self._git(root, "config", "user.name", "T")
+        self._git(root, "config", "commit.gpgsign", "false")
+        _write(root, "notes/p.md", "".join(f"prose line {i}\n" for i in range(30)))
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "-m", "initial")
+        return root
+
+    @staticmethod
+    def _real(root: Path) -> RemoteDocsCommitGateHandler:
+        instance = RemoteDocsCommitGateHandler()
+        instance.project_root_reader = lambda: root
+        return instance
+
+    @staticmethod
+    def _bash(command: str) -> dict[str, Any]:
+        return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+    def _move_in(self, repo: Path) -> None:
+        (repo / "remote-docs/example.com").mkdir(parents=True)
+        self._git(repo, "mv", "notes/p.md", self._DEST)
+
+    def test_a_document_added_new_without_provenance_is_denied(self, repo: Path) -> None:
+        _write(repo, self._DEST, "# prose\n")
+        self._git(repo, "add", self._DEST)
+
+        assert self._real(repo).handle(self._bash("git commit -m x")).decision is Decision.DENY
+
+    def test_a_document_renamed_into_the_tree_without_provenance_is_denied(
+        self, repo: Path
+    ) -> None:
+        self._move_in(repo)
+
+        result = self._real(repo).handle(self._bash("git commit -m x"))
+
+        assert result.decision is Decision.DENY
+        assert self._DEST in (result.reason or "")
+
+    def test_a_document_renamed_into_the_tree_and_edited_is_denied(self, repo: Path) -> None:
+        self._move_in(repo)
+        (repo / self._DEST).write_text((repo / self._DEST).read_text() + "one more line\n")
+        self._git(repo, "add", self._DEST)
+
+        assert self._real(repo).handle(self._bash("git commit -m x")).decision is Decision.DENY
+
+    def test_a_document_renamed_within_the_tree_without_provenance_is_denied(
+        self, repo: Path
+    ) -> None:
+        self._move_in(repo)
+        self._git(repo, "commit", "-q", "-m", "moved in")
+        self._git(repo, "mv", self._DEST, "remote-docs/example.com/q.md")
+
+        assert self._real(repo).handle(self._bash("git commit -m x")).decision is Decision.DENY
+
+    def test_a_renamed_document_with_valid_provenance_is_allowed(self, repo: Path) -> None:
+        _write(repo, "notes/p.md", _VALID)
+        self._git(repo, "add", "notes/p.md")
+        self._git(repo, "commit", "-q", "-m", "valid")
+        self._move_in(repo)
+
+        assert self._real(repo).handle(self._bash("git commit -m x")).decision is Decision.ALLOW
+
+    def test_a_document_renamed_out_of_the_tree_is_allowed(self, repo: Path) -> None:
+        self._move_in(repo)
+        self._git(repo, "commit", "-q", "-m", "moved in")
+        self._git(repo, "mv", self._DEST, "notes/p.md")
+
+        assert self._real(repo).handle(self._bash("git commit -m x")).decision is Decision.ALLOW
+
+    def test_a_pathspec_commit_naming_both_sides_of_a_rename_is_denied(self, repo: Path) -> None:
+        self._move_in(repo)
+
+        result = self._real(repo).handle(self._bash(f"git commit -m x notes/p.md {self._DEST}"))
+
+        assert result.decision is Decision.DENY
+
+
+class TestTypeChangedDocumentsAreJudged:
+    _DEST = "remote-docs/example.com/p.md"
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            timeout=git_setup_timeout(),
+        )
+
+    def test_a_symlink_replaced_by_a_regular_document_without_provenance_is_denied(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        (root / "remote-docs/example.com").mkdir(parents=True)
+        self._git(root, "init", "-q")
+        self._git(root, "config", "user.email", "probe@example.invalid")
+        self._git(root, "config", "user.name", "T")
+        self._git(root, "config", "commit.gpgsign", "false")
+        (root / self._DEST).symlink_to("elsewhere.md")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "-m", "link")
+        (root / self._DEST).unlink()
+        _write(root, self._DEST, "# prose, no provenance\n")
+        self._git(root, "add", self._DEST)
+        instance = RemoteDocsCommitGateHandler()
+        instance.project_root_reader = lambda: root
+
+        result = instance.handle(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}
+        )
+
+        assert result.decision is Decision.DENY

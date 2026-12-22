@@ -75,7 +75,12 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     normalise_line_continuations,
 )
-from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreign_repo
+from claude_code_hooks_daemon.utils.commit_location import (
+    ALTERNATE_LOCATION_REPHRASE,
+    alternate_git_location,
+    alternate_location_cause,
+    commit_runs_in_foreign_repo,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
@@ -88,7 +93,10 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     SimulationIncompleteError,
     simulated_staging,
 )
-from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.unknown_verdict import (
+    unknown_verdict_allow,
+    with_unknown_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +121,13 @@ _GIT_COMMIT_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"{COMMAND_POSITION}{GIT_INVOCATION}commit(?=\s|$)"
 )
 
-# `git diff --name-status` letters: Added, Copied, Modified. A Deleted or
-# Renamed-away path has nothing left on disk to check.
-_RECORDED_STATUSES: Final[str] = "ACM"
+# `git diff --name-status` letters: Added, Copied, Modified, Renamed, Type-changed
+# (a symlink becoming a regular file or the reverse). A Deleted
+# path has nothing left on disk to check; a Renamed entry's path is its
+# destination, whose content is checked like any other staged file. The staged
+# change list the commit facts provide detects renames, so `R` must be here;
+# the plain listing in `staged_lint_report` turns rename detection off instead.
+_RECORDED_STATUSES: Final[str] = "ACMRT"
 
 
 def _is_git_commit_command(command: str) -> bool:
@@ -213,9 +225,22 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         return _is_git_commit_command(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        project_root = ProjectContext.project_root()
+        """Judge the commit from where it runs; add an advisory when it names another location."""
+        command = get_bash_command(hook_input) or ""
+        result = self._judge(hook_input, command)
+        alternate = alternate_git_location(command)
+        if alternate is None:
+            return result
+        return with_unknown_verdict(
+            result,
+            HandlerID.STAGED_LINT_GATE.config_key,
+            alternate_location_cause(alternate, "checked"),
+            ALTERNATE_LOCATION_REPHRASE,
+        )
 
-        reading = read_commit_form(get_bash_command(hook_input) or "")
+    def _judge(self, hook_input: dict[str, Any], command: str) -> GatingResult:
+        project_root = ProjectContext.project_root()
+        reading = read_commit_form(command)
         cwd = hook_input.get(HookInputField.CWD)
         # Where the commit runs, after any `cd`/`-C` move (ledger 00474 N305).
         if commit_runs_in_foreign_repo(
@@ -590,7 +615,13 @@ def staged_lint_report(root: Path, options: Mapping[str, Any]) -> str | None:
         RuntimeError: git could not list the staged files, so nothing was judged.
     """
     listed = run_git(
-        root, "diff", "--cached", "--name-only", f"--diff-filter={_RECORDED_STATUSES}", "-z"
+        root,
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        f"--diff-filter={_RECORDED_STATUSES}",
+        "-z",
     )
     if listed.returncode != 0:
         raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")
