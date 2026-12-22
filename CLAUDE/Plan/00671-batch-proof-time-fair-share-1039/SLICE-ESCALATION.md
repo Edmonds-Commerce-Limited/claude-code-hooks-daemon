@@ -23,16 +23,29 @@ ceiling says the branch exceeds the ceiling, never that the batch budget ran out
 ## The change
 
 1. **Plain-no pass first.** Before any holder walk in a run, the plain "not merged" check
-   runs over every branch of the batch. A branch it answers leaves the batch for that run,
-   so a cheap answer never waits behind a costly branch. The check stays refusal-only.
+   runs over every branch of the batch. A branch it answers is judged for that run and no
+   holder walk is spent on it, so a cheap answer never waits behind a costly branch. The
+   check stays refusal-only. Such a branch stays a member of the batch, so it stays
+   excluded as a holder for the other branches, exactly as before the pass. The pass
+   changes when a branch is judged, never which branches can prove which.
 
-2. **Escalating slice budget, in the CLI loop only.** A slice that records no new holder
-   check and cuts nothing does not end the `until_judged` loop. The next slice's budget
-   doubles, starting from the hook budget `Timeout.CHAIN_DEADLINE_DEFAULT` (20 s): 20,
-   40, then the ceiling. The loop ends only when a slice run AT the ceiling records
-   nothing new. The ceiling is a config key, `branches.delete.slice_ceiling_seconds`,
-   default 60 (coordinator ruling). A slice that does record progress keeps its budget,
-   so a run that is moving is not slowed. The whole run stays bounded by
+2. **Escalating slice budget, in the CLI loop only.** After each slice of the
+   `until_judged` loop, with `cut` the branches still unjudged and `recorded` the new
+   holder checks it recorded:
+
+   - `cut == 0`: every branch is judged, and the loop ends.
+   - `cut > 0` and `recorded > 0`: the next slice runs at the same budget, so a run that
+     is moving is not slowed.
+   - `cut > 0` and `recorded == 0`, below the ceiling: the next slice's budget doubles,
+     starting from the hook budget `Timeout.CHAIN_DEADLINE_DEFAULT` (20 s), up to the
+     ceiling (20, 40, 60 at the default).
+   - `cut > 0` and `recorded == 0` at the ceiling: the loop ends, and the unjudged
+     branches get the ceiling refusal.
+
+   The ceiling is a config key, `branches.delete.slice_ceiling_seconds`, default 60
+   (coordinator ruling). A value below the 20 s hook budget is rejected at config load,
+   with a test. The key's documentation says that raising it is a project decision,
+   since a larger value lets one `delete-branch` run take longer. The whole run stays bounded by
    `MAX_PROOF_SLICES`. A hook call is still one slice at the normal budget and refuses
    naming the CLI route, because a hook cannot wait a minute. Growing the slice also
    covers a single holder check longer than the base budget: it completes once the slice
@@ -55,14 +68,18 @@ ceiling says the branch exceeds the ceiling, never that the batch budget ran out
 
    - It is used only to order holders and to choose which holders to check. A stale
      snapshot can therefore cause extra work or a refusal, never a proof.
-   - The slice whose verdict DELETES re-reads admission live: one `ls-remote`, and the
-     tracking and holder tips the records key on. Its deciding holder's check then runs
-     under that live admission (the `_search_holders` live admission and `_cherry` steps
-     in LIVE-RECHECK.md), whatever the reused snapshot says. A proof never rests on an
-     admission read in an earlier slice. A holder that moved or vanished between slices
-     is judged on its live state.
+   - The last slice of a run always re-reads admission live, as its final step before
+     its verdicts are used: one `ls-remote`, and the tracking and holder tips the records
+     key on. Every verdict in the result comes from that last slice, so its deciding
+     holder checks run under that live admission (the `_search_holders` live admission
+     and `_cherry` steps in LIVE-RECHECK.md), whatever the reused snapshot says. A proof
+     never rests on an admission read in an earlier slice. A holder that moved or
+     vanished between slices is judged on its live state.
 
-   This is the larger part of the fix, so it is built first.
+   This is the larger part of the fix, so it is built first. The profile names each
+   part's share of the fixed cost, including the `ls-remote`, the tracking snapshot, the
+   never-candidate scan and the git version probe. If the `ls-remote` is most of it,
+   reuse saves little, and the profile says where the cost really is.
 
 ## Tests, red first
 
@@ -79,3 +96,6 @@ ceiling says the branch exceeds the ceiling, never that the batch budget ran out
 - A single holder check longer than the base budget completes once the slice grows past
   it.
 - The lock is not held across a slice boundary.
+- A plain-no branch that holds another batch branch's patch is not used as that branch's
+  holder: the other branch's verdict is the same with and without the plain-no pass.
+- A ceiling below 20 s is rejected at config load.
