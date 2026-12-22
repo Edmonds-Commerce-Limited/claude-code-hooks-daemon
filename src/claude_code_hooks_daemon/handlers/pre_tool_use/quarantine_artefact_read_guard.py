@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.deny_cause import DenyCause
@@ -249,27 +249,30 @@ class _LinkWalkFailedClosedError(Exception):
     names the give-up instead of reading as a real reach.
     """
 
+    cause: Final[DenyCause] = DenyCause.LINK_WALK_FAILED_CLOSED
+
     def __init__(self, why: str) -> None:
         super().__init__(why)
-        self.reason = f"{_LINK_WALK_DETAIL_PREFIX} ({why})"
+        self.reason = f"a link-following read could not be judged ({why})"
 
 
-_LINK_WALK_DETAIL_PREFIX: Final[str] = "a link-following read could not be judged"
+class _Matched(NamedTuple):
+    """What a call matched: the glob, what to show, and why a give-up gave up.
 
-
-def _deny_cause(pattern: str, detail: str) -> DenyCause:
-    """The verdict-log label for a deny of ``(pattern, detail)`` (GitHub #1037).
-
-    ``detail`` equals the glob on a real reach; on a give-up deny it is the route's
-    reason, which names which check gave up. The label carries no command text.
+    ``detail`` is the glob itself on a real reach, else the reason. ``cause`` is set by
+    every give-up route (GitHub #1037) and None on a real reach and on the advisory,
+    so the verdict log's null cause on a deny means the call was judged and found.
     """
-    if detail == pattern:
-        return DenyCause.ARTEFACT_REACHED
-    if detail == _UNPLACED_DETAIL:
-        return DenyCause.WORD_PLACEMENT_UNRESOLVED
-    if detail.startswith(_LINK_WALK_DETAIL_PREFIX):
-        return DenyCause.LINK_WALK_FAILED_CLOSED
-    return DenyCause.GIVE_UP_UNCLASSIFIED
+
+    pattern: str
+    detail: str
+    cause: DenyCause | None = None
+
+
+def _give_up(patterns: tuple[str, ...], detail: str, cause: DenyCause) -> _Matched | None:
+    """The fail-closed finding for a give-up route, carrying that route's cause."""
+    finding = fail_closed_finding(patterns, detail)
+    return None if finding is None else _Matched(finding[0], finding[1], cause)
 
 
 class _ScanStoppedError(Exception):
@@ -330,8 +333,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
 
     # ── Matching (single dispatch point shared by matches()/handle()) ───────
 
-    def _matched_pattern(self, hook_input: dict[str, Any]) -> tuple[str, str] | None:
-        """``(pattern, detail)`` for this tool call, or ``None`` -- NEVER raises.
+    def _matched_pattern(self, hook_input: dict[str, Any]) -> _Matched | None:
+        """:class:`_Matched` for this tool call, or ``None`` -- NEVER raises.
 
         A quarantined artefact is denied only on a positive finding (Plan 00483
         A1). A cap, the deadline, a command the reader cannot parse or an
@@ -343,9 +346,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
         except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
-            return (_NOT_JUDGED_PATTERN, doubt.reason)
+            return _Matched(_NOT_JUDGED_PATTERN, doubt.reason)
         except _LinkWalkFailedClosedError as closed:
-            return fail_closed_finding(self._effective_globs(), closed.reason)
+            return _give_up(self._effective_globs(), closed.reason, closed.cause)
         except _BUDGET_STOPS as stop:
             # GitHub #994, owner rule 41: a scan stopped on time or size warns. A read the
             # stop left placed, or a literal artefact path, is still denied first.
@@ -364,13 +367,17 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             # Plan 00614 round 6: a placement or scan that could not finish is a
             # finding, as in the secret guard; it never reaches the advisory route.
             logger.exception("quarantine_artefact_read_guard: placing the command's words failed")
-            return fail_closed_finding(self._effective_globs(), _UNPLACED_DETAIL)
+            return _give_up(
+                self._effective_globs(), _UNPLACED_DETAIL, DenyCause.WORD_PLACEMENT_UNRESOLVED
+            )
         except shell_expansion.SpanNestingTooDeepError:
             # GitHub #484: the literal-only check below expands no brace, so a
             # brace-spelled artefact beside a deep nest passed it. Before
             # TooManyToEnumerateError, its base.
             logger.info("quarantine_artefact_read_guard: nesting past the scanner's bound")
-            return fail_closed_finding(self._effective_globs(), _UNPLACED_DETAIL)
+            return _give_up(
+                self._effective_globs(), _UNPLACED_DETAIL, DenyCause.WORD_PLACEMENT_UNRESOLVED
+            )
         except shell_expansion.UnresolvableBraceQuotingError:
             return self._literal_finding_or_advisory(hook_input, "the command could not be parsed")
         except TimeoutError:
@@ -385,12 +392,10 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if pattern is None:
             return None
         if pattern == _NOT_JUDGED_PATTERN:
-            return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON)
-        return (pattern, pattern)
+            return _Matched(_NOT_JUDGED_PATTERN, _NO_INDEX_REASON)
+        return _Matched(pattern, pattern)
 
-    def _literal_finding_or_advisory(
-        self, hook_input: dict[str, Any], reason: str
-    ) -> tuple[str, str]:
+    def _literal_finding_or_advisory(self, hook_input: dict[str, Any], reason: str) -> _Matched:
         """The literal artefact path in a Bash command whose full scan gave up, else an advisory."""
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
@@ -400,7 +405,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             except ResolutionFailedError:
                 # Plan 00623: a word the re-check cannot place is a finding, not "unjudged".
                 logger.exception("quarantine_artefact_read_guard: the literal re-check failed")
-                finding = fail_closed_finding(self._effective_globs(), _UNPLACED_DETAIL)
+                finding = _give_up(
+                    self._effective_globs(), _UNPLACED_DETAIL, DenyCause.WORD_PLACEMENT_UNRESOLVED
+                )
                 if finding is not None:
                     return finding
                 literal = None
@@ -413,11 +420,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 )
                 literal = None
             if literal is not None:
-                return (literal, literal)
+                return _Matched(literal, literal)
             reached = self._indexed_reach(command, hook_input)
             if reached is not None:
-                return (reached, reached)
-        return (_NOT_JUDGED_PATTERN, reason)
+                return _Matched(reached, reached)
+        return _Matched(_NOT_JUDGED_PATTERN, reason)
 
     def _indexed_reach(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """An artefact the index places under an operand, with no walk (GitHub #994 review).
@@ -442,8 +449,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             )
             return None
 
-    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> tuple[str, str] | None:
-        """``(glob, detail)`` when a read the stop left placed reaches an artefact, else None.
+    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> _Matched | None:
+        """The match when a read the stop left placed reaches an artefact, else None.
 
         A placed read whose own link walk failed closed is a give-up deny that says why
         (GitHub #998), never a bare glob.
@@ -460,12 +467,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if reached is None:
             return None
         if failed:
-            finding = fail_closed_finding(
-                self._effective_globs(), _LinkWalkFailedClosedError(failed[0]).reason
-            )
+            closed = _LinkWalkFailedClosedError(failed[0])
+            finding = _give_up(self._effective_globs(), closed.reason, closed.cause)
             if finding is not None:
                 return finding
-        return (reached[0], reached[0])
+        return _Matched(reached[0], reached[0])
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
@@ -654,7 +660,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         matched = self._matched_pattern(hook_input)
         if matched is None:
             return GatingResult(decision=Decision.ALLOW)
-        pattern, detail = matched
+        pattern, detail, cause = matched
         if pattern == _NOT_JUDGED_PATTERN:
             return GatingResult(
                 decision=Decision.ALLOW,
@@ -681,7 +687,10 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if detail != pattern:
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
 
-        return GatingResult(decision=Decision.DENY, reason=message, cause=_deny_cause(pattern, detail))
+        if cause is None and detail != pattern:
+            # A give-up route that set no cause (a newer one) still never logs null (#1037).
+            cause = DenyCause.GIVE_UP_UNCLASSIFIED
+        return GatingResult(decision=Decision.DENY, reason=message, cause=cause)
 
     # ── Guidance surfaces ───────────────────────────────────────────────────
 
