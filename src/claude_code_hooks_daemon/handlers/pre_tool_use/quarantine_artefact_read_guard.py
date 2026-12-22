@@ -621,11 +621,15 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                     )
                     if mention is not None:
                         return mention
-                if any(
-                    _glob_under_unknown_directory(expand_known_variables(segment, known))
-                    for known in (states.succeeded, states.failed)
+                if (
+                    index is not None
+                    and index.files
+                    and any(
+                        _glob_under_unknown_directory(expand_known_variables(segment, known))
+                        for known in (states.succeeded, states.failed)
+                    )
                 ):
-                    # Where it lands is not known, so it may reach an artefact.
+                    # Where it lands is not known, so it may reach an artefact that exists.
                     return patterns[0]
                 # With no index the glob was never expanded: say so.
                 glob_unjudged = glob_unjudged or (
