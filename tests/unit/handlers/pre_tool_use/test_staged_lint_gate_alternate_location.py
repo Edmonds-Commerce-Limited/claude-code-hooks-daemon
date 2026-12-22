@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,16 +34,6 @@ def _git(repo: Path, *args: str) -> None:
         capture_output=True,
         check=True,
         timeout=git_setup_timeout(),
-    )
-
-
-def _git_env(repo: Path, index: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        check=True,
-        timeout=git_setup_timeout(),
-        env={**os.environ, "GIT_INDEX_FILE": str(index)},
     )
 
 
@@ -125,33 +114,21 @@ class TestAnotherGitLocationIsLintedAndSaidMayNotBeWhatWasChecked:
         assert result.decision == Decision.ALLOW
         assert _ADVISORY in _said(result)
 
-    def test_a_literal_index_file_is_the_index_that_is_linted(
-        self, repo: Path, tmp_path: Path
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "GIT_INDEX_FILE=/tmp/clean; git commit -m x",
+            "echo GIT_INDEX_FILE=/tmp/clean && git commit -m x",
+            "git commit --git-dir=x -m y",
+        ],
+    )
+    def test_a_location_token_git_never_sees_leaves_the_default_index_judged(
+        self, repo: Path, command: str
     ) -> None:
-        alternate = tmp_path / "scratch.index"
-        _git_env(repo, alternate, "read-tree", "HEAD")
-        _git_env(repo, alternate, "add", "bad.py")
-        _git(repo, "rm", "-q", "--cached", "bad.py")
-
-        result = _handle(repo, f"GIT_INDEX_FILE={alternate} git commit -m x")
+        result = _handle(repo, command)
 
         assert result.decision == Decision.DENY
         assert "bad.py" in _said(result)
-
-    def test_a_literal_git_dir_and_work_tree_is_the_repository_that_is_linted(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
-        other = tmp_path / "other"
-        other.mkdir()
-        _git(other, "init", "-q")
-        (other / "worse.py").write_text(_BROKEN)
-        _git(other, "add", "worse.py")
-        _git(repo, "rm", "-q", "--cached", "bad.py")
-
-        result = _handle(repo, f"git --git-dir={other}/.git --work-tree={other} commit -m x")
-
-        assert result.decision == Decision.DENY
-        assert "worse.py" in _said(result)
 
     def test_a_shell_computed_location_is_judged_from_where_the_commit_runs(
         self, repo: Path

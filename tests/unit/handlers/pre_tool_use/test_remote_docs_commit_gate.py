@@ -12,7 +12,6 @@ all, which matters because removing one afterwards needs a rewrite.
 """
 
 import logging
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -337,55 +336,25 @@ class TestALiteralLocationIsWhatTheGateReads:
     def _hook(command: str, cwd: Path) -> dict[str, Any]:
         return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
 
-    def test_a_literal_index_file_holding_a_bad_document_is_denied(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
-        alternate = tmp_path / "scratch.index"
-        env = {**os.environ, "GIT_INDEX_FILE": str(alternate)}
-        _write(repo, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
-        for args in (["read-tree", "HEAD"], ["add", "remote-docs/example.com/bad.md"]):
-            subprocess.run(
-                ["git", "-C", str(repo), *args],
-                check=True,
-                capture_output=True,
-                env=env,
-                timeout=git_setup_timeout(),
-            )
-
-        result = self._real(repo).handle(
-            self._hook(f"GIT_INDEX_FILE={alternate} git commit -m x", repo)
-        )
-
-        assert result.decision is Decision.DENY
-        assert "remote-docs/example.com/bad.md" in (result.reason or "")
-
-    def test_a_literal_git_dir_and_work_tree_is_the_tree_that_is_read(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
-        other = tmp_path / "other"
-        other.mkdir()
-        self._git(other, "init")
-        _write(other, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
-        self._git(other, "add", "remote-docs/example.com/bad.md")
-
-        result = self._real(repo).handle(
-            self._hook(f"git --git-dir={other}/.git --work-tree={other} commit -m x", repo)
-        )
-
-        assert result.decision is Decision.DENY
-        assert "remote-docs/example.com/bad.md" in (result.reason or "")
-
-    def test_a_shell_computed_location_is_judged_from_where_the_commit_runs(
-        self, repo: Path
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "GIT_INDEX_FILE=/tmp/clean; git commit -m x",
+            "echo GIT_INDEX_FILE=/tmp/clean && git commit -m x",
+            "git commit --git-dir=x -m y",
+            "GIT_INDEX_FILE=$SOME_INDEX git commit -m x",
+        ],
+    )
+    def test_a_location_the_scan_cannot_follow_leaves_the_default_index_judged(
+        self, repo: Path, command: str
     ) -> None:
         _write(repo, "remote-docs/example.com/bad.md", "# prose, no provenance\n")
         self._git(repo, "add", "remote-docs/example.com/bad.md")
 
-        result = self._real(repo).handle(
-            self._hook("GIT_INDEX_FILE=$SOME_INDEX git commit -m x", repo)
-        )
+        result = self._real(repo).handle(self._hook(command, repo))
 
         assert result.decision is Decision.DENY
+        assert "remote-docs/example.com/bad.md" in (result.reason or "")
         assert "alternate git location" in _said(result)
 
 

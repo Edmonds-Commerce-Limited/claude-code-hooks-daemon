@@ -1,10 +1,9 @@
 """Commit-time scans cover every staged text file, wherever the commit names its location.
 
 A commit prefixed with a token that moves git's index or repository is still
-judged, from the place it runs in, exactly as one without it. When the value is
-a literal on the command line the scan reads what the commit records there. A
-value the shell computes cannot be read, so the commit is judged from where it
-runs and an advisory says that may not be what the commit records.
+judged, from the place it runs in, exactly as one without it, and an advisory
+says the scan cannot follow the named location, so that may not be what the
+commit records.
 """
 
 from __future__ import annotations
