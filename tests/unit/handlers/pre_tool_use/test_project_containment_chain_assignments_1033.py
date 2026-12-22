@@ -73,16 +73,11 @@ class TestTheFailureStateOnlyAdvises:
         assert "$out" in advisory
         assert _LITERAL_ADVICE not in advisory
 
-    def test_a_relative_write_after_a_cd_that_may_not_run_names_the_path(
+    def test_a_relative_write_after_a_cd_that_may_not_run_is_denied_where_it_lands_outside(
         self, handler: ProjectContainmentHandler
     ) -> None:
-        command = "cd sub && make; cp x ../y"
-        decision, advisory = _verdict(handler, command)
-        assert decision == Decision.ALLOW
-        assert "cd sub" in advisory
-        assert "../y" in advisory
-        assert "`../y` is /y," in advisory
-        assert "outside" in advisory
+        decision, _advisory = _verdict(handler, "cd sub && make; cp x ../y")
+        assert decision == Decision.DENY
 
     def test_one_advisory_line_per_doubt_not_per_target(
         self, handler: ProjectContainmentHandler
