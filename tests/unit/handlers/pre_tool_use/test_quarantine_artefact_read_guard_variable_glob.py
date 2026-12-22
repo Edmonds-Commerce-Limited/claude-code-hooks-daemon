@@ -94,6 +94,22 @@ def test_a_glob_under_an_unknown_directory_is_allowed_unjudged(
 @pytest.mark.parametrize(
     "command_template",
     [
+        "cat $UNSET/* {artefact}",
+        "cat $UNSET/*; cat {artefact}",
+    ],
+)
+def test_a_deny_elsewhere_in_the_command_wins_over_the_not_judged_advisory(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command_template: str
+) -> None:
+    command = command_template.format(artefact=f"{_PLAN}/topic-opus-security-DETAIL.md")
+    result = _result(handler, project, command)
+    assert Decision(result.decision) == Decision.DENY
+    assert _NOT_JUDGED_TEXT not in " ".join(result.context or [])
+
+
+@pytest.mark.parametrize(
+    "command_template",
+    [
         "cat docs/*.md",
         "D={docs}; cat $D/*",
         "D={docs} && cat $D/*.md",
