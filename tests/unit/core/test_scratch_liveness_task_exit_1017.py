@@ -155,6 +155,83 @@ class TestEveryDoubtHolds:
         _task_file(tmp_path / "root", task="*").write_text(_EXITED)
         assert _read(state, tmp_path / "root") == (_COMMAND,)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "make -C untracked/scratch/x &",
+            "worker untracked/scratch/x & echo started",
+            "nohup python w.py untracked/scratch/x",
+            "setsid run untracked/scratch/x",
+            "( run untracked/scratch/x ) & disown",
+            "tmux new -d run untracked/scratch/x",
+            "screen -dm run untracked/scratch/x",
+            "daemonize run untracked/scratch/x",
+        ],
+    )
+    def test_a_command_that_detaches_a_child_holds(self, tmp_path: Path, command: str) -> None:
+        """The marker shows only the top shell ended; a detached child may still use it (.2 F1)."""
+        state = tmp_path / "bg.jsonl"
+        _record(state, command=command)
+        _task_file(tmp_path / "root").write_text(_EXITED)
+        assert _read(state, tmp_path / "root") == (command,)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a 2>&1 | tee untracked/scratch/x/log",
+            "a && b &> f",
+            "bin/hooks-daemon scratch list untracked/scratch/x",
+            "python -m daemon_tools.check untracked/scratch/x",
+        ],
+    )
+    def test_a_redirection_or_and_list_is_not_a_detach(self, tmp_path: Path, command: str) -> None:
+        state = tmp_path / "bg.jsonl"
+        _record(state, command=command)
+        _task_file(tmp_path / "root").write_text(_EXITED)
+        assert _read(state, tmp_path / "root") == ()
+
+    def test_a_world_writable_root_holds(self, tmp_path: Path) -> None:
+        """Another user could have planted the marker (.2 F2)."""
+        state = tmp_path / "bg.jsonl"
+        _record(state)
+        _task_file(tmp_path / "root").write_text(_EXITED)
+        (tmp_path / "root").chmod(0o777)
+        assert _read(state, tmp_path / "root") == (_COMMAND,)
+
+    def test_a_group_writable_tasks_directory_holds(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _record(state)
+        output = _task_file(tmp_path / "root")
+        output.write_text(_EXITED)
+        output.parent.chmod(0o775)
+        assert _read(state, tmp_path / "root") == (_COMMAND,)
+
+    def test_a_symlinked_slug_holds(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _record(state)
+        _task_file(tmp_path / "elsewhere").write_text(_EXITED)
+        (tmp_path / "root").mkdir()
+        (tmp_path / "root" / "-workspace").symlink_to(tmp_path / "elsewhere" / "-workspace")
+        assert _read(state, tmp_path / "root") == (_COMMAND,)
+
+    def test_a_symlinked_output_file_holds(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _record(state)
+        planted = tmp_path / "planted.output"
+        planted.write_text(_EXITED)
+        _task_file(tmp_path / "root").symlink_to(planted)
+        assert _read(state, tmp_path / "root") == (_COMMAND,)
+
+    def test_a_tail_starting_mid_character_still_reads_the_marker(self, tmp_path: Path) -> None:
+        """The cut lands inside a multibyte character; the partial first line is dropped."""
+        state = tmp_path / "bg.jsonl"
+        _record(state)
+        # 10024 bytes: the 4096-byte tail starts at offset 5928, inside a two-byte "é".
+        text = "x" + "é" * 5000 + "\n\n[exited with code 0]\n"
+        assert len(text.encode()) == 10024
+        _task_file(tmp_path / "root").write_text(text)
+        assert _read(state, tmp_path / "root") == ()
+
     def test_a_live_pid_holds_whatever_the_output_says(self, tmp_path: Path) -> None:
         state = tmp_path / "bg.jsonl"
         proc = tmp_path / "proc"

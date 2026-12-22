@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
@@ -633,35 +634,108 @@ def default_task_output_roots() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(roots))
 
 
+#: A command that may leave a child running after its own shell ends: a single ``&``
+#: (not ``&&``, ``2>&1`` or ``&>``), or a detaching tool. The exit marker proves only
+#: that the top shell ended, so such a record never releases on it.
+_DETACHES = re.compile(
+    r"(?<![>&<|])&(?![>&])"
+    r"|(?:^|[\s;|(`])(?:\S*/)?(?:nohup|setsid|disown|daemon|daemonize|start-stop-daemon)(?=[\s;)]|$)"
+    r"|(?:^|[\s;|(`])(?:\S*/)?(?:tmux|screen)(?:\s[^;&|\n]*)?\s-[A-Za-z]*d"
+)
+
+
+def _private_dir(path: Path, uid: int) -> bool:
+    """Whether ``path`` is a real directory ``uid`` owns that no other user may write."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{path} could not be read", level=logging.DEBUG)
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == uid
+        and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    )
+
+
+def _task_output(record: _Record, roots: Sequence[Path]) -> Path | None:
+    """The one private task output file of ``record``; None when not exactly one is sure.
+
+    Every directory from a root down to the file must be :func:`_private_dir`, so no
+    other local user can plant or redirect it. A candidate that exists but fails that is
+    a doubt, which leaves the task unidentified.
+    """
+    if record.session_id is None or record.task_id is None:
+        return None
+    uid = os.getuid()
+    found: list[Path] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        if not _private_dir(root, uid):
+            return None
+        try:
+            slugs = [Path(entry.path) for entry in os.scandir(root)]
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{root} could not be listed", level=logging.DEBUG)
+            return None
+        for slug in slugs:
+            output = slug / record.session_id / "tasks" / f"{record.task_id}.output"
+            if not os.path.lexists(output):
+                continue
+            chain = (slug, slug / record.session_id, output.parent)
+            if not all(_private_dir(directory, uid) for directory in chain):
+                return None
+            found.append(output)
+    return found[0] if len(found) == 1 else None
+
+
+def _read_tail(path: Path) -> str | None:
+    """The last :data:`_TASK_TAIL_BYTES` of a regular file we own, never via a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{path} could not be opened", level=logging.DEBUG)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        start = max(info.st_size - _TASK_TAIL_BYTES, 0)
+        handle.seek(start)
+        data = handle.read()
+    if start > 0:
+        # The cut may fall inside a line, or inside a character: drop that partial line.
+        data = data.partition(b"\n")[2]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        log_and_continue(logger, exc, reason=f"{path} is not UTF-8", level=logging.DEBUG)
+        return None
+
+
 def _task_exited(record: _Record, roots: Sequence[Path]) -> bool:
     """Whether the task output proves ``record``'s command ended; False on every doubt.
 
     The file is ``<root>/<project slug>/<session>/tasks/<task>.output``. The slug is
-    not recorded, so exactly one file must match across the roots; its last
-    non-blank line must be the exit marker. A missing, unreadable, unparsable or
-    ambiguous file, or any other last line, proves nothing.
+    not recorded, so exactly one private file (:func:`_task_output`) must match across
+    the roots; its last non-blank line must be the exit marker. A command that detaches
+    a child (:data:`_DETACHES`) never releases, because the marker shows only that its
+    own shell ended. A missing, unreadable, unparsable, shared or ambiguous file, or any
+    other last line, proves nothing. One case remains: a command with no pid that is
+    still running and whose last output line is exactly the marker text is released.
     """
-    if record.session_id is None or record.task_id is None:
+    if _DETACHES.search(record.command):
         return False
-    found = [
-        path
-        for root in roots
-        for path in root.glob(f"*/{record.session_id}/tasks/{record.task_id}.output")
-    ]
-    if len(found) != 1:
+    output = _task_output(record, roots)
+    if output is None:
         return False
     try:
-        with found[0].open("rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            handle.seek(max(size - _TASK_TAIL_BYTES, 0))
-            tail = handle.read().decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"task output {found[0]} could not be read, so its record still holds",
-            level=logging.DEBUG,
-        )
+        tail = _read_tail(output)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason=f"{output} could not be read", level=logging.DEBUG)
+        return False
+    if tail is None:
         return False
     lines = [line.strip() for line in tail.splitlines() if line.strip()]
     return bool(lines) and _TASK_EXIT_MARKER.fullmatch(lines[-1]) is not None
