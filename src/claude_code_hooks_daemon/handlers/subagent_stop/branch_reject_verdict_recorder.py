@@ -74,11 +74,14 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
         """Hand the stop to the recorder core; always allow."""
         from claude_code_hooks_daemon.core.branch_block import default_lookups
         from claude_code_hooks_daemon.core.branch_reject import (
-            RejectStore,
             ReviewStop,
-            main_checkout,
             read_review_transcript,
             record_review_stop,
+        )
+        from claude_code_hooks_daemon.core.branch_reject_store import (
+            resolve_store_path,
+            session_store,
+            store_repository,
         )
 
         session_id = _text(hook_input, HookInputField.SESSION_ID)
@@ -101,11 +104,22 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
                 reply=_text(hook_input, _REPLY_FIELD),
             )
             facts = read_review_transcript(transcript)
-            store = RejectStore(
-                main_checkout(self._project_root()) / self._branches.reject.state_dir
+            # The requesting store comes from the pointer the binder filed in the
+            # session's own store, never from the transcript, which the reviewer can
+            # rewrite; the transcript's first turn must then hash to that store's request.
+            root = self._project_root()
+            session = session_store(root, self._branches)
+            pointer = session.read_pointer(agent_id)
+            store = (
+                session
+                if pointer is None
+                else resolve_store_path(pointer.store, root, self._branches)
             )
-            # Only a vote-3 complete consults these: its cited work must resolve.
-            lookups = default_lookups(self._project_root(), None)
+            repo = root if pointer is None else store_repository(store)
+            logger.info("branch-reject verdict recorder: recording in store %s", store.root)
+            # Only a vote-3 complete consults these: its cited work must resolve, in the
+            # repository that holds the request.
+            lookups = default_lookups(repo, None)
             outcome = record_review_stop(store, stop, facts, now=time.time(), lookups=lookups)
             logger.info("branch-reject reviewer stop: %s", outcome)
         # A recorder must never block a stop: strict mode turns a crash into a deny,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -334,13 +335,40 @@ class TestFailsClosed:
         assert _dispatches(root) == []
 
 
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "PATH": "/usr/bin:/bin",
+}
+_MINIMAL_CONFIG = 'version: "2.0"\n'
+
+
+def _commit_config(repo: Path, text: str = _MINIMAL_CONFIG, *, track: bool = True) -> None:
+    """Write ``repo``'s project config and, when ``track``, commit it."""
+    config = repo / ".claude" / "hooks-daemon.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(text, encoding="utf-8")
+    if track:
+        subprocess.run(["git", "-C", str(repo), "add", str(config)], check=True, env=_GIT_ENV)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "-m", "config"], check=True, env=_GIT_ENV
+        )
+
+
+def _git_repo(path: Path) -> Path:
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path.resolve()
+
+
 @pytest.fixture
 def other_repo(tmp_path: Path) -> Path:
-    """A second repository with no seat of its own, where the vote was requested (#895)."""
-    project = tmp_path / "other"
-    project.mkdir()
-    subprocess.run(["git", "init", "-q", str(project)], check=True)
-    return project.resolve()
+    """A second repository, where the vote was requested (#895), with a tracked config."""
+    project = _git_repo(tmp_path / "other")
+    _commit_config(project)
+    return project
 
 
 def _rewrite_request(store: RejectStore, nonce: str, prompt: str) -> None:
@@ -505,22 +533,11 @@ class TestARequestFromAnotherRepository:
     def test_a_store_in_a_linked_worktree_is_denied(
         self, handler: BranchRejectDispatchGateHandler, other_repo: Path, tmp_path: Path
     ) -> None:
-        subprocess.run(
-            ["git", "-C", str(other_repo), "commit", "-q", "--allow-empty", "-m", "base"],
-            check=True,
-            env={
-                "GIT_AUTHOR_NAME": "t",
-                "GIT_AUTHOR_EMAIL": "t@example.invalid",
-                "GIT_COMMITTER_NAME": "t",
-                "GIT_COMMITTER_EMAIL": "t@example.invalid",
-                "PATH": "/usr/bin:/bin",
-            },
-        )
         linked = tmp_path / "linked"
         subprocess.run(
             ["git", "-C", str(other_repo), "worktree", "add", "-q", str(linked)], check=True
         )
-        nonce, prompt = _request_in(linked.resolve())
+        _nonce, prompt = _request_in(linked.resolve())
         result = handler.handle(_event(prompt))
         assert result.decision == Decision.DENY
         assert _dispatches(linked.resolve()) == []
@@ -528,13 +545,10 @@ class TestARequestFromAnotherRepository:
     def test_the_requesting_repository_s_own_state_dir_is_used(
         self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
     ) -> None:
-        config = other_repo / ".claude" / "hooks-daemon.yaml"
-        config.parent.mkdir()
-        config.write_text(
-            'version: "2.0"\nbranches:\n  reject:\n    state_dir: custom/reject-state\n',
-            encoding="utf-8",
+        _commit_config(
+            other_repo, 'version: "2.0"\nbranches:\n  reject:\n    state_dir: custom/reject-state\n'
         )
-        store = RejectStore(other_repo / "custom" / "reject-state")
+        store =RejectStore(other_repo / "custom" / "reject-state")
         nonce, prompt = _request_into(store)
         assert handler.handle(_event(prompt)).decision == Decision.ALLOW
         assert store.read_dispatch(nonce) is not None
@@ -550,6 +564,90 @@ class TestARequestFromAnotherRepository:
         assert not prompt.splitlines()[1].startswith(STORE_MARKER)
         assert handler.handle(_event(prompt)).decision == Decision.ALLOW
         assert _store(root).read_dispatch(nonce) is not None
+
+    def test_a_store_in_a_fresh_repository_with_no_tracked_config_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, tmp_path: Path
+    ) -> None:
+        throwaway = _git_repo(tmp_path / "throwaway")
+        _nonce, prompt = _request_in(throwaway)
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.DENY
+        assert "tracked" in (result.reason or "")
+        assert _dispatches(throwaway) == []
+
+    def test_a_store_whose_config_file_is_untracked_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, tmp_path: Path
+    ) -> None:
+        loose = _git_repo(tmp_path / "loose-config")
+        _commit_config(loose, track=False)
+        _nonce, prompt = _request_in(loose)
+        assert handler.handle(_event(prompt)).decision == Decision.DENY
+        assert _dispatches(loose) == []
+
+    def test_a_store_whose_config_disables_the_gate_is_denied(
+        self, handler: BranchRejectDispatchGateHandler, tmp_path: Path
+    ) -> None:
+        off = _git_repo(tmp_path / "gate-off")
+        _commit_config(
+            off,
+            'version: "2.0"\nhandlers:\n  pre_tool_use:\n'
+            "    branch_reject_dispatch_gate:\n      enabled: false\n",
+        )
+        _nonce, prompt = _request_in(off)
+        result = handler.handle(_event(prompt))
+        assert result.decision == Decision.DENY
+        assert "disabled" in (result.reason or "")
+        assert _dispatches(off) == []
+
+    def test_a_misplaced_store_line_is_denied_and_never_falls_back(
+        self, handler: BranchRejectDispatchGateHandler, root: Path, other_repo: Path
+    ) -> None:
+        # The request sits in the SESSION's store under the very prompt dispatched, so a
+        # fallback to the session store would admit it.
+        nonce, prompt = _request(root)
+        lines = prompt.splitlines()
+        lines.insert(3, f"{STORE_MARKER}{_store(other_repo).root}")
+        misplaced = "\n".join(lines)
+        _rewrite_request(_store(root), nonce, misplaced)
+        result = handler.handle(_event(misplaced))
+        assert result.decision == Decision.DENY
+        assert "second line" in (result.reason or "")
+        assert _dispatches(root) == []
+        assert _dispatches(other_repo) == []
+
+    def test_a_cross_repository_dispatch_logs_the_store_it_used(
+        self,
+        handler: BranchRejectDispatchGateHandler,
+        other_repo: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        _nonce, prompt = _request_in(other_repo)
+        with caplog.at_level("INFO"):
+            assert handler.handle(_event(prompt)).decision == Decision.ALLOW
+        assert str(_store(other_repo).root) in caplog.text
+
+    def test_two_sessions_dispatching_one_prompt_admit_exactly_one(
+        self, handler: BranchRejectDispatchGateHandler, other_repo: Path
+    ) -> None:
+        """Two daemons writing into B's store at once cannot both create the record."""
+        nonce, prompt = _request_in(other_repo)
+        outcomes: list[Decision] = []
+        barrier = threading.Barrier(2)
+
+        def dispatch() -> None:
+            barrier.wait()
+            outcomes.append(handler.handle(_event(prompt)).decision)
+
+        threads = [threading.Thread(target=dispatch) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert outcomes.count(Decision.ALLOW) == 1
+        assert outcomes.count(Decision.DENY) == 1
+        record = _store(other_repo).read_dispatch(nonce)
+        assert record is not None
+        assert record.agent_id == ""
 
 
 class TestNeverTouchesTheLedger:

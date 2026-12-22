@@ -19,8 +19,11 @@ from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
+    STORE_MARKER,
+    AgentPointer,
     DispatchRecord,
     RejectStore,
+    agent_key,
     new_id,
 )
 from claude_code_hooks_daemon.handlers.post_tool_use.branch_reject_agent_binder import (
@@ -173,6 +176,57 @@ class TestBinds:
         nonce = _dispatched(root)
         handler.handle(_event(nonce))
         assert _files(root) == [f"dispatches/{nonce}.json"]
+
+
+@pytest.fixture
+def other_repo(tmp_path: Path) -> Path:
+    """The repository the vote was requested in: a main checkout with a tracked config."""
+    project = tmp_path / "other"
+    (project / ".claude").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    config = project / ".claude" / "hooks-daemon.yaml"
+    config.write_text('version: "2.0"\n', encoding="utf-8")
+    env = {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "PATH": "/usr/bin:/bin",
+    }
+    subprocess.run(["git", "-C", str(project), "add", str(config)], check=True, env=env)
+    subprocess.run(["git", "-C", str(project), "commit", "-q", "-m", "c"], check=True, env=env)
+    return project.resolve()
+
+
+class TestAVoteRequestedInAnotherRepository:
+    """#895: the agent is bound in the requesting store, and a pointer is filed here."""
+
+    def test_it_binds_in_the_requesting_store_and_files_a_pointer(
+        self,
+        handler: BranchRejectAgentBinderHandler,
+        root: Path,
+        other_repo: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        nonce = _dispatched(other_repo)
+        prompt = f"{PROMPT_MARKER}{nonce}\n{STORE_MARKER}{_store(other_repo).root}\nReview."
+        with caplog.at_level("INFO"):
+            assert handler.handle(_event(nonce, prompt=prompt)).decision == Decision.ALLOW
+        assert _agent_id(other_repo, nonce) == "agent-a1"
+        assert _store(root).read_pointer("agent-a1") == AgentPointer(
+            "agent-a1", nonce, str(_store(other_repo).root)
+        )
+        assert _files(root) == [f"pointers/{agent_key('agent-a1')}.json"]
+        assert str(_store(other_repo).root) in caplog.text
+
+    def test_an_unvetted_store_binds_nothing_and_files_no_pointer(
+        self, handler: BranchRejectAgentBinderHandler, root: Path, other_repo: Path
+    ) -> None:
+        nonce = _dispatched(other_repo)
+        prompt = f"{PROMPT_MARKER}{nonce}\n{STORE_MARKER}{other_repo / 'elsewhere'}\nReview."
+        assert handler.handle(_event(nonce, prompt=prompt)).decision == Decision.ALLOW
+        assert _agent_id(other_repo, nonce) == ""
+        assert _files(root) == []
 
 
 class TestDoesNotBind:

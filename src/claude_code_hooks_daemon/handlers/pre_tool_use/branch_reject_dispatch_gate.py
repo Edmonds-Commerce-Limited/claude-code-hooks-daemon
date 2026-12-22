@@ -27,6 +27,7 @@ runs after every handler that can deny an ``Agent`` call; only advisories follow
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -63,6 +64,8 @@ if TYPE_CHECKING:
     # Annotation only: ``branch_reject`` is large, and discovery imports this module on
     # the daemon's start path, so the runtime names are imported where they are used.
     from claude_code_hooks_daemon.core.branch_reject import DispatchCall, RejectStore
+
+logger = logging.getLogger(__name__)
 
 _SUBAGENT_TYPE_FIELD: Final[str] = "subagent_type"
 _PROMPT_FIELD: Final[str] = "prompt"
@@ -198,12 +201,14 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
 
     def _judge_inputs(self, hook_input: dict[str, Any]) -> tuple[DispatchCall, RejectStore]:
         """Every read the gate needs, made before anything is written."""
-        from claude_code_hooks_daemon.core import branch_reject
+        from claude_code_hooks_daemon.core.branch_reject_store import resolve_store
 
         call = self._dispatch_call(hook_input)
-        store = branch_reject.RejectStore(
-            branch_reject.main_checkout(self._project_root()) / self._branches.reject.state_dir
-        )
+        # The store the prompt names (#895): the requesting repository's, which is not
+        # the session's when the vote was requested elsewhere. A store line that fails
+        # any check raises RejectRefusedError, which the callers turn into a deny.
+        store = resolve_store(call.prompt, self._project_root(), self._branches)
+        logger.info("branch-reject dispatch gate: judging against store %s", store.root)
         return call, store
 
     def _dispatch_call(self, hook_input: dict[str, Any]) -> DispatchCall:

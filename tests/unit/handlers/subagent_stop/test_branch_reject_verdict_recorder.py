@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
     REVIEWER_AGENT_TYPE,
     VERDICT_BLOCK_END,
     VERDICT_BLOCK_START,
+    AgentPointer,
     DispatchCall,
     Inventory,
     RejectError,
@@ -74,8 +75,11 @@ def _store(root: Path) -> RejectStore:
     return RejectStore(root / BranchesConfig().reject.state_dir)
 
 
-def _requested(root: Path) -> tuple[RejectRequest, str]:
-    """A request, its dispatch admitted and bound to AGENT, as the gate and binder leave it."""
+def _requested(root: Path, *, named: bool = False) -> tuple[RejectRequest, str]:
+    """A request, its dispatch admitted and bound to AGENT, as the gate and binder leave it.
+
+    ``named`` makes the prompt carry the store line, as a current ``branch-reject request`` does.
+    """
     store = _store(root)
     nonce = new_id()
     prompt = compose_prompt(
@@ -86,6 +90,7 @@ def _requested(root: Path) -> tuple[RejectRequest, str]:
         commits=((SHA_A, "subject"),),
         paths=("src/feature.py",),
         reasons="superseded by the merged rewrite",
+        store=store.root if named else None,
     )
     request = RejectRequest(
         nonce=nonce,
@@ -403,6 +408,127 @@ class TestHandle:
         event = _event(transcript, reply, agent_transcript_path=str(tmp_path / "nope.jsonl"))
         result = handler.handle(event)
         assert result.decision == Decision.ALLOW
+        assert _state_files(root, "verdicts") == []
+
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "PATH": "/usr/bin:/bin",
+}
+
+
+@pytest.fixture
+def other_repo(tmp_path: Path) -> Path:
+    """The repository the vote was requested in: a main checkout with a tracked config."""
+    project = tmp_path / "other"
+    (project / ".claude").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    config = project / ".claude" / "hooks-daemon.yaml"
+    config.write_text('version: "2.0"\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", str(config)], check=True, env=_GIT_ENV)
+    subprocess.run(
+        ["git", "-C", str(project), "commit", "-q", "-m", "config"], check=True, env=_GIT_ENV
+    )
+    return project.resolve()
+
+
+def _point(root: Path, other: Path, request: RejectRequest) -> None:
+    """File the pointer the binder writes in the session's store for a vote in ``other``."""
+    pointer = AgentPointer(agent_id=AGENT, nonce=request.nonce, store=str(_store(other).root))
+    assert _store(root).create_pointer(pointer)
+
+
+class TestAVoteRequestedInAnotherRepository:
+    """#895: the verdict lands in the requesting repository's store, found by pointer."""
+
+    def test_the_verdict_is_recorded_in_the_requesting_store(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        _point(root, other_repo, request)
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        result = handler.handle(_event(transcript, _reply(request)))
+        assert result.decision == Decision.ALLOW
+        assert _state_files(other_repo, "verdicts") == [f"{request.nonce}.json"]
+        assert _state_files(root, "verdicts") == []
+        assert _state_files(root, "stops") == []
+
+    def test_citations_resolve_in_the_requesting_repository(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_block
+
+        asked: list[Path] = []
+        real = branch_block.default_lookups
+
+        def spy(repo: Path, default_ref: str | None) -> Any:
+            asked.append(repo)
+            return real(repo, default_ref)
+
+        monkeypatch.setattr(branch_block, "default_lookups", spy)
+        request, prompt = _requested(other_repo, named=True)
+        _point(root, other_repo, request)
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        handler.handle(_event(transcript, _reply(request)))
+        assert asked == [other_repo]
+
+    def test_a_transcript_naming_another_store_records_nothing_anywhere(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        _point(root, other_repo, request)
+        forged = prompt.replace(str(_store(other_repo).root), str(_store(root).root))
+        assert forged != prompt
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", forged, _reply(request))
+        handler.handle(_event(transcript, _reply(request)))
+        for repo in (root, other_repo):
+            assert _state_files(repo, "verdicts") == []
+            assert _state_files(repo, "stops") == []
+            assert _state_files(repo, "failures") == []
+
+    def test_a_pointer_to_an_unvetted_store_records_nothing(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        assert _store(root).create_pointer(
+            AgentPointer(AGENT, request.nonce, str(other_repo / "elsewhere"))
+        )
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        assert handler.handle(_event(transcript, _reply(request))).decision == Decision.ALLOW
+        assert _state_files(other_repo, "verdicts") == []
+
+    def test_with_no_pointer_only_the_session_store_is_used(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        root: Path,
+        other_repo: Path,
+        tmp_path: Path,
+    ) -> None:
+        request, prompt = _requested(other_repo, named=True)
+        transcript = _transcript(tmp_path / "t" / SESSION / "subagents", prompt, _reply(request))
+        handler.handle(_event(transcript, _reply(request)))
+        assert _state_files(other_repo, "verdicts") == []
+        assert _state_files(other_repo, "stops") == []
         assert _state_files(root, "verdicts") == []
 
 
