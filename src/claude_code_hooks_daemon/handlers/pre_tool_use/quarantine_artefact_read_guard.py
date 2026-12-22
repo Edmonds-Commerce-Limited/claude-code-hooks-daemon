@@ -251,7 +251,25 @@ class _LinkWalkFailedClosedError(Exception):
 
     def __init__(self, why: str) -> None:
         super().__init__(why)
-        self.reason = f"a link-following read could not be judged ({why})"
+        self.reason = f"{_LINK_WALK_DETAIL_PREFIX} ({why})"
+
+
+_LINK_WALK_DETAIL_PREFIX: Final[str] = "a link-following read could not be judged"
+
+
+def _deny_cause(pattern: str, detail: str) -> DenyCause:
+    """The verdict-log label for a deny of ``(pattern, detail)`` (GitHub #1037).
+
+    ``detail`` equals the glob on a real reach; on a give-up deny it is the route's
+    reason, which names which check gave up. The label carries no command text.
+    """
+    if detail == pattern:
+        return DenyCause.ARTEFACT_REACHED
+    if detail == _UNPLACED_DETAIL:
+        return DenyCause.WORD_PLACEMENT_UNRESOLVED
+    if detail.startswith(_LINK_WALK_DETAIL_PREFIX):
+        return DenyCause.LINK_WALK_FAILED_CLOSED
+    return DenyCause.GIVE_UP_UNCLASSIFIED
 
 
 class _ScanStoppedError(Exception):
@@ -663,8 +681,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if detail != pattern:
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
 
-        cause = DenyCause.WORD_PLACEMENT_UNRESOLVED if detail == _UNPLACED_DETAIL else None
-        return GatingResult(decision=Decision.DENY, reason=message, cause=cause)
+        return GatingResult(decision=Decision.DENY, reason=message, cause=_deny_cause(pattern, detail))
 
     # ── Guidance surfaces ───────────────────────────────────────────────────
 

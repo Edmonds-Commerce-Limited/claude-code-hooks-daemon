@@ -11,7 +11,12 @@ from enum import StrEnum
 
 
 class DenyCause(StrEnum):
-    """Why a guard denied without judging the call on its merits."""
+    """Why a guard denied: a fail-closed route, or the finding of a guard that names every deny.
+
+    A guard that declares a cause on each of its denies (GitHub #1037) uses
+    ``ARTEFACT_REACHED`` for a positive finding, so a deny line with no cause
+    is never one of its own.
+    """
 
     #: A SAFETY+BLOCKING handler raised; the chain denied in its place.
     HANDLER_EXCEPTION = "handler-exception"
@@ -23,6 +28,12 @@ class DenyCause(StrEnum):
     INPUT_SIZE_UNMEASURED = "input-size-unmeasured"
     #: Where the command's words lead could not be worked out (a resolution failure).
     WORD_PLACEMENT_UNRESOLVED = "word-placement-unresolved"
+    #: A link-following read stopped for a reason other than time or size (GitHub #998).
+    LINK_WALK_FAILED_CLOSED = "link-walk-failed-closed"
+    #: A give-up deny whose route the guard does not classify (a newer route).
+    GIVE_UP_UNCLASSIFIED = "give-up-unclassified"
+    #: The call was judged and reaches a protected artefact: a positive finding.
+    ARTEFACT_REACHED = "artefact-reached"
 
 
 __all__ = ["DenyCause"]
