@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import time
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
@@ -625,11 +626,15 @@ _TASK_TAIL_BYTES = 4096
 def default_task_output_roots() -> tuple[Path, ...]:
     """Where Claude Code keeps per-session task output: ``<tmp>/claude-<uid>``.
 
-    Undocumented, read only as a positive end signal (#1017): a root that is absent
-    or laid out differently locates no task file, and the record keeps its hold.
+    The base is ``CLAUDE_CODE_TMPDIR`` when set, then the system temp directory:
+    Claude Code documents ``os.tmpdir()`` on Linux, which :func:`tempfile.gettempdir`
+    mirrors (``$TMPDIR``, else ``/tmp``). On macOS Claude Code's default is ``/tmp``
+    itself, which this finds only when ``$TMPDIR`` names it. The layout below a root is
+    undocumented, read only as a positive end signal (#1017): a root that is absent or
+    laid out differently locates no task file, and the record keeps its hold.
     """
     uid = os.getuid()
-    bases = [os.environ.get("CLAUDE_CODE_TMPDIR"), "/tmp"]
+    bases = [os.environ.get("CLAUDE_CODE_TMPDIR"), tempfile.gettempdir()]
     roots = [Path(base) / f"claude-{uid}" for base in bases if base]
     return tuple(dict.fromkeys(roots))
 
@@ -684,7 +689,7 @@ def _task_output(record: _Record, roots: Sequence[Path]) -> Path | None:
         try:
             slugs = [Path(entry.path) for entry in os.scandir(root)]
         except OSError as exc:
-            log_and_continue(logger, exc, reason=f"{root} could not be listed", level=logging.DEBUG)
+            log_and_continue(logger, exc, reason=f"{root} could not be listed, so its tasks hold")
             return None
         for slug in slugs:
             output = slug / record.session_id / "tasks" / f"{record.task_id}.output"
@@ -702,7 +707,7 @@ def _read_tail(path: Path) -> str | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
-        log_and_continue(logger, exc, reason=f"{path} could not be opened", level=logging.DEBUG)
+        log_and_continue(logger, exc, reason=f"{path} could not be opened, so its task holds")
         return None
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
@@ -717,7 +722,7 @@ def _read_tail(path: Path) -> str | None:
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        log_and_continue(logger, exc, reason=f"{path} is not UTF-8", level=logging.DEBUG)
+        log_and_continue(logger, exc, reason=f"{path} is not UTF-8, so its task holds")
         return None
 
 
