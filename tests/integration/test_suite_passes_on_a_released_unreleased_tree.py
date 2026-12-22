@@ -258,6 +258,64 @@ class TestTheReadersAreSplitAcrossRuns:
             partition_readers([], 0, root=tmp_path)
 
 
+class TestATimeoutIsReportedAsATimeout:
+    @staticmethod
+    def _timed_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ReaderRunFailure:
+        def expire(tree: Path, readers: list[Path]) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(cmd="pytest", timeout=123.0)
+
+        monkeypatch.setattr(sys.modules[__name__], "_run_nested_pytest", expire)
+        failure = _run_readers(tmp_path, [Path("tests/test_a.py")])
+        assert failure is not None
+        return failure
+
+    def test_the_report_names_the_timeout_and_its_cap(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        report = failure_report([self._timed_out(monkeypatch, tmp_path)])
+        assert "timed out" in report
+        assert "123s" in report
+        assert "tests/test_a.py" in report
+
+    def test_the_report_does_not_blame_staged_content(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        report = failure_report([self._timed_out(monkeypatch, tmp_path)])
+        assert "needs content staged" not in report
+        assert "UNRELEASED" not in report
+
+    def test_a_real_failure_keeps_the_staged_content_headline(self) -> None:
+        report = failure_report([ReaderRunFailure(timed_out=False, detail="E assert 1 == 2")])
+        assert "needs content staged" in report
+        assert "E assert 1 == 2" in report
+
+    def test_a_timeout_beside_a_failure_reports_both_causes(self) -> None:
+        report = failure_report(
+            [
+                ReaderRunFailure(timed_out=True, detail="timed out after 9s (cap 9s)"),
+                ReaderRunFailure(timed_out=False, detail="E boom"),
+            ]
+        )
+        assert "needs content staged" in report
+        assert "timed out after 9s" in report
+
+
+class TestTheBudgetFollowsTheReaders:
+    def test_a_group_gets_a_share_per_file(self) -> None:
+        assert run_budget_seconds(10) == 10 * READER_FILE_SECONDS
+
+    def test_a_larger_group_gets_a_larger_budget(self) -> None:
+        assert run_budget_seconds(11) > run_budget_seconds(10)
+
+    def test_the_slowest_ci_group_measured_fits_with_headroom(self) -> None:
+        # 901 s was the worst of five release CI runs, for a group of about nine files.
+        assert run_budget_seconds(9) >= 2 * 901 * 0.9
+
+    def test_no_files_gets_no_budget(self) -> None:
+        with pytest.raises(ValueError, match="at least 1"):
+            run_budget_seconds(0)
+
+
 _INDEXED = (
     "intro\n\n"
     "<!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->\n\n"
