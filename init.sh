@@ -2362,7 +2362,18 @@ _hooks_daemon_follow_discovery() {
     # has a socket of its own.
     SOCKET_PATH="$_HOOKS_DAEMON_REQUESTED_SOCKET_PATH"
     PID_PATH="$_HOOKS_DAEMON_REQUESTED_PID_PATH"
-    [[ -S "$SOCKET_PATH" ]] && return 0
+    # A live socket is kept. Its PID path still follows the discovery file when only
+    # the socket was pinned and the default PID path overflows (#1022): the daemon
+    # put its PID file in the runtime dir (paths.pid_path_for decides on the PID
+    # path's own length, whatever socket it was handed), so the in-tree default names
+    # nothing and is_daemon_running would call a live daemon dead.
+    local socket_live=false
+    if [[ -S "$SOCKET_PATH" ]]; then
+        if [[ -n "${CLAUDE_HOOKS_PID_PATH:-}" ]] || ((${#PID_PATH} <= 104)); then
+            return 0
+        fi
+        socket_live=true
+    fi
     # A pinned override that fits but has no socket is followed to the
     # discovery file's live socket (Plan 00647): the daemon of this project is
     # healthy elsewhere, and waiting on the stale pinned path would report
@@ -2379,6 +2390,16 @@ _hooks_daemon_follow_discovery() {
         return 0
     fi
     if [[ -z "$discovered" ]] || [[ ! -S "$discovered" ]]; then
+        return 0
+    fi
+    if [[ "$socket_live" == true ]]; then
+        # Only when the discovery file names the pinned socket itself (-ef: same
+        # device and inode, so another spelling or a link of it counts). Another
+        # live socket is another daemon, and its PID file would judge the pinned
+        # daemon's liveness by a different process (#1022 review F1).
+        if [[ "$discovered" -ef "$SOCKET_PATH" ]]; then
+            PID_PATH="${discovered%.sock}.pid"
+        fi
         return 0
     fi
     SOCKET_PATH="$discovered"
