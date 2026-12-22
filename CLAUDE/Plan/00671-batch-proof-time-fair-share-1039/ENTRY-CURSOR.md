@@ -1,5 +1,9 @@
 # Plan 00671: a cursor inside one scratch entry (Task 2.7)
 
+**Status: superseded by [STUCK-ENTRIES.md](STUCK-ENTRIES.md).** Every STUCK entry measured
+is a deadline case that the CLI budget walks whole, so the fix routes to the CLI instead of
+adding a cursor.
+
 Design note for Task 2.7: an entry larger than one walk budget is walked across runs
 instead of staying STUCK. The invariant of [DESIGN.md](DESIGN.md) and
 [LIVE-RECHECK.md](LIVE-RECHECK.md) holds: a saved record may save time or cause a refusal,
