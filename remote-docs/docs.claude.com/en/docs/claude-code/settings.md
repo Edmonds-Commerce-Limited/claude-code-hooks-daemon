@@ -1,6 +1,6 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/settings
-fetched_at: '2026-12-22T07:47:07.797455+00:00'
+fetched_at: '2026-12-22T21:58:43.270622+00:00'
 fidelity: converted
 source_sha256: 2bcfa3922abd19838dec8831c74c210ea5de6efcb87bfa62c9a132efd97da9ce
 licence: unreviewed

@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/prompt-caching.md
-fetched_at: '2026-12-22T07:47:02.269106+00:00'
+fetched_at: '2026-12-22T21:58:37.232945+00:00'
 fidelity: converted
 source_sha256: 40c7d059ac906ac059751a7606e1447b1d33cd5950db2ac7a59f8e0fa4c539bd
 licence: unreviewed
