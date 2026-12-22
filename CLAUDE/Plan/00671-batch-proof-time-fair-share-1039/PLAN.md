@@ -76,11 +76,12 @@ v3.80.16 re-run shows no lone time-out.
 - [x] ✅ **Task 2.4**: Independent read-only review by seat .2 on Opus. Approved at
   `eb794f85d` (2026-12-22): no delete route trusts a record
   ([LIVE-RECHECK.md](LIVE-RECHECK.md)); the holder-tip race it found is fixed red first.
-- [ ] ⬜ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
+- [x] ✅ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
   the batch's fixed cost stalls the loop: [SLICE-ESCALATION.md](SLICE-ESCALATION.md),
   ruled by the coordinator (2026-12-22). Reviewed by .2 as a design change, then built
-  red first (branch `fix/00671-escalation`; profile in MEASUREMENT.md), then reviewed
-  again (the second review is still to do).
+  red first (branch `fix/00671-escalation`; profile in MEASUREMENT.md). Second review by
+  .2 approved at `70038c744` (2026-12-22): the hook routes share one batch deadline, and
+  the walk credit is capped at the ceiling.
 - [x] ✅ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
   cap `RUN_TIMEOUT_SECONDS = 900`) faster, or give it a budget that follows the suite,
