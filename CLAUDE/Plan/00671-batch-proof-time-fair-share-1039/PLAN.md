@@ -1,6 +1,6 @@
 # Plan 00671: batch proof time fair share 1039
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-22
 **Owner**: dev
 **Priority**: Medium
