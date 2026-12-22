@@ -55,7 +55,10 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     SimulationIncompleteError,
     simulated_staging,
 )
-from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.unknown_verdict import (
+    unknown_verdict_allow,
+    with_unknown_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,19 +144,28 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         return is_git_commit(tokenise_command(command))
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Deny when a staged remote-docs file lacks valid provenance."""
+        """Deny when a staged remote-docs file lacks valid provenance.
+
+        A commit naming another git location is judged from where it runs all
+        the same, with an advisory that this may not be what it records.
+        """
+        command = get_bash_command(hook_input) or ""
+        result = self._judge(hook_input, command)
+        alternate = alternate_git_location(command)
+        if alternate is None:
+            return result
+        return with_unknown_verdict(
+            result,
+            HandlerID.REMOTE_DOCS_COMMIT_GATE.config_key,
+            alternate_location_cause(alternate, "checked"),
+            ALTERNATE_LOCATION_REPHRASE,
+        )
+
+    def _judge(self, hook_input: dict[str, Any], command: str) -> GatingResult:
         from claude_code_hooks_daemon.remote_docs.provenance import parse_provenance
 
         try:
             cwd = hook_input.get(HookInputField.CWD)
-            command = get_bash_command(hook_input) or ""
-            alternate = alternate_git_location(command)
-            if alternate is not None:
-                return unknown_verdict_allow(
-                    HandlerID.REMOTE_DOCS_COMMIT_GATE.config_key,
-                    alternate_location_cause(alternate, "checked"),
-                    ALTERNATE_LOCATION_REPHRASE,
-                )
             reading = read_commit_form(command)
             project_root = self.project_root_reader()
             if commit_runs_in_foreign_repo(

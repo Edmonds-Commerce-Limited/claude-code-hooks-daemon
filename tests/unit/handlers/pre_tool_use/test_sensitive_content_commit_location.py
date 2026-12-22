@@ -216,5 +216,3 @@ class TestAShellComputedValueIsJudgedFromWhereTheCommitRuns:
         assert result is not None
         assert result.decision == Decision.ALLOW
         assert _ADVISORY in _said(result)
-
-

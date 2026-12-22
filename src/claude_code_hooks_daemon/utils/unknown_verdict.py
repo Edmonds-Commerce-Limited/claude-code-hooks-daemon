@@ -35,6 +35,27 @@ def unknown_verdict_line(guard: str, cause: str, rephrase: str) -> str:
     )
 
 
+def with_unknown_verdict(
+    result: GatingResult, guard: str, cause: str, rephrase: str
+) -> GatingResult:
+    """``result`` with the unknown-verdict advisory added beside whatever it decided.
+
+    The guard's own judgement stands: a deny is still a deny, and the advisory
+    is appended to its reason (a deny's context never reaches the transcript);
+    any other result gains it as context. One ``UNKNOWN-VERDICT`` log line is
+    written, as for :func:`unknown_verdict_allow`.
+
+    Raises:
+        ValueError: If any argument is blank.
+    """
+    advisory = unknown_verdict_allow(guard, cause, rephrase).context[0]
+    if result.decision == Decision.DENY:
+        result.reason = f"{result.reason}\n\n{advisory}" if result.reason else advisory
+    else:
+        result.context = [*result.context, advisory]
+    return result
+
+
 def unknown_verdict_allow(guard: str, cause: str, rephrase: str) -> GatingResult:
     """ALLOW with an advisory, and log one ``UNKNOWN-VERDICT`` line.
 

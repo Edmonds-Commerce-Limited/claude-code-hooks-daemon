@@ -93,7 +93,10 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     SimulationIncompleteError,
     simulated_staging,
 )
-from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.unknown_verdict import (
+    unknown_verdict_allow,
+    with_unknown_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,16 +225,21 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         return _is_git_commit_command(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        project_root = ProjectContext.project_root()
-
+        """Judge the commit from where it runs; add an advisory when it names another location."""
         command = get_bash_command(hook_input) or ""
+        result = self._judge(hook_input, command)
         alternate = alternate_git_location(command)
-        if alternate is not None:
-            return unknown_verdict_allow(
-                HandlerID.STAGED_LINT_GATE.config_key,
-                alternate_location_cause(alternate, "checked"),
-                ALTERNATE_LOCATION_REPHRASE,
-            )
+        if alternate is None:
+            return result
+        return with_unknown_verdict(
+            result,
+            HandlerID.STAGED_LINT_GATE.config_key,
+            alternate_location_cause(alternate, "checked"),
+            ALTERNATE_LOCATION_REPHRASE,
+        )
+
+    def _judge(self, hook_input: dict[str, Any], command: str) -> GatingResult:
+        project_root = ProjectContext.project_root()
         reading = read_commit_form(command)
         cwd = hook_input.get(HookInputField.CWD)
         # Where the commit runs, after any `cd`/`-C` move (ledger 00474 N305).

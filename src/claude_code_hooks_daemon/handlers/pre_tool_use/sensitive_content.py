@@ -106,7 +106,10 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     SimulationIncompleteError,
     simulated_staging,
 )
-from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.unknown_verdict import (
+    unknown_verdict_allow,
+    with_unknown_verdict,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -523,6 +526,10 @@ class _Haystack(NamedTuple):
     # unknown part is then reported as an advisory (Plan 00478).
     unchecked: str = ""
     unchecked_rephrase: str = INCOMPLETE_SIMULATION_REPHRASE
+    # Whether a deny found in ANOTHER haystack still carries this advisory: true
+    # for the location one, whose point is that the judgement beside it may not
+    # be the one the commit needs.
+    advise_on_deny: bool = False
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -1246,6 +1253,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         is_commit, commits_all = _is_git_commit(command)
         alternate = alternate_git_location(command) if is_commit else None
         if alternate is not None:
+            # The commit is judged from where it runs all the same; this only
+            # says that may not be the tree it records.
             haystacks.append(
                 _Haystack(
                     subject="alternate git location",
@@ -1253,9 +1262,10 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                     public_patterns_apply=False,
                     unchecked=alternate_location_cause(alternate, "scanned"),
                     unchecked_rephrase=ALTERNATE_LOCATION_REPHRASE,
+                    advise_on_deny=True,
                 )
             )
-        elif is_commit:
+        if is_commit:
             reading = read_commit_form(command)
             try:
                 haystacks.extend(
@@ -1948,11 +1958,14 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 continue
             public_match = self._find_public_pattern_match(hay.text)
             if public_match is not None:
-                return self._deny_public_pattern(
-                    transcript_path,
-                    self._safe_location(hay.location),
-                    public_match,
-                    self._line_of(hay, public_match),
+                return self._advised(
+                    self._deny_public_pattern(
+                        transcript_path,
+                        self._safe_location(hay.location),
+                        public_match,
+                        self._line_of(hay, public_match),
+                    ),
+                    haystacks,
                 )
 
         try:
@@ -1976,8 +1989,11 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 # term straight into the message the no-echo contract exists
                 # to keep it out of: moving the leak, not closing it. The
                 # TEXT is never echoed at all.
-                return self._deny_secret_term(
-                    transcript_path, sr.redact_text(hay.subject, terms), index, len(terms)
+                return self._advised(
+                    self._deny_secret_term(
+                        transcript_path, sr.redact_text(hay.subject, terms), index, len(terms)
+                    ),
+                    haystacks,
                 )
 
         if unchecked:
@@ -1987,6 +2003,19 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 " ".join(dict.fromkeys(rephrase for _, rephrase in unchecked)),
             )
         return GatingResult(decision=Decision.ALLOW)
+
+    @staticmethod
+    def _advised(denial: GatingResult, haystacks: list[_Haystack]) -> GatingResult:
+        """``denial`` with the advisories of the haystacks that ask to ride along with a deny."""
+        for hay in haystacks:
+            if hay.advise_on_deny and hay.unchecked:
+                denial = with_unknown_verdict(
+                    denial,
+                    HandlerID.SENSITIVE_CONTENT.config_key,
+                    hay.unchecked,
+                    hay.unchecked_rephrase,
+                )
+        return denial
 
     def _safe_location(self, location: str) -> str:
         """``location``, unless the label itself carries a pattern match (a path can)."""

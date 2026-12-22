@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Final
 
@@ -20,6 +21,9 @@ _ALTERNATE_LOCATION_ENV_PREFIXES: Final[tuple[str, ...]] = (
 _CONFIG_FLAG: Final[str] = "-c"
 _ALTERNATE_LOCATION_CONFIG_KEY: Final[str] = "core.worktree"
 _ALTERNATE_LOCATION_FLAGS: Final[tuple[str, ...]] = ("--git-dir", "--work-tree")
+_CONFIG_ENV_FLAG: Final[str] = "--config-env"
+_CONFIG_PARAMETERS: Final[str] = "GIT_CONFIG_PARAMETERS"
+_CONFIG_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(r"GIT_CONFIG_KEY_[0-9]+")
 ALTERNATE_LOCATION_REPHRASE: Final[str] = (
     "Commit from the repository's own directory with its default index so the staged "
     "content can be checked, or review the staged content by hand."
@@ -27,11 +31,34 @@ ALTERNATE_LOCATION_REPHRASE: Final[str] = (
 
 
 def alternate_location_cause(alternate: str, verb: str) -> str:
-    """Why a commit naming ``alternate`` was not judged, for an unknown-verdict advisory."""
+    """The advisory cause for a commit naming ``alternate``, beside the judgement of its cwd."""
     return (
-        f"this commit names an alternate git location ({alternate}) that "
-        f"this guard does not follow, so its staged content was NOT {verb}"
+        f"this commit names an alternate git location ({alternate}), so the staged "
+        f"content judged here may not be what the commit records and what it "
+        f"records may be NOT {verb}"
     )
+
+
+def _names_work_tree_config(token: str, following: str | None) -> str | None:
+    """The name of the setting ``token`` uses to set ``core.worktree`` another way, else ``None``.
+
+    These forms read their value from the environment or from variables this
+    guard cannot see, so they are only ever an advisory.
+    """
+    key = f"{_ALTERNATE_LOCATION_CONFIG_KEY}="
+    lowered = token.lower()
+    if lowered.startswith(f"{_CONFIG_ENV_FLAG}=") and lowered.removeprefix(
+        f"{_CONFIG_ENV_FLAG}="
+    ).startswith(key):
+        return _CONFIG_ENV_FLAG
+    if token == _CONFIG_ENV_FLAG and following is not None and following.lower().startswith(key):
+        return _CONFIG_ENV_FLAG
+    name, _, value = token.partition("=")
+    if _CONFIG_KEY_PATTERN.fullmatch(name) and value.lower() == _ALTERNATE_LOCATION_CONFIG_KEY:
+        return name
+    if name == _CONFIG_PARAMETERS and _ALTERNATE_LOCATION_CONFIG_KEY in value.lower():
+        return name
+    return None
 
 
 def alternate_git_location(command: str) -> str | None:
@@ -39,10 +66,12 @@ def alternate_git_location(command: str) -> str | None:
 
     ``GIT_INDEX_FILE``, ``GIT_DIR``, ``GIT_WORK_TREE``, ``--git-dir`` and
     ``--work-tree`` change what a commit records without moving the shell, and
-    so do ``-c core.worktree=...``, ``GIT_COMMON_DIR`` and
-    ``GIT_OBJECT_DIRECTORY``, so a check of the working directory's own index
-    would judge the wrong tree. The caller says so instead of checking it.
-    ``None`` when there is none.
+    so do ``-c core.worktree=...``, ``--config-env=core.worktree=...``,
+    ``GIT_CONFIG_KEY_n=core.worktree``, ``GIT_CONFIG_PARAMETERS``,
+    ``GIT_COMMON_DIR`` and ``GIT_OBJECT_DIRECTORY``, so a check of the working
+    directory's own index may judge a tree the commit does not record. The
+    caller judges it anyway and adds an advisory saying so. ``None`` when
+    there is none.
 
     Only this command line is read: a variable exported in an EARLIER shell
     call is not on it, so it cannot be seen here.
@@ -57,12 +86,16 @@ def alternate_git_location(command: str) -> str | None:
         name = token.split("=", 1)[0]
         if token.startswith(_ALTERNATE_LOCATION_ENV_PREFIXES) or name in _ALTERNATE_LOCATION_FLAGS:
             return name
+        following = tokens[position + 1] if position + 1 < len(tokens) else None
         if (
             token == _CONFIG_FLAG
-            and position + 1 < len(tokens)
-            and tokens[position + 1].lower().startswith(f"{_ALTERNATE_LOCATION_CONFIG_KEY}=")
+            and following is not None
+            and following.lower().startswith(f"{_ALTERNATE_LOCATION_CONFIG_KEY}=")
         ):
             return _ALTERNATE_LOCATION_CONFIG_KEY
+        named = _names_work_tree_config(token, following)
+        if named is not None:
+            return named
     return None
 
 
