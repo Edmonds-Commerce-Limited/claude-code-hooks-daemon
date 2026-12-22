@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 # The deny reason a chain gets when it was cut off before its verdict.
 NOT_JUDGED_IN_TIME_PREFIX = "chain: not judged in time"
 # Events whose chain is allowed, not denied, when it overruns its budget (#800).
+#: Most handler names an overrun deny lists as "not started"; the rest are "+N more".
+_NOT_STARTED_NAME_CAP = 5
+
 _NEVER_HELD_ON_OVERRUN_EVENTS: frozenset[str | None] = frozenset({"Stop", "SubagentStop"})
 DISPATCH_SATURATED_DETAIL = "dispatch pool saturated"
 # The whole reason for a refusal by a full pool (Plan 00533, issue #124).
@@ -442,6 +445,9 @@ class _ChainProgress:
     # How many handlers the loop has begun. The last one begun was still
     # running when the budget expired; every one after it never started.
     entered: int = 0
+    # When the last handler begun was entered (the chain clock). Written
+    # BEFORE ``entered`` so a reader that sees the new count sees its start.
+    entered_at: float = 0.0
     # True once the handler loop has exited (ran out of handlers, or broke at a
     # terminal one). From then on no handler is running or waiting to run, so a
     # budget that expires afterwards (in the commit) cut short nobody's output.
@@ -456,6 +462,31 @@ class _ChainProgress:
         if self.loop_exited:
             return []
         return handlers[max(self.entered - 1, 0) :]
+
+    def overrun_clause(self, handlers: "list[Handler]", now: float) -> str:
+        """Who was running when the budget ran out, and which blockers never started.
+
+        ``running: unknown`` when no handler had begun (the run's thread never
+        got going), so a guess is never offered. Only BLOCKING handlers are
+        listed as not started, capped at ``_NOT_STARTED_NAME_CAP`` names.
+        """
+        entered = self.entered
+        entered_at = self.entered_at
+        if self.loop_exited:
+            return "running: none (handlers done)"
+        if entered == 0:
+            running = "running: unknown"
+        else:
+            running = (
+                f"running: {handlers[entered - 1].name} ({max(now - entered_at, 0.0):.2f}s so far)"
+            )
+        waiting = [h.name for h in handlers[entered:] if HandlerTag.BLOCKING in h.tags]
+        if not waiting:
+            return running
+        shown = ", ".join(waiting[:_NOT_STARTED_NAME_CAP])
+        hidden = len(waiting) - _NOT_STARTED_NAME_CAP
+        tail = f", +{hidden} more" if hidden > 0 else ""
+        return f"{running}; not started: {shown}{tail}"
 
     def snapshot(self) -> "_ChainProgress":
         """A copy the caller can read and mutate while the run's thread keeps going.
@@ -477,6 +508,7 @@ class _ChainProgress:
             denials=denials,
             advisories=advisories,
             entered=self.entered,
+            entered_at=self.entered_at,
             loop_exited=self.loop_exited,
         )
 
@@ -931,7 +963,10 @@ class HandlerChain:
         # itself as already moot.
         cancellation.cancel()
         if isinstance(outcome, DispatchTimeout):
-            detail = f"exceeded its {remaining:.2f}s dispatch budget"
+            detail = (
+                f"exceeded its {remaining:.2f}s dispatch budget; "
+                f"{progress.overrun_clause(self.handlers, time.perf_counter())}"
+            )
         elif isinstance(outcome, DispatchSaturated):
             detail = DISPATCH_SATURATED_DETAIL
         else:
@@ -948,6 +983,7 @@ class HandlerChain:
         if self.event_type not in _NEVER_HELD_ON_OVERRUN_EVENTS and any(
             HandlerTag.SAFETY in h.tags and HandlerTag.BLOCKING in h.tags for h in self.handlers
         ):
+            logger.warning("Chain not judged in time: %s", detail)
             denied_result = HookResult.deny(reason=f"{NOT_JUDGED_IN_TIME_PREFIX} ({detail})")
             denied_result.context = [f"Chain not judged in time: {detail}"]
             return ChainExecutionResult(
@@ -1242,6 +1278,7 @@ class HandlerChain:
 
         only_handler = probe_only_handler(hook_input)
         for index, handler in enumerate(self.handlers):
+            progress.entered_at = time.perf_counter()
             progress.entered = index + 1
             if (
                 deadline_seconds is not None
