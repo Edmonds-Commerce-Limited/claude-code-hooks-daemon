@@ -29,6 +29,18 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_code_hooks_daemon.core.scratch_fs_ops import (
+    RENAME_NOREPLACE as _RENAME_NOREPLACE,
+)
+from claude_code_hooks_daemon.core.scratch_fs_ops import (
+    RENAMEAT2,
+    ClaimRefused,
+    check_name,
+)
+from claude_code_hooks_daemon.core.scratch_fs_ops import (
+    rename_noreplace_between as rename_noreplace_between,
+)
+
 #: The prefix a claimed entry carries until it is packed and removed, or renamed back.
 CLAIM_PREFIX = ".sweeping-"
 
@@ -41,33 +53,18 @@ PROC_FD_PARTS = ("", "proc", "self", "fd")
 #: The xattr namespace tar here does not carry and an unprivileged user can set.
 USER_XATTR_PREFIX = "user."
 
-_RENAME_NOREPLACE = 1
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 #: ``st_blocks`` counts 512-byte units whatever the filesystem's block size.
 _BLOCK_BYTES = 512
 
 
-def _load_renameat2() -> Callable[..., int] | None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    func = getattr(libc, "renameat2", None)
-    if func is None:
-        return None
-    func.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    func.restype = ctypes.c_int
-    result: Callable[..., int] = func
-    return result
-
-
-_RENAMEAT2: Callable[..., int] | None = _load_renameat2()
+#: Kept under its old name here: the claim's own ``rename_noreplace`` reads this global.
+_RENAMEAT2: Callable[..., int] | None = RENAMEAT2
 
 
 class WalkRefused(Exception):
     """The tree could not be walked completely; it authorises nothing."""
-
-
-class ClaimRefused(Exception):
-    """The entry was not claimed; nothing was renamed."""
 
 
 class ClaimStuck(Exception):
@@ -207,13 +204,6 @@ def _node(rel: str, info: os.stat_result, dir_fd: int, name: str) -> Node:
     )
 
 
-def check_name(name: str) -> str:
-    """Return ``name`` if it is one plain directory entry name; raise ``ValueError``."""
-    if name in ("", ".", "..") or "/" in name or "\0" in name:
-        raise ValueError(f"not a plain entry name: {name!r}")
-    return name
-
-
 def check_entry_name(name: str) -> str:
     """Return ``name`` if it can be claimed: plain, and not already a claim."""
     check_name(name)
@@ -336,24 +326,6 @@ def rename_noreplace(dir_fd: int, src: str, dst: str) -> None:
     if _RENAMEAT2 is None:
         raise ClaimRefused("no-replace rename (renameat2) is unavailable; nothing is claimed")
     result = _RENAMEAT2(dir_fd, os.fsencode(src), dir_fd, os.fsencode(dst), _RENAME_NOREPLACE)
-    if result != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err), src)
-
-
-def rename_noreplace_between(src_dir_fd: int, src: str, dst_dir_fd: int, dst: str) -> None:
-    """Move plain name ``src`` of ``src_dir_fd`` to ``dst`` of ``dst_dir_fd``, never replacing.
-
-    Fails with ``EEXIST`` if ``dst`` exists (a dangling link included), ``EXDEV``
-    across devices; raises ``ValueError`` for a name that is not one plain entry.
-    """
-    check_name(src)
-    check_name(dst)
-    if _RENAMEAT2 is None:
-        raise ClaimRefused("no-replace rename (renameat2) is unavailable; nothing is moved")
-    result = _RENAMEAT2(
-        src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), _RENAME_NOREPLACE
-    )
     if result != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), src)

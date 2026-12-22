@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.config.models import ScratchCapsConfig, ScratchThr
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.scratch_caps import CapLevel
+from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldStore
 from claude_code_hooks_daemon.core.scratch_inventory import (
     INVENTORY_FILE,
     Inventory,
@@ -231,6 +232,80 @@ def test_a_cap_held_by_entries_the_sweep_keeps_is_an_advisory(tmp_path: Path, ve
 def test_sweepable_entries_still_over_block_deny(tmp_path: Path) -> None:
     _write(tmp_path, _entry("pinned", "KEPT", 60), _entry("old", "OPEN", 100))
     assert _handler(tmp_path).handle(_bash(MKDIR, tmp_path)).decision == Decision.DENY
+
+
+def _hold_one(root: Path, limits: HoldLimits) -> None:
+    """Hold one 5-byte entry in the project's real store."""
+    scratch = root / "untracked" / "scratch"
+    (scratch / "parked").mkdir(parents=True)
+    (scratch / "parked" / "a.txt").write_text("hello")
+    HoldStore(root / "untracked" / "scratch-held", limits).hold(scratch, "parked", now=1.8e9)
+
+
+_HELD_LINE = "held: 1 ids / 5 bytes (limits 2000 ids / 2147483648 bytes)"
+
+
+def test_the_deny_shows_the_held_share_beside_the_cap(tmp_path: Path) -> None:
+    _write(tmp_path, _entry("old", "OPEN", 150, due=True))
+    limits = HoldLimits(2000, 2 * 1024**3)
+    _hold_one(tmp_path, limits)
+    handler = _handler(tmp_path)
+    handler.limits_override = limits
+    result = handler.handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.DENY
+    assert result.reason is not None
+    assert _HELD_LINE in result.reason
+    assert "not counted in the scratch cap" in result.reason
+    assert "over the block cap: directories 150" in result.reason.lower()
+
+
+def test_the_held_share_never_counts_in_the_cap(tmp_path: Path) -> None:
+    """Below the block cap the guard allows silently, whatever the store holds."""
+    _write(tmp_path, _entry("a", "OPEN", 60, due=True))
+    limits = HoldLimits(2000, 2 * 1024**3)
+    _hold_one(tmp_path, limits)
+    handler = _handler(tmp_path)
+    handler.limits_override = limits
+    result = handler.handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.ALLOW
+    assert not result.context
+
+
+@pytest.mark.parametrize("mode", ["advise", "stranded"])
+def test_the_advisories_show_the_held_share(tmp_path: Path, mode: str) -> None:
+    entries = (
+        (_entry("a", "EXPIRED", 200, due=True),)
+        if mode == "advise"
+        else (_entry("p", "KEPT", 150),)
+    )
+    _write(tmp_path, *entries)
+    limits = HoldLimits(2000, 2 * 1024**3)
+    _hold_one(tmp_path, limits)
+    handler = _handler(tmp_path, mode="advise" if mode == "advise" else "block")
+    handler.limits_override = limits
+    result = handler.handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.ALLOW
+    assert _HELD_LINE in "\n".join(result.context)
+
+
+def test_a_full_store_names_the_route_and_no_message_says_holding_frees_cap(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, _entry("old", "OPEN", 150, due=True))
+    _hold_one(tmp_path, HoldLimits(2000, 2 * 1024**3))
+    handler = _handler(tmp_path)
+    handler.limits_override = HoldLimits(1, 2 * 1024**3)
+    reason = handler.handle(_bash(MKDIR, tmp_path)).reason or ""
+    assert "STORE FULL" in reason
+    assert "scratch-sweep restore-held <id>" in reason
+    assert "frees" not in reason.lower()
+
+
+def test_without_a_store_the_deny_has_no_held_line(tmp_path: Path) -> None:
+    _write(tmp_path, _entry("old", "OPEN", 150, due=True))
+    reason = _handler(tmp_path).handle(_bash(MKDIR, tmp_path)).reason or ""
+    assert "Held scratch" not in reason
+    assert not (tmp_path / "untracked" / "scratch-held").exists()
 
 
 def test_rule_and_guidance(tmp_path: Path) -> None:

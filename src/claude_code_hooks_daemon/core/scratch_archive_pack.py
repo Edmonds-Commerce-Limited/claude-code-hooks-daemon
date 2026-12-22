@@ -63,10 +63,10 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
     Claimed,
     TreeListing,
     WalkRefused,
-    check_name,
     fingerprint_of,
     walk_tree,
 )
+from claude_code_hooks_daemon.core.scratch_fs_ops import check_name
 
 #: Kinds tar is never asked to read: listed in the record instead.
 SKIPPED_KINDS = frozenset({"fifo", "socket", "chardev", "blockdev", "unknown"})

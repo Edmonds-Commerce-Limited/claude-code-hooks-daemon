@@ -25,8 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, open_dir
+from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_fs_ops import ClaimRefused
 from claude_code_hooks_daemon.core.scratch_session import (
     is_session_dir_name,
     is_session_dir_of,

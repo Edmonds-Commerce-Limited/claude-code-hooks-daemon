@@ -15,7 +15,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig
+from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig, ScratchConfig
 from claude_code_hooks_daemon.constants import (
     HandlerID,
     HandlerTag,
@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.scratch_dir_creation import (
 )
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits
     from claude_code_hooks_daemon.core.scratch_inventory import Inventory, InventoryEntry
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         )
         self.project_root_override: Path | None = None
         self.caps_override: ScratchCapsConfig | None = None
+        self.limits_override: HoldLimits | None = None
 
     def _project_root(self) -> Path:
         return self.project_root_override or ProjectContext.project_root()
@@ -127,6 +129,30 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         except (OSError, ValueError) as exc:
             logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
             return ScratchCapsConfig()
+
+    def _held_lines(self, root: Path) -> list[str]:
+        """The held share, shown NEXT TO the cap and never counted in it; empty without a store."""
+        from claude_code_hooks_daemon.core.scratch_hold_store import (
+            hold_limits_of,
+            hold_status_lines,
+            project_held_share,
+        )
+        from claude_code_hooks_daemon.utils.git_repo import GitRepo
+
+        limits = self.limits_override
+        if limits is None:
+            try:
+                scratch = load_config_cached(Config.project_config_path(root)).scratch
+            except (OSError, ValueError) as exc:
+                logger.info(
+                    "hold limits: config unreadable (%s); using defaults", type(exc).__name__
+                )
+                scratch = ScratchConfig()
+            limits = hold_limits_of(scratch)
+        project = GitRepo.resolve_for(root)
+        main = project.main_worktree_root() if project is not None else root
+        held = project_held_share(main, limits)
+        return [] if held is None else hold_status_lines(held)
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """A Bash command that creates a directory under a scratch root."""
@@ -181,6 +207,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             for check in report.at_or_above(CapLevel.BLOCK)
         )
         entries = listed_entries(inventory.entries)
+        held = "\n".join(self._held_lines(root))
         if self._stranded(inventory, caps):
             pinned = tuple(e for e in entries if e.verdict in _UNSWEEPABLE)
             lines = [
@@ -193,6 +220,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
                 "UNCERTAIN entry (not proven to hold no value) or a REFERENCED one (a "
                 "tracked file names it): the seat that made it deletes it once done, or "
                 "drops the tracked reference.",
+                *([held] if held else []),
             ]
             return GatingResult(decision=Decision.ALLOW, context=["\n".join(lines)])
         largest = "\n".join(_largest(entries))
@@ -202,6 +230,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
                 context=[
                     f"{RuleID.SCRATCH_CAP} (advisory, caps.mode advise): scratch is at its "
                     f"block cap ({over}). Run `{_sweep_command()}`. Largest entries:\n{largest}"
+                    + (f"\n{held}" if held else "")
                 ],
             )
         return GatingResult(
@@ -209,7 +238,8 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             reason=(
                 f"{RuleFormatter().verbose(_RULE)}\n\n"
                 f"Over the block cap: {over}.\nLargest entries:\n{largest}\n\n"
-                f"Run `{_sweep_command()}`, then retry."
+                + (f"{held}\n\n" if held else "")
+                + f"Run `{_sweep_command()}`, then retry."
             ),
         )
 

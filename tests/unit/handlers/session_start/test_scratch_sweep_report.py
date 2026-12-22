@@ -10,6 +10,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_caps import CapLevel
+from claude_code_hooks_daemon.core.scratch_hold_store import HoldLimits, HoldListing
 from claude_code_hooks_daemon.core.scratch_inventory import (
     Inventory,
     InventoryArchive,
@@ -110,6 +111,49 @@ def test_a_cap_at_block_no_longer_names_a_reviewed_route() -> None:
     assert "BLOCK" in text
     assert "scratch-sweep request" not in text
     assert "scratch-sweep-apply" in text
+
+
+def _listing(count: int = 1, size: int = 5, max_ids: int = 2000) -> HoldListing:
+    return HoldListing(
+        count=count,
+        bytes=size,
+        oldest_held_at=NOW,
+        limits=HoldLimits(max_ids, 2 * 1024**3),
+        records=(),
+    )
+
+
+def _render_held(reading: InventoryReading, held: HoldListing | None, **caps: object) -> list[str]:
+    return render_inventory_report(
+        reading, ScratchCapsConfig.model_validate(caps), now=NOW, held=held
+    )
+
+
+def test_the_held_share_is_shown_beside_a_cap_that_is_reported() -> None:
+    reading = InventoryReading(_inv(_entry("a"), _entry("b")), "")
+    lines = _render_held(reading, _listing(), entries={"warn": 2, "block": 5})
+    text = "\n".join(lines)
+    assert "held: 1 ids / 5 bytes (limits 2000 ids / 2147483648 bytes)" in text
+    assert "not counted in the scratch cap" in text
+    assert text.index("Cap entries") < text.index("held: 1 ids")
+
+
+def test_a_quiet_report_stays_silent_for_a_store_that_is_not_full() -> None:
+    reading = InventoryReading(_inv(_entry("a")), "")
+    assert _render_held(reading, _listing()) == []
+
+
+def test_a_full_store_speaks_even_when_the_rest_is_quiet() -> None:
+    reading = InventoryReading(_inv(_entry("a")), "")
+    text = "\n".join(_render_held(reading, _listing(max_ids=1)))
+    assert "STORE FULL" in text
+    assert "scratch-sweep restore-held <id>" in text
+
+
+def test_the_held_share_does_not_move_a_cap() -> None:
+    reading = InventoryReading(_inv(_entry("a")), "")
+    heavy = _listing(count=1500, size=10**9)
+    assert _render_held(reading, heavy, entries={"warn": 2, "block": 5}) == []
 
 
 def test_handler_starts_a_refresh_and_appends_the_report(
