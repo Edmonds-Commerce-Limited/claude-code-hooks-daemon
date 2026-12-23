@@ -466,7 +466,11 @@ def _named_plain_line(
     Naming overrides "covered by no proof" and nothing else: only an UNCERTAIN entry whose
     content is all plain, with no credentials-looking part hidden, and not too young.
     """
-    if not row.walk_complete or pending_verdict(row) is not Verdict.UNCERTAIN or not row.plain_nodes:
+    if (
+        not row.walk_complete
+        or pending_verdict(row) is not Verdict.UNCERTAIN
+        or not row.plain_nodes
+    ):
         return DisposeLine(label, False, _named_text(row)), False
     if label in found.masked:
         why = "refused, credentials-looking parts: not eligible for named plain removal"
@@ -947,9 +951,11 @@ def dispose_worktree_scratch(
             labels,
             worktree,
             allow_young,
-            None
-            if directory == root
-            else _session_guard(sources, root, directory, own=directory.name in own_named),
+            (
+                None
+                if directory == root
+                else _session_guard(sources, root, directory, own=directory.name in own_named)
+            ),
         )
         lines.extend(
             _dispose_rows(sources, root, directory, rows, found, dry_run=dry_run, named=context)

@@ -197,9 +197,7 @@ class TestNamingNeverOverrides:
         assert result.refused
         assert (run / "note.md").exists()
 
-    def test_a_process_working_in_the_entry_keeps_it(
-        self, gp: GitProject, worktree: Path
-    ) -> None:
+    def test_a_process_working_in_the_entry_keeps_it(self, gp: GitProject, worktree: Path) -> None:
         run = _scratch(worktree) / "run"
         run.mkdir(parents=True)
         (run / "note.md").write_text("x\n")
@@ -250,9 +248,7 @@ class TestR1NameValidation:
         keep = _file(worktree, "keep.md")
         result = _named(gp, worktree, name)
         assert result.refused
-        assert any(
-            line.text.startswith("refused") and not line.disposed for line in result.lines
-        )
+        assert any(line.text.startswith("refused") and not line.disposed for line in result.lines)
         assert keep.exists()
 
     def test_a_name_that_is_a_link_is_never_followed_or_removed(
@@ -395,6 +391,7 @@ class TestR5OnlyTheJudgedNodesGo:
         run = _scratch(worktree) / "run"
         run.mkdir(parents=True)
         (run / "old.md").write_text("x\n")
+
         def add_then_remove(base: Path, nodes: Sequence[Any]) -> Any:
             (base / "run" / "late.md").write_text("added late\n")
             return remove_inventory(base, nodes)
@@ -456,7 +453,6 @@ class TestSessionDirectoriesAndRecords:
         nested = _named(gp, worktree, inner, own_session=_SESSION_ID)
         assert "refused: session record" in _line(nested, inner)
         assert (session / record).exists()
-
 
     def test_a_named_dir_holding_a_session_record_under_another_name_is_kept(
         self, gp: GitProject, worktree: Path
