@@ -12549,8 +12549,16 @@ def cmd_worktree_reap(
     age_fn: "WorktreeAgeFn | None" = None,
     process_cwds_fn: "ProcessCwdsFn | None" = None,
     blockers_fn: "WorktreeBlockersFn | None" = None,
+    now_fn: "Callable[[], float] | None" = None,
+    device_of_fn: "Callable[[Path], int] | None" = None,
+    own_worktree_fn: "Callable[[], Path | None] | None" = None,
 ) -> int:
     """Report stale agent worktrees, and remove them only when asked.
+
+    ``now_fn``, ``device_of_fn`` and ``own_worktree_fn`` are the clock, device and
+    own-worktree seams of the whole-worktree reap (Plan 00665
+    DESIGN-done-worktree-reap.md sections 1g, 1h and 2). They are accepted and not
+    yet read: they land first, so that the reap's tests fail on their own assertions.
 
     Plan 00349 Task 2.1 decided report-and-offer over automatic reaping: the
     failure modes are asymmetric (accumulation costs disk and legibility;
@@ -12575,6 +12583,7 @@ def cmd_worktree_reap(
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
+    del now_fn, device_of_fn, own_worktree_fn  # seams of the whole-worktree reap, not yet read
     from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
