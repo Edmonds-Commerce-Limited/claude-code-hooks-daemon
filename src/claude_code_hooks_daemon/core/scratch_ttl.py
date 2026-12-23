@@ -80,21 +80,35 @@ def _real_device(path: Path) -> int:
     return os.lstat(path).st_dev
 
 
-def _walk_bottom_up(entry: Path) -> list[tuple[Path, bool]]:
-    """Every path under a directory ``entry``, children before parents; links are never followed."""
+def _walk_bottom_up(entry: Path, check_budget: Callable[[], None]) -> list[tuple[Path, bool]]:
+    """Every path under a directory ``entry``, children before parents; links are never followed.
+
+    ``check_budget`` runs before each directory below ``entry`` is listed (the entry itself was
+    checked just before its judgement), so a deep tree's walk alone cannot overrun the run's
+    budget; it raises, and nothing of the entry has been removed yet.
+    """
     found: list[tuple[Path, bool]] = []
     pending = [entry]
     ordered_dirs: list[Path] = []
     while pending:
         current = pending.pop()
+        if current != entry:
+            check_budget()
+        try:
+            with os.scandir(current) as listing:
+                for child in listing:
+                    path = Path(child.path)
+                    if child.is_dir(follow_symlinks=False):
+                        pending.append(path)
+                    else:
+                        found.append((path, False))
+        except FileNotFoundError:
+            if current == entry:
+                raise
+            # A child that went between being found and being listed (its owner tidying, or a
+            # second runner) is already gone, with all it held; the rest of the entry goes on.
+            continue
         ordered_dirs.append(current)
-        with os.scandir(current) as listing:
-            for child in listing:
-                path = Path(child.path)
-                if child.is_dir(follow_symlinks=False):
-                    pending.append(path)
-                else:
-                    found.append((path, False))
     found.extend((directory, True) for directory in reversed(ordered_dirs))
     return found
 
@@ -170,9 +184,9 @@ class _Sweep:
 
     def _remove_directory(self, entry: Path, age: float) -> None:
         try:
-            paths = _walk_bottom_up(entry)
+            paths = _walk_bottom_up(entry, self.check_budget)
         except FileNotFoundError:
-            self._removed(entry, age)
+            self._removed_if_gone(entry, age)
             return
         if _holds_a_git(paths):
             self.left.append(entry)
@@ -187,7 +201,7 @@ class _Sweep:
             else:
                 self._remove_paths(paths)
         except FileNotFoundError:
-            self._removed(entry, age)
+            self._removed_if_gone(entry, age)
             return
         except OSError:
             self._fail(entry, age)
@@ -205,6 +219,11 @@ class _Sweep:
                 self.check_budget()
                 _unlink(path)
 
+    def _removed_if_gone(self, entry: Path, age: float) -> None:
+        """ENOENT is success only when the entry itself is gone (by lstat); else the next run."""
+        if not os.path.lexists(entry):
+            self._removed(entry, age)
+
     def _removed(self, entry: Path, age: float) -> None:
         self.removed.append(entry)
         self.events.append((entry, OUTCOME_REMOVED, age))
@@ -216,7 +235,15 @@ class _Sweep:
     def run(self) -> bool:
         """Judge every entry; True when the budget stopped the run before the end."""
         try:
-            for child in sorted(self.root.iterdir()):
+            children = sorted(self.root.iterdir())
+        except FileNotFoundError:
+            return False
+        except OSError:
+            # An unlistable root is reported, never raised to the prompt-time runner.
+            self._fail(self.root, 0.0)
+            return False
+        try:
+            for child in children:
                 if child.name in _NOT_ENTRIES:
                     continue
                 limit = TTL_FOLDERS.get(child.name)
@@ -224,13 +251,13 @@ class _Sweep:
                     self.judge(child, STRAY_LIMIT_SECONDS)
                     continue
                 if child.is_symlink() or not child.is_dir():
-                    self.failed.append(child)
+                    self._fail(child, 0.0)
                     continue
                 try:
                     entries = sorted(child.iterdir())
                 except OSError:
                     # A folder that cannot be listed fails alone; the other folders still run.
-                    self.failed.append(child)
+                    self._fail(child, 0.0)
                     continue
                 for entry in entries:
                     self.judge(entry, limit)
