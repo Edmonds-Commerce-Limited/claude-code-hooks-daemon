@@ -452,6 +452,13 @@ merge pushed to a release line runs no CI. A callout the release cannot fold in
 (an `**Audience**` outside the closed set, say) would otherwise surface only at
 the cut, which runs this same test.
 
+**Every change reaches a release line through a branch and a `--no-ff` merge**,
+a documentation fix included: never commit directly on the line. The pre-push
+guard does not check this. R-GIT-PUSH-NON-MERGE-DEFAULT covers the default
+branch only, so a direct commit on a `release/*` or `rc/*` line is pushed
+without a refusal. Each merge's landing report carries this line as a checklist
+item, with any direct commit on the line named by its sha.
+
 **Installing on a client seat** uses the guarded unreleased install in
 `scripts/upgrade.sh`:
 
