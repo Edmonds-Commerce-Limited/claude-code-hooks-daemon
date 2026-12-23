@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.active_wip import (
     clear_orphaned_ledger_entries,
     read_active_wip,
 )
+from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     RELEASE_GLOB,
     DeleteDecision,
@@ -1859,6 +1860,11 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             if remaining:
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
+            # An agent may have claimed it since the plan was made.
+            claimed = _owned_now(plan, name)
+            if claimed is not None:
+                outcome.skipped.append(f"{name}: {claimed}")
+                continue
             proof = plan.proofs.get(name)
             if proof is None:
                 # Fail closed: a removal with nothing to compare against is not proven.
@@ -1970,6 +1976,31 @@ def _remote_tips_still_allowed(
             why = (decision.refusal if decision else None) or "the delete decision refused it"
             outcome.skipped.append(_skip_line(name, f"remote copy kept: {why}"))
     return kept
+
+
+def _owned_now(plan: _BulkPlan, name: str) -> str | None:
+    """Why a live agent owns ``name`` now (holds and locks read afresh), or None.
+
+    An unreadable worktree list keeps the branch: a lock cannot then be ruled out.
+    """
+    untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
+    try:
+        records = linked_worktree_records(plan.repo)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger, exc, reason="branch cleanup: worktree list unreadable before a removal"
+        )
+        return "the worktree list could not be re-read, so a git lock cannot be ruled out"
+    holds = read_running_holds(untracked, plan.repo)
+    if holds is None:
+        return "whether an agent is working in it cannot be determined (the work queue could not be read)"
+    record = records.get(name)
+    return ownership_refusal(
+        name,
+        record.path if record is not None else None,
+        locked=record.locked if record is not None else False,
+        holds=holds,
+    )
 
 
 def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path]) -> str:

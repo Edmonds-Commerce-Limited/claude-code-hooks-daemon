@@ -236,6 +236,24 @@ class TestRunningAgentsAreLeftAlone:
         )
         assert branch_cleanup._owned_now(plan, "feat") is None
 
+    def test_the_apply_asks_who_owns_the_worktree_just_before_removing_it(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The plan saw no owner; the read at the removal cannot tell, so nothing goes."""
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
+        origin = tmp_path / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "fetch", "--quiet", "origin")
+        monkeypatch.setattr(branch_cleanup, "read_running_holds", lambda *_args: None)
+
+        report = _sweep(repo, tmp_path)
+
+        assert path.is_dir()
+        assert report.removed_worktrees == ()
+        assert any("cannot be determined" in line for line in report.skipped)
+
     def test_an_unreadable_queue_keeps_the_branch(self, repo: Path, tmp_path: Path) -> None:
         """An unreadable queue cannot say no agent is running, so nothing is removed."""
         path = _fresh_worktree(repo, "feat", under="elsewhere")
