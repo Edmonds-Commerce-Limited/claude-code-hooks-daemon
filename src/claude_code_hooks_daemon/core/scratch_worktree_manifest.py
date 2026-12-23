@@ -117,6 +117,12 @@ def run_manifest(
             rows.append(ManifestRow(number, raw.strip(), "-", False, why))
             continue
         worktree, entries = parsed
+        if not Path(worktree).is_absolute():
+            # A relative path resolves against the process's cwd, so the same manifest would
+            # judge different trees from different directories: refused on a delete route.
+            why = f"refused: line {number}: worktree path must be absolute"
+            rows.extend(ManifestRow(number, worktree, name, False, why) for name in entries)
+            continue
         key = os.path.realpath(worktree)
         if key in first_seen:
             why = f"refused: line {number}: worktree already judged at line {first_seen[key]}"

@@ -7976,7 +7976,9 @@ def _scratch_retire_manifest(
     if report.unjudged:
         rest = Path(f"{manifest}.remaining")
         try:
-            rest.write_text("".join(f"{raw}\n" for _, raw in report.unjudged), encoding="utf-8")
+            # Exclusive create: an existing .remaining may be the caller's earlier rest.
+            with rest.open("x", encoding="utf-8") as handle:
+                handle.write("".join(f"{raw}\n" for _, raw in report.unjudged))
         except OSError as exc:
             first = report.unjudged[0][0]
             print(
@@ -16975,9 +16977,10 @@ def build_parser() -> argparse.ArgumentParser:
         action=_ExcludesAction,
         exclusive_with="entries",
         help="Applies the named entries of many worktrees in one run: one line per worktree, "
-        "<worktree path><TAB><entry><TAB><entry>..., judged exactly as --worktree does "
-        "(plain content kept unless named); one result table, exit 0 only when every named "
-        "entry was removed",
+        "<absolute worktree path><TAB><entry><TAB><entry>..., judged exactly as --worktree "
+        "does (plain content kept unless named); one result table, exit 0 only when every "
+        "named entry was removed. The time budget is checked between worktrees; lines left "
+        "unjudged are written to a new <file>.remaining, never over an existing one",
     )
     parser_scratch_retire.add_argument(
         "--dry-run", action="store_true", help="Judge and report; delete nothing"
