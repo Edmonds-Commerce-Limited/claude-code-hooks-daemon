@@ -12576,12 +12576,11 @@ def cmd_worktree_reap(
     """Report stale agent worktrees, and remove them only when asked.
 
     ``now_fn``, ``device_of_fn`` and ``own_worktree_fn`` are the clock, device and
-    own-worktree seams of the whole-worktree reap (Plan 00665
+    own-worktree seams of the whole-worktree reap (``--reap --whole``, Plan 00665
     DESIGN-done-worktree-reap.md sections 1g, 1h and 2); ``before_reread_fn`` is
     called with each worktree after its scratch is moved and before the real re-read,
-    a no-op in production, so a test can change the worktree in that window. They are
-    accepted and not yet read: they land first, so that the reap's tests fail on their
-    own assertions.
+    a no-op in production, so a test can change the worktree in that window. Without
+    ``--whole`` they are not read.
 
     Plan 00349 Task 2.1 decided report-and-offer over automatic reaping: the
     failure modes are asymmetric (accumulation costs disk and legibility;
@@ -12606,7 +12605,6 @@ def cmd_worktree_reap(
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
-    del now_fn, device_of_fn, own_worktree_fn, before_reread_fn  # whole-reap seams, not yet read
     from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
@@ -12667,6 +12665,41 @@ def cmd_worktree_reap(
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "whole", False):
+        if not getattr(args, "reap", False):
+            print("ERROR: --whole acts only with --reap", file=sys.stderr)
+            return 2
+        from claude_code_hooks_daemon.core.whole_worktree_reap import (
+            DEFAULT_WALK_BUDGET_SECONDS,
+            WholeReapSeams,
+            current_worktree,
+            real_device,
+            run_whole_reap,
+        )
+
+        budget = getattr(args, "walk_budget_seconds", None)
+        return run_whole_reap(
+            repo_root,
+            WholeReapSeams(
+                run_fn=run_fn if run_fn is not None else run_git,
+                now_fn=now_fn if now_fn is not None else time.time,
+                device_of_fn=device_of_fn if device_of_fn is not None else real_device,
+                own_worktree_fn=(
+                    own_worktree_fn if own_worktree_fn is not None else current_worktree
+                ),
+                process_cwds_fn=(
+                    process_cwds_fn if process_cwds_fn is not None else default_process_cwds
+                ),
+                before_reread_fn=before_reread_fn,
+                walk_budget_seconds=(
+                    DEFAULT_WALK_BUDGET_SECONDS if budget is None else float(budget)
+                ),
+            ),
+            remote=reap_config.remote,
+            base_branch=base_branch,
+            branches=reap_config,
+            only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
+        )
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
@@ -16225,6 +16258,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also delete agent-* and WorktreeCreate-recorded branches that have no "
         "worktree, if fully merged. Other merged branches with no worktree are listed as "
         "SKIPPED, never deleted here: branch-sweep --clean deletes them",
+    )
+    parser_worktree_reap.add_argument(
+        "--whole",
+        action="store_true",
+        help=(
+            "With --reap: reap a done worktree whole. Its untracked/scratch entries are "
+            "renamed into the main checkout's untracked/scratch/ttl-24h and the rest of "
+            "its ignored files are removed with it, counted and never named"
+        ),
+    )
+    parser_worktree_reap.add_argument(
+        "--walk-budget-seconds",
+        dest="walk_budget_seconds",
+        type=float,
+        default=None,
+        help="Seconds the one walk of a worktree may take with --whole (default: 60)",
     )
     parser_worktree_reap.set_defaults(func=cmd_worktree_reap)
 

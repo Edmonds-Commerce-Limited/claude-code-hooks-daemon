@@ -1,0 +1,606 @@
+"""``worktree-reap --reap --whole``: a done worktree is reaped whole (Plan 00665 Task 3.2a).
+
+The worktree rule of ``DESIGN-done-worktree-reap.md`` with its scratch half replaced by
+``DESIGN-scratch-ttl.md``: a done worktree's leftover ``untracked/scratch`` entries are RENAMED
+(never copied) into the main checkout's ``untracked/scratch/ttl-24h/<now>-<name>``, the worktree is
+read again, then removed whole. Its other ignored files go with it and are counted, never named.
+Untracked files that are not ignored mean real work and keep it. Commits only the worktree's HEAD
+reflog holds are pinned under ``refs/reaped/<name>/<n>`` first and expire after 14 days.
+
+Every refusal is a verdict line (``KEEP``/``SKIPPED``) with its reason; nothing is moved before every
+check has passed. One flock per repository (in the git common dir) serialises runs.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import agent_ownership
+from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
+from claude_code_hooks_daemon.core.scratch_ttl import (
+    TTL_FOLDERS,
+    scratch_root_for,
+    stamp_into_ttl_24h,
+)
+from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+from claude_code_hooks_daemon.core.worktree_reaping import (
+    ProcessCwdsFn,
+    RunGit,
+    live_pids_under,
+)
+from claude_code_hooks_daemon.core.worktree_side import (
+    JUDGE_FROM_OTHER_SIDE,
+    ClassifiedWorktree,
+    WorktreeSide,
+    classify_listing,
+)
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+
+logger = logging.getLogger(__name__)
+
+LOCK_NAME: Final[str] = "hooks-daemon-reap.lock"
+PINS_LEDGER_NAME: Final[str] = "hooks-daemon-reaped-pins.json"
+PIN_REF_PREFIX: Final[str] = "refs/reaped"
+PIN_DAYS: Final[int] = 14
+QUIET_MINUTES: Final[int] = 60
+DEFAULT_WALK_BUDGET_SECONDS: Final[float] = 60.0
+_DAY: Final[float] = 86400.0
+_SHORT: Final[int] = 12
+_UNTRACKED_CODE: Final[str] = "??"
+_IN_PROGRESS: Final[tuple[str, ...]] = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+)
+_REACHABLE_FROM: Final[tuple[str, ...]] = (
+    "refs/heads",
+    "refs/remotes",
+    "refs/tags",
+    PIN_REF_PREFIX,
+)
+_SCRATCH: Final[Path] = Path("untracked") / "scratch"
+
+
+class _Refusal(Exception):
+    """A worktree this run leaves alone; ``skipped`` marks one it could not judge at all."""
+
+    def __init__(self, reason: str, *, skipped: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.skipped = skipped
+
+
+class _WalkBudgetSpent(Exception):
+    """The one walk did not finish inside its budget."""
+
+
+@dataclass(frozen=True)
+class WholeReapSeams:
+    """What a run reads from outside: the clock, the device, the caller and the process table."""
+
+    run_fn: RunGit
+    now_fn: Callable[[], float]
+    device_of_fn: Callable[[Path], int]
+    own_worktree_fn: Callable[[], Path | None]
+    process_cwds_fn: ProcessCwdsFn
+    before_reread_fn: Callable[[Path], None] | None = None
+    walk_budget_seconds: float = DEFAULT_WALK_BUDGET_SECONDS
+
+
+def real_device(path: Path) -> int:
+    """The ``st_dev`` of ``path``, a link not followed (the default device seam)."""
+    return os.lstat(path).st_dev
+
+
+def current_worktree() -> Path | None:
+    """The top of the checkout the process runs in, or None (the default own-worktree seam)."""
+    result = run_git(Path.cwd(), "rev-parse", "--show-toplevel")
+    return Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
+
+
+@dataclass
+class _Walk:
+    newest: float = 0.0
+
+
+@dataclass(frozen=True)
+class _Judged:
+    """What a worktree that passed every check rests on."""
+
+    tip: str
+    scratch: tuple[Path, ...]
+    ignored: int
+
+
+class WholeReap:
+    """One run of the whole-worktree reap over a repository's registered worktrees."""
+
+    def __init__(
+        self,
+        repo_root: Path,
+        seams: WholeReapSeams,
+        *,
+        remote: str,
+        base_branch: str,
+        branches: BranchesConfig,
+        only: tuple[str, ...] = (),
+    ) -> None:
+        self._repo = repo_root
+        self._seams = seams
+        self._remote = remote
+        self._base = base_branch
+        self._branches = branches
+        self._only = only
+        self._common = repo_root
+
+    # ---- git ----------------------------------------------------------------------------
+
+    def _git(self, cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
+        """``(returncode, stdout)`` of git run through the run seam."""
+        if timeout is None:
+            result = self._seams.run_fn(cwd, *args)
+        else:
+            result = self._seams.run_fn(cwd, *args, timeout=timeout)
+        return result.returncode, result.stdout
+
+    def _git_ok(self, cwd: Path, *args: str) -> str:
+        code, out = self._git(cwd, *args)
+        if code != 0:
+            raise _Refusal(f"git {' '.join(args[:2])} failed, so it cannot be judged")
+        return out
+
+    # ---- the run ------------------------------------------------------------------------
+
+    def run(self) -> int:
+        """Judge every registered worktree, print each verdict, and return 1 when one was kept."""
+        code, common_text = self._git(
+            self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        if code != 0 or not common_text.strip():
+            print("worktree-reap: the git common dir could not be read; nothing was changed")
+            return 1
+        self._common = Path(common_text.strip())
+        descriptor = os.open(self._common / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("worktree-reap: another reap holds the lock; nothing was changed")
+                return 1
+            except OSError as exc:
+                print(f"worktree-reap: could not take the reap lock ({exc}); nothing was changed")
+                return 1
+            return self._run_locked()
+        finally:
+            os.close(descriptor)
+
+    def _run_locked(self) -> int:
+        self._expire_pins()
+        code, listing = self._git(self._repo, "worktree", "list", "--porcelain")
+        if code != 0:
+            print("worktree-reap: the worktrees could not be listed; nothing was changed")
+            return 1
+        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
+        every = [item for item in classified[1:] if not item.record.bare]
+        linked = [item for item in every if not self._only or item.record.path.name in self._only]
+        for name in self._only:
+            if not any(item.record.path.name == name for item in linked):
+                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+        fetch_failure = self._fetch()
+        kept = skipped = 0
+        for item in linked:
+            kind, line = self._verdict(item, every, fetch_failure)
+            print(line)
+            kept += kind == "KEEP"
+            skipped += kind == "SKIPPED"
+        print(f"judged {len(linked) - skipped} of {len(linked)} listed; {skipped} skipped")
+        return 1 if kept else 0
+
+    def _fetch(self) -> str | None:
+        """None when the remote was fetched; else why no remote ref may be trusted."""
+        code, _ = self._git(
+            self._repo, "fetch", "--quiet", self._remote, timeout=Timeout.GIT_FETCH_SESSION
+        )
+        if code != 0:
+            return f"the fetch of {self._remote} failed, so {self._remote}/{self._base} is stale"
+        return None
+
+    # ---- one worktree -------------------------------------------------------------------
+
+    def _name_of(self, item: ClassifiedWorktree) -> str:
+        """The worktree's name: its admin entry's when the recorded path is not a directory here."""
+        entries = self._admin_entries(item.record.path)
+        return entries[0] if entries else item.record.path.name
+
+    def _admin_entries(self, recorded: Path) -> list[str]:
+        """Admin entry names whose ``gitdir`` file names ``recorded``'s ``.git``."""
+        root = self._common / "worktrees"
+        if not root.is_dir():
+            return []
+        wanted = str(recorded / ".git")
+        found: list[str] = []
+        for entry in sorted(root.iterdir()):
+            link = entry / "gitdir"
+            if link.is_file() and link.read_text(encoding="utf-8").strip() == wanted:
+                found.append(entry.name)
+        return found
+
+    def _verdict(
+        self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree], fetch_failure: str | None
+    ) -> tuple[str, str]:
+        """``(KEEP|SKIPPED|REAPED, line)`` for one worktree."""
+        name = self._name_of(item)
+        try:
+            self._refuse_by_side(item, name)
+            if fetch_failure is not None:
+                raise _Refusal(fetch_failure)
+            return "REAPED", self._reap(item, linked, name)
+        except _Refusal as refusal:
+            kind = "SKIPPED" if refusal.skipped else "KEEP"
+            return kind, f"{kind:<7} {name}: {refusal.reason}"
+
+    def _refuse_by_side(self, item: ClassifiedWorktree, name: str) -> None:
+        if item.side is WorktreeSide.FOREIGN_SIDE:
+            raise _Refusal(
+                f"foreign-side worktree, never touched from here: {JUDGE_FROM_OTHER_SIDE}"
+            )
+        if item.side is WorktreeSide.TRULY_GONE:
+            raise _Refusal("its directory is gone; `git worktree prune` drops it", skipped=True)
+        if item.side is WorktreeSide.UNVERIFIABLE:
+            for pattern in WORKTREE_DIR_PATTERNS:
+                if (self._repo / pattern / name / ".git").is_file():
+                    raise _Refusal("its gitdir names an unknown path, so it is not judged")
+            raise _Refusal("its directory is gone and its side is unknown", skipped=True)
+
+    def _reap(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree], name: str) -> str:
+        path = item.record.path
+        judged = self._judge(item, linked)
+        pins = self._pin(path, name)
+        moved = self._move_scratch(judged, scratch_root_for(self._repo)[0])
+        if self._seams.before_reread_fn is not None:
+            self._seams.before_reread_fn(path)
+        self._reread(path, judged.tip)
+        code, _ = self._git(path, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE)
+        if code != 0:
+            raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved)")
+        return self._proof_line(item.record.branch, name, judged, moved, pins)
+
+    def _proof_line(
+        self, branch: str | None, name: str, judged: _Judged, moved: int, pins: tuple[str, ...]
+    ) -> str:
+        now = self._seams.now_fn()
+        parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        if moved:
+            due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + _DAY))
+            noun = "entry" if moved == 1 else "entries"
+            parts.append(
+                f"{moved} scratch {noun} moved to untracked/scratch/ttl-24h, removed after {due}"
+            )
+        noun = "file" if judged.ignored == 1 else "files"
+        parts.append(f"{judged.ignored} ignored {noun} removed with the worktree")
+        if pins:
+            until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
+            parts.append(f"pinned {', '.join(pins)} until {until}")
+        note = self._delete_branch(branch)
+        if note:
+            parts.append(note)
+        return f"REAPED {name}: " + "; ".join(parts)
+
+    def _delete_branch(self, branch: str | None) -> str | None:
+        """Delete the merged branch; a note when it stays."""
+        if branch is None:
+            return None
+        refusal = policy_refusal(branch, self._branches, self._base)
+        if refusal is not None:
+            return f"branch {branch} kept: {refusal}"
+        code, _ = self._git(self._repo, "branch", "-d", branch)
+        return f"branch {branch} kept: git would not delete it" if code != 0 else None
+
+    # ---- the checks ---------------------------------------------------------------------
+
+    def _judge(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree]) -> _Judged:
+        record = item.record
+        path = record.path
+        own = self._seams.own_worktree_fn()
+        real_path = Path(os.path.realpath(path))
+        if own is not None and path_is_relative_to(Path(os.path.realpath(own)), real_path):
+            raise _Refusal("the calling session's own worktree")
+        if record.locked:
+            raise _Refusal("locked (`git worktree unlock` first)")
+        if any(
+            other.record.path != path and path_is_relative_to(other.record.path, path)
+            for other in linked
+        ):
+            raise _Refusal("a registered worktree inside it")
+        self._refuse_running_agent(record.branch, path)
+        self._refuse_git_state(path)
+        tip = self._git_ok(path, "rev-parse", "HEAD").strip()
+        self._refuse_unlanded(path, tip)
+        self._refuse_changes(path)
+        self._refuse_in_use(path)
+        scratch = self._walk_and_list(path)
+        return _Judged(tip=tip, scratch=scratch, ignored=self._count_ignored(path))
+
+    def _refuse_running_agent(self, branch: str | None, path: Path) -> None:
+        holds = agent_ownership.read_running_holds(self._repo / "untracked", self._repo)
+        if holds is None:
+            raise _Refusal("the work queue could not be read, so a running agent is not ruled out")
+        canonical = agent_ownership.canonical_path(path, self._repo)
+        if (branch is not None and branch in holds.branches) or canonical in holds.worktrees:
+            raise _Refusal("a running work-queue agent owns it")
+
+    def _refuse_git_state(self, path: Path) -> None:
+        gitdir = Path(self._git_ok(path, "rev-parse", "--absolute-git-dir").strip())
+        for marker in _IN_PROGRESS:
+            if (gitdir / marker).exists():
+                raise _Refusal(f"operation in progress: {marker}")
+        if (gitdir / "config.worktree").exists():
+            raise _Refusal("it has a config.worktree")
+        modules = gitdir / "modules"
+        if modules.is_dir() and any(modules.iterdir()):
+            raise _Refusal("it has a submodule git dir")
+        code, refs = self._git(
+            path, "for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"
+        )
+        if code != 0 or refs.strip():
+            raise _Refusal("it holds per-worktree refs (refs/bisect or refs/worktree)")
+        _, sparse = self._git(path, "config", "--get", "core.sparseCheckout")
+        if sparse.strip() == "true":
+            raise _Refusal("it is a sparse checkout")
+
+    def _refuse_unlanded(self, path: Path, tip: str) -> None:
+        target = f"{self._remote}/{self._base}"
+        code, _ = self._git(path, "merge-base", "--is-ancestor", tip, target)
+        if code == 1:
+            raise _Refusal(f"its tip {tip[:_SHORT]} is not an ancestor of {target}")
+        if code != 0:
+            raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
+
+    def _refuse_changes(self, path: Path) -> None:
+        status = self._git_ok(path, "status", "--porcelain=v1", "--untracked-files=normal")
+        for line in status.splitlines():
+            if line[:2] == _UNTRACKED_CODE:
+                raise _Refusal(f"untracked file: {line[3:]}")
+            raise _Refusal(f"uncommitted change: {line[3:]}")
+        for entry in filter(None, self._git_ok(path, "ls-files", "-v", "-z").split("\0")):
+            tag, changed = entry[0], entry[2:]
+            if not (tag.islower() or tag == "S"):
+                continue
+            kind = "skip-worktree" if tag in "Ss" else "assume-unchanged"
+            _, expected = self._git(path, "rev-parse", f"HEAD:{changed}")
+            _, actual = self._git(path, "hash-object", "--", changed)
+            if expected.strip() != actual.strip():
+                raise _Refusal(f"{kind} file differs from HEAD: {changed}")
+
+    def _refuse_in_use(self, path: Path) -> None:
+        pids = live_pids_under(path, self._seams.process_cwds_fn())
+        if pids:
+            raise _Refusal(f"in use: process {pids[0]} has its working directory inside")
+
+    def _count_ignored(self, path: Path) -> int:
+        listing = self._git_ok(
+            path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+        )
+        prefix = f"{_SCRATCH.as_posix()}/"
+        return sum(1 for entry in listing.split("\0") if entry and not entry.startswith(prefix))
+
+    # ---- the one walk -------------------------------------------------------------------
+
+    def _walk_and_list(self, path: Path) -> tuple[Path, ...]:
+        """Walk the worktree once: quiet period, one filesystem, no nested repository.
+
+        Returns the scratch entries to move. A walk past its budget is SKIPPED, never "quiet".
+        """
+        deadline = time.monotonic() + self._seams.walk_budget_seconds
+        walk = _Walk()
+        scratch = path / _SCRATCH
+        try:
+            self._walk(path, path, scratch, self._seams.device_of_fn(path), deadline, walk)
+        except _WalkBudgetSpent:
+            raise _Refusal(
+                f"its walk did not finish in {self._seams.walk_budget_seconds:g}s, "
+                "so its quiet period and filesystem are unknown",
+                skipped=True,
+            ) from None
+        age = self._seams.now_fn() - walk.newest
+        if age < QUIET_MINUTES * 60:
+            raise _Refusal(f"inside its quiet period: written {int(age // 60)} minutes ago")
+        return self._scratch_entries(scratch)
+
+    def _walk(
+        self,
+        root: Path,
+        directory: Path,
+        scratch: Path,
+        root_device: int,
+        deadline: float,
+        walk: _Walk,
+    ) -> None:
+        if time.monotonic() >= deadline:
+            raise _WalkBudgetSpent
+        in_scratch = directory == scratch or scratch in directory.parents
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
+                relative = child.relative_to(root)
+                if self._seams.device_of_fn(child) != root_device:
+                    where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
+                    raise _Refusal(f"{where} on another filesystem ({relative})")
+                if entry.name == ".git" and directory != root:
+                    if in_scratch:
+                        top = child.relative_to(scratch).parts[0]
+                        raise _Refusal(f"scratch entry holds a .git: {top}")
+                    raise _Refusal(f"a nested repository: {relative}")
+                if entry.is_dir(follow_symlinks=False):
+                    self._walk(root, child, scratch, root_device, deadline, walk)
+
+    def _scratch_entries(self, scratch: Path) -> tuple[Path, ...]:
+        """Top-level scratch entries (a ttl folder's children stand for themselves)."""
+        if not os.path.lexists(scratch):
+            return ()
+        if scratch.is_symlink() or not scratch.is_dir():
+            raise _Refusal("its scratch is not a plain directory")
+        found: list[Path] = []
+        for entry in sorted(scratch.iterdir()):
+            if entry.name == ".gitignore":
+                continue
+            if entry.name in TTL_FOLDERS and entry.is_dir() and not entry.is_symlink():
+                found.extend(sorted(entry.iterdir()))
+            else:
+                found.append(entry)
+        if found:
+            main_scratch = scratch_root_for(self._repo)[0]
+            target = main_scratch
+            while not target.exists():
+                target = target.parent
+            if self._seams.device_of_fn(target) != self._seams.device_of_fn(scratch):
+                raise _Refusal("its scratch is on another filesystem than the main checkout's")
+        return tuple(found)
+
+    # ---- the moves ----------------------------------------------------------------------
+
+    def _move_scratch(self, judged: _Judged, main_scratch: Path) -> int:
+        moved = 0
+        for entry in judged.scratch:
+            try:
+                stamp_into_ttl_24h(main_scratch, entry, now=self._seams.now_fn())
+            except (OSError, ValueError) as exc:
+                raise _Refusal(
+                    f"scratch entry {entry.name} could not be moved ({type(exc).__name__}); "
+                    f"{moved} entries already moved"
+                ) from exc
+            moved += 1
+        return moved
+
+    def _reread(self, path: Path, tip: str) -> None:
+        """Read the worktree again after the moves: a change keeps it, named."""
+        try:
+            now_tip = self._git_ok(path, "rev-parse", "HEAD").strip()
+            if now_tip != tip:
+                raise _Refusal(f"tip moved from {tip[:_SHORT]} to {now_tip[:_SHORT]}")
+            self._refuse_changes(path)
+            self._refuse_in_use(path)
+        except _Refusal as refusal:
+            raise _Refusal(f"changed after its scratch was moved: {refusal.reason}") from refusal
+
+    # ---- pins ---------------------------------------------------------------------------
+
+    def _read_ledger(self) -> dict[str, float]:
+        try:
+            data = json.loads((self._common / PINS_LEDGER_NAME).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            log_and_continue(logger, exc, reason="an unreadable pin ledger holds no pins")
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(ref): float(at) for ref, at in data.items() if isinstance(at, int | float)}
+
+    def _write_ledger(self, ledger: Mapping[str, float]) -> None:
+        ledger_path = self._common / PINS_LEDGER_NAME
+        temporary = ledger_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(dict(ledger), sort_keys=True), encoding="utf-8")
+        temporary.replace(ledger_path)
+
+    def _expire_pins(self) -> None:
+        """Delete every pin older than its 14 days, naming each."""
+        ledger = self._read_ledger()
+        now = self._seams.now_fn()
+        for ref, pinned_at in sorted(ledger.items()):
+            if now < pinned_at + PIN_DAYS * _DAY:
+                continue
+            code, _ = self._git(self._repo, "update-ref", "-d", ref)
+            exists, _ = self._git(self._repo, "show-ref", "--verify", "--quiet", ref)
+            if code != 0 and exists == 0:
+                print(f"could not expire {ref}: git would not delete it")
+                continue
+            del ledger[ref]
+            print(f"expired {ref}")
+        if ledger or (self._common / PINS_LEDGER_NAME).exists():
+            self._write_ledger(ledger)
+
+    def _unreachable_reflog_commits(self, path: Path) -> list[str]:
+        """Commits of the worktree's HEAD reflog that no ref reaches, newest first."""
+        code, text = self._git(path, "reflog", "show", "--format=%H", "HEAD")
+        if code != 0:
+            raise _Refusal("its HEAD reflog could not be read")
+        found: list[str] = []
+        for sha in dict.fromkeys(text.split()):
+            if self._git(path, "cat-file", "-e", f"{sha}^{{commit}}")[0] != 0:
+                continue
+            code, holders = self._git(
+                path,
+                "for-each-ref",
+                "--contains",
+                sha,
+                "--count=1",
+                "--format=%(refname)",
+                *_REACHABLE_FROM,
+            )
+            if code != 0:
+                raise _Refusal("reflog commits could not be placed on a ref")
+            if not holders.strip():
+                found.append(sha)
+        return found
+
+    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
+        """Pin the tips of the commits only the reflog holds; the pins' names."""
+        unreachable = self._unreachable_reflog_commits(path)
+        tips = [
+            sha
+            for sha in unreachable
+            if not any(
+                other != sha and self._git(path, "merge-base", "--is-ancestor", sha, other)[0] == 0
+                for other in unreachable
+            )
+        ]
+        if not tips:
+            return ()
+        ledger = self._read_ledger()
+        _, listed = self._git(
+            self._repo, "for-each-ref", "--format=%(refname)", f"{PIN_REF_PREFIX}/{name}/"
+        )
+        numbers = [int(ref.rsplit("/", 1)[1]) for ref in listed.split() if ref[-1].isdigit()]
+        number = max(numbers, default=0)
+        pinned: list[str] = []
+        for sha in tips:
+            number += 1
+            ref = f"{PIN_REF_PREFIX}/{name}/{number}"
+            if self._git(self._repo, "update-ref", ref, sha)[0] != 0:
+                raise _Refusal(f"pinning {sha[:_SHORT]} as {ref} failed, so nothing was moved")
+            ledger[ref] = self._seams.now_fn()
+            pinned.append(ref)
+        self._write_ledger(ledger)
+        return tuple(pinned)
+
+
+def run_whole_reap(
+    repo_root: Path,
+    seams: WholeReapSeams,
+    *,
+    remote: str,
+    base_branch: str,
+    branches: BranchesConfig,
+    only: tuple[str, ...] = (),
+) -> int:
+    """Run the whole-worktree reap; the exit code is 1 when a worktree was kept."""
+    return WholeReap(
+        repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
+    ).run()

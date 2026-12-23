@@ -420,7 +420,6 @@ def migrate_scratch(
     do_rename = rename or _real_rename
     moved: list[tuple[Path, Path]] = []
     skipped: list[tuple[Path, str]] = []
-    target_folder: Path | None = None
     for source in (main_scratch, *worktree_scratches):
         try:
             children = sorted(source.iterdir()) if source.is_dir() else []
@@ -434,21 +433,35 @@ def migrate_scratch(
             if reason is not None:
                 skipped.append((entry, reason))
                 continue
-            if target_folder is None:
-                target_folder = _ttl_folder(main_scratch, "ttl-24h")
             try:
-                target = _claim(target_folder, f"{int(now)}-{entry.name}", entry)
+                target = stamp_into_ttl_24h(main_scratch, entry, now=now, rename=do_rename)
             except OSError as exc:
-                skipped.append((entry, f"could not be renamed: {type(exc).__name__}"))
-                continue
-            try:
-                do_rename(entry, target)
-            except OSError as exc:
-                _release(target)
                 skipped.append((entry, f"could not be renamed: {type(exc).__name__}"))
                 continue
             moved.append((entry, target))
     return MigrationReport(moved=tuple(moved), skipped=tuple(skipped))
+
+
+def stamp_into_ttl_24h(
+    main_scratch: Path,
+    entry: Path,
+    *,
+    now: float,
+    rename: Callable[[Path, Path], None] | None = None,
+) -> Path:
+    """Rename ``entry`` to ``main_scratch/ttl-24h/<now>-<name>`` (a clash gets a suffix, never a merge).
+
+    Never copies: a rename that fails (another filesystem, a permission) leaves ``entry`` in place
+    and raises its ``OSError``, with nothing left behind in the folder.
+    """
+    do_rename = rename or _real_rename
+    target = _claim(_ttl_folder(main_scratch, "ttl-24h"), f"{int(now)}-{entry.name}", entry)
+    try:
+        do_rename(entry, target)
+    except OSError:
+        _release(target)
+        raise
+    return target
 
 
 _OLD_SESSION_DIR: Final[re.Pattern[str]] = re.compile(
