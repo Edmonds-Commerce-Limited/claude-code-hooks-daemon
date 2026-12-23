@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import scratch_ttl
 from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS, SweepReport, sweep_scratch
 
 _T0 = 1_800_000_000
@@ -310,7 +309,7 @@ class TestAnyOtherOsError:
                 raise OSError(errno.EACCES, "Permission denied", str(path))
             return real_scandir(path)
 
-        monkeypatch.setattr(scratch_ttl.os, "scandir", scandir)
+        monkeypatch.setattr(os, "scandir", scandir)
 
         report = _report(tmp_path, _T0 + 10 * _MINUTE)
 
