@@ -179,7 +179,11 @@ def proof_change(before: WorktreeProof | None, after: WorktreeProof | None) -> s
     if before.tip != after.tip:
         parts.append(f"tip {before.tip[:12]} -> {after.tip[:12]}")
     if before.changed != after.changed:
-        parts.append(f"{len(after.changed)} changed path(s) now, {len(before.changed)} before")
+        added = sorted(set(after.changed) - set(before.changed))
+        parts.append(
+            f"{len(after.changed)} changed path(s) now, {len(before.changed)} before"
+            + (f"; new: {', '.join(added[:3])}" if added else "")
+        )
     if before.untracked != after.untracked:
         added = sorted(set(after.untracked) - set(before.untracked))
         parts.append(

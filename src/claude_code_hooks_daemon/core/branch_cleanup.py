@@ -116,6 +116,10 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
 from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.whole_worktree_reap import (
+        AutomaticWholeReap,
+        WholeOutcome,
+    )
     from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, MetaBranch
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeProof, WorktreeVerdict
 
@@ -1239,11 +1243,11 @@ def _proof_words(tier: str | None, holder: str) -> str:
     return f"proven {tier} against {holder}"
 
 
-def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
+def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = True) -> str:
     """Why a worktree is not removed: the paths a removal would lose, and the way out.
 
     The way out is named only when every check could be read: the whole reap refuses an
-    unread tree too.
+    unread tree too. ``way_out=False`` leaves it out, for a worktree that reap has refused.
     """
     paths, failures = split_check_failures(blockers)
     parts = []
@@ -1252,7 +1256,7 @@ def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
             f"would lose: {preview_paths(paths)}"
         )
-        if not failures and not any(path.startswith(_FAILED_MARK) for path in paths):
+        if way_out and not failures and not any(p.startswith(_FAILED_MARK) for p in paths):
             parts.append(
                 "if they are all ignored files (caches, build output, scratch) and the work "
                 f"is done, `{whole_reap_command(held_by.name)}` removes it whole"
@@ -1276,44 +1280,90 @@ def _remove_worktree(
             return (
                 f"it gained or still holds paths a removal would lose: {blockers_line(path, found)}"
             )
-    from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
-    from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
-
-    budget = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
-    # The removal deletes the worktree's own HEAD, reflog and per-worktree refs.
-    unique = unique_commit_reason(repo, path, timeout=budget, live_heads_fn=LiveReads(repo))
+    unique = own_history_reason(repo, path)
     if unique is not None:
         return f"kept: {unique}"
+    budget = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
     result = run_git(repo, *worktree_remove_argv(path), timeout=budget)
     if result.returncode == 0:
         return None
     return result.stderr.strip() or f"git worktree remove exited {result.returncode}"
 
 
-def keep_for_leftovers(
+@dataclass(frozen=True)
+class LeftoverOutcome:
+    """What became of a worktree that holds leftovers: exactly one of the two texts is set."""
+
+    #: The whole reap's line for the worktree it removed.
+    reaped: str | None = None
+    #: Why it is kept.
+    kept: str | None = None
+    #: The reason passes by itself, so a later run removes the worktree.
+    waits: bool = False
+
+
+def whole_refusal_line(path: Path, held: str, refused: WholeOutcome) -> str:
+    """Why the whole reap left ``path``; one that only waits carries the warning for its reader.
+
+    ``held`` is why a plain removal keeps it.
+    """
+    if refused.waits:
+        from claude_code_hooks_daemon.core.whole_worktree_reap import WHOLE_WARNING
+
+        return (
+            f"{held}; kept for now: {refused.line}; once that has passed the automatic cleanup "
+            f"removes the worktree {path} whole: {WHOLE_WARNING}"
+        )
+    return f"{held}; not removed whole: {refused.line}"
+
+
+def own_history_reason(repo: Path, path: Path) -> str | None:
+    """Why a plain removal of ``path`` could lose a commit only its own record holds, or None."""
+    from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+    from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
+
+    return unique_commit_reason(
+        repo,
+        path,
+        timeout=scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX),
+        # The removal deletes the worktree's own HEAD, reflog and per-worktree refs.
+        live_heads_fn=LiveReads(repo),
+    )
+
+
+def reap_leftovers(
     repo: Path,
     path: Path,
     blockers: Sequence[str],
     *,
+    history: str | None = None,
+    reaper: AutomaticWholeReap,
     config: BranchesConfig,
     default: str,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-) -> str | None:
-    """The reason a worktree with ``blockers`` is kept, or None when nothing holds it.
+) -> LeftoverOutcome:
+    """Remove a done worktree whole, with the leftovers (``blockers``) a plain removal keeps.
 
-    No leftover is deleted here: a worktree held only by leftovers is left for
-    ``worktree-reap --reap --whole``. The merged branch is still released from it
+    ``history`` is the other thing a plain removal stops at: a commit only the worktree's own
+    record holds (:func:`own_history_reason`), which the whole reap pins first.
+
+    A worktree that only has to wait keeps its branch: the later run finds it by that branch.
+    From one that stays for another reason the merged branch is released
     (:func:`release_kept_branch`).
     """
+    outcome = reaper.reap(path)
+    if outcome.removed:
+        return LeftoverOutcome(reaped=outcome.line)
+    held = blockers_line(path, blockers, way_out=False) if blockers else history
+    reason = whole_refusal_line(path, held or "a plain removal keeps it", outcome)
+    if outcome.waits:
+        return LeftoverOutcome(kept=reason, waits=True)
     if not blockers:
-        return None
-    return _kept_with_release(
-        repo,
-        path,
-        blockers_line(path, blockers),
-        config=config,
-        default=default,
-        process_cwds=process_cwds,
+        return LeftoverOutcome(kept=reason)
+    return LeftoverOutcome(
+        kept=_kept_with_release(
+            repo, path, reason, config=config, default=default, process_cwds=process_cwds
+        )
     )
 
 
@@ -1484,8 +1534,9 @@ def clean_sweep(
 
     Each candidate is classified on its own first, because ``delete_branches`` is
     all-or-nothing: only the proven ones are batched. A linked worktree is removed
-    first, and only when :func:`worktree_blockers` finds nothing it would lose and a
-    fresh worktree listing at apply time shows it still holds the planned branch.
+    first, and only when a fresh worktree listing at apply time shows it still holds the
+    planned branch. One :func:`worktree_blockers` finds leftovers in is removed whole
+    (:class:`whole_worktree_reap.AutomaticWholeReap`) or kept with that reap's reason.
 
     Only an ancestor of the live default (or of an integration line) is a candidate;
     a squash-merged branch is open work and is never cleaned.
@@ -1548,8 +1599,13 @@ def clean_sweep(
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
+    from claude_code_hooks_daemon.core.whole_worktree_reap import (
+        WHOLE_WARNING,
+        AutomaticWholeReap,
+    )
     from claude_code_hooks_daemon.core.worktree_verdict import read_proof
 
+    reaper = AutomaticWholeReap(repo, config, default)
     proofs: dict[str, WorktreeProof] = {}
     if not dry_run:
         # A ledgered branch is never a candidate: release the merged ones before judging.
@@ -1585,11 +1641,17 @@ def clean_sweep(
             skipped.append(f"{name}: {owned[name]}")
             continue
         held_by = worktrees.get(name)
+        whole: Sequence[str] = ()
         if held_by is not None:
             worktree = worktree_verdict_of(held_by, removal_regenerable())
             if worktree.blockers:
-                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
-                continue
+                judged = reaper.judge(held_by)
+                if not judged.reapable:
+                    found = blockers_line(held_by, worktree.blockers, way_out=False)
+                    why_kept = whole_refusal_line(held_by, found, judged)
+                    skipped.append(f"{name}: {why_kept}")
+                    continue
+                whole = worktree.blockers
             # What the removal rests on, read now and compared again at the removal.
             proof = read_proof(held_by)
             if proof is None:
@@ -1604,7 +1666,8 @@ def clean_sweep(
             continue
         if dry_run:
             if held_by is not None:
-                commands.append(f"would remove the worktree {held_by}")
+                warning = f" whole, with {preview_paths(whole)}: {WHOLE_WARNING}" if whole else ""
+                commands.append(f"would remove the worktree {held_by}{warning}")
             commands.append(
                 f"would delete {name} ({decision.proof_detail()})"
                 if decision.proof == "superseded"
@@ -1675,6 +1738,7 @@ def clean_sweep(
         remote_holders=remote_holders,
         worktrees=worktrees,
         untracked=untracked_dir,
+        reaper=reaper,
         proofs={name: proofs[name] for name in proven if name in proofs},
     )
     report = _apply_in_batches(plan, sorted({*proven, *remote_tips}), skipped, apply_command)
@@ -1710,8 +1774,10 @@ class _BulkPlan:
     #: The proof tier and the proving ref of each remote branch, for the delete's report line.
     remote_evidence: Mapping[str, str] = field(default_factory=dict)
     remote_holders: Mapping[str, str] = field(default_factory=dict)
-    #: Where the disposal's event lines are written.
+    #: Where the running agents' records are.
     untracked: Path | None = None
+    #: Removes a worktree that holds leftovers; None keeps every such worktree.
+    reaper: AutomaticWholeReap | None = None
     #: The proof each held worktree's removal rests on, compared again at the removal.
     proofs: Mapping[str, WorktreeProof] = field(default_factory=dict)
 
@@ -1844,11 +1910,6 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                     f"{unproven}"
                 )
                 continue
-            # The proof ran long ago; work may have landed in the worktree since.
-            remaining = worktree_verdict_of(held_by, removal_regenerable()).blockers
-            if remaining:
-                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
-                continue
             # An agent may have claimed it since the plan was made.
             claimed = _owned_now(plan, name, held_by)
             if claimed is not None:
@@ -1868,12 +1929,27 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                     f"the removal: {moved}"
                 )
                 continue
-            refused = _remove_worktree(repo, held_by)
+            # The plan's reading is old; files may have landed in the worktree since.
+            remaining = worktree_verdict_of(held_by, removal_regenerable()).blockers
+            shown = proof.describe()
+            # The plain removal first; what it keeps, the whole reap judges.
+            if remaining:
+                refused: str | None = blockers_line(held_by, remaining, way_out=False)
+            else:
+                refused = _remove_worktree(repo, held_by)
+                if refused is not None:
+                    refused = f"git refused to remove {held_by}: {refused}"
             if refused is not None:
-                outcome.skipped.append(f"{name}: git refused to remove {held_by}: {refused}")
-                continue
+                if plan.reaper is None:
+                    outcome.skipped.append(f"{name}: {refused}")
+                    continue
+                whole = plan.reaper.reap(held_by)
+                if not whole.removed:
+                    outcome.skipped.append(f"{name}: {whole_refusal_line(held_by, refused, whole)}")
+                    continue
+                shown = f"{shown}; {whole.line}"
             outcome.removed.append(held_by)
-            outcome.removal_proofs[held_by] = proof.describe()
+            outcome.removal_proofs[held_by] = shown
         local.append(name)
     tips = _remote_tips_still_allowed(
         plan, {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}, outcome

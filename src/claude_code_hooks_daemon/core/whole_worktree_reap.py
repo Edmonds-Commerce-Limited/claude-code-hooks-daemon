@@ -7,6 +7,9 @@ read again, then removed whole. Its other ignored files go with it and are count
 Untracked files that are not ignored mean real work and keep it. Commits only the worktree's HEAD
 reflog holds are pinned under ``refs/reaped/<name>/<n>`` first and expire after 14 days.
 
+The automatic cleanup calls the same reap for one worktree at a time
+(:class:`AutomaticWholeReap`), which prints nothing and leaves the branch to its caller.
+
 Every refusal is a verdict line (``KEEP``/``SKIPPED``) with its reason; nothing is moved before every
 check has passed. One flock per repository (in the git common dir) serialises runs.
 """
@@ -19,7 +22,8 @@ import logging
 import os
 import shlex
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -37,6 +41,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
 from claude_code_hooks_daemon.core.worktree_judging import unstarted_refusal
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
+    LiveReads,
     ProcessCwds,
     ProcessCwdsFn,
     RunGit,
@@ -48,7 +53,9 @@ from claude_code_hooks_daemon.core.worktree_side import (
     ClassifiedWorktree,
     WorktreeSide,
     classify_listing,
+    unique_commit_reason,
 )
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
@@ -85,15 +92,26 @@ _REACHABLE_FROM: Final[tuple[str, ...]] = (
     PIN_REF_PREFIX,
 )
 _SCRATCH: Final[Path] = Path("untracked") / "scratch"
+#: What an agent must check before a whole removal, said before one and while one waits.
+WHOLE_WARNING: Final[str] = (
+    "its git-ignored files are deleted with it, and its untracked/scratch/ entries move to the "
+    "main checkout's untracked/scratch/ttl-24h/ for 24 hours, so copy out any ignored file you "
+    "still need first"
+)
 
 
 class _Refusal(Exception):
-    """A worktree this run leaves alone; ``skipped`` marks one it could not judge at all."""
+    """A worktree this run leaves alone.
 
-    def __init__(self, reason: str, *, skipped: bool = False) -> None:
+    ``skipped`` marks one it could not judge at all, ``waits`` one whose reason passes by
+    itself (in use, just written to), so a later run may remove it.
+    """
+
+    def __init__(self, reason: str, *, skipped: bool = False, waits: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
         self.skipped = skipped
+        self.waits = waits
 
 
 class _WalkBudgetSpent(Exception):
@@ -219,6 +237,20 @@ class _Judged:
     unreadable_fds: int = 0
 
 
+@dataclass(frozen=True)
+class WholeOutcome:
+    """What the automatic reap did with, or found about, one worktree.
+
+    ``line`` is the ``REAPED`` line when ``removed``, else why the worktree is kept (empty when
+    it is only ``reapable``). ``waits``: the reason passes by itself.
+    """
+
+    line: str
+    removed: bool = False
+    reapable: bool = False
+    waits: bool = False
+
+
 class WholeReap:
     """One run of the whole-worktree reap over a repository's registered worktrees."""
 
@@ -231,7 +263,13 @@ class WholeReap:
         base_branch: str,
         branches: BranchesConfig,
         only: tuple[str, ...] = (),
+        say: Callable[[str], None] = print,
+        delete_branches: bool = True,
     ) -> None:
+        self._say = say
+        self._delete_branches = delete_branches
+        #: Why the one fetch of :meth:`one` failed ("" when it worked); None before it.
+        self._fetched: str | None = None
         self._repo = repo_root
         self._seams = seams
         self._remote = remote
@@ -270,19 +308,86 @@ class WholeReap:
             print("worktree-reap: the git common dir could not be read; nothing was changed")
             return 1
         self._common = Path(common_text.strip())
+        with self._reap_lock() as busy:
+            if busy is not None:
+                print(f"worktree-reap: {busy}; nothing was changed")
+                return 1
+            return self._run_locked()
+
+    @contextmanager
+    def _reap_lock(self) -> Iterator[str | None]:
+        """Hold the repository's one reap lock; yields why it could not be taken, or None."""
         descriptor = os.open(self._common / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
         try:
+            busy: str | None = None
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                print("worktree-reap: another reap holds the lock; nothing was changed")
-                return 1
+                busy = "another reap holds the lock"
             except OSError as exc:
-                print(f"worktree-reap: could not take the reap lock ({exc}); nothing was changed")
-                return 1
-            return self._run_locked()
+                busy = f"could not take the reap lock ({exc})"
+            yield busy
         finally:
             os.close(descriptor)
+
+    def one(self, path: Path, *, act: bool) -> WholeOutcome:
+        """Judge the worktree at ``path`` alone and, with ``act``, reap it.
+
+        Without ``act`` nothing is fetched, locked, moved or removed.
+        """
+        try:
+            code, common_text = self._git(
+                self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
+            if code != 0 or not common_text.strip():
+                raise _Refusal("the git common dir could not be read")
+            self._common = Path(common_text.strip())
+            if not act:
+                return self._one_judged(path)
+            with self._reap_lock() as busy:
+                if busy is not None:
+                    raise _Refusal(busy, waits=True)
+                return self._one_reaped(path)
+        except _Refusal as refusal:
+            return WholeOutcome(refusal.reason, waits=refusal.waits)
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{path} could not be read, so it is kept")
+            return WholeOutcome(f"it could not be read ({type(exc).__name__})")
+
+    def _listed(self, path: Path) -> tuple[ClassifiedWorktree, list[ClassifiedWorktree]]:
+        """The live worktree git lists at ``path``, and every linked one."""
+        code, listing = self._git(self._repo, "worktree", "list", "--porcelain")
+        if code != 0:
+            raise _Refusal("the worktrees could not be listed")
+        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
+        every = [item for item in classified[1:] if not item.record.bare]
+        wanted = os.path.realpath(path)
+        for item in every:
+            if os.path.realpath(item.record.path) == wanted:
+                self._refuse_by_side(item, self._name_of(item))
+                if item.side is WorktreeSide.TRULY_GONE:
+                    raise _Refusal("its directory is gone")
+                return item, every
+        raise _Refusal("git lists no linked worktree there")
+
+    def _one_judged(self, path: Path) -> WholeOutcome:
+        item, every = self._listed(path)
+        unproven = self._resolve_proof()
+        if unproven is not None:
+            raise _Refusal(unproven)
+        self._judge(item, every)
+        return WholeOutcome("", reapable=True)
+
+    def _one_reaped(self, path: Path) -> WholeOutcome:
+        if self._fetched is None:
+            # Once for all the worktrees this object is asked about.
+            self._expire_pins()
+            self._fetched = self._fetch() or ""
+        item, every = self._listed(path)
+        unproven = self._fetched or self._resolve_proof()
+        if unproven:
+            raise _Refusal(unproven, waits=True)
+        return WholeOutcome(self._reap(item, every, self._name_of(item)), removed=True)
 
     def _run_locked(self) -> int:
         self._expire_pins()
@@ -432,6 +537,7 @@ class WholeReap:
         path = item.record.path
         judged = self._judge(item, linked)
         pins = self._pin(path, name)
+        self._refuse_unpinned(path)
         moved = self._move_scratch(judged, scratch_root_for(self._repo)[0])
         if self._seams.before_reread_fn is not None:
             self._seams.before_reread_fn(path)
@@ -509,7 +615,7 @@ class WholeReap:
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
-        note = self._delete_branch(branch, judged.tip)
+        note = self._delete_branch(branch, judged.tip) if self._delete_branches else None
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
@@ -584,19 +690,23 @@ class WholeReap:
         now = self._seams.now_fn()
         if branch is None:
             if now - (path / ".git").stat().st_mtime < grace_hours * 3600:
-                raise _Refusal("detached and created within branches.unstarted_grace_hours")
+                raise _Refusal(
+                    "detached and created within branches.unstarted_grace_hours", waits=True
+                )
             return
         refusal = unstarted_refusal(self._repo, branch, path, grace_hours=grace_hours, now=now)
         if refusal is not None:
-            raise _Refusal(refusal)
+            raise _Refusal(refusal, waits=True)
 
     def _refuse_running_agent(self, branch: str | None, path: Path) -> None:
-        holds = agent_ownership.read_running_holds(self._repo / "untracked", self._repo)
+        holds = agent_ownership.read_running_holds(get_untracked_dir(self._repo), self._repo)
         if holds is None:
-            raise _Refusal("the work queue could not be read, so a running agent is not ruled out")
+            raise _Refusal(
+                "the work queue could not be read, so a running agent is not ruled out", waits=True
+            )
         canonical = agent_ownership.canonical_path(path, self._repo)
         if (branch is not None and branch in holds.branches) or canonical in holds.worktrees:
-            raise _Refusal("a running work-queue agent owns it")
+            raise _Refusal("a running work-queue agent owns it", waits=True)
 
     def _refuse_git_state(self, path: Path) -> None:
         gitdir = Path(self._git_ok(path, "rev-parse", "--absolute-git-dir").strip())
@@ -670,12 +780,14 @@ class WholeReap:
         cwds, held = self._process_table(fresh=fresh)
         pids = live_pids_under(path, cwds)
         if pids:
-            raise _Refusal(f"in use: process {pids[0]} has its working directory inside")
+            raise _Refusal(
+                f"in use: process {pids[0]} has its working directory inside", waits=True
+            )
         real = Path(os.path.realpath(path))
         for pid, targets in sorted(held.paths.items()):
             if any(path_is_relative_to(Path(os.path.realpath(each)), real) for each in targets):
                 name = held.names.get(pid, "?")
-                raise _Refusal(f"in use: process {pid} ({name}) has a file open inside")
+                raise _Refusal(f"in use: process {pid} ({name}) has a file open inside", waits=True)
         return held.unreadable
 
     def _count_ignored(self, path: Path) -> int:
@@ -705,7 +817,9 @@ class WholeReap:
             ) from None
         age = self._seams.now_fn() - walk.newest
         if age < QUIET_MINUTES * 60:
-            raise _Refusal(f"inside its quiet period: written {int(age // 60)} minutes ago")
+            raise _Refusal(
+                f"inside its quiet period: written {int(age // 60)} minutes ago", waits=True
+            )
         return self._scratch_entries(scratch)
 
     def _walk(
@@ -786,7 +900,9 @@ class WholeReap:
             self._refuse_changes(path)
             self._refuse_in_use(path, fresh=True)
         except _Refusal as refusal:
-            raise _Refusal(f"changed after its scratch was moved: {refusal.reason}") from refusal
+            raise _Refusal(
+                f"changed after its scratch was moved: {refusal.reason}", waits=True
+            ) from refusal
 
     # ---- pins ---------------------------------------------------------------------------
 
@@ -817,16 +933,16 @@ class WholeReap:
                 continue
             if not ref.startswith(f"{PIN_REF_PREFIX}/"):
                 # The ledger is a file on disk; only refs this reap pins may ever be deleted from it.
-                print(f"left {ref}: the pins ledger names it, but it is not a pin")
+                self._say(f"left {ref}: the pins ledger names it, but it is not a pin")
                 del ledger[ref]
                 continue
             code, _ = self._git(self._repo, "update-ref", "-d", ref)
             exists, _ = self._git(self._repo, "show-ref", "--verify", "--quiet", ref)
             if code != 0 and exists == 0:
-                print(f"could not expire {ref}: git would not delete it")
+                self._say(f"could not expire {ref}: git would not delete it")
                 continue
             del ledger[ref]
-            print(f"expired {ref}")
+            self._say(f"expired {ref}")
         if ledger or (self._common / PINS_LEDGER_NAME).exists():
             self._write_ledger(ledger)
 
@@ -854,8 +970,19 @@ class WholeReap:
                 found.append(sha)
         return found
 
+    def _refuse_unpinned(self, path: Path) -> None:
+        """Refuse a worktree whose own record still holds a commit alone after the pins.
+
+        The pins cover the HEAD reflog. A per-worktree ref, or its reflog, can hold one too.
+        """
+        lost = unique_commit_reason(
+            self._repo, path, timeout=Timeout.GIT_WORKTREE, live_heads_fn=LiveReads(self._repo)
+        )
+        if lost is not None:
+            raise _Refusal(lost)
+
     def _pin(self, path: Path, name: str) -> tuple[str, ...]:
-        """Pin the tips of the commits only the reflog holds; the pins' names."""
+        """Pin the tips of the commits only the reflog holds; each pin with its commit."""
         unreachable = self._unreachable_reflog_commits(path)
         tips = [
             sha
@@ -880,7 +1007,7 @@ class WholeReap:
             if self._git(self._repo, "update-ref", ref, sha)[0] != 0:
                 raise _Refusal(f"pinning {sha[:_SHORT]} as {ref} failed, so nothing was moved")
             ledger[ref] = self._seams.now_fn()
-            pinned.append(ref)
+            pinned.append(f"{ref} (commit {sha[:_SHORT]})")
         self._write_ledger(ledger)
         return tuple(pinned)
 
@@ -898,6 +1025,57 @@ def run_whole_reap(
     return WholeReap(
         repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
     ).run()
+
+
+def _log_line(line: str) -> None:
+    logger.info("automatic worktree reap: %s", line)
+
+
+class AutomaticWholeReap:
+    """The whole reap as the automatic cleanup calls it: one named worktree at a time.
+
+    Every check of ``worktree-reap --reap --whole`` runs. Nothing is printed (a hook's stdout is
+    its answer), the caller deletes the branch by its own proof, and ``repo`` itself counts as
+    the calling session's own worktree. The remote is fetched once per object.
+    """
+
+    def __init__(
+        self,
+        repo: Path,
+        config: BranchesConfig,
+        base_branch: str,
+        *,
+        process_cwds: ProcessCwdsFn | None = None,
+        open_files_fn: OpenFilesFn = collect_open_files,
+        now_fn: Callable[[], float] = time.time,
+    ) -> None:
+        self._reap = WholeReap(
+            repo,
+            WholeReapSeams(
+                run_fn=run_git,
+                now_fn=now_fn,
+                device_of_fn=real_device,
+                own_worktree_fn=lambda: repo,
+                process_cwds_fn=process_cwds if process_cwds is not None else default_process_cwds,
+                open_files_fn=open_files_fn,
+            ),
+            remote=config.remote,
+            base_branch=base_branch,
+            branches=config,
+            say=_log_line,
+            delete_branches=False,
+        )
+
+    def judge(self, path: Path) -> WholeOutcome:
+        """Whether :meth:`reap` would remove ``path``, as far as can be read without a fetch."""
+        return self._reap.one(path, act=False)
+
+    def reap(self, path: Path) -> WholeOutcome:
+        """Remove the worktree at ``path`` whole when every check passes."""
+        outcome = self._reap.one(path, act=True)
+        if outcome.removed:
+            _log_line(outcome.line)
+        return outcome
 
 
 def _no_open_files() -> OpenFiles:

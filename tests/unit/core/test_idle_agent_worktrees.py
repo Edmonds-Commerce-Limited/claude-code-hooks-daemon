@@ -150,8 +150,8 @@ def _ignore_untracked(repo: Path) -> None:
     exclude.write_text("untracked/\n", encoding="utf-8")
 
 
-def test_a_stale_report_file_keeps_the_proven_worktree(repo: Path) -> None:
-    # Plan 00665 O10: an ignored file that is neither regenerable nor scratch is kept.
+def test_a_detached_worktree_made_today_keeps_its_ignored_files(repo: Path) -> None:
+    """The whole reap spares one inside ``branches.unstarted_grace_hours`` (24)."""
     _ignore_untracked(repo)
     tree = _agent_tree(repo)
     (tree / "untracked").mkdir()
@@ -161,7 +161,21 @@ def test_a_stale_report_file_keeps_the_proven_worktree(repo: Path) -> None:
     assert report.read_text(encoding="utf-8") == "old\n"
 
 
-def test_scratch_inside_its_ttl_still_keeps_the_worktree(repo: Path) -> None:
+def test_past_that_grace_it_goes_with_its_report_and_its_scratch_is_kept_a_day(
+    repo: Path,
+) -> None:
+    _ignore_untracked(repo)
+    tree = _agent_tree(repo)
+    (tree / "untracked" / "scratch").mkdir(parents=True)
+    (tree / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
+    (tree / "untracked" / "scratch" / "note.md").write_text("note\n", encoding="utf-8")
+    assert _reap(repo, now=time.time() + 30 * 3600) == (tree,)
+    assert not tree.exists()
+    (note,) = (repo / "untracked" / "scratch" / "ttl-24h").glob("*-note.md")
+    assert note.read_text(encoding="utf-8") == "note\n"
+
+
+def test_scratch_of_a_worktree_made_today_stays_where_it_is(repo: Path) -> None:
     _ignore_untracked(repo)
     tree = _agent_tree(repo)
     note = tree / "untracked" / "scratch" / "s" / "note.md"
@@ -169,16 +183,6 @@ def test_scratch_inside_its_ttl_still_keeps_the_worktree(repo: Path) -> None:
     note.write_text("fresh\n", encoding="utf-8")
     assert _reap(repo) == ()
     assert note.read_text(encoding="utf-8") == "fresh\n"
-
-
-def test_a_keep_marker_still_keeps_the_worktree(repo: Path) -> None:
-    _ignore_untracked(repo)
-    tree = _agent_tree(repo)
-    (tree / "untracked").mkdir()
-    (tree / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
-    (tree / "untracked" / ".scratch-keep").write_text("", encoding="utf-8")
-    assert _reap(repo) == ()
-    assert tree.exists()
 
 
 def test_kept_when_a_live_process_works_inside_it(repo: Path) -> None:
@@ -265,6 +269,15 @@ def test_kept_when_only_its_head_reflog_holds_a_commit(repo: Path) -> None:
     assert _reap(repo) == ()
     assert tree.exists()
     assert lost in _git(tree, "log", "-g", "--format=%H", "HEAD").split()
+
+
+def test_past_the_grace_a_commit_only_its_reflog_holds_is_pinned_and_it_goes(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    lost = _git(tree, "rev-parse", "HEAD")
+    _git(tree, "checkout", "-q", "--detach", "main")
+    assert _reap(repo, now=time.time() + 30 * 3600) == (tree,)
+    assert _git(repo, "rev-parse", f"refs/reaped/{tree.name}/1") == lost
 
 
 def test_kept_when_the_head_reflog_cannot_be_read(

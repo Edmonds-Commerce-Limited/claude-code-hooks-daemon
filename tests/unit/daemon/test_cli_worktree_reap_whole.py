@@ -588,7 +588,8 @@ class TestPins:
         line = line_for(capsys.readouterr().out)
         assert line.startswith("REAPED"), line
         expires = time.strftime("%Y-%m-%d", time.gmtime(_RUN_AT + 14 * 86400))
-        assert f"pinned refs/reaped/{NAME}/1 until {expires}" in line
+        assert f"pinned refs/reaped/{NAME}/1 (commit " in line
+        assert f") until {expires}" in line
         assert self._pins(repo) == [(f"refs/reaped/{NAME}/1", commit)]
 
     def test_every_reflog_only_commit_is_pinned_even_when_a_vote_covers_the_newest(

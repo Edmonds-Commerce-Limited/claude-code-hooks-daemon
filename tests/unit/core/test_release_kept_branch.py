@@ -1,7 +1,7 @@
 """A kept merged worktree gives up its merged branch: HEAD detaches at the same commit.
 
-A merged agent worktree nearly always holds an environment, so the removal gate keeps it
-and its merged branch would stay checked out and counted. When the branch is proven merged
+A merged worktree the whole reap refuses for good (a nested repository, say) stays, and
+its merged branch would stay checked out and counted. When the branch is proven merged
 into the remote default, the worktree is not live and its tree is clean, the worktree's HEAD
 is detached at the branch tip, the branch is deleted by the normal path, and the kept
 worktree is reported with the one command that removes it. Nothing is ever touched.
@@ -20,11 +20,13 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import (
-    keep_for_leftovers,
+    LeftoverOutcome,
+    reap_leftovers,
     release_kept_branch,
     removal_blockers,
 )
 from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision
+from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap, OpenFiles
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
 
 _ELSEWHERE = {1: Path("/")}
@@ -119,24 +121,41 @@ class TestAKeptMergedWorktreeIsDetached:
         assert note is not None
         assert f"git worktree remove {s.worktree}" in note
 
-    def test_the_gate_route_does_it_when_it_keeps_the_worktree(self, tmp_path: Path) -> None:
-        s = _Setup(tmp_path, merge_into="main")
-        # An ignored directory outside the disposable list keeps the worktree.
-        (s.worktree / ".tox").mkdir()
-        (s.worktree / ".tox" / "t").write_text("t\n", encoding="utf-8")
+    def _leftovers(self, s: _Setup) -> LeftoverOutcome:
         blockers = removal_blockers(s.worktree)
         assert blockers
-        held = keep_for_leftovers(
+        return reap_leftovers(
             s.repo,
             s.worktree,
             blockers,
+            reaper=AutomaticWholeReap(
+                s.repo,
+                s.config,
+                "main",
+                process_cwds=lambda: _ELSEWHERE,
+                open_files_fn=OpenFiles,
+            ),
             config=s.config,
             default="main",
             process_cwds=lambda: _ELSEWHERE,
         )
-        assert held is not None
+
+    def test_the_cleanup_does_it_when_the_whole_reap_refuses_for_good(self, tmp_path: Path) -> None:
+        s = _Setup(tmp_path, merge_into="main")
+        _git(s.worktree, "init", "-q", ".venv/nested")
+        outcome = self._leftovers(s)
+        assert outcome.kept is not None and "nested repository" in outcome.kept
+        assert not outcome.waits
         assert s.branches() == ""
         assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
+
+    def test_the_cleanup_leaves_the_branch_of_one_that_only_waits(self, tmp_path: Path) -> None:
+        """Without its branch no later run of the merged-branch cleanup would find it."""
+        s = _Setup(tmp_path, merge_into="main")
+        outcome = self._leftovers(s)
+        assert outcome.kept is not None and "quiet period" in outcome.kept
+        assert outcome.waits
+        assert s.branches() != ""
 
 
 class TestAFailureAfterTheDetachPutsTheWorktreeBack:

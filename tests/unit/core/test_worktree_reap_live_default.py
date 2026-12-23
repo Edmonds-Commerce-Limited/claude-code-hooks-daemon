@@ -183,19 +183,11 @@ def test_the_shared_removal_keeps_a_commit_only_a_stale_tracking_ref_holds(
 def test_the_idle_reaper_keeps_a_commit_only_a_stale_tracking_ref_holds(
     reflog_only: Setup,
 ) -> None:
-    from claude_code_hooks_daemon.config.models import BranchesConfig
-    from claude_code_hooks_daemon.core.idle_agent_worktrees import _keep_reason
+    """The plain removal stops there; the whole reap then pins X before it removes anything."""
+    from claude_code_hooks_daemon.core.idle_agent_worktrees import _history_reason
 
-    reason = _keep_reason(
-        reflog_only.work,
-        BranchesConfig(),
-        reflog_only.tree,
-        None,
-        reflog_only.base,
-        (),
-        lambda: {1: reflog_only.tmp_path / "elsewhere"},
-        float(10**12),
-    )
+    reason, was_read = _history_reason(reflog_only.work, reflog_only.tree)
+    assert was_read
     assert reason is not None
     assert reflog_only.x in reason
 

@@ -1,10 +1,8 @@
-"""The removal gate keeps a worktree that holds any leftover (Plan 00665 O10).
+"""The plain removal gate keeps a worktree that holds any leftover (Plan 00665 O10).
 
-No environment, cache or build output is deleted unasked: a nested git repository
-inside ``.venv/`` or ``node_modules/`` holds commits that may exist nowhere else, and a
-runtime store the self-install lists (``untracked/cache-sidecar/``) may hold hand-written
-evidence. Any ignored or untracked content keeps the worktree; it is left for
-``worktree-reap --reap --whole``.
+The gate only asks whether a plain ``git worktree remove`` would lose a path, and any ignored
+or untracked content is one. What it keeps, the whole-worktree reap then judges by its own
+checks: a nested repository there keeps the worktree too.
 """
 
 from __future__ import annotations

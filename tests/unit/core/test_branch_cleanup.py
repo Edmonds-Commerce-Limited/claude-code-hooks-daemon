@@ -574,10 +574,10 @@ class TestCleanSweep:
         assert not path.exists()
         assert report.deleted == ("feat",)
 
-    def test_keeps_a_worktree_holding_top_level_cache_output(
+    def test_a_worktree_holding_cache_output_waits_out_the_hour_and_warns(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """Branch cleanup deletes no leftovers: `worktree-reap --reap --whole` removes this one."""
+        """Written to just now, so it waits; test_automatic_whole_reap.py has the removal."""
         _merged(repo, "feat")
         _publish_default(repo)
         path = _worktree(repo, "feat")
@@ -588,7 +588,8 @@ class TestCleanSweep:
         assert (path / "__pycache__" / "x.pyc").exists()
         kept = next(line for line in report.skipped if line.startswith("feat"))
         assert "__pycache__" in kept
-        assert f"worktree-reap --reap --whole --only {path.name}" in kept
+        assert "quiet period" in kept
+        assert "copy out any ignored file you still need" in kept
 
     def test_a_worktree_whose_status_cannot_be_read_names_no_removal_command(
         self, tmp_path: Path
@@ -598,10 +599,10 @@ class TestCleanSweep:
         assert "git status failed" in line
         assert "--whole" not in line
 
-    def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
+    def test_a_merged_worktree_with_a_note_written_just_now_is_kept_naming_it(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """Plan 00665 O10: only regenerable output and expired scratch go with a worktree."""
+        """The hour's wait is what lets an agent copy an ignored file out."""
         _merged(repo, "feat")
         _publish_default(repo)
         path = _worktree(repo, "feat")

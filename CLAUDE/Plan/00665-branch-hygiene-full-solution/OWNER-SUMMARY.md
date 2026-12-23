@@ -14,8 +14,9 @@ For the owner, in plain words. The detail is in [DESIGN-scratch-ttl.md](DESIGN-s
 - One kind of entry is not removed for you. A scratch entry holding a git repository (a clone, or
   anything with a `.git` inside) is never removed automatically, expired or not. The sweep logs it, and
   its seat removes it when done. No session line shows such entries yet; only the events file does.
-- A finished worktree is cleaned up with one command: `bin/hooks-daemon worktree-reap --reap --whole`.
-  The prompt-time hygiene line names that command whenever there is a worktree it would clean.
+- A finished worktree is removed by itself, by the automatic cleanup. To do it at once, run
+  `bin/hooks-daemon worktree-reap --reap --whole`. The prompt-time hygiene line names that command
+  when there is a finished worktree left.
 
 ## The four folders and the stamp
 
@@ -55,21 +56,27 @@ A worktree is KEPT, with the reason named, when any of these is true:
 Otherwise it is done, and it is REMOVED whole:
 
 - its leftover scratch is moved, not copied, into the main checkout's `ttl-24h/` and gets 24 more hours;
-- its ignored files (caches, build output) go with it, counted, never named;
+- every git-ignored file in it is deleted with it, counted, never named. That is caches and build
+  output, and also a local settings file such as `.env` if one is there;
 - its merged branch is deleted through the same route as `delete-branch`, and the restore SHA is printed;
 - any commit only its reflog holds is pinned under `refs/reaped/<name>/<n>` for 14 days first. A
-  pin is cleared at the start of a later `--whole` run once it is 14 days old.
+  pin is cleared at the start of a later whole removal, by hand or automatic, once it is 14 days old.
 
-## What the automatic cleanup does less of, for one release
+## The automatic cleanup removes a finished worktree whole
 
-- Today the automatic branch cleanup removes a merged worktree whose only leftovers are cache or build
-  output, such as `__pycache__`. In v3.81.0 it keeps that worktree, and only
-  `worktree-reap --reap --whole`, run by hand, removes it. So fewer done worktrees go away by
-  themselves than today. A merged worktree with no leftovers at all is still removed automatically.
-- A plain `worktree-reap --reap` changes in the same way: it used to delete such caches, and now keeps
-  the worktree. The message that says a worktree was kept names the exact command that removes it.
-- Until the next release, teams run `worktree-reap --reap --whole` themselves.
-- The next release makes the automatic cleanup call the same whole-worktree removal, with all its checks.
+- Every automatic route calls the removal above, one worktree at a time, with all its checks. No list
+  of files to keep decides anything: a finished worktree goes, whatever ignored files it holds.
+- An agent is warned before the removal when the worktree has to wait. One written to in the last hour,
+  or still in use, is named in the session line with the warning that its ignored files will be deleted
+  and that anything still needed must be copied out.
+- There is no warning before the removal of a worktree that was already quiet for an hour when the
+  cleanup first sees it. Just after the upgrade that is the usual case, so the release note tells people
+  to check their worktrees before they upgrade.
+- The line after a removal says how many ignored files were deleted and where the scratch went.
+- A finished worktree whose own history alone holds a commit, for example after an amend, goes too. The
+  commit is pinned for 14 days first, and the line after the removal names the pin and the commit.
+- A plain `worktree-reap --reap` keeps a worktree that holds ignored files, and names the `--whole`
+  command.
 
 ## What the release needs from a human
 

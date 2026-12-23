@@ -265,6 +265,11 @@ def count_reapable_quietly(repo: Path, config: BranchesConfig) -> int:
         return 0
 
 
+def _each_once(first: tuple[Path, ...], second: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Both lists in order, a worktree two steps saw waiting named once."""
+    return tuple(dict.fromkeys((*first, *second)))
+
+
 def sweep_handed_over(
     repo: Path,
     config: BranchesConfig,
@@ -300,6 +305,8 @@ def sweep_handed_over(
         removal,
         worktrees=(*idle.worktrees, *removal.worktrees),
         kept=(*idle.kept, *removal.kept),
+        whole=(*idle.whole, *removal.whole),
+        waiting=_each_once(idle.waiting, removal.waiting),
     )
 
 
@@ -347,6 +354,8 @@ def _combined(first: HandoverRemoval, second: HandoverRemoval) -> HandoverRemova
         kept=(*first.kept, *second.kept),
         judged=(*first.judged, *second.judged),
         grace_kept=(*first.grace_kept, *second.grace_kept),
+        whole=(*first.whole, *second.whole),
+        waiting=_each_once(first.waiting, second.waiting),
     )
 
 

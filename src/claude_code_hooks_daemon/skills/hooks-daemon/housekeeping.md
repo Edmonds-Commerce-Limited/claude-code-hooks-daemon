@@ -65,8 +65,8 @@ Scratch is not a housekeeping step. Every scratch entry declares its time limit
 (`scratch new <name> --ttl <limit>`). Expired entries are removed by the
 daemon's background hygiene run, which a user prompt starts (UserPromptSubmit,
 `branch_pool_pressure_prompt`) at most once every 10 minutes for each
-repository; session start removes nothing. A finished worktree is removed by
-`worktree-reap --reap --whole`.
+repository; session start removes nothing. The same
+run removes a finished worktree whole; `worktree-reap --reap --whole` does it at once.
 
 ## The sub-agent contract
 
