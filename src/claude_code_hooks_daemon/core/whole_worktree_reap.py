@@ -17,6 +17,7 @@ import fcntl
 import json
 import logging
 import os
+import shlex
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
+from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     scratch_root_for,
@@ -363,6 +365,8 @@ class WholeReap:
             self._refuse_by_side(item, name)
             if fetch_failure is not None:
                 raise _Refusal(fetch_failure)
+            if item.side is WorktreeSide.TRULY_GONE:
+                return "REAPED", self._reap_gone(item, name)
             return "REAPED", self._reap(item, linked, name)
         except _Refusal as refusal:
             kind = "SKIPPED" if refusal.skipped else "KEEP"
@@ -373,8 +377,6 @@ class WholeReap:
             raise _Refusal(
                 f"foreign-side worktree, never touched from here: {JUDGE_FROM_OTHER_SIDE}"
             )
-        if item.side is WorktreeSide.TRULY_GONE:
-            raise _Refusal("its directory is gone; `git worktree prune` drops it", skipped=True)
         if item.side is WorktreeSide.UNVERIFIABLE:
             for pattern in WORKTREE_DIR_PATTERNS:
                 if (self._repo / pattern / name / ".git").is_file():
@@ -393,6 +395,54 @@ class WholeReap:
         if code != 0:
             raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved)")
         return self._proof_line(item.record.branch, name, judged, moved, pins)
+
+    def _reap_gone(self, item: ClassifiedWorktree, name: str) -> str:
+        """Remove the ONE registration whose directory is gone, when its HEAD has landed.
+
+        Never ``git worktree prune``: that drops every gone registration, the other side's
+        included. The admin dir's HEAD is judged against the same proof SHA as a normal reap, the
+        HEAD reflog's commits are pinned (removing the registration deletes that reflog), then
+        ``git worktree remove`` of this path alone drops it.
+        """
+        path = item.record.path
+        remove = f"git worktree remove {shlex.quote(str(path))}"
+        entries = self._admin_entries(path)
+        if len(entries) != 1:
+            raise _Refusal(
+                f"its directory is gone and no single admin entry names it; {remove} is the "
+                "single-target route",
+                skipped=True,
+            )
+        if item.record.locked:
+            raise _Refusal("its directory is gone and it is locked (`git worktree unlock` first)")
+        admin = self._common / "worktrees" / entries[0]
+        code, head_text = self._git(admin, "rev-parse", "HEAD")
+        head = head_text.strip()
+        if code != 0 or not head:
+            raise _Refusal(f"its directory is gone and its HEAD cannot be read; {remove}")
+        code, _ = self._git(self._repo, "merge-base", "--is-ancestor", head, self._proof_sha)
+        if code == 1:
+            raise _Refusal(
+                f"its directory is gone and its HEAD {head[:_SHORT]} is not an ancestor of "
+                f"{self._proof_ref}; {remove} drops only it"
+            )
+        if code != 0:
+            raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
+        pins = self._pin(admin, name)
+        code, _ = self._git(
+            self._repo, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE
+        )
+        if code != 0:
+            raise _Refusal(f"its directory is gone but its registration was not removed; {remove}")
+        parts = [
+            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
+            f"with {remove}",
+            f"proved against {self._proof_ref} {self._proof_sha}",
+        ]
+        if pins:
+            until = time.strftime("%Y-%m-%d", time.gmtime(self._seams.now_fn() + PIN_DAYS * _DAY))
+            parts.append(f"pinned {', '.join(pins)} until {until}")
+        return f"REAPED {name}: " + "; ".join(parts)
 
     def _proof_line(
         self, branch: str | None, name: str, judged: _Judged, moved: int, pins: tuple[str, ...]
@@ -414,20 +464,26 @@ class WholeReap:
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
-        note = self._delete_branch(branch)
+        note = self._delete_branch(branch, judged.tip)
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
 
-    def _delete_branch(self, branch: str | None) -> str | None:
-        """Delete the merged branch; a note when it stays."""
+    def _delete_branch(self, branch: str | None, tip: str) -> str | None:
+        """Delete the merged branch at the tip that was judged; a note names the way back.
+
+        The delete-branch core deletes only while the branch is still ``tip`` and drops the
+        branch's ``branch.<name>.*`` config; the note carries the restore command.
+        """
         if branch is None:
             return None
         refusal = policy_refusal(branch, self._branches, self._base)
         if refusal is not None:
             return f"branch {branch} kept: {refusal}"
-        code, _ = self._git(self._repo, "branch", "-d", branch)
-        return f"branch {branch} kept: git would not delete it" if code != 0 else None
+        refused = delete_local_branch(self._repo, branch, tip)
+        if refused is not None:
+            return f"branch {branch} kept: {refused}"
+        return f"branch {branch} deleted (restore: git branch {shlex.quote(branch)} {tip})"
 
     # ---- the checks ---------------------------------------------------------------------
 
