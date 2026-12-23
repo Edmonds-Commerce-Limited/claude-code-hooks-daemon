@@ -62,6 +62,13 @@ OUTCOME_LEFT: Final[str] = "left-for-worktree-rule"
 OUTCOME_FAILED: Final[str] = "failed"
 
 
+#: The folder a session's day directory lives in, and that directory's name shape (group 1 = id).
+_SESSION_FOLDER: Final[str] = "ttl-24h"
+_DAY_SESSION_DIR: Final[re.Pattern[str]] = re.compile(
+    r"[0-9]{10}-s-[0-9]{8}-([A-Za-z0-9][A-Za-z0-9_-]{0,127})", re.ASCII
+)
+
+
 class _BudgetSpent(Exception):
     """The run's budget ran out part-way; the next run resumes."""
 
@@ -146,9 +153,11 @@ class _Sweep:
         clock: Callable[[], float],
         budget_seconds: float | None,
         strays: bool = True,
+        live_session_ids: frozenset[str] = frozenset(),
     ) -> None:
         self.root = root
         self.strays = strays
+        self.live_session_ids = live_session_ids
         self.now = now
         self.ctime_of = ctime_of
         self.device_of = device_of
@@ -164,6 +173,11 @@ class _Sweep:
     def check_budget(self) -> None:
         if self.deadline is not None and self.clock() > self.deadline:
             raise _BudgetSpent
+
+    def _is_live_session_dir(self, entry: Path) -> bool:
+        """A ``<unix>-s-<YYYYMMDD>-<sid>`` directory whose session is in the sightings record."""
+        match = _DAY_SESSION_DIR.fullmatch(entry.name)
+        return match is not None and match.group(1) in self.live_session_ids
 
     def age_of(self, entry: Path) -> float:
         stamp = stamp_of(entry.name, now=self.now)
@@ -272,6 +286,8 @@ class _Sweep:
                     self._fail(child, 0.0)
                     continue
                 for entry in entries:
+                    if child.name == _SESSION_FOLDER and self._is_live_session_dir(entry):
+                        continue
                     self.judge(entry, limit)
         except _BudgetSpent:
             return True
@@ -297,6 +313,7 @@ def sweep_scratch(
     clock: Callable[[], float] | None = None,
     budget_seconds: float | None = None,
     strays: bool = True,
+    live_session_ids: frozenset[str] = frozenset(),
 ) -> SweepReport:
     """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones.
 
@@ -305,7 +322,8 @@ def sweep_scratch(
     rule; one with a mount below it fails with nothing removed; a link is removed as a link. A
     symlinked root or folder is refused. A run past ``budget_seconds`` stops and the next resumes.
     ``strays=False`` walks the four folders only: the prompt-time runner stamps a root stray into
-    ``ttl-24h`` instead, so ctime never decides a removal there.
+    ``ttl-24h`` instead, so ctime never decides a removal there. A ``ttl-24h`` entry shaped
+    ``<unix>-s-<YYYYMMDD>-<session id>`` is spared while its id is in ``live_session_ids``.
     """
     if root.is_symlink():
         return SweepReport(failed=(root,))
@@ -320,6 +338,7 @@ def sweep_scratch(
         clock if clock is not None else time.monotonic,
         budget_seconds,
         strays,
+        live_session_ids,
     )
     return sweep.report(sweep.run())
 
@@ -665,6 +684,11 @@ def session_dir(root: Path, session_id: str, *, now: float) -> Path:
     Later the same UTC day it is the directory already made; only an exact name match counts, so
     another session's directory is never reused. A new day makes a new one and leaves the old.
     """
+    return ensure_session_dir(root, session_id, now=now)[0]
+
+
+def ensure_session_dir(root: Path, session_id: str, *, now: float) -> tuple[Path, bool]:
+    """:func:`session_dir`, and whether this call made the directory."""
     if not _SESSION_ID.fullmatch(session_id):
         raise ValueError(f"the session id is outside [A-Za-z0-9_-]: {session_id!r}")
     day = datetime.fromtimestamp(now, UTC).strftime("%Y%m%d")
@@ -676,9 +700,9 @@ def session_dir(root: Path, session_id: str, *, now: float) -> Path:
         if todays.fullmatch(child.name) and child.is_dir() and not child.is_symlink()
     )
     if existing:
-        return existing[0]
+        return existing[0], False
     made = folder / f"{int(now)}-s-{day}-{session_id}"
     # One session's own first calls of a day racing in different seconds can make two; both are
     # stamped and swept on time, and later calls converge on the oldest. No lock is worth that.
     made.mkdir(exist_ok=True)
-    return made
+    return made, True

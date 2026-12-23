@@ -16,15 +16,18 @@ import fcntl
 import json
 import logging
 import os
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 
 from claude_code_hooks_daemon.core.scratch_deletion import append_event
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
+    ensure_session_dir,
     migrate_scratch,
     migration_notice,
     sweep_scratch,
@@ -43,6 +46,15 @@ RECORD_NAME: Final[str] = "scratch-migration.json"
 SIGHTINGS_NAME: Final[str] = "scratch-sessions.json"
 #: A session seen by a run within this window is live: its old-shape directory is never renamed.
 LIVE_SESSION_SECONDS: Final[float] = TTL_FOLDERS["ttl-24h"]
+#: The longest a prompt waits for the sightings lock before skipping its sighting.
+LOCK_WAIT_SECONDS: Final[float] = 0.05
+_LOCK_RETRY_SECONDS: Final[float] = 0.005
+#: The start of the one line announcing a newly made day directory.
+TODAY_PREFIX: Final[str] = "Your scratch directory for today: "
+#: Today's directory per (scratch root, session id): a repeat prompt of the day walks nothing.
+_TODAY: dict[tuple[str, str], tuple[str, Path]] = {}
+_TODAY_LOCK = threading.Lock()
+_TODAY_MAX: Final[int] = 256
 
 
 @dataclass(frozen=True)
@@ -60,6 +72,8 @@ class MigrationSchedule:
     announced_at: float
     due_at: float
     done_at: float | None = None
+    #: Why the record could not be written (None when it was); the notice says so.
+    unrecorded: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,8 +146,12 @@ def _read_schedule(record: Path) -> MigrationSchedule | None:
         return None
 
 
-def _write_schedule(record: Path, schedule: MigrationSchedule) -> None:
-    """Replace the record whole; a failure is logged, and only delays the migration."""
+def _write_schedule(record: Path, schedule: MigrationSchedule) -> str | None:
+    """Replace the record whole; None when written, else the reason it was not.
+
+    A failure is logged at WARNING and only delays the migration: the date is announced again on
+    each run until it can be recorded.
+    """
     payload = {
         "announced_at": schedule.announced_at,
         "due_at": schedule.due_at,
@@ -145,7 +163,14 @@ def _write_schedule(record: Path, schedule: MigrationSchedule) -> None:
         partial.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
         partial.replace(record)
     except OSError as exc:
-        log_and_continue(logger, exc, reason="the migration record was not written")
+        log_and_continue(
+            logger,
+            exc,
+            reason="the migration record was not written; the date is announced again next run",
+            level=logging.WARNING,
+        )
+        return type(exc).__name__
+    return None
 
 
 def read_or_announce(record: Path, now: float) -> MigrationSchedule:
@@ -154,8 +179,7 @@ def read_or_announce(record: Path, now: float) -> MigrationSchedule:
     if found is not None:
         return found
     schedule = MigrationSchedule(announced_at=now, due_at=now + MIGRATION_NOTICE_SECONDS)
-    _write_schedule(record, schedule)
-    return schedule
+    return replace(schedule, unrecorded=_write_schedule(record, schedule))
 
 
 def _read_sightings(path: Path) -> dict[str, float]:
@@ -176,20 +200,49 @@ def _read_sightings(path: Path) -> dict[str, float]:
     return seen
 
 
+def live_sessions(path: Path, *, now: float) -> frozenset[str]:
+    """Every session the record at ``path`` holds as seen within the live window (read only)."""
+    return frozenset(
+        s for s, at in _read_sightings(path).items() if now - at <= LIVE_SESSION_SECONDS
+    )
+
+
+def _lock_within_bound(lock: IO[str]) -> bool:
+    """Take the exclusive lock, retrying for at most :data:`LOCK_WAIT_SECONDS`; False when held."""
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_LOCK_RETRY_SECONDS)
+        else:
+            return True
+
+
 def record_sighting(path: Path, session_id: str, *, now: float) -> tuple[str, ...]:
     """Record ``session_id`` as seen at ``now``; return every session seen within the live window.
 
     A stamp is a rename, and a rename breaks every path a live session holds (review of call (i)),
     so the migration spares the old-shape directory of every session returned here, not only the
     prompting one's. Sessions quiet for longer than the window are forgotten. The read, update and
-    replace hold an exclusive lock, so two sessions recording at once cannot drop each other. A
-    failure is logged and the session still counts, so it only spares more, never fewer.
+    replace hold an exclusive lock, so two sessions recording at once cannot drop each other. The
+    lock is waited for at most :data:`LOCK_WAIT_SECONDS`: past that this call records nothing, says
+    so in one INFO line and returns the sessions already on record plus this one, so a prompt is
+    never held. A failure is logged and the session still counts, so it only spares more, never
+    fewer.
     """
     fresh = {session_id: now}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_name(f".{path.name}.lock").open("a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not _lock_within_bound(lock):
+                logger.info(
+                    "scratch sightings: the lock is held by another process; this sighting is "
+                    "skipped"
+                )
+                return tuple(sorted({*live_sessions(path, now=now), session_id}))
             seen = _read_sightings(path)
             seen[session_id] = now
             fresh = {s: at for s, at in seen.items() if now - at <= LIVE_SESSION_SECONDS}
@@ -206,7 +259,21 @@ def _utc(stamp: float) -> str:
 
 
 def schedule_line(schedule: MigrationSchedule, now: float) -> str | None:
-    """The announcement before the date; the migration notice until its entries go; then None."""
+    """The announcement before the date; the migration notice until its entries go; then None.
+
+    A schedule that could not be written says so after the line (``unrecorded``).
+    """
+    line = _schedule_text(schedule, now)
+    if schedule.unrecorded is None:
+        return line
+    unrecorded = (
+        f"the migration date could not be recorded ({schedule.unrecorded}); it is announced "
+        "again each run until it can be"
+    )
+    return unrecorded if line is None else f"{line} Note: {unrecorded}."
+
+
+def _schedule_text(schedule: MigrationSchedule, now: float) -> str | None:
     if schedule.done_at is None:
         return (
             f"Scratch migration is set for {_utc(schedule.due_at)}: every entry outside the four "
@@ -217,6 +284,38 @@ def schedule_line(schedule: MigrationSchedule, now: float) -> str | None:
     if now < schedule.done_at + TTL_FOLDERS["ttl-24h"]:
         return migration_notice(schedule.done_at)
     return None
+
+
+def session_scratch_step(root: Path, session_id: str, *, now: float) -> str | None:
+    """The cheap every-prompt step: record the sighting, make today's directory, say if it is new.
+
+    ``root`` is the scratch root. Returns ``Your scratch directory for today: <path>`` when this
+    call made the day's directory, else None. It never sweeps, migrates or walks the scratch tree
+    on a repeat prompt (the directory made earlier is remembered), and never raises: a failure is
+    logged and the prompt goes on.
+    """
+    try:
+        record_sighting(root.parent / SIGHTINGS_NAME, session_id, now=now)
+        day = datetime.fromtimestamp(now, UTC).strftime("%Y%m%d")
+        key = (str(root), session_id)
+        with _TODAY_LOCK:
+            cached = _TODAY.get(key)
+        if cached is not None and cached[0] == day and cached[1].is_dir():
+            return None
+        made, is_new = ensure_session_dir(root, session_id, now=now)
+        with _TODAY_LOCK:
+            if len(_TODAY) >= _TODAY_MAX:
+                _TODAY.clear()
+            _TODAY[key] = (day, made)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the per-prompt scratch step failed; the next prompt tries again",
+            level=logging.INFO,
+        )
+        return None
+    return f"{TODAY_PREFIX}{made}" if is_new else None
 
 
 def run_ttl_scratch(
@@ -239,8 +338,12 @@ def run_ttl_scratch(
     it, only the prompting session's does.
     """
     live: tuple[str, ...] = (session_id,) if session_id else ()
-    if sightings is not None and session_id:
-        live = record_sighting(sightings, session_id, now=now)
+    if sightings is not None:
+        live = (
+            record_sighting(sightings, session_id, now=now)
+            if session_id
+            else tuple(sorted(live_sessions(sightings, now=now)))
+        )
     schedule = read_or_announce(record, now)
     migrated = 0
     skipped: tuple[tuple[Path, str], ...] = ()
@@ -256,9 +359,14 @@ def run_ttl_scratch(
         skipped = report.skipped
         if schedule.done_at is None:
             schedule = replace(schedule, done_at=now)
-            _write_schedule(record, schedule)
+            schedule = replace(schedule, unrecorded=_write_schedule(record, schedule))
     sweep = sweep_scratch(
-        main_scratch, now=now, ctime_of=ctime_of, budget_seconds=budget_seconds, strays=False
+        main_scratch,
+        now=now,
+        ctime_of=ctime_of,
+        budget_seconds=budget_seconds,
+        strays=False,
+        live_session_ids=frozenset(live),
     )
     for path, outcome, age in sweep.events:
         append_event(

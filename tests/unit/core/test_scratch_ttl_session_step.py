@@ -154,6 +154,7 @@ class TestTwoSessions:
         checkout = _Checkout(tmp_path)
         checkout.step(_SESSION_B, _T0)
         (day_one,) = checkout.dirs_of(_SESSION_B)
+        checkout.step(_SESSION_B, _T0 + 24 * _HOUR)
 
         checkout.sweep(_T0 + 25 * _HOUR, session=None)
 

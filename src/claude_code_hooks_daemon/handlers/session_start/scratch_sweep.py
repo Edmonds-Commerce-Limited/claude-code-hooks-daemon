@@ -32,10 +32,9 @@ from claude_code_hooks_daemon.core.scratch_session import SessionError, check_se
 from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for, session_dir
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     RECORD_NAME,
-    SIGHTINGS_NAME,
     read_or_announce,
-    record_sighting,
     schedule_line,
+    session_scratch_step,
 )
 from claude_code_hooks_daemon.core.session_start_tiers import (
     SessionStartVerifiable,
@@ -292,7 +291,8 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
         )
         _start_refresh(project_root)
         # A starting session is live: the migration must never rename its old-shape directory.
-        record_sighting(root.parent / SIGHTINGS_NAME, session_id, now=now)
+        # The per-prompt step also remembers today's directory, so the first prompt announces nothing.
+        session_scratch_step(root, session_id, now=now)
         schedule = schedule_line(read_or_announce(root.parent / RECORD_NAME, now), now)
         return AdvisoryResult(
             decision=Decision.ALLOW,
