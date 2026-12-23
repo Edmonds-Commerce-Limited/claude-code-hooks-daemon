@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[3]
 
 _SCANNED = (
@@ -25,10 +27,25 @@ _SCANNED = (
     ("scripts", "*"),
     ("bin", "*"),
 )
-_NOT_GUIDANCE = ("CLAUDE/Plan/", "CLAUDE/Routine/", "/tests/fixtures/")
+#: Shipped upgrade notes are history too; this release's callout supersedes their scratch
+#: instructions (test_the_callout_supersedes_every_earlier_notes_scratch_instructions). The
+#: template and the pending holding area are live.
+_NOT_GUIDANCE = ("CLAUDE/Plan/", "CLAUDE/Routine/", "/tests/fixtures/", "CLAUDE/UPGRADES/")
+_STILL_GUIDANCE = ("CLAUDE/UPGRADES/upgrade-template/", "CLAUDE/UPGRADES/UNRELEASED/")
 
 _A_SCRATCH_PATH = re.compile(r"untracked/scratch/(?P<rest>[^\s`'\")\]]+)")
-_A_TTL_FOLDER = re.compile(r"ttl-(?:1m|5m|60m|24h)/")
+#: A named folder, or the placeholder that stands for one of them.
+_A_TTL_FOLDER = re.compile(r"ttl-(?:1m|5m|60m|24h|<limit>)/")
+#: The root itself followed by punctuation or a glob of everything under it: a name, not a path.
+_THE_BARE_ROOT = re.compile(r"(?:\*\*|[,;:.])")
+
+_CALLOUT = _REPO / "CLAUDE/UPGRADES/UNRELEASED/release-notes/scratch-by-declared-time-limit.md"
+
+
+def _is_guidance(relative: str) -> bool:
+    if any(relative.startswith(kept) for kept in _STILL_GUIDANCE):
+        return True
+    return not any(part in relative for part in _NOT_GUIDANCE)
 
 
 def _guidance_files() -> list[Path]:
@@ -42,7 +59,7 @@ def _guidance_files() -> list[Path]:
         for path in found
         if path.is_file()
         and "__pycache__" not in path.parts
-        and not any(part in path.relative_to(_REPO).as_posix() for part in _NOT_GUIDANCE)
+        and _is_guidance(path.relative_to(_REPO).as_posix())
     )
 
 
@@ -52,7 +69,8 @@ def _offenders() -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), start=1):
             for match in _A_SCRATCH_PATH.finditer(line):
-                if not _A_TTL_FOLDER.match(match.group("rest")):
+                rest = match.group("rest")
+                if not _A_TTL_FOLDER.match(rest) and not _THE_BARE_ROOT.fullmatch(rest):
                     offenders.append(
                         f"{path.relative_to(_REPO).as_posix()}:{number}: "
                         f"untracked/scratch/{match.group('rest')}"
@@ -73,3 +91,59 @@ def test_no_shipped_guidance_names_a_scratch_path_outside_a_ttl_folder() -> None
     assert offenders == [], f"{len(offenders)} scratch paths name no ttl folder:\n" + "\n".join(
         offenders[:40]
     )
+
+
+@pytest.mark.parametrize(
+    ("relative", "scanned"),
+    [
+        ("CLAUDE/UPGRADES/v3/v3.76.0-to-v3.77.0/release-notes/x.md", False),
+        ("CLAUDE/UPGRADES/upgrade-template/README.md", True),
+        ("CLAUDE/UPGRADES/UNRELEASED/release-notes/x.md", True),
+        ("CLAUDE/QA.md", True),
+    ],
+)
+def test_shipped_notes_are_history_and_the_template_and_holding_area_are_live(
+    relative: str, scanned: bool
+) -> None:
+    assert _is_guidance(relative) is scanned
+
+
+@pytest.mark.parametrize(
+    ("rest", "named"),
+    [
+        ("ttl-<limit>/<unix>-<name>", True),
+        ("ttl-60m/1800000000-x", True),
+        (",", True),
+        ("**", True),
+        ("notes.txt", False),
+        ("<session>/<entry>", False),
+    ],
+)
+def test_a_placeholder_folder_and_the_bare_root_are_not_offenders(rest: str, named: bool) -> None:
+    accepted = bool(_A_TTL_FOLDER.match(rest)) or bool(_THE_BARE_ROOT.fullmatch(rest))
+
+    assert accepted is named
+
+
+class TestTheCallout:
+    """A seat upgrading across versions reads every older note; this one must override them."""
+
+    @staticmethod
+    def _text() -> str:
+        assert _CALLOUT.is_file(), f"missing callout {_CALLOUT.relative_to(_REPO)}"
+        return _CALLOUT.read_text(encoding="utf-8")
+
+    def test_the_callout_supersedes_every_earlier_notes_scratch_instructions(self) -> None:
+        head = "\n".join(self._text().splitlines()[:12])
+
+        assert "supersede" in head
+        assert "--ttl-hours" in head
+        assert "scratch-sweep-apply" in head
+        assert "scratch new <name> --ttl <limit>" in head
+
+    def test_the_callout_names_the_four_limits_and_the_way_back_from_block(self) -> None:
+        text = self._text()
+
+        assert "1m, 5m, 60m, 24h" in text
+        assert "unowned_entry: advise" in text
+        assert "**Audience**: everyone" in text
