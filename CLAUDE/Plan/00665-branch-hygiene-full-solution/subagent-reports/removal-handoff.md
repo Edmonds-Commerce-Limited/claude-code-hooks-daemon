@@ -165,3 +165,17 @@ utils run, to recheck at the end: `test_pin_check::test_this_projects_own_config
 - Handler removal uses `RETIRED_HANDLERS` (silent at startup, named by `audit-handler-keys` / `config-validate`); that
   is the existing tolerance mechanism, so no new warning path for handlers.
 - `housekeeping --run` is removed whole (the only runnable step goes), not kept with an empty set.
+
+## Steps 05 to 09 DONE (committed)
+
+- `b9752b482` steps 05 and 07: REMOVE modules and tests deleted; scratch_liveness, scratch_archive_facts, scratch_walk trimmed;
+  untracked_roots names `scratch-held` by literal; idle housekeeping report counts the ttl-folder entries.
+- `a189c55b0` source text and the scratch-expired-cleanup authorisation (kept by name, rm route); two unused timeouts dropped.
+- `6a44f0709` step 08 docs, skills, example config, QA corpus, DESIGN fixes, Routine 00004 retired; step 09 upgrade-note bullet.
+- mypy --strict whole package clean; cli imports; ruff clean.
+
+## Left (step 10)
+
+Unit dirs core, daemon, handlers, config not run to the end (core was running when stopped). Not done: `regenerate-docs`
+(CLAUDE.md block and .claude/HOOKS-DAEMON.md still list the three removed handlers). Known red:
+`test_scratch_paths_name_a_ttl_folder` flags `core/whole_worktree_reap.py:474` (`ttl-24h,` trailing comma).
