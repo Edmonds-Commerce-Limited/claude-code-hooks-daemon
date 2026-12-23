@@ -1491,13 +1491,13 @@ handlers:
 | -------------- | ------------------------- |
 | **Config key** | `scratch_unowned_entry`   |
 | **Priority**   | 46                        |
-| **Type**       | Advisory (configurable)   |
+| **Type**       | Blocking (configurable)   |
 | **Event**      | PreToolUse                |
 | **Rule**       | `R-SCRATCH-UNOWNED-ENTRY` |
 
-**Description:** A `Write`/`Edit` or Bash write that would create a new first-level entry directly in `untracked/scratch/` (outside the `s-*` session directory) gets an advisory naming `bin/hooks-daemon scratch new`, because such an entry has no recorded owner, birth or purpose. `scratch.sweep.unowned_entry` sets the answer: `advise` (default; never denies), `block` (denies under `R-SCRATCH-UNOWNED-ENTRY`) or `off`. An entry that already exists, a session directory and `.gitignore` never fire. Not seen: `mkdir` and `touch` (the Bash write scan does not report them), and a destination built from a variable.
+**Description:** Every scratch entry is `untracked/scratch/ttl-<limit>/<unix>-<name>`, where `<limit>` is `1m`, `5m`, `60m` or `24h` and `<unix>` is the ten-digit creation time; `bin/hooks-daemon scratch new <name> --ttl <limit>` makes one. A `Write`/`Edit` or Bash write (including `mkdir`) is refused when it would create a new entry outside those four folders, a new entry in one of them without a valid stamp, a new entry already past its limit, or a new entry in a worktree's own scratch when the main checkout's is the one in use. `scratch.sweep.unowned_entry` sets the answer: `block` (default; denies under `R-SCRATCH-UNOWNED-ENTRY`), `advise` (never denies) or `off`. A write inside an existing entry is never refused (it is advised when the entry is past its limit, or is an earlier day's session directory), and `.gitignore` never fires. A Bash command whose destination the scan cannot place is only advised.
 
-**Example trigger:**
+**Example trigger** (refused because `notes.txt` carries no `<unix>-` stamp):
 
 ```
 echo notes > untracked/scratch/ttl-60m/notes.txt
@@ -5812,7 +5812,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `curl_pipe_shell`               | PreToolUse        | 10       | curl/wget piped to bash/sh                                                      |
 | `lock_file_edit_blocker`        | PreToolUse        | 10       | Direct editing of lock files                                                    |
 | `write_protected_paths`         | PreToolUse        | 18       | Agent writes to a configured read-only path                                     |
-| `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry outside the session directory (only when set to `block`)    |
+| `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry not stamped in a ttl folder (unless set to `advise`/`off`)  |
 | `pip_break_system`              | PreToolUse        | 10       | pip --break-system-packages                                                     |
 | `sudo_pip`                      | PreToolUse        | 10       | sudo pip install                                                                |
 | `host_command_guard`            | PreToolUse        | 10       | docker host-root mount, gh auth token, non-PyPI pip index, crontab -r           |
