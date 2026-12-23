@@ -3,10 +3,10 @@
 The daemon's `bin/` is gitignored, so it does not exist inside a linked worktree,
 and the project-root-relative wrapper the fix line named failed there. Run from
 the main checkout instead, `scratch new` made the entry in the MAIN checkout's
-scratch, which a worktree-bound sub-agent may not write (#328). `scratch new`
-places the entry in the checkout its working directory is in, so the line names
-the wrapper by its absolute path and, inside a linked worktree, says to run it
-with the working directory inside that worktree.
+scratch, which a worktree-bound sub-agent may not write (#328). The line names
+the wrapper by its absolute path. Under scratch by declared time limit (Plan
+00665) there is one scratch, the main tree's, so a new entry in a linked
+worktree's own scratch is refused naming the main path that `scratch new` uses.
 """
 
 from __future__ import annotations
@@ -86,29 +86,31 @@ def test_the_fix_line_names_the_wrapper_by_its_absolute_path(repo: Path) -> None
     assert f"`{_ABSOLUTE} scratch new <name>" in (result.reason or "")
 
 
-def test_in_a_linked_worktree_it_says_to_run_it_from_inside_that_worktree(
-    worktree: Path,
+def test_in_a_linked_worktree_it_names_the_main_scratch_and_the_absolute_wrapper(
+    repo: Path, worktree: Path
 ) -> None:
     result = _blocking().handle(_write(worktree / "untracked" / "scratch" / "x.txt", worktree))
     assert result.decision == Decision.DENY
     assert f"`{_ABSOLUTE} scratch new <name>" in (result.reason or "")
-    assert f"with your working directory inside {worktree}" in (result.reason or "")
+    assert str(repo / "untracked" / "scratch") in (result.reason or "")
 
 
 def test_the_worktree_is_found_from_the_entry_not_the_cwd(repo: Path, worktree: Path) -> None:
     result = _blocking().handle(_write(worktree / "untracked" / "scratch" / "x.txt", repo))
-    assert f"with your working directory inside {worktree}" in (result.reason or "")
+    assert result.decision == Decision.DENY
+    assert "this worktree's own scratch" in (result.reason or "")
 
 
 def test_the_main_checkout_gets_no_worktree_sentence(repo: Path, worktree: Path) -> None:
     result = _blocking().handle(_write(repo / "untracked" / "scratch" / "x.txt", worktree))
-    assert "working directory inside" not in (result.reason or "")
+    assert "worktree's own scratch" not in (result.reason or "")
 
 
-def test_the_advisory_carries_the_same_route(worktree: Path) -> None:
+def test_the_advisory_carries_the_same_route(repo: Path, worktree: Path) -> None:
     handler = ScratchUnownedEntryHandler()
+    handler._scratch = ScratchConfig(sweep=ScratchSweepConfig(unowned_entry="advise"))
     result = handler.handle(_write(worktree / "untracked" / "scratch" / "x.txt", worktree))
     assert result.decision == Decision.ALLOW
     text = "\n".join(result.context)
     assert f"`{_ABSOLUTE} scratch new <name>" in text
-    assert f"with your working directory inside {worktree}" in text
+    assert str(repo / "untracked" / "scratch") in text

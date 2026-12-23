@@ -27,7 +27,7 @@ class TestDefaults:
     def test_sweep_defaults(self) -> None:
         sweep = ScratchConfig().sweep
         assert sweep.max_listed == 50
-        assert sweep.unowned_entry == "advise"
+        assert sweep.unowned_entry == "block"
         assert sweep.auto_apply is True
 
     def test_auto_apply_can_be_turned_off(self) -> None:
