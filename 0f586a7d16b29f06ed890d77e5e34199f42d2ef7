@@ -1,0 +1,4 @@
+Kept-Reason: its worktree is a held #1091 case: cleared by the shipped v3.80.17 named route after the host install, not by the sweep (coordinator ruling)
+Kept-Branch: fix/1091-named-worktree-entries
+Kept-By: dev
+Kept-At: 2026-12-23T06:51:29Z
