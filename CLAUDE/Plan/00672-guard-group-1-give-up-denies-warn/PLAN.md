@@ -29,28 +29,42 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 
 ## Cases
 
-1. **#1033 read guard: `cd` into a dir named by a known literal variable, then any read.** Today it is a give-up deny. Fix: allow plus a warning naming the case, with the known literal substituted. Red tests for the 3 failing forms; the 5 passing forms stay.
-2. **#1033 script-argument advisory** does not substitute the known literal. Red test.
-3. **#1075 binding conditions:**
-   - every not-judged advisory and remaining deny names the case that fired;
-   - the stdin-unreadable and unresolved-link denies become allow plus a warning, each with its own red test and commit;
-   - the ResolutionFailedError branch in secret_file_guard becomes a warning;
-   - nested-quote `bash -c "$(cat "$P")"`: locate the body from the parsed span, and warn rather than deny;
-   - a smaller deadline for the redirected-script scan.
-4. **#1075 comment cases:**
-   - a for-loop over a literal dir list is misjudged;
-   - `diff -r` with a variable root names the wrong cause;
-   - `diff -r` with the root assigned in the same `&&` chain must be judged.
-5. **#737:**
-   - the script-author scanner and its ERE dot-star (comment 7975580497, plus a second data point: vault-password class entry 2 on a `.*--set-var` token in a new bash test suite);
-   - the flaggable printf and the destructive_git gh title quoted-text cases.
-6. **#1072: a `mv` inside a variable-rooted dir.** `S=<literal>; W=$S/x/y; mv $W/a $W/b` is denied with "root / ... protected file is behind a link below it" when no such file exists. Red test.
-7. **#1073 worktree case.** A held worktree contains a directory named after the calling session. Red test on the `--worktree` route (see the #1073 second comment).
-8. **printf -v building a `cd`/HOME command run by `script -qec`** (R-SECRET-SCRIPT-AUTHOR, "at a decoded form of a word"). Red tests in pytest, with the protected file created in `tmp_path`:
-   - 8a. a fixture repo root WITH a vault-password-class file, SCRATCH from mktemp under it: allowed, at most with a not-judged warning naming the case;
-   - 8b. the same WITHOUT that file. A deny only in 8a means a misplaced word; a deny in both means an invented match. The result sets the cause text, and the public issue is filed only once 8a or 8b is red;
-   - 8c. a printf -v whose format builds a read of a real protected path, run by `script -qec` or `bash -c`, is still denied.
-9. **quarantine_artefact_read_guard give-up deny.** A `bash -c` body that assigns literal paths, runs `git worktree add --detach $R <sha>`, `cd $R`, then reads, is denied "a path in this call could not be placed" with no artefact named. Red tests: the shape is allowed with the warning; the same shape with a literal artefact-glob path is still denied.
+01. **#1033 read guard: `cd` into a dir named by a known literal variable, then any read.** Today it is a give-up deny. Fix: allow plus a warning naming the case, with the known literal substituted. Red tests for the 3 failing forms; the 5 passing forms stay.
+
+02. **#1033 script-argument advisory** does not substitute the known literal. Red test.
+
+03. **#1075 binding conditions:**
+
+    - every not-judged advisory and remaining deny names the case that fired;
+    - the stdin-unreadable and unresolved-link denies become allow plus a warning, each with its own red test and commit;
+    - the ResolutionFailedError branch in secret_file_guard becomes a warning;
+    - nested-quote `bash -c "$(cat "$P")"`: locate the body from the parsed span, and warn rather than deny;
+    - a smaller deadline for the redirected-script scan.
+
+04. **#1075 comment cases:**
+
+    - a for-loop over a literal dir list is misjudged;
+    - `diff -r` with a variable root names the wrong cause;
+    - `diff -r` with the root assigned in the same `&&` chain must be judged.
+
+05. **#737:**
+
+    - the script-author scanner and its ERE dot-star (comment 7975580497, plus a second data point: vault-password class entry 2 on a `.*--set-var` token in a new bash test suite);
+    - the flaggable printf and the destructive_git gh title quoted-text cases.
+
+06. **#1072: a `mv` inside a variable-rooted dir.** `S=<literal>; W=$S/x/y; mv $W/a $W/b` is denied with "root / ... protected file is behind a link below it" when no such file exists. Red test.
+
+07. **#1073 worktree case.** A held worktree contains a directory named after the calling session. Red test on the `--worktree` route (see the #1073 second comment).
+
+08. **printf -v building a `cd`/HOME command run by `script -qec`** (R-SECRET-SCRIPT-AUTHOR, "at a decoded form of a word"). Red tests in pytest, with the protected file created in `tmp_path`:
+
+    - 8a. a fixture repo root WITH a vault-password-class file, SCRATCH from mktemp under it: allowed, at most with a not-judged warning naming the case;
+    - 8b. the same WITHOUT that file. A deny only in 8a means a misplaced word; a deny in both means an invented match. The result sets the cause text, and the public issue is filed only once 8a or 8b is red;
+    - 8c. a printf -v whose format builds a read of a real protected path, run by `script -qec` or `bash -c`, is still denied.
+
+09. **quarantine_artefact_read_guard give-up deny.** A `bash -c` body that assigns literal paths, runs `git worktree add --detach $R <sha>`, `cd $R`, then reads, is denied "a path in this call could not be placed" with no artefact named. Red tests: the shape is allowed with the warning; the same shape with a literal artefact-glob path is still denied.
+
+10. **Last item, its own branch: #335 with #1076 (error_hiding_blocker).** A Go discarded bool is not an error: `v, _ := answers(...)` returning `(string, bool)` is denied today (probe-confirmed on v3.80.16). The quiet-test idiom and an exact restore are not hidden errors (#1076). Red tests from the probe; reviewer-checked.
 
 ## Tasks
 
