@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.utils import (
     bash_text_for_shlex,
     expand_home,
@@ -124,6 +125,24 @@ SCRATCH_DIR = ProjectPath.SCRATCH_DIR
 _SCRATCHPAD_NAME = "scratchpad"
 
 logger = logging.getLogger(__name__)
+
+
+def _proven_main_scratch(root: Path) -> Path | None:
+    """The main checkout's scratch when ``root`` is a linked worktree proven to share it.
+
+    Plan 00665 S1: a worktree session's scratch is the main tree's, so writes there are inside
+    what the session owns. Only a root ``scratch_root_for`` proves is returned; a fallback or a
+    failure returns None, and containment stays as strict as it was.
+    """
+    try:
+        scratch, reason = scratch_root_for(root)
+    except (OSError, ValueError) as exc:
+        log_and_continue(logger, exc, reason="no main-scratch allowance without a proven root")
+        return None
+    if reason is not None:
+        return None
+    resolved = Path(realpath(scratch))
+    return None if resolved.is_relative_to(root) else resolved
 
 #: Commands whose ``-o``-style flag genuinely names an OUTPUT FILE, keyed by
 #: command. Command-keyed rather than a bare flag list because ``-o`` does not
@@ -224,7 +243,8 @@ _UNREADABLE_EXCERPT_LENGTH = 200
 #: (Plan 00466 N101 round 12, N215).
 _UNRESOLVED_NOTE = (
     "its value is unknown until the command runs, so it may be anywhere: assign it "
-    'a literal path earlier in the same call, e.g. OUT=untracked/scratch/o.md; ... "$OUT", '
+    "a literal path earlier in the same call, e.g. the one `scratch new` printed: "
+    'OUT=untracked/scratch/ttl-60m/<unix>-o/o.md; ... "$OUT", '
     "or write the path out"
 )
 
@@ -461,6 +481,7 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         session_home = self._session_claude_home(hook_input)
         offending: list[str] = []
         meta_worktree: Path | None = None
+        main_scratch: Path | None = None
         meta_looked_up = False
 
         for candidate in named_targets:
@@ -472,7 +493,10 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 # Looked up only once a target is out of root: tree storage and
                 # in-root writes never pay for the config read.
                 meta_worktree = meta_worktree_for_checkout(root)
+                main_scratch = _proven_main_scratch(root)
                 meta_looked_up = True
+            if main_scratch is not None and self._is_within(candidate, main_scratch):
+                continue
             if not self._is_permitted(candidate, scratchpad, session_home, meta_worktree):
                 offending.append(candidate)
 
@@ -1271,7 +1295,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
             "internally.\n\n"
             '**A variable target is judged where it can be.** `> "$OUT"` is judged at '
             "the path a plain literal assignment earlier in the same call gives it "
-            '(`OUT=untracked/scratch/o.md; cat > "$OUT"`). With no such assignment '
+            '(`OUT=untracked/scratch/ttl-60m/<unix>-o/o.md; cat > "$OUT"`, the path '
+            "`scratch new` printed). With no such assignment "
             "-- a loop variable, `read`, a substitution, a variable bash sets -- where "
             "it writes is unknown until the command runs, so the guard cannot judge it: "
             "the call is ALLOWED with an advisory saying so, and keeping the write "
