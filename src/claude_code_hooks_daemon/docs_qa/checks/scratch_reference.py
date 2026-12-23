@@ -6,9 +6,10 @@ entry because a document cites it; the document is the thing to fix: move the fi
 the plan folder (``evidence/`` or ``subagent-reports/``) and link that, or remove the
 reference.
 
-Only a concrete entry name is judged. A bare ``untracked/scratch/``, or a path with a
-placeholder (``untracked/scratch/s-<UTC time>-<session id>/``, ``<name>``, ``{entry}``,
-``YYYY...``) describes scratch generically and passes. A worktree's own
+Only a concrete entry name is judged. A bare ``untracked/scratch/``, a time-limit folder, or a path with a
+placeholder (``untracked/scratch/ttl-<limit>/<unix time>-<name>``, ``<name>``, ``{entry}``,
+``YYYY...``) describes scratch generically and passes; after a ``ttl-*`` folder the entry
+is the segment that follows it. A worktree's own
 ``untracked/scratch/`` is judged the same way. EDIT and STAGED block a reference that is
 NEW (absent from the file before the edit, or from HEAD); the SWEEP advises on every
 markdown file holding one, which is the periodic check over the plan folders.
@@ -18,6 +19,7 @@ import logging
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
 from claude_code_hooks_daemon.docs_qa.types import (
     CheckContext,
     CheckSpec,
@@ -48,13 +50,17 @@ _PLACEHOLDER_NAMES: Final[frozenset[str]] = frozenset(
     {"name", "entry", "file", "dir", "path", "x", "foo", "bar", "example", "session", "id"}
 )
 _PLACEHOLDER_MARKERS: Final[tuple[str, ...]] = ("YYYY", "NNN", "XXX", "<", "{", "*", "$", "[")
+#: The entry segment after a TTL folder: ``/<name><after>``.
+_ENTRY_SEGMENT: Final[re.Pattern[str]] = re.compile(
+    r"/(?P<name>[A-Za-z0-9<{*$\[][^/\s`'\")]*)(?P<after>[^\s`'\")]*)"
+)
 
-_REMEDY: Final[str] = (
+REMEDY: Final[str] = (
     "Scratch is deleted when it is due and is never archived, so this reference will resolve "
     "to nothing. Move the file into the plan folder (for example `<plan>/evidence/` or "
     "`<plan>/subagent-reports/`) and link that path, or remove the reference. Text that "
-    "describes scratch generically is fine: a bare `untracked/scratch/` or a path with a "
-    "placeholder such as `untracked/scratch/s-<UTC time>-<session id>/`."
+    "describes scratch generically is fine: a bare `untracked/scratch/`, a time-limit folder, "
+    "or a path with a placeholder such as `untracked/scratch/ttl-<limit>/<unix time>-<name>`."
 )
 
 
@@ -68,15 +74,24 @@ def _is_placeholder(name: str, after: str) -> bool:
     return bool(after) and after[0] in "<{*$["
 
 
+def _names_an_entry(name: str, after: str) -> bool:
+    """True when ``name`` (then ``after``) names a concrete entry, a TTL folder looked through."""
+    if name in TTL_FOLDERS:
+        # The folder is the layout; the entry is the segment after it, if any.
+        inside = _ENTRY_SEGMENT.match(after)
+        if inside is None:
+            return False
+        return not _is_placeholder(inside.group("name"), inside.group("after"))
+    return not _is_placeholder(name, after)
+
+
 def concrete_references(text: str) -> list[tuple[int, str]]:
     """``(line_number, path)`` for every concrete scratch entry named in ``text``."""
     found: list[tuple[int, str]] = []
     for number, line in enumerate(text.splitlines(), start=1):
         for match in _REFERENCE.finditer(line):
-            name, after = match.group("name"), match.group("after")
-            if _is_placeholder(name, after):
-                continue
-            found.append((number, match.group(0)))
+            if _names_an_entry(match.group("name"), match.group("after")):
+                found.append((number, match.group(0)))
     return found
 
 
@@ -85,7 +100,7 @@ def _finding(rel_path: str, line: int, reference: str, severity: Severity) -> Fi
         check_id=CHECK_ID,
         severity=severity,
         message=f"`{rel_path}` line {line} names the scratch entry `{reference}`.",
-        remediation=_REMEDY,
+        remediation=REMEDY,
         path=rel_path,
     )
 
