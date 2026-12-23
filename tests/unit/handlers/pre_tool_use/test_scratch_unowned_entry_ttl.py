@@ -178,6 +178,51 @@ class TestBashMakesEntriesToo:
         assert any("could not tell where" in line for line in result.context)
 
 
+class TestAMentionIsNotAWrite:
+    """The could-not-tell advice is for a write the scan cannot place, never a mere mention."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "teamchat reply '$x' <<< 'the file is untracked/scratch/x'",
+            "grep -n foo untracked/scratch/x",
+            "git log --grep untracked/scratch/x",
+            "echo see untracked/scratch/x",
+        ],
+    )
+    def test_a_command_that_only_names_scratch_gets_no_advice(
+        self, root: Path, command: str
+    ) -> None:
+        result = _handler().handle(_bash(command, root.parent.parent))
+
+        assert result.decision == Decision.ALLOW
+        assert result.context == []
+
+    def test_an_unresolvable_write_target_beside_a_scratch_path_is_advised(
+        self, root: Path
+    ) -> None:
+        command = 'D=$(mktemp -d untracked/scratch/XXXX) && echo hi > "$D"/x'
+
+        result = _handler().handle(_bash(command, root.parent.parent))
+
+        assert result.decision == Decision.ALLOW
+        assert any("could not tell where" in line for line in result.context)
+
+
+class TestALiveSessionsOldDirectory:
+    def test_a_new_file_inside_an_old_format_session_dir_is_allowed_silently(
+        self, root: Path
+    ) -> None:
+        # The migration leaves a live session's own directory where it is until the session ends.
+        old = root / "s-20270115T070000Z-aaaaaaaa"
+        old.mkdir()
+
+        result = _handler().handle(_write(old / "new-entry" / "a.txt"))
+
+        assert result.decision == Decision.ALLOW
+        assert result.context == []
+
+
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
