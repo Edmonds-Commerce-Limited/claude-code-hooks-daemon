@@ -282,6 +282,31 @@ _WRAPPER_GRAMMARS: dict[str, _WrapperGrammar] = {
     "command": _WrapperGrammar(flags=frozenset("p")),
     "exec": _WrapperGrammar(flags=frozenset("cl"), value_flags=frozenset("a")),
     "builtin": _WrapperGrammar(),
+    # Scheduling and output-buffering wrappers: each execs the command it is given with
+    # the same stdin and adds no execution of its own.
+    "stdbuf": _WrapperGrammar(
+        value_flags=frozenset("ioe"), long_value_flags=frozenset({"input", "output", "error"})
+    ),
+    "ionice": _WrapperGrammar(
+        flags=frozenset("t"),
+        value_flags=frozenset("cnpPu"),
+        long_flags=frozenset({"ignore"}),
+        long_value_flags=frozenset({"class", "classdata", "pid", "pgid", "uid"}),
+    ),
+    "time": _WrapperGrammar(flags=frozenset("pva"), value_flags=frozenset("fo")),
+    "chronic": _WrapperGrammar(flags=frozenset("ev")),
+    "doas": _WrapperGrammar(flags=frozenset("nsS"), value_flags=frozenset("uC")),
+    # `flock FILE CMD`: the lock file is the one operand before the command. `-c CODE` is
+    # not modelled here (the code is read by `nested_command_strings`), so it names no command.
+    "flock": _WrapperGrammar(
+        flags=frozenset("sxunoF"),
+        value_flags=frozenset("wE"),
+        long_flags=frozenset(
+            {"shared", "exclusive", "unlock", "nonblock", "nb", "close", "no-fork"}
+        ),
+        long_value_flags=frozenset({"timeout", "wait", "conflict-exit-code"}),
+        operand=re.compile(r".+"),
+    ),
 }
 
 #: An `env` operand that sets a variable rather than naming the command.
