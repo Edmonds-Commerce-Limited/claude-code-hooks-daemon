@@ -276,6 +276,38 @@ class TestLinksMountsAndRaces:
         assert report.failed == ()
         assert neighbour in report.removed
 
+    def test_an_entry_that_goes_while_its_device_is_read_counts_as_removed(
+        self, tmp_path: Path
+    ) -> None:
+        raced = _entry(tmp_path, "ttl-5m", "raced")
+
+        def device_of(path: Path) -> int:
+            if raced in path.parents:
+                path.unlink()
+                raced.rmdir()
+            return os.lstat(path).st_dev
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE, device_of=device_of)
+
+        assert report.removed == (raced,)
+        assert report.failed == ()
+
+    def test_a_child_that_goes_while_its_device_is_read_leaves_the_entry_to_the_next_run(
+        self, tmp_path: Path
+    ) -> None:
+        raced = _entry(tmp_path, "ttl-5m", "raced")
+
+        def device_of(path: Path) -> int:
+            if raced in path.parents:
+                path.unlink()
+            return os.lstat(path).st_dev
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE, device_of=device_of)
+
+        assert (report.removed, report.failed) == ((), ())
+        assert raced.is_dir()
+        assert _report(tmp_path, _T0 + 10 * _MINUTE).removed == (raced,)
+
     def test_an_entry_it_may_not_remove_is_a_failure_and_the_rest_still_run(
         self, tmp_path: Path
     ) -> None:
