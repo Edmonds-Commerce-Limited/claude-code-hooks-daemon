@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     scratch_root_for,
     stamp_into_ttl_24h,
 )
+from claude_code_hooks_daemon.core.worktree_judging import unstarted_refusal
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
     ProcessCwds,
@@ -58,6 +59,8 @@ logger = logging.getLogger(__name__)
 LOCK_NAME: Final[str] = "hooks-daemon-reap.lock"
 PINS_LEDGER_NAME: Final[str] = "hooks-daemon-reaped-pins.json"
 PIN_REF_PREFIX: Final[str] = "refs/reaped"
+#: The file ``git worktree lock`` writes in a worktree's admin entry.
+_LOCK_FILE: Final[str] = "locked"
 PIN_DAYS: Final[int] = 14
 QUIET_MINUTES: Final[int] = 60
 DEFAULT_WALK_BUDGET_SECONDS: Final[float] = 60.0
@@ -432,7 +435,7 @@ class WholeReap:
         moved = self._move_scratch(judged, scratch_root_for(self._repo)[0])
         if self._seams.before_reread_fn is not None:
             self._seams.before_reread_fn(path)
-        self._reread(path, judged.tip)
+        self._reread(item, judged.tip)
         code, _ = self._git(path, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE)
         if code != 0:
             raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved)")
@@ -455,9 +458,9 @@ class WholeReap:
                 "single-target route",
                 skipped=True,
             )
-        if item.record.locked:
-            raise _Refusal("its directory is gone and it is locked (`git worktree unlock` first)")
         admin = self._common / "worktrees" / entries[0]
+        if item.record.locked or (admin / _LOCK_FILE).exists():
+            raise _Refusal("its directory is gone and it is locked (`git worktree unlock` first)")
         code, head_text = self._git(admin, "rev-parse", "HEAD")
         head = head_text.strip()
         if code != 0 or not head:
@@ -536,18 +539,17 @@ class WholeReap:
         real_path = Path(os.path.realpath(path))
         if own is not None and path_is_relative_to(Path(os.path.realpath(own)), real_path):
             raise _Refusal("the calling session's own worktree")
-        if record.locked:
-            raise _Refusal("locked (`git worktree unlock` first)")
+        self._refuse_owned(item)
         if any(
             other.record.path != path and path_is_relative_to(other.record.path, path)
             for other in linked
         ):
             raise _Refusal("a registered worktree inside it")
-        self._refuse_running_agent(record.branch, path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
         self._refuse_unlanded(path, tip)
         self._refuse_changes(path)
+        self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
         scratch = self._walk_and_list(path)
         return _Judged(
@@ -556,6 +558,37 @@ class WholeReap:
             ignored=self._count_ignored(path),
             unreadable_fds=unreadable,
         )
+
+    def _refuse_owned(self, item: ClassifiedWorktree) -> None:
+        """Refuse a worktree that is git-locked or an agent's, both read now.
+
+        The listing is as old as the run, so the lock is read from the admin entry too.
+        """
+        path = item.record.path
+        locked = item.record.locked or any(
+            (self._common / "worktrees" / entry / _LOCK_FILE).exists()
+            for entry in self._admin_entries(path)
+        )
+        if locked:
+            raise _Refusal("locked (`git worktree unlock` first)")
+        self._refuse_running_agent(item.record.branch, path)
+
+    def _refuse_unstarted(self, branch: str | None, path: Path) -> None:
+        """Refuse a worktree made inside the grace that has committed nothing of its own.
+
+        Its tip is the base's, so it proves as merged, and an agent that has only read files
+        or run tests writes nothing for longer than the quiet period. A detached worktree has
+        no branch to ask, so its age alone decides.
+        """
+        grace_hours = self._branches.unstarted_grace_hours
+        now = self._seams.now_fn()
+        if branch is None:
+            if now - (path / ".git").stat().st_mtime < grace_hours * 3600:
+                raise _Refusal("detached and created within branches.unstarted_grace_hours")
+            return
+        refusal = unstarted_refusal(self._repo, branch, path, grace_hours=grace_hours, now=now)
+        if refusal is not None:
+            raise _Refusal(refusal)
 
     def _refuse_running_agent(self, branch: str | None, path: Path) -> None:
         holds = agent_ownership.read_running_holds(self._repo / "untracked", self._repo)
@@ -742,9 +775,11 @@ class WholeReap:
             moved += 1
         return moved
 
-    def _reread(self, path: Path, tip: str) -> None:
-        """Read the worktree again after the moves: a change keeps it, named."""
+    def _reread(self, item: ClassifiedWorktree, tip: str) -> None:
+        """Read the worktree again after the moves: a change or a new owner keeps it, named."""
+        path = item.record.path
         try:
+            self._refuse_owned(item)
             now_tip = self._git_ok(path, "rev-parse", "HEAD").strip()
             if now_tip != tip:
                 raise _Refusal(f"tip moved from {tip[:_SHORT]} to {now_tip[:_SHORT]}")

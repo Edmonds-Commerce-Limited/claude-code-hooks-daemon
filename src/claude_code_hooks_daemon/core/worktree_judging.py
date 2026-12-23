@@ -77,7 +77,12 @@ def is_other_side(side: WorktreeSide) -> bool:
 
 
 def unstarted_refusal(
-    repo: Path, branch: str | None, worktree: Path, *, grace_hours: int
+    repo: Path,
+    branch: str | None,
+    worktree: Path,
+    *,
+    grace_hours: int,
+    now: float | None = None,
 ) -> str | None:
     """Why ``branch`` is not proven merged-after-starting, or None when it is.
 
@@ -106,7 +111,7 @@ def unstarted_refusal(
     found = judge_branch(
         branch,
         reflogs,
-        now=time.time(),
+        now=time.time() if now is None else now,
         grace_seconds=grace_hours * 3600,
         fallback_created=lambda name: creation_time(
             name, committed, worktrees={branch: worktree}, common_dir=common

@@ -11808,7 +11808,7 @@ def cmd_worktree_reap(
     # TypeError at runtime regardless.
     git = run_fn if run_fn is not None else run_git
 
-    def collect() -> tuple[WorktreeState, ...]:
+    def collect(targets: tuple[str, ...]) -> tuple[WorktreeState, ...]:
         return collect_worktree_states(
             repo_root,
             proof_base,
@@ -11821,10 +11821,10 @@ def cmd_worktree_reap(
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
             ),
-            only=only,
+            only=targets,
         )
 
-    states = collect()
+    states = collect(only)
     # Plan 00352: a branch whose worktree has already gone is invisible to the
     # worktree collector, so it is reported here — the moment a human needs to
     # know is the moment they finish reaping its siblings. `--only` names a
@@ -11932,10 +11932,28 @@ def cmd_worktree_reap(
             )
         )
 
+    def reread(state: WorktreeState) -> tuple[WorktreeState, WorktreeVerdict] | None:
+        """``state`` read afresh and judged again; None when it is no longer listed."""
+        fresh = next(
+            (found for found in collect((state.path.name,)) if found.path == state.path), None
+        )
+        return None if fresh is None else (fresh, verdict_of(fresh, *read_holds()))
+
     holds, locked_paths = read_holds()
     refused = 0
     for state in states:
         verdict = verdict_of(state, holds, locked_paths)
+        # A tip that moves while the run goes on is somebody at work, proven merged or not.
+        first_tip = state.tip
+        if reap and verdict.kind is VerdictKind.REMOVE:
+            # Reading and removing the others took time, in which an agent can claim, lock
+            # or enter this one: nothing read before that decides its removal.
+            again = reread(state)
+            if again is None:
+                refused += 1
+                print(f"KEEP    {state.name}: no longer listed as an agent worktree")
+                continue
+            state, verdict = again
         if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
             print(f"KEEP    {verdict.line(state.name)}")
@@ -11946,11 +11964,11 @@ def cmd_worktree_reap(
             refused += 1
             print(f"KEEP    {state.name}: its tip and status could not be read, so no proof")
             continue
-        if proof is not None and proof.tip != state.tip:
+        if proof is not None and proof.tip != first_tip:
             refused += 1
             print(
                 f"KEEP    {state.name}: the tip it was judged at "
-                f"({(state.tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
+                f"({(first_tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
                 "so nothing was removed"
             )
             continue
@@ -11985,6 +12003,9 @@ def cmd_worktree_reap(
 
     unmerged = 0
     for branch in orphans:
+        if reap or reap_branches:
+            # Read again for each: a hold put on while something was removed counts too.
+            holds, _locked = read_holds()
         if holds is None:
             print(
                 f"ORPHAN  {branch.name}: the work queue could not be read, so a running agent "
