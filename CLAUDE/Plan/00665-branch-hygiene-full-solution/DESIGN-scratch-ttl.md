@@ -12,7 +12,7 @@ DESIGN-done-worktree-reap.md: sections 4 and 6, 11 (S2, S3, S4, S7), 12 and 13 (
 
 ## 2. The way in
 
-- `scratch new <name> --ttl {1m,5m,60m,24h}` makes `untracked/scratch/ttl-<limit>/<name>` and prints its
+- `scratch new <name> --ttl {1m,5m,60m,24h}` makes `untracked/scratch/ttl-<limit>/<unix>-<name>` and prints its
   absolute path.
 - `--ttl` is REQUIRED; there is no default. A call without it is refused, and the refusal lists the four
   limits.
@@ -85,8 +85,8 @@ On the first run after the upgrade:
 Every answer below is mechanical; none judges an entry. Each has one test, with an injected clock and a
 real temporary tree.
 
-01. **Age is the creation stamp in the entry's NAME** (owner, 2026-12-23: "a timestamp into the scratch
-    filename as unix time"). `scratch new` names every entry `<unix seconds>-<name>`, so a seat never types
+01. **Age is the creation stamp in the entry's NAME** (owner ruling, 2026-12-23: the unix time goes
+    in the name). `scratch new` names every entry `<unix seconds>-<name>`, so a seat never types
     it. The sweep removes an entry when its stamp plus the folder's limit is before now. There is no record,
     no state and no mtime. A `mv`, a `cp -p` or a `tar -x` keeps the name, so it keeps the true age. Answers
     point 5.

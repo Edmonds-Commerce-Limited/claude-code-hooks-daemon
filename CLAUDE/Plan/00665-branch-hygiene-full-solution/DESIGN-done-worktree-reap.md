@@ -2,7 +2,7 @@ SUPERSEDED FOR SCRATCH by the owner's ruling of 2026-12-23: see [DESIGN-scratch-
 hold, archive, sealed-hold, verdict and expiry section below no longer applies. What survives here is the worktree
 rule only: done tests 1a to 1h, the filesystem checks (2), the A1 pins, the A5 lock and the foreign-side rule (7).
 
-Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was reviewed adversarially
+Design note v2: a done worktree is reaped whole (owner ruling, 2026-12-23). v1 was reviewed adversarially
 (nine points, R) and by the coordinator (three, C); each is answered inline, marked \[R<n>\] or \[C<n>\].
 
 01. DONE: all must hold, each read fresh, and all re-read after the moves (section 3):
@@ -113,7 +113,7 @@ Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was 
     - S8, an abnormal exit is covered. A session that ends without WorktreeRemove (measured: an aborted headless
       session left its hook-made worktree registered) is caught by section 8's sweep. After the release, one
       observed session must show WorktreeRemove firing on a clean exit: an acceptance check, not a blocker.
-12. THE DRAIN IS AUTOMATIC (owner, 2026-12-23: "who cleans up the archive?"). This section overrides sections 4,
+12. THE DRAIN IS AUTOMATIC (2026-12-23: the archive needs no person to clean it). This section overrides sections 4,
     6 and 11's S2 wherever they differ. Nothing in the hold waits for a person.
     - D1, expiry runs on its own. The prompt-time hygiene runner (`core/branch_hygiene_runner.py`, once per
       interval) deletes every held entry past `hold_ttl_days` (default 14), along with its refs/reaped pins, on every

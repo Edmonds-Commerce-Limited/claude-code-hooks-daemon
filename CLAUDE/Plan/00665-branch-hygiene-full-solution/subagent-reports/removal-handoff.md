@@ -1,7 +1,7 @@
 # Removal group handoff (scratch-TTL design section 7)
 
 Worktree: `.claude/worktrees/agent-ad72981c1f5d21689-c5e3fda0`, branch `fix/3.80.18-done-worktree-reap`.
-Map of modules and cut edges: `/workspace/untracked/agent-reports/auto/261223-133959-Explore-ab33371809118df24.md`.
+Map of modules and cut edges: an untracked agent report, not kept in git.
 
 ## Done (committed)
 
