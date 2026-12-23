@@ -1,11 +1,18 @@
 """``worktree-reap --reap --whole``: a done worktree is reaped whole (Plan 00665 Task 3.2a).
 
 A worktree that is done is done and must be cleaned up. The design is
-``CLAUDE/Plan/00665-branch-hygiene-full-solution/DESIGN-done-worktree-reap.md``.
-Every test uses a real repository, a real bare ``origin`` and a real linked worktree; git
-is never mocked. Where a real condition cannot be made in a test (a bind mount needs
-privilege, a second session needs a second process) the test injects it at the seam the
-code will read: ``device_of_fn``, ``own_worktree_fn``, ``process_cwds_fn``, ``now_fn``.
+``CLAUDE/Plan/00665-branch-hygiene-full-solution/DESIGN-done-worktree-reap.md``, with its scratch
+half replaced by ``DESIGN-scratch-ttl.md``: there is no hold store, no restore and no sealed hold.
+The order is fixed: the worktree's leftover ``untracked/scratch`` entries are MOVED (renamed, never
+copied) into the main checkout's ``untracked/scratch/ttl-24h/`` as ``<now>-<name>``, the worktree
+is re-read, and only then removed whole. Its other ignored files (caches, build output, an ignored
+credential-named file) go with it and are counted, never named. Untracked files that are NOT
+ignored, outside scratch, still mean real work and keep it.
+
+Every test uses a real repository, a real bare ``origin`` and a real linked worktree; git is never
+mocked. Where a real condition cannot be made in a test (a bind mount needs privilege, a second
+session needs a second process) the test injects it at the seam the code will read:
+``device_of_fn``, ``own_worktree_fn``, ``process_cwds_fn``, ``now_fn``.
 
 Names these tests assume (the implementation phase follows them):
 
@@ -14,16 +21,13 @@ Names these tests assume (the implementation phase follows them):
 - ``cmd_worktree_reap(..., now_fn=, device_of_fn=, own_worktree_fn=)``;
 - verdict lines ``REAPED`` / ``KEEP`` / ``SKIPPED`` and the closing line
   ``judged N of M listed; K skipped``;
-- ``scratch_hold_store.SEALED_DIR_NAME`` and ``scratch-sweep purge-held --older-than DAYS``;
-- pins ``refs/reaped/<worktree name>/<n>``.
+- pins ``refs/reaped/<worktree name>/<n>``, expiring 14 days after the reap.
 """
 
 from __future__ import annotations
 
-import argparse
 import re
 import shutil
-import stat
 import subprocess
 import time
 from collections.abc import Mapping
@@ -37,7 +41,6 @@ from tests.support.done_worktree import (
     add_done_worktree,
     git,
     git_environment,
-    held,
     land_more,
     line_for,
     make_repo,
@@ -46,11 +49,9 @@ from tests.support.done_worktree import (
     tree_names,
     worktree_of,
     write,
-    write_config,
 )
 
-from claude_code_hooks_daemon.core.scratch_hold_store import hold_store_path
-from claude_code_hooks_daemon.daemon.cli import cmd_scratch_sweep
+from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     DEFAULT_PATTERN_CLASSES,
@@ -62,8 +63,11 @@ pytestmark = pytest.mark.usefixtures("default_branch_is_main")
 #: Credential-looking names, assembled so this file is not itself a protected-path mention.
 _VAULT_ENTRY = "." + "vault-pass-dev"
 _KEY_ENTRY = "id_" + "ed25519"
-#: The shipped class of the vault-password pattern: the one list the reap must reuse.
+#: The shipped class of the vault-password pattern.
 _VAULT_CLASS = DEFAULT_PATTERN_CLASSES[DEFAULT_PROTECTED_PATTERNS[1]]
+#: One fixed clock for a run, so the stamp it writes is known.
+_RUN_AT = float(int(time.time() + LATER))
+_STAMP = str(int(_RUN_AT))
 
 
 @pytest.fixture(autouse=True)
@@ -84,20 +88,21 @@ def worktree(repo: Path) -> Path:
     return path
 
 
-def _sweep(repo: Path, action: str, **extra: object) -> int:
-    values: dict[str, object] = {
-        "project_root": repo,
-        "scratch_action": action,
-        "root": None,
-        "json": False,
-        "held_json": False,
-        "hold_id": None,
-        "restore_to": None,
-        "budget_seconds": 5.0,
-        "max_inodes": 1000,
-    }
-    values.update(extra)
-    return cmd_scratch_sweep(argparse.Namespace(**values))
+def _at_the_run() -> float:
+    return _RUN_AT
+
+
+def _moved(repo: Path) -> list[str]:
+    """What the reap moved into the main checkout's ttl-24h folder."""
+    folder = repo / "untracked" / "scratch" / "ttl-24h"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+def _ignore(repo: Path, *names: str) -> None:
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"/{name}\n" for name in names))
 
 
 def _refused_with_nothing_moved(
@@ -108,36 +113,32 @@ def _refused_with_nothing_moved(
     assert reason in line, out
     assert worktree.is_dir()
     assert tree_names(worktree) == before
-    assert held(repo) == ()
+    assert _moved(repo) == []
 
 
 class TestDoneIsReapedWhole:
-    def test_the_proof_line_names_tip_entries_ids_expiry_and_restore(
+    def test_the_proof_line_names_the_tip_what_moved_where_and_when_it_goes(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         write(worktree / ".ruff_cache" / "c.json", "{}\n")
         tip = git(worktree, "rev-parse", "HEAD").strip()
-        before = time.time()
 
-        rc = run_reap(repo)
+        rc = run_reap(repo, now=_at_the_run)
 
         out = capsys.readouterr().out
         assert rc == 0, out
         line = line_for(out)
+        due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(_RUN_AT + 86400))
         assert re.match(
-            rf"REAPED {NAME}: tip {tip[:7]}\w* merged; 2 entries held as h-\S+.* "
-            r"until (\d{4}-\d{2}-\d{2}); restore: scratch-sweep restore-held h-",
+            rf"REAPED {NAME}: tip {tip[:7]}\w* merged; 1 scratch entry moved to "
+            rf"untracked/scratch/ttl-24h, removed after {re.escape(due)}; "
+            r"1 ignored file removed with the worktree",
             line,
         ), line
-        stated = re.search(r"until (\d{4}-\d{2}-\d{2})", line)
-        assert stated is not None
-        due = before + LATER + 14 * 86400
-        assert stated.group(1) in {
-            time.strftime("%Y-%m-%d", time.gmtime(due)),
-            time.strftime("%Y-%m-%d", time.localtime(due)),
-        }, line
         assert not worktree.exists()
-        assert len(held(repo)) == 2
+        assert _moved(repo) == [f"{_STAMP}-n.log"]
+        moved = repo / "untracked" / "scratch" / "ttl-24h" / f"{_STAMP}-n.log"
+        assert moved.read_text(encoding="utf-8") == "note\n"
 
     def test_a_merged_worktree_holding_only_tool_caches_is_reaped_whole_1096(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
@@ -152,38 +153,33 @@ class TestDoneIsReapedWhole:
         out = capsys.readouterr().out
         assert rc == 0, out
         assert line_for(out).startswith("REAPED"), out
-        assert "held as" in line_for(out)
+        assert "3 ignored files removed" in line_for(out)
         assert not path.exists()
         assert NAME not in git(repo, "branch", "--list", NAME)
-        assert {record.entry_name for record in held(repo)} >= {".ruff_cache", ".ansible"}
+        assert _moved(repo) == []
 
-    def test_a_symlink_in_scratch_does_not_keep_the_worktree_and_is_held_as_a_link_1062(
+    def test_a_symlink_in_scratch_moves_as_a_link_and_its_target_survives_1062(
         self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         path = add_done_worktree(repo)
         outside = write(tmp_path / "outside.txt", "must survive\n")
-        (path / "untracked" / "scratch").mkdir(parents=True)
         scratch = path / "untracked" / "scratch"
+        scratch.mkdir(parents=True)
         (scratch / "dangling").symlink_to("/nonexistent/dangling-target")
         (scratch / "to-outside").symlink_to(outside)
-        (path / "top-level-dangling").symlink_to("/nonexistent/top")
 
-        rc = run_reap(repo)
+        rc = run_reap(repo, now=_at_the_run)
 
         out = capsys.readouterr().out
         assert rc == 0, out
         assert line_for(out).startswith("REAPED"), out
         assert not path.exists()
         assert outside.read_text(encoding="utf-8") == "must survive\n"
-        store = hold_store_path(repo)
-        links = [p for p in store.rglob("*") if p.is_symlink()]
-        assert {str(p.readlink()) for p in links} >= {
-            "/nonexistent/dangling-target",
-            str(outside),
-            "/nonexistent/top",
-        }
+        folder = repo / "untracked" / "scratch" / "ttl-24h"
+        assert (folder / f"{_STAMP}-dangling").readlink() == Path("/nonexistent/dangling-target")
+        assert (folder / f"{_STAMP}-to-outside").readlink() == outside
 
-    def test_another_sessions_dead_folder_and_a_mentioned_capture_are_held_1073(
+    def test_another_sessions_dead_folder_and_a_mentioned_capture_are_moved_1073(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         path = add_done_worktree(repo)
@@ -191,36 +187,91 @@ class TestDoneIsReapedWhole:
         write(path / "untracked" / "scratch" / "capture.log", "capture\n")
         write(path / "untracked" / "scratch" / "s-20200101T000000Z-deadbeef" / "o.txt", "dead\n")
 
-        rc = run_reap(repo)
+        rc = run_reap(repo, now=_at_the_run)
 
         out = capsys.readouterr().out
         assert rc == 0, out
         assert line_for(out).startswith("REAPED"), out
         assert not path.exists()
-        store = hold_store_path(repo)
-        assert list(store.rglob("capture.log"))
-        assert list(store.rglob("o.txt"))
+        assert _moved(repo) == [
+            f"{_STAMP}-capture.log",
+            f"{_STAMP}-s-20200101T000000Z-deadbeef",
+        ]
 
-    def test_restore_without_a_destination_never_recreates_a_path_in_the_removed_worktree(
-        self,
-        repo: Path,
-        worktree: Path,
-        capsys: pytest.CaptureFixture[str],
+    def test_a_name_already_in_the_main_ttl_24h_gets_a_suffix_never_a_merge(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        run_reap(repo)
-        capsys.readouterr()
-        (record,) = held(repo)
+        write(repo / "untracked" / "scratch" / "ttl-24h" / f"{_STAMP}-n.log", "main's own\n")
 
-        assert _sweep(repo, "restore-held", hold_id=record.hold_id) == 0
+        run_reap(repo, now=_at_the_run)
 
-        said = capsys.readouterr().out
-        match = re.search(r"restored \S+ to (\S+)", said)
-        assert match is not None, said
-        restored = Path(match.group(1))
-        assert restored.exists()
-        assert not restored.is_relative_to(worktree)
-        assert restored.is_relative_to(repo / "untracked" / "scratch")
+        assert line_for(capsys.readouterr().out).startswith("REAPED")
+        folder = repo / "untracked" / "scratch" / "ttl-24h"
+        assert (folder / f"{_STAMP}-n.log").read_text(encoding="utf-8") == "main's own\n"
+        assert (folder / f"{_STAMP}-n.log-2").read_text(encoding="utf-8") == "note\n"
+
+    def test_an_ignored_credential_named_file_goes_with_the_worktree_counted_never_named(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # With the sealed hold gone (the owner's TTL ruling) such a file is DELETED with the
+        # worktree; the upgrade notes say so plainly.
+        _ignore(repo, _VAULT_ENTRY, _KEY_ENTRY)
+        write(worktree / _VAULT_ENTRY, "hunter2\n")
+        write(worktree / _KEY_ENTRY, "hunter3\n")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
         assert not worktree.exists()
+        assert "2 ignored files removed" in line_for(out)
+        assert not list((repo / "untracked").rglob(_VAULT_ENTRY))
+        assert "hunter" not in out
+        assert _VAULT_ENTRY not in out
+        assert _KEY_ENTRY not in out
+        assert _VAULT_CLASS not in out
+
+
+class TestWhatStillKeepsIt:
+    def test_an_untracked_file_that_is_not_ignored_keeps_the_worktree_and_is_named(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        write(worktree / "draft.md", "real work, never added\n")
+        before = tree_names(worktree)
+
+        run_reap(repo)
+
+        _refused_with_nothing_moved(
+            repo, worktree, before, capsys.readouterr().out, "untracked file: draft.md"
+        )
+
+    def test_a_git_entry_inside_its_scratch_keeps_the_worktree_and_is_named(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        write(worktree / "untracked" / "scratch" / "clone" / ".git" / "HEAD", "ref: x\n")
+        before = tree_names(worktree)
+
+        run_reap(repo)
+
+        _refused_with_nothing_moved(
+            repo, worktree, before, capsys.readouterr().out, "scratch entry holds a .git: clone"
+        )
+
+    def test_scratch_on_another_filesystem_keeps_the_worktree_never_copied(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        before = tree_names(worktree)
+        scratch = worktree / "untracked" / "scratch"
+
+        def device_of(path: Path) -> int:
+            on_it = path == scratch or scratch in path.parents
+            return real_device(path) + 1 if on_it else real_device(path)
+
+        run_reap(repo, device_of=device_of)
+
+        _refused_with_nothing_moved(
+            repo, worktree, before, capsys.readouterr().out, "its scratch is on another filesystem"
+        )
 
 
 class TestScope:
@@ -258,7 +309,7 @@ class TestScope:
         assert line_for(out).startswith("SKIPPED"), out
         assert "walk" in line_for(out)
         assert tree_names(worktree) == before
-        assert held(repo) == ()
+        assert _moved(repo) == []
 
 
 class TestRefusals:
@@ -303,21 +354,6 @@ class TestRefusals:
         _refused_with_nothing_moved(
             repo, worktree, before, capsys.readouterr().out, "registered worktree inside"
         )
-
-    def test_a_full_hold_store_refuses_the_whole_worktree_with_nothing_moved(
-        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        write(worktree / ".ruff_cache" / "c.json", "{}\n")
-        write_config(repo, "scratch:\n  hold_max_ids: 1\n")
-        before = tree_names(worktree)
-
-        run_reap(repo)
-
-        line = line_for(capsys.readouterr().out)
-        assert line.startswith("KEEP"), line
-        assert "hold store full" in line
-        assert tree_names(worktree) == before
-        assert held(repo) == ()
 
     def test_a_squash_merged_branch_is_not_done(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
@@ -405,7 +441,49 @@ class TestRefusals:
 
 
 class _Crash(BaseException):
-    """A process death part-way through a batch (not an ``Exception``: nothing may catch it)."""
+    """A process death part-way through a reap (not an ``Exception``: nothing may catch it)."""
+
+
+def _removal_fails(worktree: Path, *, crash: bool) -> RunGit:
+    def run_fn(
+        cwd: Path, *args: str, timeout: float = 30.0, env: Mapping[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ("worktree", "remove") and Path(args[-1]) == worktree:
+            if crash:
+                raise _Crash
+            return subprocess.CompletedProcess(list(args), 1, "", "fatal: cannot remove\n")
+        return run_git(cwd, *args, timeout=timeout, env=env)
+
+    return run_fn
+
+
+class TestTheOrder:
+    def test_a_removal_that_fails_after_the_move_leaves_the_worktree_minus_its_scratch_named(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        run_reap(repo, now=_at_the_run, run_fn=_removal_fails(worktree, crash=False))
+
+        line = line_for(capsys.readouterr().out)
+        assert line.startswith("KEEP"), line
+        assert "removal failed after its scratch was moved" in line
+        assert worktree.is_dir()
+        assert not (worktree / "untracked" / "scratch" / "n.log").exists()
+        assert _moved(repo) == [f"{_STAMP}-n.log"]
+
+    def test_a_reap_that_died_after_the_move_is_finished_by_the_next_run(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(_Crash):
+            run_reap(repo, now=_at_the_run, run_fn=_removal_fails(worktree, crash=True))
+        assert _moved(repo) == [f"{_STAMP}-n.log"]
+        assert worktree.is_dir()
+        capsys.readouterr()
+
+        run_reap(repo, now=_at_the_run)
+
+        assert line_for(capsys.readouterr().out).startswith("REAPED")
+        assert not worktree.exists()
+        assert _moved(repo) == [f"{_STAMP}-n.log"]
 
 
 class TestPins:
@@ -450,93 +528,36 @@ class TestPins:
         assert self._pins(repo) == [(f"refs/reaped/{NAME}/1", merge)]
         git(repo, "merge-base", "--is-ancestor", unreferenced, f"refs/reaped/{NAME}/1")
 
-    def test_a_reflog_only_commit_is_pinned_and_restoring_removes_the_ref(
+    def test_a_reflog_only_commit_is_pinned_and_named_with_its_expiry(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         commit = self._reflog_only_commit(worktree)
 
-        run_reap(repo)
+        run_reap(repo, now=_at_the_run)
 
-        out = capsys.readouterr().out
-        assert line_for(out).startswith("REAPED"), out
-        assert f"refs/reaped/{NAME}/1" in line_for(out)
+        line = line_for(capsys.readouterr().out)
+        assert line.startswith("REAPED"), line
+        expires = time.strftime("%Y-%m-%d", time.gmtime(_RUN_AT + 14 * 86400))
+        assert f"pinned refs/reaped/{NAME}/1 until {expires}" in line
         assert self._pins(repo) == [(f"refs/reaped/{NAME}/1", commit)]
-        (record,) = held(repo)
-        assert _sweep(repo, "restore-held", hold_id=record.hold_id) == 0
-        assert self._pins(repo) == []
 
-    def test_purging_the_held_entry_removes_the_pin(
+    def test_a_pin_past_fourteen_days_is_removed_by_a_later_run_and_named(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         self._reflog_only_commit(worktree)
-        run_reap(repo)
+        run_reap(repo, now=_at_the_run)
         capsys.readouterr()
         assert len(self._pins(repo)) == 1
 
-        assert _sweep(repo, "purge-held", purge_older_than=0.0, purge_apply=True) == 0
+        run_reap(repo, now=lambda: _RUN_AT + 15 * 86400)
 
+        out = capsys.readouterr().out
         assert self._pins(repo) == []
-        assert held(repo) == ()
-
-
-class TestBatchRollback:
-    def test_a_crash_mid_batch_is_rolled_back_on_the_next_run(
-        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        other = add_done_worktree(repo, "agent-done-2", tracked="two.txt")
-        write(worktree / ".ruff_cache" / "c.json", "{}\n")
-        before = tree_names(worktree)
-
-        def dies_at_the_removal(
-            cwd: Path, *args: str, timeout: float = 30.0, env: Mapping[str, str] | None = None
-        ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove") and Path(args[-1]) == worktree:
-                raise _Crash
-            return run_git(cwd, *args, timeout=timeout, env=env)
-
-        with pytest.raises(_Crash):
-            run_reap(repo, only=[NAME], run_fn=dies_at_the_removal)
-        assert tree_names(worktree) != before
-        assert held(repo) != ()
-        capsys.readouterr()
-
-        run_reap(repo, only=["agent-done-2"])
-
-        out = capsys.readouterr().out
-        assert "rolled back" in out
-        assert NAME in out
-        assert tree_names(worktree) == before
-        assert held(repo) == ()
-        assert not other.exists()
-
-
-class TestSealed:
-    def test_credential_looking_names_go_to_a_sealed_hold_never_deleted(
-        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from claude_code_hooks_daemon.core.scratch_hold_store import SEALED_DIR_NAME
-
-        write(worktree / _VAULT_ENTRY, "hunter2\n")
-        write(worktree / _KEY_ENTRY, "hunter3\n")
-
-        rc = run_reap(repo)
-
-        out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not worktree.exists()
-        sealed = repo / "untracked" / SEALED_DIR_NAME
-        assert stat.S_IMODE(sealed.stat().st_mode) == 0o700
-        (vault,) = sealed.rglob(_VAULT_ENTRY)
-        assert vault.read_text(encoding="utf-8") == "hunter2\n"
-        assert list(sealed.rglob(_KEY_ENTRY))
-        assert _VAULT_ENTRY not in {record.entry_name for record in held(repo)}
-        assert "hunter" not in out
-        assert _VAULT_CLASS in out
-        assert _VAULT_ENTRY not in out
+        assert f"expired refs/reaped/{NAME}/1" in out
 
 
 def test_the_run_reads_the_clock_it_is_given(repo: Path, worktree: Path) -> None:
-    """The quiet period and the expiry date both come from ``now_fn``, never the wall clock."""
+    """The quiet period, the stamp and the expiry all come from ``now_fn``, never the wall clock."""
     seen: list[float] = []
 
     def clock() -> float:

@@ -16,7 +16,6 @@ from tests.support.done_worktree import (
     add_done_worktree,
     git,
     git_environment,
-    held,
     line_for,
     make_repo,
     run_reap,
@@ -76,7 +75,7 @@ class TestTheReapLock:
         out = capsys.readouterr().out
         assert "another reap holds the lock" in out
         assert tree_names(worktree) == before
-        assert held(repo) == ()
+        assert not (repo / "untracked" / "scratch" / "ttl-24h").exists()
 
     def test_a_lock_file_left_by_a_dead_process_does_not_stop_the_reap(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
@@ -113,5 +112,5 @@ class TestTheOtherSide:
         assert not verdict.startswith("REAPED"), out
         assert "foreign-side" in verdict
         assert tree_names(worktree) == before
-        assert held(repo) == ()
+        assert not (repo / "untracked" / "scratch" / "ttl-24h").exists()
         assert NAME in git(repo, "branch", "--list", NAME)
