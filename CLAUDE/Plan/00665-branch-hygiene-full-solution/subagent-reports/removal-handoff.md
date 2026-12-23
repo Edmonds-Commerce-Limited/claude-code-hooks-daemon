@@ -35,6 +35,42 @@ Map of modules and cut edges: `/workspace/untracked/agent-reports/auto/261223-13
   `branch_cleanup` / `worktree_verdict` / cli `worktree-reap` seams and the test deletions/updates listed in step 03.
   Until the callers are re-pointed `merged_worktree_disposal.py` still holds duplicates of these four functions.
 
+- `7dea8c22a` Step 03 DONE. `merged_worktree_disposal.py` deleted; callers use `core/merged_proof.py`.
+  `branch_cleanup.dispose_proven_leftovers` became `keep_for_leftovers` (no deletion: blockers -> kept, branch released);
+  callers `idle_agent_worktrees`, `branch_handover`. `_dispose_merged_leftovers`, `_owned_now`, `blockers_line`'s scratch
+  argument and ordering, `worktree_verdict_of`'s scratch argument, `WorktreeFacts.disposable`, `WorktreeVerdict.dispose_first`,
+  `facts_for_state(disposable_fn)` and the cli worktree-reap dispose seam (with its `asked`/`reread`) are gone.
+  `WorktreeFacts.unstarted` is now never read by `judge_worktree` (callers still pass it): drop it in a later cleanup.
+  Deleted tests: `test_merged_disposal_*` (4), `test_merged_worktree_disposal.py`,
+  `test_worktree_verdict_disposal.py`, `test_scratch_hold.py` and `test_scratch_hold_apply.py` (step 05 would have, they imported
+  the removed `scratch_keeper`), the three `test_cli_worktree_reap_*` disposal tests. Updated: landed_proofs, branch_sweep_worktree_proof
+  (now a scratch-keeps-it test), live_default_rewound, worktree_reap_conceded, error_hiding_none_answers, release_kept_branch,
+  removal_callers_scan (disposal exemption dropped). Known red NOT from this step:
+  `test_worktree_removal_callers_scan::test_each_removal_site_sits_in_a_function_that_calls_the_gate` names
+  `core/whole_worktree_reap.py::_reap` and `::_reap_gone` (its logic is not to be changed in this group; needs a ruling).
+
+- `a4cdbb982` Step 04 DONE. `core/disposal_events.py` (+ `test_disposal_events.py`), `SessionError`/`check_session_id` in
+  `scratch_ttl.py`, `Config.load_project` in `config/models.py` (the fail-closed `project_config`; tests in
+  `test_project_config_path.py`). Importers re-pointed: scratch_ttl_runner, branch_hygiene_runner, handlers scratch_sweep,
+  pre_push_guard, cli. Nothing outside `core/scratch_*` imports `scratch_deletion`, `scratch_session` or `scratch_apply` now.
+
+- `f91cb65fc` Surface item DONE (yaml untouched). Models declare `OBSOLETE_KEYS` (ClassVar) on `ScratchConfig`,
+  `ScratchSweepConfig` (`auto_apply`, `max_listed`) and `BranchesConfig` (`evacuation_quiet_minutes`); the surface walker records
+  `obsolete_keys` on the model node (no format bump: additive, absent in older releases); `pin_check` and `surface_keys` judge
+  such a key IGNORED, an unknown one still FATAL/UNKNOWN. `current.json` regenerated.
+  `test_this_projects_own_config_is_inside_the_current_surface` passes. Tests: `tests/unit/config/test_surface_obsolete_keys.py`.
+
+Correction to step 03's test list: `test_removal_gate_keeps_all_but_expired_scratch.py` is NOT deleted. It is the helper module
+of `test_worktree_daemon_runtime*.py`, and its gate tests never used the disposal, so it is kept as
+`test_removal_gate_keeps_leftovers.py` (108 tests with the two importers pass).
+
+## State after 03, 04 and the surface item
+
+mypy --strict: 14 errors, all in step-05 dead modules (`scratch_apply` 7, `scratch_caps` 2, `scratch_hold_store` 2,
+`scratch_inventory` 1, `scratch_sweep` 2). Red on purpose: `test_scratch_machinery_removed.py` module-existence cases (step 05).
+Still red for step 07: `test_project_config_path::TestHandlerCallSitesHonourYml::test_scratch_sweep_caps` (uses the removed
+`_caps_config`; delete it).
+
 ## Notes found while doing 01-02 (for 05-10)
 
 - `scratch_caps.py`, `scratch_inventory.py` import the deleted `ScratchCapsConfig`/`ScratchThresholdConfig`, and
