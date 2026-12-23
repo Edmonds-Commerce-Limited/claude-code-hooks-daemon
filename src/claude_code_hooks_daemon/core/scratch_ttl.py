@@ -55,7 +55,29 @@ def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
     return root
 
 
+@dataclass(frozen=True)
+class MigrationReport:
+    """The one-off migration: each ``(from, to)`` it renamed, and each ``(entry, reason)`` it left."""
+
+    moved: tuple[tuple[Path, Path], ...] = ()
+    skipped: tuple[tuple[Path, str], ...] = ()
+
+
+def migrate_scratch(
+    main_scratch: Path,
+    worktree_scratches: tuple[Path, ...],
+    *,
+    now: float,
+    process_cwds: tuple[Path, ...],
+    device_of: Callable[[Path], int] | None = None,
+    rename: Callable[[Path, Path], None] | None = None,
+) -> MigrationReport:
+    """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest."""
+    del main_scratch, worktree_scratches, now, process_cwds, device_of, rename
+    return MigrationReport()
+
+
 def session_dir(root: Path, session_id: str, *, now: float) -> Path:
-    """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<sid8>``, made once a day."""
+    """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``, made once a day."""
     del session_id, now
     return root

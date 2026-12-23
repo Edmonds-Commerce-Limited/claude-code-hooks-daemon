@@ -6,6 +6,8 @@ UTC day in ``ttl-24h``. Every test uses an injected clock and a real temporary t
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -42,7 +44,10 @@ class TestNewEntry:
             new_entry(tmp_path, "x", limit, now=float(_T0))
         assert list(tmp_path.iterdir()) == []
 
-    @pytest.mark.parametrize("name", ["", ".", "..", "a/b", "../escape", ".hidden", "-dash"])
+    @pytest.mark.parametrize(
+        "name",
+        ["", ".", "..", "a/b", "../escape", ".hidden", "-dash", "a\nb", "a\x00b", "a\x07b", "x" * 250],
+    )
     def test_a_name_that_is_not_one_plain_segment_is_refused(self, tmp_path: Path, name: str) -> None:
         with pytest.raises(ValueError):
             new_entry(tmp_path, name, "5m", now=float(_T0))
@@ -59,6 +64,46 @@ class TestNewEntry:
         assert sorted(p.name for p in first.iterdir()) == ["mine.txt"]
         assert list(second.iterdir()) == []
 
+    def test_two_threads_making_one_name_at_once_get_two_directories(self, tmp_path: Path) -> None:
+        barrier = threading.Barrier(2)
+        made: list[Path] = []
+
+        def make() -> None:
+            barrier.wait()
+            made.append(new_entry(tmp_path, "race", "5m", now=float(_T0)))
+
+        threads = [threading.Thread(target=make) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+
+        assert sorted(p.name for p in made) == [f"{_T0}-race", f"{_T0}-race-2"]
+        assert all(p.is_dir() for p in made)
+
+    def test_a_symlinked_root_or_folder_is_refused(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        linked_root = tmp_path / "scratch-link"
+        linked_root.symlink_to(real)
+        with pytest.raises(ValueError):
+            new_entry(linked_root, "x", "5m", now=float(_T0))
+
+        root = tmp_path / "scratch"
+        root.mkdir()
+        (root / "ttl-5m").symlink_to(real)
+        with pytest.raises(ValueError):
+            new_entry(root, "x", "5m", now=float(_T0))
+        assert list(real.iterdir()) == []
+
+    def test_the_path_it_returns_is_absolute(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        made = new_entry(Path("scratch"), "x", "5m", now=float(_T0))
+
+        assert made.is_absolute()
+        assert made == tmp_path / "scratch" / "ttl-5m" / f"{_T0}-x"
+
     def test_the_stamp_is_whole_seconds_of_the_clock_it_is_given(self, tmp_path: Path) -> None:
         assert new_entry(tmp_path, "x", "1m", now=_T0 + 0.999) == tmp_path / "ttl-1m" / f"{_T0}-x"
 
@@ -73,7 +118,7 @@ class TestTheSessionDirectory:
     def test_it_is_a_stamped_entry_in_ttl_24h_named_for_its_day_and_session(self, tmp_path: Path) -> None:
         made = session_dir(tmp_path, _SID, now=float(_T0))
 
-        assert made == tmp_path / "ttl-24h" / f"{_T0}-s-{_day(_T0)}-{_SID[:8]}"
+        assert made == tmp_path / "ttl-24h" / f"{_T0}-s-{_day(_T0)}-{_SID}"
         assert made.is_dir()
 
     def test_later_the_same_utc_day_it_is_the_same_directory(self, tmp_path: Path) -> None:
@@ -91,7 +136,7 @@ class TestTheSessionDirectory:
 
         after = session_dir(tmp_path, _SID, now=float(midnight + 60))
 
-        assert after == tmp_path / "ttl-24h" / f"{midnight + 60}-s-{_day(midnight + 60)}-{_SID[:8]}"
+        assert after == tmp_path / "ttl-24h" / f"{midnight + 60}-s-{_day(midnight + 60)}-{_SID}"
         assert after.is_dir()
         assert (before / "capture.txt").read_text(encoding="utf-8") == "written before midnight\n"
 
@@ -100,8 +145,34 @@ class TestTheSessionDirectory:
 
         theirs = session_dir(tmp_path, _OTHER_SID, now=float(_T0 + 10))
 
-        assert theirs == tmp_path / "ttl-24h" / f"{_T0 + 10}-s-{_day(_T0)}-{_OTHER_SID[:8]}"
+        assert theirs == tmp_path / "ttl-24h" / f"{_T0 + 10}-s-{_day(_T0)}-{_OTHER_SID}"
         assert theirs != mine
+
+    def test_two_ids_sharing_their_first_eight_characters_never_share_a_directory(self, tmp_path: Path) -> None:
+        first = session_dir(tmp_path, "aaaaaaaa-one", now=float(_T0))
+
+        second = session_dir(tmp_path, "aaaaaaaa-two", now=float(_T0))
+
+        assert second == tmp_path / "ttl-24h" / f"{_T0}-s-{_day(_T0)}-aaaaaaaa-two"
+        assert first == tmp_path / "ttl-24h" / f"{_T0}-s-{_day(_T0)}-aaaaaaaa-one"
+        assert second.is_dir()
+        assert first.is_dir()
+
+    def test_the_day_is_the_utc_day_whatever_the_local_zone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 2027-01-15T23:30Z is already 2027-01-16 at UTC+14.
+        late = (_T0 // 86400) * 86400 + 23 * 3600 + 1800
+        monkeypatch.setenv("TZ", "Etc/GMT-14")
+        time.tzset()
+        try:
+            made = session_dir(tmp_path, _SID, now=float(late))
+        finally:
+            monkeypatch.delenv("TZ")
+            time.tzset()
+
+        assert made == tmp_path / "ttl-24h" / f"{late}-s-{_day(late)}-{_SID}"
+        assert made.is_dir()
 
     @pytest.mark.parametrize("bad", ["", "../x", "a/b", "has space"])
     def test_a_session_id_outside_the_strict_charset_is_refused(self, tmp_path: Path, bad: str) -> None:

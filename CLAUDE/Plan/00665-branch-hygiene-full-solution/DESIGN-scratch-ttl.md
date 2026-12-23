@@ -98,7 +98,7 @@ real temporary tree.
       hand-made far-future stamp is no keep-for-ever loophole.
     - The migration STAMPS every existing entry once, so ctime is left only for strays made afterwards, and
       those are refused at write time.
-02. **One session directory per UTC day.** It is `ttl-24h/s-<YYYYMMDD>-<session id>`. A session lasting
+02. **One session directory per UTC day.** It is `ttl-24h/<unix>-s-<YYYYMMDD>-<full session id>`: the full id, since two ids can share their first 8 characters, and the day is the UTC day. A write into a session directory other than today's (a path cached across midnight) is advised with today's path, and the prompt line announces the new path once at the boundary. A session lasting
     days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
     long session never loses the directory it is writing in. Answers point 1.
 03. **An entry that is, or holds at its top level, a `.git` is never removed or moved.** The sweep and the
