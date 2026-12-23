@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.core.scratch_hold_store import (
     HoldStore,
     hold_store_path,
 )
+from claude_code_hooks_daemon.core.whole_worktree_reap import OpenFiles
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
@@ -162,6 +163,7 @@ def run_reap(
     process_cwds: dict[int, Path] | None = None,
     run_fn: RunGit | None = None,
     before_reread: Callable[[Path], None] | None = None,
+    open_files: OpenFiles | None = None,
     **overrides: object,
 ) -> int:
     """Run ``worktree-reap --reap --whole`` with every seam the design names."""
@@ -169,6 +171,7 @@ def run_reap(
     return cmd_worktree_reap(
         args,
         run_fn=run_fn,
+        open_files_fn=lambda: open_files if open_files is not None else OpenFiles(),
         age_fn=lambda _p: 999_999.0,
         process_cwds_fn=lambda: process_cwds if process_cwds is not None else {1: Path("/x")},
         now_fn=now if now is not None else (lambda: time.time() + LATER),

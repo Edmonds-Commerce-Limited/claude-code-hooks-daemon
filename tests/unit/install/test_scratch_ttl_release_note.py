@@ -42,5 +42,11 @@ def test_it_says_what_the_migration_spares() -> None:
     assert "`.git`" in text
 
 
+def test_it_names_the_verb_that_cleans_done_worktrees() -> None:
+    text = _callout()
+    assert "bin/hooks-daemon worktree-reap --reap --whole" in text
+    assert "names this verb" in text
+
+
 def test_it_says_auto_apply_is_gone() -> None:
     assert "scratch.sweep.auto_apply" in _callout()
