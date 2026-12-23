@@ -106,3 +106,32 @@ Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was 
     - S8, an abnormal exit is covered. A session that ends without WorktreeRemove (measured: an aborted headless
       session left its hook-made worktree registered) is caught by section 8's sweep. After the release, one
       observed session must show WorktreeRemove firing on a clean exit: an acceptance check, not a blocker.
+12. REVIEW OF SECTION 11 (reviewer's attack, binding for the red round) \[T<n>\]:
+    - T1, S1 meets the path guards. Every guard that judges a path by the session's own project root must accept the
+      main checkout's scratch root explicitly, with a red test per guard: project_containment
+      (R-WRITE-OUTSIDE-PROJECT-ROOT), subagent_worktree_write_guard (R-SUBAGENT-CROSS-WORKTREE-WRITE), and every rule
+      keyed on `untracked/scratch/`. Those are scratch_unowned_entry, the lint scratch exemption (#1080), the
+      issue-report reproduction-path rule, the scratch-path-in-tracked-content guard and the secret guard's path
+      classes.
+    - T2, S1's main root must be real on THIS side. It exists, it is writable, and it is the same tree here. A shared
+      checkout's common dir can name the other side's path, and a bare common dir has no checkout, so both fall back.
+    - T3, S1 liveness: an entry in the main scratch whose owner session works in a worktree is in use while that
+      session is live, not only while a process's cwd is inside the entry.
+    - T4, S2 for REFERENCED: the hold line names the tracked file that references it. At expiry the reference is
+      checked again: a still-referenced entry stays held, or the coordinator is warned before it is deleted.
+    - T5, S2 volume: oldest first, a bounded count per run, a rename on the same filesystem (never copy then
+      delete), and a full hold stops cleanly with a count.
+    - T6, S3: the move into the hold comes before any delete, atomically. The upgrade notes tell every client to set
+      `scratch.sweep.auto_apply` back to true, so the interim setting does not become permanent.
+    - T7, S5 bounds: `worktree_root` is refused inside a scratch root, outside the repository, and equal to the
+      repository root.
+    - T8, S5 ownership: moving Claude Code's worktrees out of `.claude/worktrees/` breaks every place that reads that
+      directory as the agent-worktree signal (agent_ownership's harness_directory, idle_agent_worktrees,
+      live_agent_work, worktree_reaping). Ownership moves to a recorded marker FIRST, with red tests.
+    - T9, S5 live test: the removal half too, covering ExitWorktree keep and discard, WorktreeRemove, and the
+      isolation cleanup.
+    - T10, S7: a saved cursor is re-validated against the tree (entries added, removed or replaced since), and an
+      entry "not yet judged" is never disposed.
+    - T11, missing groups: #1102 (setuid helper), #617 (other users' unreadable cwd), #801 (ctime resets the TTL on
+      restart), #652 (host processes invisible from a container) and #1060's expiry half. Without them the machines
+      with STUCK entries get nothing from this release, so they join section 11 as S9 to S13 at the freeze.
