@@ -23,8 +23,6 @@ from tests.support.done_worktree import (
     write,
 )
 
-from claude_code_hooks_daemon.core.scratch_hold_store import hold_store_path
-
 #: A reap blocked by a held lock must answer well inside this; the build refuses, never waits.
 _ANSWER_SECONDS = 20.0
 
@@ -47,9 +45,8 @@ def worktree(repo: Path) -> Path:
 
 
 def _lock_file(repo: Path) -> Path:
-    store = hold_store_path(repo)
-    store.mkdir(parents=True, exist_ok=True)
-    return store / ".lock"
+    # One lock per repository, in the git common dir every worktree shares.
+    return repo / ".git" / "hooks-daemon-reap.lock"
 
 
 def _reap_in_a_thread(repo: Path) -> threading.Thread:

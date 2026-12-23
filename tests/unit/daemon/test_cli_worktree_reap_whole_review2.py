@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import os
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,9 @@ from tests.support.done_worktree import (
     tree_names,
     write,
 )
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 
 
 @pytest.fixture(autouse=True)
@@ -142,3 +146,105 @@ class TestTheGitdirRecord:
         verdict = line_for(capsys.readouterr().out, "other-side-root-notes")
         assert verdict.startswith("REAPED"), verdict
         assert "foreign-side" not in verdict
+
+
+def _moved(repo: Path) -> list[str]:
+    folder = repo / "untracked" / "scratch" / "ttl-24h"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+class TestTheRealReread:
+    """The window between the scratch move and the removal: the REAL re-read must catch a change.
+
+    ``before_reread`` is the only seam, a no-op in production; the re-read itself is not replaced.
+    """
+
+    @pytest.fixture
+    def worktree(self, repo: Path) -> Path:
+        path = add_done_worktree(repo)
+        write(path / "untracked" / "scratch" / "n.log", "note\n")
+        return path
+
+    def _kept_after_the_move(self, repo: Path, worktree: Path, out: str, reason: str) -> None:
+        verdict = line_for(out)
+        assert verdict.startswith("KEEP"), out
+        assert "changed after its scratch was moved" in verdict
+        assert reason in verdict
+        assert worktree.is_dir()
+        assert len(_moved(repo)) == 1
+
+    def test_a_new_untracked_file_in_the_window_keeps_it(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def change(path: Path) -> None:
+            write(path / "late.md", "written in the window\n")
+
+        run_reap(repo, before_reread=change)
+
+        self._kept_after_the_move(repo, worktree, capsys.readouterr().out, "late.md")
+        assert (worktree / "late.md").read_text(encoding="utf-8") == "written in the window\n"
+
+    def test_a_tip_moved_by_one_commit_in_the_window_keeps_it(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def change(path: Path) -> None:
+            write(path / "more.txt", "one more commit\n")
+            git(path, "add", "more.txt")
+            git(path, "commit", "-m", "One more")
+
+        run_reap(repo, before_reread=change)
+
+        self._kept_after_the_move(repo, worktree, capsys.readouterr().out, "tip moved")
+        assert NAME in git(repo, "branch", "--list", NAME)
+
+    def test_a_process_arriving_in_the_window_keeps_it(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cwds: dict[int, Path] = {1: Path("/x")}
+
+        def change(path: Path) -> None:
+            cwds[4242] = path
+
+        run_reap(repo, process_cwds=cwds, before_reread=change)
+
+        self._kept_after_the_move(repo, worktree, capsys.readouterr().out, "in use")
+
+
+class TestTheLockHome:
+    def test_the_lock_is_one_file_in_the_git_common_dir(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        add_done_worktree(repo)
+
+        run_reap(repo)
+
+        capsys.readouterr()
+        assert (repo / ".git" / "hooks-daemon-reap.lock").is_file()
+        assert not (repo / "untracked" / "scratch-hold").exists()
+
+    def test_a_reap_from_a_linked_worktree_contends_on_the_same_lock_as_main(
+        self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        worktree = add_done_worktree(repo)
+        other = tmp_path / "other-checkout"
+        git(repo, "worktree", "add", "-q", "-b", "elsewhere", str(other))
+        before = tree_names(worktree)
+        descriptor = os.open(repo / ".git" / "hooks-daemon-reap.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            run_reap(other)
+        finally:
+            os.close(descriptor)
+
+        assert "another reap holds the lock" in capsys.readouterr().out
+        assert tree_names(worktree) == before
+
+
+class TestThePinsAreNotBranches:
+    def test_the_branch_inventory_never_counts_a_pin(self, repo: Path) -> None:
+        tip = git(repo, "rev-parse", "HEAD").strip()
+        git(repo, "update-ref", f"refs/reaped/{NAME}/1", tip)
+
+        inventory = build_inventory(repo, BranchesConfig(), cache_path=None)
+
+        assert not [name for name in inventory.records if "reaped" in name]

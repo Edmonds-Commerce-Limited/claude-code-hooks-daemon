@@ -161,6 +161,7 @@ def run_reap(
     own_worktree: Path | None = None,
     process_cwds: dict[int, Path] | None = None,
     run_fn: RunGit | None = None,
+    before_reread: Callable[[Path], None] | None = None,
     **overrides: object,
 ) -> int:
     """Run ``worktree-reap --reap --whole`` with every seam the design names."""
@@ -173,6 +174,7 @@ def run_reap(
         now_fn=now if now is not None else (lambda: time.time() + LATER),
         device_of_fn=device_of if device_of is not None else real_device,
         own_worktree_fn=lambda: own_worktree,
+        before_reread_fn=before_reread,
     )
 
 
