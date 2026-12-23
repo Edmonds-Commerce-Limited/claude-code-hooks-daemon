@@ -1,0 +1,106 @@
+"""``scratch new <name> --ttl <limit>``: the only way in (Plan 00665 DESIGN-scratch-ttl.md section 2).
+
+The limit is required, there is no default, and the entry is made in the MAIN checkout's scratch
+whichever checkout the command runs in.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.daemon.cli import cmd_scratch_new
+
+_T0 = 1_800_000_000
+_SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(key, "t")
+    for key in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t@example.invalid")
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / ".gitignore").write_text("untracked/\n", encoding="utf-8")
+    _git(main, "add", ".gitignore")
+    _git(main, "commit", "-q", "-m", "Initial commit")
+    linked = tmp_path / "linked"
+    _git(main, "worktree", "add", "-q", "-b", "wt", str(linked))
+    return main, linked
+
+
+def _run(root: Path, cwd: Path, **values: object) -> int:
+    args = argparse.Namespace(
+        name="notes",
+        ttl=None,
+        ttl_hours=None,
+        purpose=None,
+        plan=None,
+        project_root=root,
+    )
+    for key, value in values.items():
+        setattr(args, key, value)
+    return cmd_scratch_new(
+        args,
+        environ={"CLAUDE_CODE_SESSION_ID": _SID},
+        cwd=cwd,
+        now=lambda: datetime.datetime.fromtimestamp(_T0, datetime.UTC),
+    )
+
+
+class TestTheLimitIsRequired:
+    def test_without_a_limit_it_is_refused_and_the_refusal_lists_the_four(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, _linked = checkouts
+
+        assert _run(main, main) == 1
+
+        err = capsys.readouterr().err
+        assert "--ttl" in err
+        assert "1m, 5m, 60m, 24h" in err
+        assert not (main / "untracked" / "scratch" / "ttl-24h").exists()
+
+    def test_an_unknown_limit_is_refused(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, _linked = checkouts
+
+        assert _run(main, main, ttl="7d") == 1
+        assert "1m, 5m, 60m, 24h" in capsys.readouterr().err
+
+
+class TestTheEntry:
+    def test_it_prints_the_absolute_stamped_path_in_the_folder_of_its_limit(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, _linked = checkouts
+
+        assert _run(main, main, ttl="60m") == 0
+
+        printed = Path(capsys.readouterr().out.strip())
+        assert printed == main / "untracked" / "scratch" / "ttl-60m" / f"{_T0}-notes"
+        assert printed.is_dir()
+
+    def test_from_a_linked_worktree_it_is_made_in_the_main_checkouts_scratch(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, linked = checkouts
+
+        assert _run(linked, linked, ttl="5m") == 0
+
+        printed = Path(capsys.readouterr().out.strip())
+        assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
+        assert not (linked / "untracked" / "scratch").exists()
