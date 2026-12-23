@@ -92,9 +92,13 @@ class TestASessionDirectoryNamedAfterTheCallerInAnotherWorktree:
         self, gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """RED now: the verdict is the name, never the two old plain files it holds."""
-        _code, shown = _retire(gp, worktree, [], capsys)
-        assert "run-1.log" in shown or "run-2.log" in shown or _SESSION in shown, shown
+        code, shown = _retire(gp, worktree, [], capsys)
         assert _OWN_TEXT not in shown, shown
+        for name in ("run-1.log", "run-2.log"):
+            assert f"disposed {_SESSION}/{name} (deleted" in shown, shown
+        assert code == 0, shown
+        assert not (worktree / "untracked" / "scratch" / _SESSION / "run-1.log").exists()
+        assert not (worktree / "untracked" / "scratch" / _SESSION / "run-2.log").exists()
 
     def test_a_named_entry_inside_it_is_retired(
         self, gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
