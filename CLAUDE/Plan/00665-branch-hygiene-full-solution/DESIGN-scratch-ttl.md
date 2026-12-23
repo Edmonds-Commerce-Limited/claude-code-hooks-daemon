@@ -79,6 +79,11 @@ real temporary tree.
 01. **Age is the time the sweep first saw the entry, not its mtime.** A small first-seen record per entry
     path catches a `mv`, a `cp -p` or a `tar -x` that keeps an old mtime. The sweep removes an entry when
     its first-seen time is past its folder's limit. Answers point 5.
+    - It stays a mechanical record. There is one small JSON file per folder, `<folder>/.first-seen`, mapping
+      each top-level name to the time the sweep first listed it, and nothing else. It is rewritten
+      atomically each run, it drops names that are gone, and it is never swept itself.
+    - A lost or unreadable record means every entry in that folder ages from NOW, never earlier. Losing it
+      can only delay a removal by one limit, never bring one forward.
 02. **One session directory per UTC day.** It is `ttl-24h/s-<YYYYMMDD>-<session id>`. A session lasting
     days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
     long session never loses the directory it is writing in. Answers point 1.
