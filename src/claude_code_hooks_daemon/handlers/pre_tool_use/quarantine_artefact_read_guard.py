@@ -14,19 +14,23 @@ This handler enforces the boundary by PATTERN, not trust:
 - ``Read``/``Edit``/``Grep``/``NotebookEdit`` on a path matching a configured
   quarantined-artefact glob (default seed: ``*-opus-security-DETAIL*``) are
   DENIED.
-- Any Bash command whose SHAPE reveals file content (``cat``, ``head``,
-  ``tail``, ``less``, ``more``, ``grep``/``egrep``/``fgrep``/``rg``,
-  ``strings``, ``xxd``/``hexdump``/``od``, ``awk``, or an interpreter
-  one-liner) mentioning such a path is DENIED.
+- A Bash command is judged by the FILE IT NAMES, not by its verb: a word in any
+  simple command (top level, a shell ``-c`` body, a substitution) that resolves
+  to such a path, literally or by a glob the index expands, is DENIED whatever
+  the verb. The exceptions are (E1) a verb that only names a file
+  (:data:`~claude_code_hooks_daemon.utils.named_file_reads.NO_CONTENT_VERBS`,
+  ``git add``/``git rm``) while its stdout goes nowhere a shell could run or
+  read, (E2) the target of an output redirect, and (E3) here-string and heredoc
+  text, which is data unless the receiver executes it. An input redirect
+  (``< FILE``) is always a read, and ``git add -p``/``-i``/``-e`` is denied.
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so ``Write`` is never checked, and a Bash command that AUTHORS the path
 (``cat > file <<EOF`` with a redirect) is not treated as a reveal. The
-subagent also owns the entire git cycle for its own artefacts (handover
-§2.4), so `git add`/`git commit`/`git push` mentioning the path are not
-revealing shapes either — that channel is `flaggable_content_channel_guard`'s
-narrower job (``git diff``/``show``/``log -p``/``add -p``), configured
-against its own path list.
+subagent also owns the git cycle for its own artefacts (handover §2.4), so
+`git add`/`git rm` naming the path are allowed; the content-revealing git
+commands (``git diff``/``show``/``log -p``) name it and are denied here too,
+and `flaggable_content_channel_guard` judges them against its own path list.
 
 Ships DISABLED but PRE-SEEDED: unlike ``flaggable_work_advisor``, the marker
 tokens are a project-independent convention, so enabling this handler works
@@ -59,9 +63,9 @@ from claude_code_hooks_daemon.utils import (
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
-from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
+from claude_code_hooks_daemon.utils.named_file_reads import SegmentReading, read_segment
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
@@ -76,13 +80,15 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     VariableStates,
     expand_known_variables,
     mask_quoted,
-    split_unquoted,
+    split_unquoted_spans,
     variable_states,
 )
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     nested_command_strings,
     simple_commands,
+    substitution_bodies,
+    unquote,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,44 +173,6 @@ _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
     ToolName.GREP: _FIELD_PATH,
 }
 
-# Bash verbs whose fundamental purpose is PRINTING file content. `tee` is
-# deliberately absent -- its whole purpose is writing/echoing to a file, so
-# treating it as revealing would deny the subagent's own authoring route.
-_REVEALING_BASH_VERBS: Final[tuple[str, ...]] = (
-    "cat",
-    "head",
-    "tail",
-    "less",
-    "more",
-    "grep",
-    "egrep",
-    "fgrep",
-    "rg",
-    "strings",
-    "xxd",
-    "hexdump",
-    "od",
-    "awk",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "node",
-)
-
-# Precompiled once at import time: `compile_command_name_pattern` (shared with
-# every other command-anchored handler in this codebase, e.g. destructive_git,
-# sudo_pip) tolerates the same respellings this project already defends
-# against elsewhere -- a path-qualified binary (`/usr/bin/cat`) and an `env`/
-# `VAR=value` prefix -- so a wrapper spelling cannot walk past this deny the
-# way `git -C` once walked past destructive_git.
-_REVEALING_VERB_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
-    (verb, compile_command_name_pattern(verb)) for verb in _REVEALING_BASH_VERBS
-)
-
-# `cat` is the one verb that is ALSO a common authoring idiom
-# (`cat > file <<EOF`). When a redirect marker is present anywhere in the
-# segment, treat the whole segment as authoring rather than revealing.
 #: A glob under a directory a variable names: ``$P/*``, ``"$P"/*``, ``${P}/*.md``.
 _VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
     r"""\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)["']?[^\s;&|<>]*[*?\[]"""
@@ -212,9 +180,17 @@ _VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
 _GLOB_CHARACTERS: Final[str] = "*?["
 #: Deepest chain of shells handing code to shells whose bodies are read as commands.
 _MAX_NESTED_SHELLS: Final[int] = 8
-_AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
-_REDIRECT_MARKER: Final[str] = ">"
-_CAT_VERBS: Final[frozenset[str]] = frozenset({_AMBIGUOUS_WRITE_VERB})
+#: A pipe after a group, loop or subshell: its stdout reaches a pipe from any command inside.
+_GROUP_PIPE: Final[re.Pattern[str]] = re.compile(r"(?:[})]|\bdone|\bfi|\besac)\s*\|(?!\|)")
+_CLOBBER_REDIRECT: Final[str] = ">|"
+_OUTPUT_REDIRECT: Final[str] = ">"
+#: Why a Bash reach is denied: the file is named, whatever the verb.
+_NAMED_CAUSE: Final[str] = (
+    "Cause: a quarantined file is named in this command (or an interactive `git add` could "
+    "show one). The guard judges a command by the file it names, not by its verb; the file "
+    "is quarantined, so its content is never read into this context. Its summary is the "
+    "paired `*-opus-security-SUMMARY*` artefact."
+)
 
 
 class _UnplacedOperandsError(Exception):
@@ -623,51 +599,50 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         patterns: tuple[str, ...],
         cwd: str | None = None,
     ) -> str | None:
-        """First quarantine glob mentioned by a content-REVEALING segment, or None."""
+        """First quarantine glob a segment names as a file it reads, or None.
+
+        A command is judged by the file it names, not by its verb (see the module
+        docstring): what a segment reads by name is :func:`read_segment`'s answer.
+        """
         if not command:
             return None
         glob_unjudged = False
         unknown_directories: list[str] = []
         states = variable_states(command)
         for segment in _segments(command):
-            for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
-                if not verb_pattern.search(segment):
-                    continue
-                if (
-                    verb == _AMBIGUOUS_WRITE_VERB
-                    and _REDIRECT_MARKER in segment
-                    and not _cat_names_a_file(segment)
-                ):
-                    # `cat > file <<EOF ...` AUTHORS the file: only stdin or a
-                    # heredoc feeds it. A cat that names a file operand reads it.
-                    continue
-                # `find_protected_mention_strict`, not the plain heuristic
-                # variant: an ordinary glob like `docs/*.md` must not deny a
-                # ordinary Bash command just because it COULD glob-expand to
-                # a quarantine artefact name -- only when it actually does,
-                # on disk (canary-php-qa-ci-upgrade-26-08-30.md, Finding 6).
-                # `secret_file_guard` keeps the heuristic-only variant
-                # deliberately, since a false positive there is far cheaper
-                # than the false negative it guards against.
-                index = self._index(patterns)
-                # A variable the command sets is read as its value, in each
-                # state of the command, and any form that matches denies.
-                for form in _segment_forms(segment, states):
+            if segment.reading.interactive_add:
+                # `git add -p` shows hunks of any changed file, so it can print an artefact.
+                return patterns[0]
+            judged = segment.reading.judged
+            if not judged:
+                continue
+            # `find_protected_mention_strict`, not the plain heuristic
+            # variant: an ordinary glob like `docs/*.md` must not deny a
+            # ordinary Bash command just because it COULD glob-expand to
+            # a quarantine artefact name -- only when it actually does,
+            # on disk (canary-php-qa-ci-upgrade-26-08-30.md, Finding 6).
+            # `secret_file_guard` keeps the heuristic-only variant
+            # deliberately, since a false positive there is far cheaper
+            # than the false negative it guards against.
+            index = self._index(patterns)
+            # A variable the command sets is read as its value, in each
+            # state of the command, and any form that matches denies; the words
+            # as the shell spells them (quotes and backslashes removed) are judged too.
+            for text in dict.fromkeys((judged, segment.reading.spelled)):
+                for form in _segment_forms(text, states):
                     mention = sfm.find_protected_mention_strict(
                         form, patterns, cwd=cwd, index=index
                     )
                     if mention is not None:
                         return mention
-                # Where such a glob lands is not known, so it cannot be judged: it is
-                # allowed with an advisory once nothing else denies the command.
-                for known in (states.succeeded, states.failed):
-                    unknown_directories.extend(
-                        _unknown_directory_globs(expand_known_variables(segment, known))
-                    )
-                # With no index the glob was never expanded: say so.
-                glob_unjudged = glob_unjudged or (
-                    index is None and sfm.has_name_agnostic_glob(segment)
+            # Where such a glob lands is not known, so it cannot be judged: it is
+            # allowed with an advisory once nothing else denies the command.
+            for known in (states.succeeded, states.failed):
+                unknown_directories.extend(
+                    _unknown_directory_globs(expand_known_variables(judged, known))
                 )
+            # With no index the glob was never expanded: say so.
+            glob_unjudged = glob_unjudged or (index is None and sfm.has_name_agnostic_glob(judged))
         # A recursive search reads every artefact under its roots without
         # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
         # script or program run counts too (GitHub #911): its text is never read.
@@ -750,6 +725,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         message += f"\n\nMatched glob: `{pattern}`"
         if detail != pattern:
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
+        elif hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+            message += "\n\n" + _NAMED_CAUSE
 
         if cause is None and detail != pattern:
             # A give-up route that set no cause (a newer one) still never logs null (#1037).
@@ -894,42 +871,55 @@ def _unknown_directory_globs(form: str) -> list[str]:
     ]
 
 
-def _cat_names_a_file(segment: str) -> bool:
-    """Whether a ``cat`` in ``segment`` has a file operand, so that it reads rather than authors.
+class _Segment(NamedTuple):
+    """One command of the call and what it reads by name."""
 
-    Option words, a lone ``-`` (stdin) and redirections with their targets are not file
-    operands; after ``--`` every word is one.
-    """
-    for command in simple_commands(segment, known_verbs=_CAT_VERBS):
-        if command.verb != _AMBIGUOUS_WRITE_VERB:
-            continue
-        options_ended = False
-        for operand in command.file_operands:
-            if not options_ended and operand == "--":
-                options_ended = True
-            elif options_ended or not (operand.startswith("-")):
-                return True
-    return False
+    text: str
+    reading: SegmentReading
 
 
-def _segments(command: str, depth: int = 0) -> list[str]:
-    """Command segments: statements, then pipe/&&/|| spans within each, then the same of
-    the code a shell is handed (``bash -c '...'``), which runs its commands as top level does.
+def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> list[_Segment]:
+    """The commands of ``command`` with what each reads: statements, then pipe/&&/|| spans
+    within each, then the same of every body run as code (a shell ``-c`` body, an ``eval``,
+    a substitution, a here-string handed to a receiver that may run it).
 
     Mirrors ``flaggable_content_channel_guard``'s decomposition (itself
     matching ``verification_result_gate``) so every Plan 00278 command-shape
-    guard agrees on what one "command" is. The verb patterns are anchored at the
-    start of a segment, so a verb inside a quoted ``-c`` body is only seen once the
-    body is a segment of its own.
+    guard agrees on what one "command" is.
+
+    ``output_escapes`` is whether the stdout of ``command`` reaches a pipe or a
+    substitution: a body inherits it, and so does every segment before a pipe or in a
+    group that is piped.
     """
-    segments: list[str] = []
-    for statement in split_statements(command, heredoc_bodies_executable=True):
-        segments.extend(split_unquoted(statement, SPAN_SEPARATORS))
-    kept = [segment.strip() for segment in segments if segment.strip()]
+    escapes = output_escapes or _GROUP_PIPE.search(command) is not None
+    texts: list[tuple[str, bool]] = []
+    for raw_statement in split_statements(command, heredoc_bodies_executable=True):
+        # `>|` is one output redirect (noclobber override), not a pipe after `>`.
+        statement = raw_statement.replace(_CLOBBER_REDIRECT, _OUTPUT_REDIRECT)
+        for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
+            text = statement[start:end].strip()
+            if text:
+                piped = statement.startswith("|", end) and not statement.startswith("||", end)
+                texts.append((text, escapes or piped))
+    found = [_Segment(text, read_segment(text, output_escapes=piped)) for text, piped in texts]
     if depth >= _MAX_NESTED_SHELLS:
-        return kept
-    for segment in list(kept):
-        for simple in simple_commands(segment, known_verbs=SHELL_INTERPRETERS):
-            for body in nested_command_strings(simple):
-                kept.extend(_segments(body, depth + 1))
-    return kept
+        return found
+    for (_text, piped), segment in zip(texts, list(found), strict=True):
+        found.extend(_run_as_code(segment, piped, depth))
+    return found
+
+
+def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
+    """The segments of every body ``segment`` hands to a shell to run."""
+    bodies = [
+        (body, output_escapes)
+        for simple in simple_commands(segment.text, known_verbs=SHELL_INTERPRETERS)
+        for body in nested_command_strings(simple)
+    ]
+    bodies.extend((body, True) for body in substitution_bodies(segment.text))
+    bodies.extend((unquote(word), output_escapes) for word in segment.reading.stdin_code)
+    return [
+        found
+        for body, escapes in bodies
+        for found in _segments(body, depth + 1, output_escapes=escapes)
+    ]

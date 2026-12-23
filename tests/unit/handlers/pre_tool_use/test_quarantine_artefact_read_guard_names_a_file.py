@@ -66,18 +66,14 @@ def _judge(
     return _said(handler, _fill(template, root), root)
 
 
-def _assert_denied(
-    handler: QuarantineArtefactReadGuardHandler, root: Path, template: str
-) -> None:
+def _assert_denied(handler: QuarantineArtefactReadGuardHandler, root: Path, template: str) -> None:
     decision, said = _judge(handler, root, template)
     assert decision == Decision.DENY, said
     assert _DENY_RULE in said, said
     assert _GIVE_UP_CAUSE not in said, said
 
 
-def _assert_allowed(
-    handler: QuarantineArtefactReadGuardHandler, root: Path, template: str
-) -> None:
+def _assert_allowed(handler: QuarantineArtefactReadGuardHandler, root: Path, template: str) -> None:
     decision, said = _judge(handler, root, template)
     assert decision == Decision.ALLOW, said
 
@@ -366,7 +362,9 @@ class TestReadersOffTheOldVerbListAreDeniedByTheName:
     ) -> None:
         _assert_denied(handler, project, f"{verb} @A@")
 
-    def test_dd_if_is_denied(self, handler: QuarantineArtefactReadGuardHandler, project: Path) -> None:
+    def test_dd_if_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
         _assert_denied(handler, project, "dd if=@A@ bs=1k")
 
     def test_a_relative_name_is_denied_from_the_project_directory(
