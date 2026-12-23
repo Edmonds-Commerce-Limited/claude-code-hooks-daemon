@@ -1,3 +1,7 @@
+SUPERSEDED FOR SCRATCH by the owner's ruling of 2026-12-23: see [DESIGN-scratch-ttl.md](DESIGN-scratch-ttl.md). Every
+hold, archive, sealed-hold, verdict and expiry section below no longer applies. What survives here is the worktree
+rule only: done tests 1a to 1h, the filesystem checks (2), the A1 pins, the A5 lock and the foreign-side rule (7).
+
 Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was reviewed adversarially
 (nine points, R) and by the coordinator (three, C); each is answered inline, marked \[R<n>\] or \[C<n>\].
 
