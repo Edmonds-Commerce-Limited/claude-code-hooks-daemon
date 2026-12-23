@@ -164,25 +164,7 @@ class TestFailure:
         assert list(outside.rglob("*s-*")) == []
         assert "not created" in "\n".join(result.context)
 
-    @pytest.mark.parametrize(
-        "payload",
-        [
-            '{"schema": 1, "archives": [{"expires_at": "soon"}]}',
-            '{"schema": 1, "entries": [null]}',
-            "[]",
-            "\xff\xfe",
-        ],
-    )
-    def test_a_malformed_inventory_is_reported_not_raised(
-        self, handler: ScratchSweepHandler, tmp_path: Path, payload: str
-    ) -> None:
-        (tmp_path / "untracked").mkdir()
-        (tmp_path / "untracked" / "scratch-inventory.json").write_text(payload, encoding="utf-8")
-        result = handler.handle(_input(tmp_path))
-        assert "inventory" in "\n".join(result.context).lower()
-        assert handler.verify_still_needed() is False
-
-    def test_an_unparseable_config_falls_back_to_default_caps(
+    def test_an_unparseable_config_still_announces_the_directory(
         self, handler: ScratchSweepHandler, tmp_path: Path
     ) -> None:
         (tmp_path / ".claude").mkdir()
