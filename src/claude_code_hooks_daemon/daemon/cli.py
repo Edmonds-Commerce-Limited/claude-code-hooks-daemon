@@ -7813,10 +7813,10 @@ def cmd_scratch_retire(
     )
 
     worktree = getattr(args, "worktree", None)
-    if bool(args.entries) == bool(worktree):
+    if not args.entries and not worktree:
         print(
-            "scratch retire: refused: name entries of this session's scratch, or --worktree "
-            "<path>, and not both",
+            "scratch retire: refused: name entries of this session's scratch, or give "
+            "--worktree <path> (with entry names to remove plain content from it)",
             file=sys.stderr,
         )
         return 1
@@ -7862,9 +7862,10 @@ def _scratch_retire_worktree(
     process_cwds: Callable[[], Mapping[int, Path]] | None,
     own_session: str,
 ) -> int:
-    """``scratch retire --worktree <path>``: dispose of a finished worktree's scratch (GitHub #596).
+    """``scratch retire --worktree <path> [entry ...]``: dispose of a finished worktree's scratch (#596).
 
-    Prints one line per entry (top-level ``session/entry`` names only, never a path inside
+    Plain content is kept unless named (GitHub #1091): each ``entry`` is the caller's value
+    call that it may go. Prints one line per entry (top-level ``session/entry`` names only, never a path inside
     an entry) and, after a real run, the top of what still blocks a plain worktree removal.
     The caller's own session directory in the worktree is kept, as is any live one.
     """
@@ -7877,6 +7878,8 @@ def _scratch_retire_worktree(
         dry_run=args.dry_run,
         process_cwds=process_cwds,
         own_session=own_session or None,
+        named=tuple(args.entries),
+        allow_young=bool(getattr(args, "now", False)),
     )
     for line in result.lines:
         # A refusal of the worktree itself is an error; a kept entry is a result.
@@ -16842,15 +16845,22 @@ def build_parser() -> argparse.ArgumentParser:
         "are deleted unread and named only by their top-level entry, and nested fixture "
         "repositories go only when every commit in them is already in the project's history. "
         "Plain content you wrote yourself (files, links, directories; no repository of any "
-        "shape; one filesystem) is removed too, once nothing in it has changed for five "
-        "minutes (--now waives that); the TTL sweep never removes it. Removal is final: there "
+        "shape; one filesystem) is kept unless you name it, on both routes: only an entry "
+        "named on the command line is removed, once nothing in it has changed for five "
+        "minutes (--now waives that); the TTL sweep never removes it. Naming is your value "
+        'call: it overrides "covered by no proof" and nothing else, so a tracked reference, '
+        "a live, protected or stuck entry, a keep marker, a repository, an entry that is "
+        "itself a link, a session directory and content that looks like credentials still "
+        "refuse; links inside a named entry are removed as links, never followed. With "
+        "--worktree an entry is a top-level name or <session>/<entry>. Removal is final: there "
         "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(
         "entries",
         nargs="*",
         metavar="entry",
-        help="An entry name in this session's scratch directory (not with --worktree)",
+        help="An entry to remove: a name in this session's scratch directory, or with "
+        "--worktree a top-level name or <session>/<entry> of that worktree's scratch",
     )
     parser_scratch_retire.add_argument(
         "--worktree",

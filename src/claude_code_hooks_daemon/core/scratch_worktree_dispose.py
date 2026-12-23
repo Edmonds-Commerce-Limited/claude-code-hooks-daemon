@@ -33,6 +33,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -46,13 +47,16 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     scratch_relative_root,
 )
 from claude_code_hooks_daemon.core.scratch_liveness import PROC_ROOT
+from claude_code_hooks_daemon.core.scratch_own_plain import newest_change_seconds
 from claude_code_hooks_daemon.core.scratch_retire import (
+    _delete_plain,
     _Root,
+    _young_refusal,
     delete_entries,
     held_description,
     judge_scratch_root,
 )
-from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME, is_session_dir_name
 from claude_code_hooks_daemon.core.scratch_sweep import (
     EntryRow,
     SweepReport,
@@ -77,6 +81,10 @@ CREDENTIAL_STORE_DIRS: Final[frozenset[str]] = frozenset({".aws", ".ssh", ".gnup
 #: The most nodes one entry's name scan visits; past it the entry is left to the sweep's verdict.
 CREDENTIAL_SCAN_MAX_NODES: Final[int] = 100_000
 _PROBE_NAME: Final[str] = "an-ordinary-scratch-entry"
+#: Why the caller's own session directory is held; a named entry inside it may still go.
+_OWN_SESSION_TEXT: Final[str] = "is the calling session's own"
+#: What a named plain removal's event line says about who chose it.
+NAMED_BY_CALLER: Final[str] = "named by caller"
 
 
 @dataclass(frozen=True)
@@ -307,7 +315,12 @@ def _hideable(path: Path) -> bool:
 
 
 def _credentials_pass(
-    sources: ScratchSources, root: Path, skip: frozenset[str], *, dry_run: bool
+    sources: ScratchSources,
+    root: Path,
+    skip: frozenset[str],
+    *,
+    dry_run: bool,
+    only: Mapping[str, frozenset[str]] | None = None,
 ) -> _Credentials:
     """Find credentials-looking paths by name alone, so the sweep never reads them.
 
@@ -316,9 +329,12 @@ def _credentials_pass(
     sweep's proofs on the rest, and deleted whole only when those prove it DISPOSABLE. An entry
     that is a link, holds a repository marker or a keep marker anywhere, or whose scan could
     not finish is left to the sweep entirely. Session directories in ``skip`` are not looked
-    into. Nothing inside an entry is ever printed.
+    into. A session directory in ``only`` is looked into for the named entries alone (the
+    caller's own session directory, where only what the caller names may go). Nothing inside an
+    entry is ever printed.
     """
     patterns = _protected_patterns(root, sources.config)
+    narrowed = only or {}
     lines: list[DisposeLine] = []
     hidden: set[str] = set()
     masked: set[str] = set()
@@ -328,6 +344,9 @@ def _credentials_pass(
         for name, is_dir in sorted(_listing(directory)):
             if container_file(name) or (directory == root and is_session_dir_name(name) and is_dir):
                 continue
+            if directory != root and directory.name in narrowed:
+                if name not in narrowed[directory.name]:
+                    continue
             path = directory / name
             if path.is_symlink():
                 continue
@@ -407,6 +426,85 @@ def _held_text(row: EntryRow) -> str:
     return text
 
 
+@dataclass(frozen=True)
+class _Named:
+    """What the caller named on this run, and what a named removal needs."""
+
+    #: Labels (``entry`` or ``session/entry``) the caller named and that passed validation.
+    labels: frozenset[str]
+    worktree: Path
+    allow_young: bool = False
+    #: Why the session directory of a named entry now holds it (read at the last moment).
+    guard: Callable[[], str] | None = None
+
+
+def _named_text(row: EntryRow) -> str:
+    """Why a named entry is refused: the verdict's reason, and why it is not plain content."""
+    text = f"refused, {_held_text(row)}"
+    if row.plain_why and pending_verdict(row) is Verdict.UNCERTAIN:
+        text += f"; not plain content: {row.plain_why}"
+    return text
+
+
+def _newest_change(nodes: Sequence[Any]) -> str:
+    """The newest change of ``nodes`` as a UTC time, for the caller's value call."""
+    stamp = datetime.fromtimestamp(newest_change_seconds(tuple(nodes)), tz=UTC)
+    return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _named_plain_line(
+    sources: ScratchSources,
+    row: EntryRow,
+    label: str,
+    named: _Named,
+    found: _Credentials,
+    *,
+    dry_run: bool,
+) -> tuple[DisposeLine | None, bool]:
+    """``(line, remove)`` for a named entry the verdict holds; ``remove`` when it may go now.
+
+    Naming overrides "covered by no proof" and nothing else: only an UNCERTAIN entry whose
+    content is all plain, with no credentials-looking part hidden, and not too young.
+    """
+    if not row.walk_complete or pending_verdict(row) is not Verdict.UNCERTAIN or not row.plain_nodes:
+        return DisposeLine(label, False, _named_text(row)), False
+    if label in found.masked:
+        why = "refused, credentials-looking parts: not eligible for named plain removal"
+        return DisposeLine(label, False, why), False
+    young = _young_refusal(row, sources.wall_clock(), named.allow_young)
+    if young:
+        return DisposeLine(label, False, f"refused: {young}"), False
+    if dry_run:
+        text = (
+            f"would retire {label} ({NAMED_BY_CALLER}, named plain content, "
+            f"{len(row.plain_nodes)} path(s), newest change {_newest_change(row.plain_nodes)})"
+        )
+        return DisposeLine(label, True, text), False
+    return None, True
+
+
+def _remove_named_plain(
+    sources: ScratchSources, root: Path, directory: Path, row: EntryRow, named: _Named
+) -> DisposeLine:
+    """Remove the judged inventory of a named plain entry; the event line says who named it."""
+    label = _label(root, directory, row.name)
+    line = _delete_plain(
+        sources,
+        directory,
+        row.name,
+        row.plain_nodes,
+        label=label,
+        described=f"{NAMED_BY_CALLER}, named plain content",
+        event_extra={
+            "worktree": str(named.worktree),
+            "label": label,
+            "note": NAMED_BY_CALLER,
+        },
+        guard=named.guard if directory != root else None,
+    )
+    return DisposeLine(label, line.retired, line.text)
+
+
 def _dispose_rows(
     sources: ScratchSources,
     root: Path,
@@ -415,16 +513,19 @@ def _dispose_rows(
     found: _Credentials,
     *,
     dry_run: bool,
+    named: _Named | None = None,
 ) -> list[DisposeLine]:
     """Judge ``rows`` of ``directory``; delete the DISPOSABLE ones, keep (and explain) the rest.
 
     An entry in ``found.masked`` was judged with its credentials-looking parts hidden and
     unread; it goes whole only because everything else in it was proved. An entry in
-    ``found.pinned`` is kept whatever the verdict.
+    ``found.pinned`` is kept whatever the verdict. A row the caller named, whose verdict holds
+    it only because no proof covers it, goes when it is all plain (:func:`_named_plain_line`).
     """
     masked = found.masked
     lines: list[DisposeLine] = []
     deletable: list[str] = []
+    plain: list[EntryRow] = []
     holders = {row.name: row.releasable_worktrees for row in rows if row.releasable_worktrees}
 
     def unread(label: str) -> str:
@@ -435,11 +536,20 @@ def _dispose_rows(
         if label in found.pinned:
             lines.append(DisposeLine(label, False, _PINNED_TEXT))
         elif not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
-            lines.append(DisposeLine(label, False, f"kept, {_held_text(row)}"))
+            if named is None or label not in named.labels:
+                lines.append(DisposeLine(label, False, f"kept, {_held_text(row)}"))
+                continue
+            line, remove = _named_plain_line(sources, row, label, named, found, dry_run=dry_run)
+            if remove:
+                plain.append(row)
+            elif line is not None:
+                lines.append(line)
         elif dry_run:
             lines.append(DisposeLine(label, True, f"would dispose {label}{unread(label)}"))
         else:
             deletable.append(row.name)
+    if named is not None:
+        lines.extend(_remove_named_plain(sources, root, directory, row, named) for row in plain)
     if deletable:
         outcome = delete_entries(
             sources, directory, deletable, holders, reason=DISPOSE_EVENT_REASON
@@ -463,7 +573,7 @@ def _held_sessions(sources: ScratchSources, root: Path, own_session: str | None)
     for session in _containers(root):
         sources.discard_shared_reading()
         if own_session and is_session_dir_of(session.name, own_session):
-            held[session.name] = "is the calling session's own"
+            held[session.name] = _OWN_SESSION_TEXT
         elif keep_marker_present(session, root):
             held[session.name] = "has a keep marker"
         elif sources.container_live(resolved, relative, session.name) or _worked_in(
@@ -587,6 +697,123 @@ def _remove_session(
     return DisposeLine(session.name, True, "removed the empty session directory")
 
 
+def _name_shape(name: str) -> tuple[str, str, str]:
+    """``(session, entry, "")`` for a name of one label or ``<session>/<entry>``; else ``("", "", why)``.
+
+    ``session`` is "" for a top-level name. Nothing is read from disk here.
+    """
+    if not name or "\0" in name:
+        return "", "", "not a usable entry name"
+    if name.startswith("/"):
+        return "", "", "an absolute path is never followed"
+    parts = name.split("/")
+    if "" in parts:
+        return "", "", "an empty part in the name"
+    if any(part in {".", ".."} for part in parts):
+        return "", "", "a '.' or '..' part is never followed"
+    if len(parts) > 2:
+        return "", "", "name one entry, or <session>/<entry>: nothing deeper"
+    session, entry = ("", parts[0]) if len(parts) == 1 else (parts[0], parts[1])
+    if container_file(entry):
+        return "", "", "session record"
+    if session and not is_session_dir_name(session):
+        return "", "", f"{session} is not a session directory"
+    if not session and is_session_dir_name(entry):
+        return "", "", "a session directory, see #1073"
+    return session, entry, ""
+
+
+def _on_disk_problem(root: Path, session: str, entry: str) -> str:
+    """Why the named target cannot be taken from what ``lstat`` shows; "" when nothing says so."""
+    directory = root / session if session else root
+    for place, kind in ((directory, "session directory"), (directory / entry, "entry")):
+        try:
+            info = os.lstat(place)
+        except FileNotFoundError as exc:
+            log_and_continue(logger, exc, reason=f"{kind} not found", level=logging.DEBUG)
+            return "not found"
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{kind} unreadable", level=logging.DEBUG)
+            return f"unreadable: {type(exc).__name__}"
+        if stat.S_ISLNK(info.st_mode):
+            return f"the {kind} is a link: never followed or removed"
+        if kind == "session directory" and not stat.S_ISDIR(info.st_mode):
+            return "not a session directory"
+        if kind == "entry" and stat.S_ISDIR(info.st_mode) and _holds_record(place):
+            # A session record makes it a session directory, whatever its name: never whole.
+            return "a session directory, see #1073"
+    if not path_is_relative_to((directory / entry).resolve(), root.resolve()):
+        return "resolves outside this worktree's scratch"
+    return ""
+
+
+def _holds_record(directory: Path) -> bool:
+    """True when ``directory`` holds a session record (any kind of entry by that name)."""
+    try:
+        os.lstat(directory / MANIFEST_NAME)
+    except FileNotFoundError as exc:
+        log_and_continue(logger, exc, reason="no session record", level=logging.DEBUG)
+        return False
+    except OSError as exc:
+        # Unreadable is not proof of absence: treat it as holding one, so it is kept.
+        log_and_continue(logger, exc, reason="session record unreadable, kept")
+        return True
+    return True
+
+
+def _named_targets(
+    root: Path,
+    names: Sequence[str],
+    held: Mapping[str, str],
+) -> tuple[dict[str, tuple[str, str]], list[DisposeLine]]:
+    """``({label: (session, entry)}, refusals)`` for the names the caller gave.
+
+    A refused name is one line with its reason and goes no further. A name inside a session
+    directory that is held is refused unless it is the calling session's own (and not
+    keep-marked), the same evidence ``_held_sessions`` reads.
+    """
+    targets: dict[str, tuple[str, str]] = {}
+    refusals: list[DisposeLine] = []
+    for name in dict.fromkeys(names):
+        session, entry, why = _name_shape(name)
+        why = why or _on_disk_problem(root, session, entry)
+        if not why and session:
+            hold = held.get(session, "")
+            if hold == _OWN_SESSION_TEXT:
+                why = "session directory has a keep marker" if _marked(root, session) else ""
+            elif hold:
+                why = f"session directory {hold}"
+        if why:
+            refusals.append(DisposeLine(name, False, f"refused: {why}"))
+        else:
+            targets[name] = (session, entry)
+    return targets, refusals
+
+
+def _marked(root: Path, session: str) -> bool:
+    return keep_marker_present(root / session, root)
+
+
+def _session_guard(
+    sources: ScratchSources, root: Path, session: Path, *, own: bool
+) -> Callable[[], str]:
+    """The last-moment read of ``session``: a keep marker, and for another session, a live one."""
+
+    def hold() -> str:
+        if _marked(root, session.name):
+            return "session directory has a keep marker"
+        sources.discard_shared_reading()
+        resolved, relative = scratch_relative_root(sources, _Root(root))
+        if not own and (
+            sources.container_live(resolved, relative, session.name)
+            or _worked_in(sources.cwds(), session)
+        ):
+            return "session directory is in use"
+        return ""
+
+    return hold
+
+
 def _sections(report: SweepReport, root: Path) -> list[tuple[Path, Sequence[EntryRow]]]:
     """``(directory, rows)`` for the root's own entries and for each session directory's."""
     subs = {Path(sub.root).name: sub for sub in report.sessions}
@@ -610,8 +837,14 @@ def dispose_worktree_scratch(
     proc_root: Path | None = None,
     own_pid: int | None = None,
     own_session: str | None = None,
+    named: Sequence[str] = (),
+    allow_young: bool = False,
 ) -> DisposeResult:
     """Dispose of everything in ``worktree``'s own scratch that is proven to hold no value.
+
+    Plain content is kept unless the caller names it. A named entry (``entry`` or
+    ``<session>/<entry>``) that the verdict holds only because no proof covers it, and whose
+    content is all plain, is removed too; naming overrides that and nothing else.
 
     Args:
         repo: The project root (any checkout of it); the worktree must be registered there.
@@ -627,7 +860,10 @@ def dispose_worktree_scratch(
         git_runner: Replaces the git runner (tests).
         proc_root: Replaces ``/proc`` (tests).
         own_pid: Replaces this process's pid (tests).
-        own_session: The calling session's id; its session directory in the worktree is kept.
+        own_session: The calling session's id; its session directory in the worktree is kept,
+            apart from entries the caller names inside it.
+        named: Entries the caller names, each a value call that plain content may go.
+        allow_young: Also remove named plain content changed in the last five minutes.
 
     Returns:
         One line per entry judged (or one refusal line) and what still blocks a plain removal.
@@ -686,17 +922,44 @@ def dispose_worktree_scratch(
     if process:
         return _refused(str(worktree), process)
     held = _held_sessions(sources, root, own_session)
-    found = _credentials_pass(sources, root, frozenset(held), dry_run=dry_run)
-    lines = list(found.lines)
+    targets, refusals = _named_targets(root, named, held)
+    # The calling session's own directory is held, but an entry named inside it may go.
+    own_named: dict[str, frozenset[str]] = {}
+    for session, entry in targets.values():
+        if held.get(session) == _OWN_SESSION_TEXT:
+            own_named[session] = own_named.get(session, frozenset()) | {entry}
+    found = _credentials_pass(
+        sources, root, frozenset(held) - frozenset(own_named), dry_run=dry_run, only=own_named
+    )
+    lines = [*refusals, *found.lines]
     judging = dataclasses.replace(sources, scandir=_hiding_scandir(scandir, found.hidden))
     report, why = judge_scratch_root(judging)
     if report is None:
         lines.append(DisposeLine(str(worktree), False, f"refused: {why}"))
         return DisposeResult(tuple(lines), _remaining(worktree, removal_blockers, dry_run))
+    labels = frozenset(targets)
     for directory, rows in _sections(report, root):
         if directory != root and directory.name in held:
-            continue
-        lines.extend(_dispose_rows(sources, root, directory, rows, found, dry_run=dry_run))
+            if directory.name not in own_named:
+                continue
+            rows = [row for row in rows if row.name in own_named[directory.name]]
+        context = _Named(
+            labels,
+            worktree,
+            allow_young,
+            None
+            if directory == root
+            else _session_guard(sources, root, directory, own=directory.name in own_named),
+        )
+        lines.extend(
+            _dispose_rows(sources, root, directory, rows, found, dry_run=dry_run, named=context)
+        )
+    judged = {line.entry for line in lines}
+    lines.extend(
+        DisposeLine(label, False, "refused: not judged: the walk did not list it")
+        for label in targets
+        if label not in judged
+    )
     gone = frozenset(line.entry for line in lines if line.disposed)
     lines.extend(_session_lines(sources, root, gone, held, dry_run=dry_run))
     return DisposeResult(tuple(lines), _remaining(worktree, removal_blockers, dry_run))

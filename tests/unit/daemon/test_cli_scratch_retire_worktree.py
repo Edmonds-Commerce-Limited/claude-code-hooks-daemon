@@ -80,11 +80,19 @@ def test_the_callers_own_session_directory_in_the_worktree_is_kept(
     assert (worktree / "untracked" / "scratch" / "s-20261201T000000Z-aaaaaaaa").exists()
 
 
-def test_entries_and_a_worktree_together_are_refused(
+def test_entries_with_a_worktree_name_entries_of_that_worktree_and_a_missing_one_is_refused(
     gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # Since #1091 names go with --worktree: they are entries of THAT worktree's scratch.
     code = cmd_scratch_retire(_args(gp, worktree, ["x.log"]), environ={})
     assert code == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_neither_entries_nor_a_worktree_is_refused(
+    gp: GitProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cmd_scratch_retire(_args(gp, None, []), environ={}) == 1
     assert "--worktree" in capsys.readouterr().err
 
 
