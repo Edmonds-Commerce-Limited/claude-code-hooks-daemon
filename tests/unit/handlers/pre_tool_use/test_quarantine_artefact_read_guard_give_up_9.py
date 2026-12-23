@@ -169,3 +169,53 @@ class TestFindingALiteralReadInsideBashCIsNotJudged:
         decision, said = _said(handler, command, project)
         assert decision == Decision.DENY, said
         assert _DENY_RULE in said, said
+
+
+class TestEveryShellBodyIsJudgedLikeTopLevel:
+    """The body of a shell ``-c`` is judged for a literal artefact read as top level is."""
+
+    @pytest.mark.parametrize("verb", ["cat", "head -n 3", "tail", "less", "grep foo", "awk 1"])
+    def test_each_revealing_verb_inside_bash_c_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path, verb: str
+    ) -> None:
+        command = _bash_c(f"{verb} {project / _PLAN / _ARTEFACT}")
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+        assert _DENY_RULE in said, said
+
+    @pytest.mark.parametrize("shell", ["sh", "dash", "zsh", "ksh", "/bin/bash", "bash -x"])
+    def test_each_shell_inside_c_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path, shell: str
+    ) -> None:
+        command = f"{shell} -c 'cat {project / _PLAN / _ARTEFACT}'"
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+
+    def test_a_cluster_flag_and_a_wrapper_are_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
+        command = f"sudo bash -lc 'cat {project / _PLAN / _ARTEFACT}'"
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+
+    def test_a_shell_inside_a_shell_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
+        inner = f"cat {project / _PLAN / _ARTEFACT}"
+        command = f"bash -c \"bash -c '{inner}'\""
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+
+    def test_a_double_quoted_body_after_other_statements_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
+        command = f'echo hi && bash -c "cat {project / _PLAN / _ARTEFACT}"'
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+
+    def test_a_body_that_names_no_artefact_stays_allowed(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
+        command = _bash_c(f"cat {project / _PLAN / 'topic-opus-security-SUMMARY.md'}")
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.ALLOW, said

@@ -79,6 +79,11 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     split_unquoted,
     variable_states,
 )
+from claude_code_hooks_daemon.utils.simple_commands import (
+    SHELL_INTERPRETERS,
+    nested_command_strings,
+    simple_commands,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +210,8 @@ _VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
     r"""\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)["']?[^\s;&|<>]*[*?\[]"""
 )
 _GLOB_CHARACTERS: Final[str] = "*?["
+#: Deepest chain of shells handing code to shells whose bodies are read as commands.
+_MAX_NESTED_SHELLS: Final[int] = 8
 _AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
 _REDIRECT_MARKER: Final[str] = ">"
 
@@ -874,14 +881,24 @@ def _unknown_directory_globs(form: str) -> list[str]:
     ]
 
 
-def _segments(command: str) -> list[str]:
-    """Top-level command segments: statements, then pipe/&&/|| spans within each.
+def _segments(command: str, depth: int = 0) -> list[str]:
+    """Command segments: statements, then pipe/&&/|| spans within each, then the same of
+    the code a shell is handed (``bash -c '...'``), which runs its commands as top level does.
 
     Mirrors ``flaggable_content_channel_guard``'s decomposition (itself
     matching ``verification_result_gate``) so every Plan 00278 command-shape
-    guard agrees on what one "command" is.
+    guard agrees on what one "command" is. The verb patterns are anchored at the
+    start of a segment, so a verb inside a quoted ``-c`` body is only seen once the
+    body is a segment of its own.
     """
     segments: list[str] = []
     for statement in split_statements(command, heredoc_bodies_executable=True):
         segments.extend(split_unquoted(statement, SPAN_SEPARATORS))
-    return [segment.strip() for segment in segments if segment.strip()]
+    kept = [segment.strip() for segment in segments if segment.strip()]
+    if depth >= _MAX_NESTED_SHELLS:
+        return kept
+    for segment in list(kept):
+        for simple in simple_commands(segment, known_verbs=SHELL_INTERPRETERS):
+            for body in nested_command_strings(simple):
+                kept.extend(_segments(body, depth + 1))
+    return kept
