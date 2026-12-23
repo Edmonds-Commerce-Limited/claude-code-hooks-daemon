@@ -743,6 +743,8 @@ class ProofSession:
     pairs: set[tuple[str, str]] = field(default_factory=set)
     #: Set before the run's last slice, so a branch it cannot settle says why.
     bound_hit: bool = False
+    #: The slices the run has started, counting the current one: the number its refusal names.
+    slices: int = 0
 
 
 def slice_bound(session: ProofSession) -> int:
@@ -998,10 +1000,13 @@ def _decide_one(
             _note_settled(name)
         except SupersededOutOfTime as exc:
             run_now = _RUN.get()
-            bound_hit = (
-                run_now is not None and run_now.session is not None and (run_now.session.bound_hit)
+            session_now = run_now.session if run_now is not None else None
+            bound_slices = (
+                session_now.slices if session_now is not None and session_now.bound_hit else None
             )
-            if not exc.shape and (_ceiling_reached(proofs.total) is not None or bound_hit):
+            if not exc.shape and (
+                _ceiling_reached(proofs.total) is not None or bound_slices is not None
+            ):
                 # A refusal at the ceiling names the branch's shape even when the slice's time
                 # was gone before the search counted it: counted here, outside the deadline.
                 holders = sum(
@@ -1025,7 +1030,7 @@ def _decide_one(
                         total=proofs.total,
                         progress=exc,
                         ceiling=_ceiling_reached(proofs.total),
-                        bound_hit=bound_hit,
+                        bound_slices=bound_slices,
                     ),
                     unproven=True,
                 )
@@ -1465,12 +1470,14 @@ def _out_of_time_refusal(
     total: float,
     progress: SupersededOutOfTime | None = None,
     ceiling: float | None = None,
-    bound_hit: bool = False,
+    bound_slices: int | None = None,
 ) -> str:
     """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
 
-    ``bound_hit`` is set in the run's last slice, taken at the slice bound
-    (:func:`slice_bound`): the run's slices made no progress, and the refusal says so.
+    ``bound_slices`` is set in the run's last slice, taken at the slice bound
+    (:func:`slice_bound`, or the caller's slice limit when that is smaller): the branch was
+    not settled within that many slices. It never says the run made no progress, because a
+    run whose holders keep moving progresses in every slice and can still reach the bound.
 
     When the search counted its holder checks (``progress``), the refusal says how many
     are recorded against the branch's tip and the branch's shape: a re-run continues from
@@ -1486,12 +1493,13 @@ def _out_of_time_refusal(
     slice up to it): a slice that long recorded nothing, so a single holder check exceeds
     it, and the refusal says so. It never blames a shared batch budget.
     """
-    if bound_hit:
+    if bound_slices is not None:
         shape = progress.shape if progress is not None and progress.shape else "shape not counted"
         return (
-            f"{name} made no progress within the slice bound: its holder checks ({shape}) did "
-            "not settle across the slices of this run, so it is refused rather than looped "
-            "on; run delete-branch again (it continues from its records) or prove it another way"
+            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
+            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
+            "is refused rather than looped on; run delete-branch again (it continues from its "
+            "records) or prove it another way"
         )
     if ceiling is not None:
         shape = progress.shape if progress is not None and progress.shape else "shape not counted"

@@ -111,7 +111,7 @@ def test_a_slice_that_records_nothing_stops_the_loop(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No progress means nothing more a re-run would do: stop instead of looping forever."""
-    monkeypatch.setattr(branch_delete_decision, "_note_recorded", lambda: None)
+    monkeypatch.setattr(branch_delete_decision, "_note_recorded", lambda _key: None)
     lines: list[str] = []
     report = _run(world, until_judged=True, progress=lines.append)
     assert len(lines) <= 2

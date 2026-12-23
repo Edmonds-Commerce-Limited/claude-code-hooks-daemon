@@ -1434,10 +1434,11 @@ def _classify_in_slices(
     budget = slice_budget
     for number in range(limit):
         # The last slice is the one the structural bound (or MAX_PROOF_SLICES, whichever is
-        # smaller) allows: live, and worded as "no progress within the slice bound".
+        # smaller) allows: live, and a branch it leaves unsettled is refused naming the count.
         last = number == limit - 1 or (until_judged and number + 1 >= slice_bound(session))
         live = live or last
         session.bound_hit = until_judged and last and number > 0
+        session.slices = number + 1
         with proof_run(
             session, live=live, budget=budget, ceiling=slice_ceiling if until_judged else None
         ) as run:
