@@ -7,8 +7,10 @@ are fixed here so the tests fail on their own assertions. The sweep is built aga
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -18,7 +20,10 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+
+logger = logging.getLogger(__name__)
 
 #: Each folder and its limit in seconds; there are no other limits (design section 1).
 TTL_FOLDERS: Final[Mapping[str, float]] = MappingProxyType(
@@ -523,8 +528,49 @@ def scratch_root_for(
     tree only when ``core.bare`` is false, ``M/.git`` is the same file as C, ``git -C M rev-parse
     --show-toplevel`` prints M, and ``M/untracked`` can be written.
     """
-    can_write = writable or _real_writable
     cwd = cwd.absolute()
+    if writable is not None:
+        return _judge_root(cwd, writable)
+    key = _cache_key(cwd)
+    if key is None:
+        return _judge_root(cwd, _real_writable)
+    with _ROOT_CACHE_LOCK:
+        cached = _ROOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    judged = _judge_root(cwd, _real_writable)
+    with _ROOT_CACHE_LOCK:
+        if len(_ROOT_CACHE) >= _ROOT_CACHE_MAX:
+            _ROOT_CACHE.clear()
+        _ROOT_CACHE[key] = judged
+    return judged
+
+
+#: ``scratch_root_for`` answers, by the nearest ``.git`` above the cwd and that entry's identity:
+#: every Write, Edit and Bash event may ask, and four git spawns per event is too slow (#767).
+_ROOT_CACHE: dict[tuple[str, str, int, int], tuple[Path, str | None]] = {}
+_ROOT_CACHE_LOCK = threading.Lock()
+_ROOT_CACHE_MAX: Final[int] = 256
+
+
+def _cache_key(cwd: Path) -> tuple[str, str, int, int] | None:
+    """(cwd, nearest .git, its inode, its mtime): no spawn. A linked worktree's ``.git`` file
+    changes only when its link does; a main checkout's ``.git`` directory changes on commits,
+    which only costs a re-judgement. None when no ``.git`` is above ``cwd``."""
+    for directory in (cwd, *cwd.parents):
+        try:
+            found = os.lstat(directory / ".git")
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log_and_continue(logger, exc, reason="an unreadable .git is judged without the cache")
+            return None
+        return (str(cwd), str(directory / ".git"), found.st_ino, found.st_mtime_ns)
+    return None
+
+
+def _judge_root(cwd: Path, can_write: Callable[[Path], bool]) -> tuple[Path, str | None]:
+    """The uncached S1 proof behind :func:`scratch_root_for`."""
     toplevel = _git_line(cwd, "rev-parse", "--show-toplevel")
     own = (Path(toplevel) if toplevel else cwd) / _SCRATCH
     if toplevel is None:
@@ -545,7 +591,9 @@ def scratch_root_for(
             own,
             f"{main / '.git'} is not the main tree's .git (a separate git dir or a submodule)",
         )
-    if _git_line(main, "rev-parse", "--show-toplevel") != str(main):
+    # --show-toplevel is canonical; --git-common-dir need not be, so compare the real paths.
+    top = _git_line(main, "rev-parse", "--show-toplevel")
+    if top is None or os.path.realpath(top) != os.path.realpath(main):
         return own, f"{main} is not the top of a work tree"
     if not can_write(main / "untracked"):
         return own, f"{main / 'untracked'} cannot be written"
