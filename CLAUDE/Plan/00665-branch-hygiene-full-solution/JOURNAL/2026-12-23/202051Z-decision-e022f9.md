@@ -1,0 +1,3 @@
+## 20:20 · decision · — — Review follow-ups for the next release
+
+Follow-ups agreed in review, after v3.81.0: capture file names are the second and the pid, so two containers sharing one scratch can overwrite each other's capture; make the name with mktemp and the stamp as prefix. The worktree listing names only the newest reflog-only commit, so older ones go unnamed when a removal vote covers the newest (the removal itself checks them all, and the whole reap pins them all): #677. The kept line never says a vote cleared the commits: #1061. Automatic cleanup through the whole reap: #1117, first in the next release.

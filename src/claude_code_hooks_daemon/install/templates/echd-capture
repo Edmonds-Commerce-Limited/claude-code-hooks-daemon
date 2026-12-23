@@ -31,7 +31,7 @@
 #   1. $ECHD_CAPTURE_DIR                      (explicit override)
 #   2. untracked/scratch/ttl-60m of the MAIN checkout of $CLAUDE_PROJECT_DIR
 #      (inside a daemon project; the scratch sweep removes a capture an hour after
-#      its command ended)
+#      its command ended; one still running after 24 hours can lose its capture)
 #   3. a fresh private dir under ${TMPDIR:-/tmp} (last resort, via mktemp -d)
 
 set -uo pipefail
