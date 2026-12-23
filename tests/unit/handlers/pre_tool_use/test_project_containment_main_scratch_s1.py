@@ -93,3 +93,94 @@ class TestAWorktreeSessionAndTheMainScratch:
             _decide(linked, tmp_path / "stranger" / "untracked" / "scratch" / "f.txt")
             == Decision.DENY
         )
+
+
+def _decide_bash(project_root: Path, cwd: Path, command: str) -> Decision:
+    with patch(
+        "claude_code_hooks_daemon.core.project_context.ProjectContext.project_root",
+        return_value=project_root,
+    ):
+        handler = ProjectContainmentHandler()
+        hook_input = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(cwd),
+        }
+        if not handler.matches(hook_input):
+            return Decision.ALLOW
+        return handler.handle(hook_input).decision
+
+
+class TestTheAllowanceNeverReachesPastTheMainCheckout:
+    """Review of S1: the allowance is the main checkout's scratch, never where a link points."""
+
+    def test_a_main_scratch_that_links_out_of_the_main_checkout_grants_nothing(
+        self, checkouts: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        main, linked = checkouts
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (main / "untracked").mkdir()
+        (main / "untracked" / "scratch").symlink_to(outside, target_is_directory=True)
+
+        assert (
+            _decide(linked, main / "untracked" / "scratch" / "ttl-60m" / "1-x" / "f.txt")
+            == Decision.DENY
+        )
+        assert _decide(linked, outside / "f.txt") == Decision.DENY
+
+    def test_a_link_inside_the_main_scratch_to_outside_both_checkouts_is_denied(
+        self, checkouts: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        main, linked = checkouts
+        elsewhere = tmp_path / "etc"
+        elsewhere.mkdir()
+        entry = main / "untracked" / "scratch" / "ttl-60m"
+        entry.mkdir(parents=True)
+        (entry / "link").symlink_to(elsewhere, target_is_directory=True)
+
+        assert _decide(linked, entry / "link" / "x") == Decision.DENY
+
+    def test_a_relative_target_resolves_against_the_tool_calls_cwd(
+        self, checkouts: tuple[Path, Path]
+    ) -> None:
+        main, linked = checkouts
+        up = "../../main"
+
+        assert (
+            _decide_bash(linked, linked, f"echo hi > {up}/untracked/scratch/ttl-60m/1-x.txt")
+            == Decision.ALLOW
+        )
+        assert _decide_bash(linked, linked, f"echo hi > {up}/src/x.py") == Decision.DENY
+        assert (
+            _decide_bash(main, main, "echo hi > untracked/scratch/ttl-60m/1-x.txt")
+            == Decision.ALLOW
+        )
+
+    def test_a_root_spelled_through_a_link_is_compared_by_its_real_path(
+        self, checkouts: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        main, linked = checkouts
+        alias = tmp_path / "alias-wt"
+        alias.symlink_to(linked, target_is_directory=True)
+
+        assert (
+            _decide(alias, main / "untracked" / "scratch" / "ttl-60m" / "1-x" / "f.txt")
+            == Decision.ALLOW
+        )
+        assert _decide(alias, main / "src" / "module.py") == Decision.DENY
+
+    @pytest.mark.parametrize("raised", [RuntimeError("boom"), subprocess.TimeoutExpired("git", 1)])
+    def test_a_failing_proof_means_no_allowance_not_an_advisory_allow(
+        self, checkouts: tuple[Path, Path], raised: Exception
+    ) -> None:
+        main, linked = checkouts
+        with patch(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.project_containment.scratch_root_for",
+            side_effect=raised,
+        ):
+            assert (
+                _decide(linked, main / "untracked" / "scratch" / "ttl-60m" / "1-x" / "f.txt")
+                == Decision.DENY
+            )
+            assert _decide(linked, main / "src" / "module.py") == Decision.DENY
