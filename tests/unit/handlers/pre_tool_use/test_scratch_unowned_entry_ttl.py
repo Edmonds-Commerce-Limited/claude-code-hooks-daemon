@@ -61,7 +61,7 @@ class TestTheDefaultIsToRefuse:
         result = _handler().handle(_write(root / relative))
 
         assert result.decision == Decision.DENY
-        assert "scratch new <name> --ttl" in result.reason
+        assert "scratch new <name> --ttl" in (result.reason or "")
 
     @pytest.mark.parametrize(
         "name", ["notes", "123-short", "1800000000notes", "2800000000-far-future"]
@@ -74,7 +74,7 @@ class TestTheDefaultIsToRefuse:
     def test_the_refusal_names_the_four_limits(self, root: Path) -> None:
         result = _handler().handle(_write(root / "loose.txt"))
 
-        assert "1m, 5m, 60m, 24h" in result.reason
+        assert "1m, 5m, 60m, 24h" in (result.reason or "")
 
 
 class TestWhatIsNeverJudged:
@@ -115,7 +115,7 @@ class TestAPathCachedAcrossMidnight:
         result = _handler().handle(_write(root / "ttl-24h" / gone / "reply.txt"))
 
         assert result.decision == Decision.DENY
-        assert "already past its limit" in result.reason
+        assert "already past its limit" in (result.reason or "")
 
 
 class TestAnEntryPastItsLimit:
@@ -160,7 +160,7 @@ class TestBashMakesEntriesToo:
         result = _handler().handle(_bash(command, project))
 
         assert result.decision == Decision.DENY
-        assert "scratch new <name> --ttl" in result.reason
+        assert "scratch new <name> --ttl" in (result.reason or "")
 
     def test_a_bash_command_writing_inside_a_stamped_entry_is_allowed(self, root: Path) -> None:
         project = root.parent.parent
@@ -211,7 +211,7 @@ class TestAWorktreesOwnScratch:
         result = _handler().handle(write)
 
         assert result.decision == Decision.DENY
-        assert str(main / "untracked" / "scratch") in result.reason
+        assert str(main / "untracked" / "scratch") in (result.reason or "")
 
     def test_it_is_allowed_when_the_resolution_fell_back_to_that_worktree(
         self, checkouts: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
