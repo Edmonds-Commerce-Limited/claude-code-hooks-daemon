@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     has_no_remote,
     judge_worktree_holder,
     proof_run,
+    slice_bound,
     standard_refusals,
     undo_detach_note,
 )
@@ -1432,7 +1433,11 @@ def _classify_in_slices(
     limit = MAX_PROOF_SLICES if until_judged else 1
     budget = slice_budget
     for number in range(limit):
-        live = live or number == limit - 1
+        # The last slice is the one the structural bound (or MAX_PROOF_SLICES, whichever is
+        # smaller) allows: live, and worded as "no progress within the slice bound".
+        last = number == limit - 1 or (until_judged and number + 1 >= slice_bound(session))
+        live = live or last
+        session.bound_hit = until_judged and last and number > 0
         with proof_run(
             session, live=live, budget=budget, ceiling=slice_ceiling if until_judged else None
         ) as run:
@@ -1449,7 +1454,7 @@ def _classify_in_slices(
                 ended = True
             else:
                 budget = min(budget * 2, slice_ceiling)
-        if ended and live:
+        if last or (ended and live):
             break
         # A loop that ends on a reused slice takes one more, live; otherwise the next
         # slice reuses what the first read.
