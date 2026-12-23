@@ -6,6 +6,7 @@ detached HEAD, then left by checking something else out. Real throwaway reposito
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -126,10 +127,32 @@ class TestACommitOnlyTheReflogHolds:
         sha = _reflog_only_commit(wt)
         reason = _reason_denied(handler, command.format(wt=wt), repo)
         assert sha in reason
-        assert "tag <name>" in reason
+        assert "tag --no-sign <name>" in reason
         assert "then push the tag" not in reason, "a local tag already keeps the commit"
         assert "worktree-reap --reap --whole --only wt" in reason
         assert "14 days" in reason
+
+    @pytest.mark.parametrize("held_by", ["reflog", "head", "gone directory"])
+    def test_the_printed_tag_command_saves_the_commit_where_tags_are_signed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, held_by: str
+    ) -> None:
+        """``tag.gpgsign`` makes a plain ``git tag <name>`` fail for want of a message."""
+        _git(repo, "config", "tag.gpgsign", "true")
+        sha = _reflog_only_commit(wt)
+        if held_by == "head":
+            _git(wt, "checkout", "-q", "--detach", sha)
+        if held_by == "gone directory":
+            _git(wt, "checkout", "-q", "--detach", sha)
+            shutil.rmtree(wt)
+        reason = _reason_denied(handler, f"git worktree remove {wt}", repo)
+        printed = re.search(r"`git (-C \S+ tag [^`]+)`", reason)
+        assert printed is not None, reason
+        command = printed[1].replace("<name>", "kept").replace("<commit>", sha)
+
+        _git(repo, *command.split())
+
+        assert _git(repo, "rev-parse", "refs/tags/kept") == sha
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
 
     @pytest.mark.parametrize("command", _REMOVALS)
     def test_the_same_commit_under_a_tag_is_allowed(

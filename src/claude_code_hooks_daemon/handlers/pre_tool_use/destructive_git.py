@@ -637,7 +637,8 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "it.\n\n"
     "To proceed: commit or push the work on the lane's branch, move each listed path to a "
     "tracked home, or delete it deliberately, then retry with a plain "
-    "`git worktree remove <path>`. For a commit only the reflog holds, tag it, or, when the "
+    "`git worktree remove <path>`. For a commit only the reflog holds, run "
+    "`git tag --no-sign <name> <commit>`, or, when the "
     f"worktree's own work has landed, run `{whole_reap_command('<name>')}`, which removes the "
     "worktree and keeps such commits for 14 days.\n\n"
     "A recursive `rm` (`rm -rf`, `rm -fr`, `rm -r`, `rm --recursive`) of a registered "
@@ -1094,7 +1095,7 @@ class _ForceRemovalJudge:
                     rule_id=RuleID.GIT_WORKTREE_REMOVE_FORCE,
                     directory=directory,
                     tip=missing.record.head,
-                    advice=f"hold it with a tag: `git -C {directory} tag <name> "
+                    advice=f"hold it with a tag: `git -C {directory} tag --no-sign <name> "
                     f"{missing.record.head}`",
                 )
             )
@@ -1135,7 +1136,7 @@ class _ForceRemovalJudge:
                 tip=_commit_of(path, "HEAD"),
                 # A tag, not a branch: the branch WIP cap refuses `switch -c`, and a tag is a
                 # surviving ref this proof counts.
-                advice=f"hold it with a tag: `git -C {path} tag <name>`",
+                advice=f"hold it with a tag: `git -C {path} tag --no-sign <name>`",
             )
         )
         self._records.append(
@@ -1162,7 +1163,8 @@ class _ForceRemovalJudge:
             if reason is not None:
                 self._worktree_losses.append(
                     f"worktree `{record.path}`: {reason}. Keep such a commit with "
-                    f"`git -C {record.directory} tag <name> <commit>` (push the tag only if others need the commit); or, "
+                    f"`git -C {record.directory} tag --no-sign <name> <commit>` (push the tag "
+                    "only if others need the commit); or, "
                     f"when the worktree's own work has landed, remove it with "
                     f"`{whole_reap_command(record.path.name)}`, which keeps these commits for "
                     "14 days"
