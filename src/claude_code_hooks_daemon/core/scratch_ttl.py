@@ -396,10 +396,113 @@ def migrate_scratch(
 ) -> MigrationReport:
     """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest.
 
-    A session directory whose session is in ``live_session_ids`` is left until that session ends.
+    The sources are ``main_scratch`` then each of ``worktree_scratches``; an entry already in a TTL
+    folder is left as it is, so a second run moves nothing. Nothing is ever deleted: an entry holding
+    a ``.git`` (anywhere, links not followed), one with a process cwd inside, one on another
+    filesystem, or one whose rename fails is left in place and named. A session directory whose
+    session is in ``live_session_ids`` is left until that session ends.
     """
-    del main_scratch, worktree_scratches, now, process_cwds, device_of, rename, live_session_ids
-    return MigrationReport()
+    device = device_of or _real_device
+    do_rename = rename or _real_rename
+    moved: list[tuple[Path, Path]] = []
+    skipped: list[tuple[Path, str]] = []
+    target_folder: Path | None = None
+    for source in (main_scratch, *worktree_scratches):
+        try:
+            children = sorted(source.iterdir()) if source.is_dir() else []
+        except OSError as exc:
+            skipped.append((source, f"could not be listed: {type(exc).__name__}"))
+            continue
+        for entry in children:
+            if entry.name in TTL_FOLDERS or entry.name in _NOT_ENTRIES:
+                continue
+            reason = _why_not_migrated(entry, main_scratch, process_cwds, device, live_session_ids)
+            if reason is not None:
+                skipped.append((entry, reason))
+                continue
+            if target_folder is None:
+                target_folder = _ttl_folder(main_scratch, "ttl-24h")
+            try:
+                target = _claim(target_folder, f"{int(now)}-{entry.name}", entry)
+            except OSError as exc:
+                skipped.append((entry, f"could not be renamed: {type(exc).__name__}"))
+                continue
+            try:
+                do_rename(entry, target)
+            except OSError as exc:
+                _release(target)
+                skipped.append((entry, f"could not be renamed: {type(exc).__name__}"))
+                continue
+            moved.append((entry, target))
+    return MigrationReport(moved=tuple(moved), skipped=tuple(skipped))
+
+
+_OLD_SESSION_DIR: Final[re.Pattern[str]] = re.compile(
+    r"s-[0-9]{8}T[0-9]{6}Z-([A-Za-z0-9_-]+)", re.ASCII
+)
+
+
+def _real_rename(source: Path, target: Path) -> None:
+    source.rename(target)
+
+
+def _why_not_migrated(
+    entry: Path,
+    main_scratch: Path,
+    process_cwds: tuple[Path, ...],
+    device: Callable[[Path], int],
+    live_session_ids: tuple[str, ...],
+) -> str | None:
+    """Why ``entry`` stays where it is, or None when it moves."""
+    session = _OLD_SESSION_DIR.fullmatch(entry.name)
+    if session and any(live.startswith(session.group(1)) for live in live_session_ids):
+        return "its session is still live: moved once it ends"
+    try:
+        is_dir = entry.is_dir() and not entry.is_symlink()
+        if is_dir and _holds_a_git(_walk_bottom_up(entry, _no_budget)):
+            return "holds a .git: left for the worktree rule"
+        if device(entry) != device(main_scratch if main_scratch.exists() else main_scratch.parent):
+            return "on another filesystem"
+    except OSError as exc:
+        return f"could not be read: {type(exc).__name__}"
+    if any(cwd == entry or entry in cwd.parents for cwd in process_cwds):
+        return "a process has its working directory inside"
+    return None
+
+
+def _no_budget() -> None:
+    """The migration runs once, to the end; it has no budget."""
+
+
+def _claim(folder: Path, base: str, entry: Path) -> Path:
+    """Exclusively make a placeholder of ``entry``'s kind for the first free ``base[-n]`` name.
+
+    A rename onto an EMPTY directory (for a directory) or onto a file (for anything else) replaces
+    it atomically, so a claimed name is never shared and nothing already there is ever replaced.
+    """
+    as_dir = entry.is_dir() and not entry.is_symlink()
+    for n in range(1, _MAX_CLASH_SUFFIX + 1):
+        candidate = folder / (base if n == 1 else f"{base}-{n}")
+        try:
+            if as_dir:
+                candidate.mkdir()
+            else:
+                os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"{_MAX_CLASH_SUFFIX} names {base!r} are taken in {folder}")
+
+
+def _release(placeholder: Path) -> None:
+    """Remove a claimed placeholder the rename never filled."""
+    try:
+        if placeholder.is_dir() and not placeholder.is_symlink():
+            placeholder.rmdir()
+        else:
+            placeholder.unlink()
+    except FileNotFoundError:
+        return
 
 
 def scratch_root_for(
@@ -416,8 +519,17 @@ def scratch_root_for(
 
 def migration_notice(stamped_at: float) -> str:
     """The one line naming when existing scratch was stamped and when it is removed (UTC)."""
-    del stamped_at
-    return ""
+
+    def utc(stamp: float) -> str:
+        return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return (
+        "Scratch is now removed by its declared time limit: make each entry with "
+        "`hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>`. Everything already in scratch "
+        f"was stamped at {utc(stamped_at)} and is removed at "
+        f"{utc(stamped_at + TTL_FOLDERS['ttl-24h'])}. There is no keep: file anything worth "
+        "keeping where git carries it."
+    )
 
 
 def session_dir(root: Path, session_id: str, *, now: float) -> Path:
