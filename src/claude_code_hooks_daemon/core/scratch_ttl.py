@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final
@@ -308,10 +309,60 @@ def sweep_scratch(
     return sweep.report(sweep.run())
 
 
+LIMITS: Final[tuple[str, ...]] = tuple(folder.removeprefix("ttl-") for folder in TTL_FOLDERS)
+
+MAX_NAME_LENGTH: Final[int] = 200
+"""Room under the 255-byte file-name limit for the stamp, its dash and a clash suffix."""
+
+_MAX_CLASH_SUFFIX: Final[int] = 1000
+
+_SESSION_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", re.ASCII)
+
+
+def _plain_segment(name: str) -> bool:
+    if not name or len(name) > MAX_NAME_LENGTH or name[0] in ".-" or "/" in name:
+        return False
+    return not any(ord(char) < 32 or ord(char) == 127 for char in name)
+
+
+def _ttl_folder(root: Path, folder: str) -> Path:
+    """``root/folder``, absolute and made if missing; a symlinked root or folder is refused."""
+    root = root.absolute()
+    if root.is_symlink():
+        raise ValueError(f"the scratch root is a symlink, and is never written through: {root}")
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / folder
+    if path.is_symlink():
+        raise ValueError(f"the scratch folder is a symlink, and is never written through: {path}")
+    path.mkdir(exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError(f"the scratch folder is not a plain directory: {path}")
+    return path
+
+
 def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
-    """Make ``root/ttl-<limit>/<unix>-<name>`` and return it; refuse any other limit or an unsafe name."""
-    del name, limit, now
-    return root
+    """Make ``root/ttl-<limit>/<unix>-<name>`` and return it; refuse any other limit or an unsafe name.
+
+    The stamp is the whole seconds of ``now``. A name already taken in that second gets ``-2``,
+    ``-3`` and so on; the directory is made exclusively, so two makers never share one.
+    """
+    if limit not in LIMITS:
+        raise ValueError(f"the time limit must be one of {', '.join(LIMITS)}; got {limit!r}")
+    if not _plain_segment(name):
+        raise ValueError(
+            f"the name must be one plain path segment of at most {MAX_NAME_LENGTH} characters, "
+            f"not starting with '.' or '-', with no '/' and no control characters; got {name!r}"
+        )
+    folder = _ttl_folder(root, f"ttl-{limit}")
+    base = f"{int(now)}-{name}"
+    for n in range(1, _MAX_CLASH_SUFFIX + 1):
+        candidate = folder / (base if n == 1 else f"{base}-{n}")
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate
+    raise ValueError(f"{_MAX_CLASH_SUFFIX} entries named {base!r} already exist in {folder}")
 
 
 @dataclass(frozen=True)
@@ -359,6 +410,23 @@ def migration_notice(stamped_at: float) -> str:
 
 
 def session_dir(root: Path, session_id: str, *, now: float) -> Path:
-    """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``, made once a day."""
-    del session_id, now
-    return root
+    """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``, made once a day.
+
+    Later the same UTC day it is the directory already made; only an exact name match counts, so
+    another session's directory is never reused. A new day makes a new one and leaves the old.
+    """
+    if not _SESSION_ID.fullmatch(session_id):
+        raise ValueError(f"the session id is outside [A-Za-z0-9_-]: {session_id!r}")
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y%m%d")
+    folder = _ttl_folder(root, "ttl-24h")
+    todays = re.compile(rf"[0-9]{{10}}-s-{day}-{re.escape(session_id)}", re.ASCII)
+    existing = sorted(
+        child
+        for child in folder.iterdir()
+        if todays.fullmatch(child.name) and child.is_dir() and not child.is_symlink()
+    )
+    if existing:
+        return existing[0]
+    made = folder / f"{int(now)}-s-{day}-{session_id}"
+    made.mkdir(exist_ok=True)
+    return made
