@@ -8,7 +8,7 @@ import logging
 import re
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 import yaml
 from pydantic import (
@@ -2759,6 +2759,9 @@ class BranchesConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = (_REMOVED_EVACUATION_QUIET_KEY,)
+
     mode: Literal["feature-branch", "single-branch"] = Field(default=BRANCH_MODE_FEATURE)
     ephemeral_ttl_hours: int = Field(default=24, ge=1)
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
@@ -2986,6 +2989,9 @@ class ScratchSweepConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = (_OBSOLETE_AUTO_APPLY_KEY, *_OBSOLETE_SWEEP_KEYS)
+
     unowned_entry: Literal["advise", "block", "off"] = Field(default="block")
 
     @model_validator(mode="before")
@@ -3050,6 +3056,9 @@ class ScratchConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = _OBSOLETE_SCRATCH_KEYS
 
     untracked_ttl: dict[str, str] = Field(
         default_factory=lambda: dict(UNTRACKED_TTL_DEFAULTS),

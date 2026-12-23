@@ -516,6 +516,9 @@
     },
     "kind": "model",
     "model": "BranchesConfig",
+    "obsolete_keys": [
+     "evacuation_quiet_minutes"
+    ],
     "open": false
    },
    "ccy": {
@@ -2783,6 +2786,10 @@
       },
       "kind": "model",
       "model": "ScratchSweepConfig",
+      "obsolete_keys": [
+       "auto_apply",
+       "max_listed"
+      ],
       "open": false
      },
      "untracked_default_ttl": {
@@ -2794,6 +2801,20 @@
     },
     "kind": "model",
     "model": "ScratchConfig",
+    "obsolete_keys": [
+     "archive",
+     "background_record_max_age_hours",
+     "caps",
+     "filing",
+     "finished_quiet_seconds",
+     "hold_max_bytes",
+     "hold_max_ids",
+     "hold_pass_max_bytes",
+     "keep",
+     "max_lifetime_hours",
+     "max_ttl_hours",
+     "min_age_minutes"
+    ],
     "open": false
    },
    "settings": {
