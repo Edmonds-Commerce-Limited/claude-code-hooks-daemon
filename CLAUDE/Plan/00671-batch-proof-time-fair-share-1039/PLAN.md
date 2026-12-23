@@ -106,10 +106,10 @@ v3.80.16 re-run shows no lone time-out.
 
 ## Success Criteria
 
-- [ ] Red tests for both goals pass, and batch CI is green on the release branch.
-- [ ] The fix ships in v3.80.16, with its entry in the pending-release holding area
+- [ ] Red tests for both goals pass, and batch CI is green on the v3.80.17 release branch.
+- [ ] The fix ships in v3.80.17, with its entry in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED` until then.
-- [ ] A client seat re-runs a large batch, and the lone branches, on v3.80.16. #1039 and
+- [ ] A client seat re-runs a large batch, and the lone branches, on v3.80.17. #1039 and
   #806 close only after that re-run.
 
 ## Delivery & Milestones
