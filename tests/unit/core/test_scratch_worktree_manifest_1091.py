@@ -274,4 +274,4 @@ class TestParser:
             build_parser().parse_args(["scratch", "retire", "--help"])
         text = " ".join(capsys.readouterr().out.split())
         assert "--worktree-manifest" in text
-        assert "applies the named entries of many worktrees in one run" in text
+        assert "Applies the named entries of many worktrees in one run" in text
