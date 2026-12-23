@@ -2991,7 +2991,7 @@ class ScratchSweepConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
-    unowned_entry: Literal["advise", "block", "off"] = Field(default="advise")
+    unowned_entry: Literal["advise", "block", "off"] = Field(default="block")
     auto_apply: bool = Field(
         default=True,
         description=(
