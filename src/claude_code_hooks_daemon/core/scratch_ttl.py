@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -311,8 +312,11 @@ def sweep_scratch(
 
 LIMITS: Final[tuple[str, ...]] = tuple(folder.removeprefix("ttl-") for folder in TTL_FOLDERS)
 
-MAX_NAME_LENGTH: Final[int] = 200
-"""Room under the 255-byte file-name limit for the stamp, its dash and a clash suffix."""
+MAX_NAME_BYTES: Final[int] = 200
+"""UTF-8 bytes: room under the 255-byte file-name limit for the stamp, its dash and a clash suffix."""
+
+_LINE_BREAKING: Final[frozenset[str]] = frozenset({"Zl", "Zp"})
+"""U+2028 and U+2029: not controls by category, but some readers split lines on them."""
 
 _MAX_CLASH_SUFFIX: Final[int] = 1000
 
@@ -320,9 +324,15 @@ _SESSION_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,12
 
 
 def _plain_segment(name: str) -> bool:
-    if not name or len(name) > MAX_NAME_LENGTH or name[0] in ".-" or "/" in name:
+    if not name or len(name.encode("utf-8")) > MAX_NAME_BYTES or name[0] in ".-" or "/" in name:
         return False
-    return not any(ord(char) < 32 or ord(char) == 127 for char in name)
+    # Every Unicode control, format, surrogate, private or unassigned character (category C*),
+    # C1 controls such as NEL included, and the line and paragraph separators: none can forge
+    # an event line or a path a reader splits.
+    return not any(
+        unicodedata.category(char)[0] == "C" or unicodedata.category(char) in _LINE_BREAKING
+        for char in name
+    )
 
 
 def _ttl_folder(root: Path, folder: str) -> Path:
@@ -350,8 +360,9 @@ def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
         raise ValueError(f"the time limit must be one of {', '.join(LIMITS)}; got {limit!r}")
     if not _plain_segment(name):
         raise ValueError(
-            f"the name must be one plain path segment of at most {MAX_NAME_LENGTH} characters, "
-            f"not starting with '.' or '-', with no '/' and no control characters; got {name!r}"
+            f"the name must be one plain path segment of at most {MAX_NAME_BYTES} UTF-8 bytes, "
+            "not starting with '.' or '-', with no '/', no control or format characters and no "
+            f"line or paragraph separators; got {name!r}"
         )
     folder = _ttl_folder(root, f"ttl-{limit}")
     base = f"{int(now)}-{name}"
@@ -428,5 +439,7 @@ def session_dir(root: Path, session_id: str, *, now: float) -> Path:
     if existing:
         return existing[0]
     made = folder / f"{int(now)}-s-{day}-{session_id}"
+    # One session's own first calls of a day racing in different seconds can make two; both are
+    # stamped and swept on time, and later calls converge on the oldest. No lock is worth that.
     made.mkdir(exist_ok=True)
     return made
