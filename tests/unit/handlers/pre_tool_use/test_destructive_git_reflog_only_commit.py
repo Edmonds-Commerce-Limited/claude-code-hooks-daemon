@@ -127,6 +127,7 @@ class TestACommitOnlyTheReflogHolds:
         reason = _reason_denied(handler, command.format(wt=wt), repo)
         assert sha in reason
         assert "tag <name>" in reason
+        assert "then push the tag" not in reason, "a local tag already keeps the commit"
         assert "worktree-reap --reap --whole --only wt" in reason
         assert "14 days" in reason
 
