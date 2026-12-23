@@ -50,6 +50,29 @@ def test_nothing_is_written_to_the_old_unswept_folder(tmp_path: Path) -> None:
     assert not (tmp_path / "untracked" / "captures").exists()
 
 
+def test_a_linked_worktree_captures_into_the_main_checkout(tmp_path: Path) -> None:
+    """One scratch per repository: the main checkout's sweep is the one that runs."""
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    (main / ".git" / "worktrees" / "linked").mkdir(parents=True)
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {main}/.git/worktrees/linked\n", encoding="utf-8")
+
+    capture, _out = _capture_in(linked)
+
+    assert capture.parent == main / "untracked" / "scratch" / "ttl-60m"
+    assert not (linked / "untracked").exists()
+
+
+def test_a_worktree_whose_main_checkout_is_not_here_captures_locally(tmp_path: Path) -> None:
+    """The other side of a shared checkout records a path that does not exist on this one."""
+    (tmp_path / ".git").write_text("gitdir: /absent/.git/worktrees/x\n", encoding="utf-8")
+
+    capture, _out = _capture_in(tmp_path)
+
+    assert capture.parent == tmp_path / "untracked" / "scratch" / "ttl-60m"
+
+
 def test_the_explicit_override_still_wins(tmp_path: Path) -> None:
     chosen = tmp_path / "chosen"
 

@@ -22,7 +22,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.daemon.cli import cmd_issue_report
 from claude_code_hooks_daemon.version import __version__
 
-_REPRODUCTION = "1. mkdir -p untracked/scratch/repro\n2. Write untracked/scratch/repro/a.py\n"
+_REPRODUCTION = "1. mkdir -p untracked/scratch/ttl-24h/1800000000-repro\n2. Write untracked/scratch/ttl-24h/1800000000-repro/a.py\n"
 
 
 @pytest.fixture(autouse=True)

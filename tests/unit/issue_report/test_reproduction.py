@@ -43,9 +43,9 @@ def _reasons(text: str) -> str:
 class TestAGoodReproductionPasses:
     def test_a_scratch_fixture_is_accepted(self) -> None:
         text = (
-            "mkdir -p untracked/scratch/repro\n"
-            "echo 'x = 1' > untracked/scratch/repro/sample.py\n"
-            "Then Write to untracked/scratch/repro/sample.py and expect a DENY."
+            "mkdir -p untracked/scratch/ttl-24h/1800000000-repro\n"
+            "echo 'x = 1' > untracked/scratch/ttl-24h/1800000000-repro/sample.py\n"
+            "Then Write to untracked/scratch/ttl-24h/1800000000-repro/sample.py and expect a DENY."
         )
 
         assert check_reproduction(text) == ()
@@ -198,7 +198,7 @@ class TestAShellVariablePrefixIsNotAnAbsolutePath:
             'd="${d}/../.."',
             "cp $SRC/sample.py $DEST/sample.py",
             'ls "$ROOT/.claude/hooks-daemon/bin/hooks-daemon"',
-            'touch "$PWD/untracked/scratch/repro/sample.py"',
+            'touch "$PWD/untracked/scratch/ttl-24h/1800000000-repro/sample.py"',
         ],
     )
     def test_a_variable_joined_path_is_accepted(self, text: str) -> None:

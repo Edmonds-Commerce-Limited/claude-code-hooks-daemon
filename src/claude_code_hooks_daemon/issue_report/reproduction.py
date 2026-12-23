@@ -5,7 +5,7 @@ from values it controls. The reproduction is the ONE place a client's own
 material can enter, because a human or an agent writes it in free text — so
 this is the load-bearing rule of the whole redaction design.
 
-A reproduction authored against invented fixtures under ``untracked/scratch/``
+A reproduction authored against invented fixtures in a scratch time-limit folder
 cannot leak, removes most of the remaining surface in a single move, and
 independently produces a better issue: a maintainer can actually run it.
 
@@ -48,11 +48,19 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
-#: Where a synthetic reproduction's fixtures live. Gitignored and inside the
-#: working tree, so a fixture survives a container restart without ever
-#: reaching review, but the scratch sweep removes it after 24 hours by
-#: default: build it in a `scratch new` entry and file the issue before then.
-SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
+from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
+
+#: The scratch root: gitignored and inside the working tree, so a fixture
+#: survives a container restart without ever reaching review.
+_SCRATCH_ROOT: Final[str] = "untracked/scratch/"
+
+#: Where a synthetic reproduction's fixtures live. The sweep removes an entry
+#: once its folder's limit has passed, so file the issue before then.
+SCRATCH_PREFIX: Final[str] = f"{_SCRATCH_ROOT}ttl-24h/"
+
+#: The time-limit folders. An entry anywhere else under the root is refused at
+#: write time, so a reproduction naming one points at a fixture nobody can make.
+_TTL_PREFIXES: Final[tuple[str, ...]] = tuple(f"{_SCRATCH_ROOT}{name}/" for name in TTL_FOLDERS)
 
 #: Declares that no synthetic reproduction exists. Must be the FIRST thing in
 #: the reproduction, so that merely discussing the possibility cannot waive the
@@ -65,7 +73,7 @@ CANNOT_REPRODUCE_SENTINEL: Final[str] = "CANNOT-REPRODUCE-SYNTHETICALLY"
 #: repository's own tree; the two config files are named the same everywhere
 #: (their CONTENTS are the client's, and the generator never copies those).
 _DAEMON_PREFIXES: Final[tuple[str, ...]] = (
-    SCRATCH_PREFIX,
+    *_TTL_PREFIXES,
     ".claude/hooks-daemon/",
     ".claude/hooks-daemon.yaml",
     ".claude/hooks-daemon.env",
@@ -74,6 +82,11 @@ _DAEMON_PREFIXES: Final[tuple[str, ...]] = (
     "tests/",
     "bin/hooks-daemon",
     "scripts/",
+)
+
+#: The scratch folders themselves, named without an entry (`mkdir -p untracked/scratch`).
+_SCRATCH_FOLDER_NAMES: Final[frozenset[str]] = frozenset(
+    {_SCRATCH_ROOT, _SCRATCH_ROOT.rstrip("/"), *(name.rstrip("/") for name in _TTL_PREFIXES)}
 )
 
 #: The only host a reproduction may link to. A URL is a path to a machine, and
@@ -244,8 +257,18 @@ def _path_problem(token: str) -> ReproductionProblem | None:
             ),
         )
     normalised = token.removeprefix("./")
-    if normalised.startswith(_DAEMON_PREFIXES):
+    if normalised.startswith(_DAEMON_PREFIXES) or normalised in _SCRATCH_FOLDER_NAMES:
         return None
+    if normalised.startswith(_SCRATCH_ROOT):
+        return ReproductionProblem(
+            offending=token,
+            reason=(
+                "a scratch entry outside the time-limit folders is refused when it is written, "
+                "so nobody can make this fixture. Make it with "
+                f"`scratch new <name> --ttl <limit>`, which prints a path under {SCRATCH_PREFIX} "
+                "or another limit's folder."
+            ),
+        )
     return _client_code_problem(token)
 
 
