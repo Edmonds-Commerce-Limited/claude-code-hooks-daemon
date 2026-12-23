@@ -1895,7 +1895,10 @@ def _search_holders(
             # Only a check git answered in full is recorded: a git call the deadline cut
             # fails, which leaves ``verdict``, ``unheld`` or ``sound`` saying doubt.
             records.put(tip, ref, holder_tips[ref] or "", HolderRecord(universe, full))
-            _note_recorded()
+            if record is None:
+                # A hint (a usable record) is checked live again every slice: that repeat is
+                # not progress, or a slice that only repeats checks would never grow.
+                _note_recorded()
         settled += 1
         covered = full & (remaining | loose_merges)
         if not covered:
