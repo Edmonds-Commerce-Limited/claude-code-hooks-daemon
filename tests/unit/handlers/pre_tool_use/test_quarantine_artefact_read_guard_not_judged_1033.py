@@ -1,17 +1,18 @@
 """Plan 00672 cases 1 and 2 (GitHub #1033): a `cd` into a variable-named directory, and the advisory.
 
 Case 1: `G=<literal> && cd $G/<dir> && ...; grep ... $G/<file>` (and its `;` and
-`export` variants) is a call the read guard cannot fully place. The owner's rule
-is that it never fails closed: the call is ALLOWED with a not-judged warning that
-names the case that fired and shows the known literal substituted. A literal
-quarantined path anywhere in the command is still denied.
+`export` variants). G is a literal, so the guard substitutes it and JUDGES the
+call: allowed, with no not-judged text. A relative read after a cd through a
+literal is placed and denied when it names an artefact. Only a value the shell
+alone knows (`G=$(pwd)`) earns the not-judged warning naming the case. The live
+deny of #1033 needs the project's link-index state and is not a unit red: its
+evidence is Plan 00672 Task 3.1's corpus comparison plus a client re-run.
 
 Case 2: the not-judged advisory for a script argument must show the value the
 command assigned (`<dir>/changed2.txt`), not the unsubstituted `$G/changed2.txt`.
 
 The warning wording is a contract these tests pin: the case is named by
-``_CD_CASE`` and the literal is the directory the command assigned. Both are
-the reviewer's to confirm before the fix is built (Plan 00672 Task 1.3).
+``_CD_CASE``, for an unknown value only (confirmed in the Plan 00672 Task 1.3 review).
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ _ = (_fresh_index_cache, _host_independent_deadlines, _reset_disclosure_tracker,
 
 _PLAN = "CLAUDE/Plan/00001-topic"
 _ARTEFACT = "topic-opus-security-DETAIL.md"
+#: The rule of a real artefact deny (the reason names the matched glob, not the file).
+_DENY_RULE = "R-QUARANTINE-ARTEFACT-READ"
 #: The case the warning must name (case 1).
 _CD_CASE = "a cd into a directory a variable names"
 #: What a warning that did not fire says nothing of: the generic fail-closed cause.
@@ -88,22 +91,35 @@ class TestCase1CdIntoAVariableNamedDirectory:
         assert decision == Decision.ALLOW, said
 
     @pytest.mark.parametrize("template", _REPORTED_FORMS)
-    def test_the_warning_names_the_case(
+    def test_a_known_literal_is_judged_not_warned_about(
         self, handler: QuarantineArtefactReadGuardHandler, project: Path, template: str
     ) -> None:
-        """RED now: the call is allowed in silence, so no warning names the case."""
+        """PASS now: G is a literal, so the call is judgeable; no not-judged noise is added."""
         _decision, said = _said(handler, template.format(g=_gate(project)), project)
-        assert _CD_CASE in said, said
-        assert _GIVE_UP_CAUSE not in said
+        assert _GIVE_UP_CAUSE not in said, said
+        assert _CD_CASE not in said, said
 
-    @pytest.mark.parametrize("template", _REPORTED_FORMS)
-    def test_the_warning_shows_the_known_literal_substituted(
-        self, handler: QuarantineArtefactReadGuardHandler, project: Path, template: str
+    def test_a_relative_read_after_a_cd_through_a_literal_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
     ) -> None:
-        """RED now: no warning, so the assigned directory is shown nowhere."""
-        _decision, said = _said(handler, template.format(g=_gate(project)), project)
-        assert f"{_gate(project)}/clone" in said, said
-        assert "$G/clone" not in said
+        """Placement proof: `G=<plan dir> && cd $G && cat <basename>` reads the artefact.
+
+        If this ALLOWs on the current code it is a silent fail-open, worse than the
+        live deny of #1033, and is the headline red of Task 1.1.
+        """
+        command = f"G={project / _PLAN} && cd $G && cat {_ARTEFACT}"
+        decision, said = _said(handler, command, project)
+        assert decision == Decision.DENY, said
+        assert _DENY_RULE in said, said
+
+    def test_a_cd_into_an_unknown_value_is_allowed_with_a_warning_naming_the_case(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    ) -> None:
+        """RED now: allowed in silence; only a value the shell alone knows earns the warning."""
+        decision, said = _said(handler, "G=$(pwd) && cd $G/clone && grep x changed2.txt", project)
+        assert decision == Decision.ALLOW, said
+        assert _CD_CASE in said, said
+        assert _GIVE_UP_CAUSE not in said, said
 
     @pytest.mark.parametrize("template", _REPORTED_FORMS)
     def test_a_literal_artefact_path_after_the_same_cd_is_still_denied(
@@ -115,6 +131,8 @@ class TestCase1CdIntoAVariableNamedDirectory:
         )
         decision, said = _said(handler, command, project)
         assert decision == Decision.DENY, said
+        assert _DENY_RULE in said, said
+        assert _GIVE_UP_CAUSE not in said, said
 
     @pytest.mark.parametrize(
         ("command", "expected"),

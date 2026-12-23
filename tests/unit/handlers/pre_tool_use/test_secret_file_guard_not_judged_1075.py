@@ -13,6 +13,7 @@ built inside ``tmp_path``. RED tests fail on v3.80.16 for the stated reason; the
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,8 @@ _MENTION_HEADING = "mentions a protected path"
 _LITERAL_READ = f"cat x/sub/{_PROTECTED}"
 #: The nested-quote substitution of condition e, `P` naming an ordinary file.
 _NESTED_QUOTE = 'P=c/clean.txt; bash -c "$(cat "$P")"'
+#: The constant the fix adds to the guard module for the redirected script's own deadline.
+_NESTED_DEADLINE_CONSTANT = "REDIRECTED_SCRIPT_DEADLINE_SECONDS"
 #: A file fed to an interpreter that the guard cannot read (condition b).
 _STDIN_UNREADABLE = "bash -s < c/no-such-script.sh"
 
@@ -61,6 +64,19 @@ def _said(command: str, root: Path) -> tuple[Decision, str]:
     result = handler.handle(hook_input)
     said = [result.reason or "", result.guidance or "", *(result.context or [])]
     return result.decision, "\n".join(said)
+
+
+def _assert_the_literals_own_deny(said: str) -> None:
+    """The deny is the literal's: the mention heading, the protected name, no give-up text.
+
+    With `_evaluate` patched to raise, today's code denies EVERYTHING, so a bare
+    ``DENY`` proves nothing. These assertions force the fix to judge a literal
+    segment independently of a raising `_evaluate`: a literal deny wins in either order.
+    """
+    assert _MENTION_HEADING in said, said
+    assert _PROTECTED in said, said
+    assert "could NOT fully judge" not in said, said
+    assert "runs text the guard did not see" not in said, said
 
 
 def _raising(error: Exception) -> Any:
@@ -123,6 +139,45 @@ class TestConditionAEveryNotJudgedAdvisoryNamesItsCase:
         assert "a variable root whose value is unknown" in said, said
         assert "beside a glob or `..`" not in said
 
+    def test_an_unscanned_word_after_a_variable_cd_is_allowed_with_a_warning(
+        self, project: Path
+    ) -> None:
+        """RED now: `cd $UNSET/x` is a move the guard cannot place, so `cat y` is given up on."""
+        decision, said = _said("cd $UNSET/x && cat y", project)
+        assert decision == Decision.ALLOW, said
+        assert "could NOT fully judge" in said, said
+        assert _MENTION_HEADING not in said, said
+
+
+#: Real commands that reach the uncertain-root and unscanned-word sites (condition g, real).
+_REAL_GIVE_UPS = [
+    pytest.param("diff -r $UNSET_S/a $UNSET_S/b", id="uncertain-root"),
+    pytest.param("cd $UNSET/x && cat y", id="unscanned-word"),
+]
+
+
+class TestConditionGLiteralWinsBesideARealGiveUp:
+    """A literal protected read beside a real not-judged command is the literal's own deny.
+
+    Real commands, not injection: both orders, and the deny carries the mention
+    heading and the protected name, never the give-up text.
+    """
+
+    @pytest.mark.parametrize("give_up", _REAL_GIVE_UPS)
+    @pytest.mark.parametrize("order", ["give-up-first", "literal-first"])
+    def test_the_literal_denies_in_either_order(
+        self, project: Path, give_up: str, order: str
+    ) -> None:
+        """RED now for the heading or the give-up text: the deny is the give-up's, not the literal's."""
+        command = (
+            f"{give_up}; {_LITERAL_READ}"
+            if order == "give-up-first"
+            else f"{_LITERAL_READ}; {give_up}"
+        )
+        decision, said = _said(command, project)
+        assert decision == Decision.DENY, said
+        _assert_the_literals_own_deny(said)
+
 
 class TestConditionBStdinUnreadable:
     """A file fed to an interpreter that cannot be read: allow, and say the text was not seen."""
@@ -138,7 +193,7 @@ class TestConditionBStdinUnreadable:
         """Inverse safety (condition g), PASS now: the literal wins over the warning."""
         decision, said = _said(f"{_STDIN_UNREADABLE}; {_LITERAL_READ}", project)
         assert decision == Decision.DENY, said
-        assert "runs text the guard did not see" not in said
+        _assert_the_literals_own_deny(said)
 
     def test_a_readable_stdin_file_naming_a_protected_path_still_denies(
         self, project: Path
@@ -177,6 +232,7 @@ class TestConditionCUnresolvedLink:
         )
         decision, said = _said(f"cat a/../w; {_LITERAL_READ}", project)
         assert decision == Decision.DENY, said
+        _assert_the_literals_own_deny(said)
 
 
 class TestConditionDResolutionFailedBranch:
@@ -208,7 +264,7 @@ class TestConditionDResolutionFailedBranch:
         )
         decision, said = _said(command, project)
         assert decision == Decision.DENY, said
-        assert "could NOT fully judge" not in said
+        _assert_the_literals_own_deny(said)
 
 
 class TestConditionENestedQuoteSubstitution:
@@ -228,6 +284,13 @@ class TestConditionENestedQuoteSubstitution:
         """Inverse safety (condition g), PASS now."""
         decision, said = _said(f"{_NESTED_QUOTE}; {_LITERAL_READ}", project)
         assert decision == Decision.DENY, said
+        _assert_the_literals_own_deny(said)
+
+    def test_a_literal_protected_path_before_it_still_denies(self, project: Path) -> None:
+        """Inverse safety, other order, PASS or RED as the first order: the literal's own deny."""
+        decision, said = _said(f"{_LITERAL_READ}; {_NESTED_QUOTE}", project)
+        assert decision == Decision.DENY, said
+        _assert_the_literals_own_deny(said)
 
     def test_the_same_shape_with_a_literal_body_path_is_allowed(self, project: Path) -> None:
         """Regression, PASS now: `bash -c "$(cat c/clean.txt)"` is judged and allowed."""
@@ -290,3 +353,48 @@ class TestConditionHRedirectedScriptDeadline:
         assert len(asked) >= 2, f"the redirected script was not scanned on its own: {asked}"
         assert asked[0] == sfm.SCAN_DEADLINE_SECONDS
         assert all(seconds < sfm.SCAN_DEADLINE_SECONDS for seconds in asked[1:]), asked
+
+    def test_the_nested_deadline_is_bounded_by_a_named_constant(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """RED until the fix adds `REDIRECTED_SCRIPT_DEADLINE_SECONDS` to the guard module.
+
+        The constant is the contract: the test imports it by name and asserts the
+        nested ask is at most that value, and the value is under the whole deadline.
+        """
+        limit = getattr(guard_module, _NESTED_DEADLINE_CONSTANT)
+        asked: list[float] = []
+        real = evaluation_clock.deadline_within
+
+        def spy(seconds: float) -> float:
+            asked.append(seconds)
+            return real(seconds)
+
+        monkeypatch.setattr(guard_module, "deadline_within", spy)
+        _said("bash -s < c/build.sh", project)
+        assert limit < sfm.SCAN_DEADLINE_SECONDS
+        assert len(asked) >= 2, asked
+        assert all(seconds <= limit for seconds in asked[1:]), (asked, limit)
+
+    def test_an_expired_nested_deadline_warns_naming_the_script_and_never_denies(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """RED now: the nested scan has no deadline of its own, so it never expires alone.
+
+        The nested ask is answered with an already-expired deadline. The outer scan is
+        untouched, so the verdict is the redirected script's not-judged warning.
+        """
+        real = evaluation_clock.deadline_within
+        calls: list[float] = []
+
+        def spy(seconds: float) -> float:
+            calls.append(seconds)
+            if len(calls) >= 2:
+                return time.monotonic() - 1.0
+            return real(seconds)
+
+        monkeypatch.setattr(guard_module, "deadline_within", spy)
+        decision, said = _said("bash -s < c/build.sh", project)
+        assert decision == Decision.ALLOW, said
+        assert "c/build.sh" in said, said
+        assert "could NOT fully judge" in said or "runs text the guard did not see" in said, said

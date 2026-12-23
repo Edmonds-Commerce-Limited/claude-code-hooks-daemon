@@ -71,6 +71,10 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 ### Phase 1: Red tests
 
 - [ ] ⬜ **Task 1.1**: Red tests for cases 1, 2 and 3, one test file per guard. Commit them alone.
+  - Review notes (Task 1.3, round 1) binding the fix:
+    - Case 1: G is a literal, so the guard substitutes it and judges the call; no not-judged text for it. The live #1033 deny needs the project's link-index state and is not a unit red: its evidence is Task 3.1's corpus comparison plus a client re-run. `_CD_CASE` is only for an unknown value (`G=$(pwd)`).
+    - The "literal still denies" inverses assert the deny is the literal's own (mention heading, protected name, no "could NOT fully judge"). They force the fix to judge literal segments independently of a raising `_evaluate`: a literal deny wins in either order.
+    - Task 2.4 adds `REDIRECTED_SCRIPT_DEADLINE_SECONDS` to the secret guard module; an expired nested deadline is ALLOW plus a warning naming the redirected script, never DENY.
 - [ ] ⬜ **Task 1.2**: Red tests for cases 4 to 9. Commit them alone.
 - [ ] ⬜ **Task 1.3**: Reviewer seat reviews the red tests before any fix.
 
