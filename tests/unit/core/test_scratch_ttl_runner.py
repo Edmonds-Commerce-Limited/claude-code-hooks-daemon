@@ -20,10 +20,12 @@ import pytest
 from claude_code_hooks_daemon.core.scratch_ttl import migration_notice
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     MIGRATION_NOTICE_SECONDS,
+    SIGHTINGS_NAME,
     CwdCollection,
     TtlRunResult,
     collect_process_cwds,
     read_or_announce,
+    record_sighting,
     run_ttl_scratch,
     schedule_line,
 )
@@ -298,6 +300,102 @@ class TestOnceTheMigrationIsDue:
         assert _names(paths.scratch / "ttl-24h") == [
             f"{int(_NOW) + 3_600}-s-20261220T191049Z-aaaaaaaa"
         ]
+
+
+class TestEveryLiveSessionKeepsItsDirectory:
+    """Review of call (i): a stamp is a rename, and a rename breaks every path a live session holds.
+
+    The prompting session is not the only live one: every session the runner saw within the last
+    24 hours is live, and its old-shape directory stays where it is, unstamped, until it goes quiet.
+    """
+
+    @staticmethod
+    def _paths(tmp_path: Path) -> tuple[_Paths, Path]:
+        paths = _Paths(tmp_path)
+        return paths, paths.scratch.parent / SIGHTINGS_NAME
+
+    def test_another_sessions_old_directory_stays_put_and_it_can_still_write_there(
+        self, tmp_path: Path
+    ) -> None:
+        paths, sightings = self._paths(tmp_path)
+        old = _write(paths.scratch / "s-20261220T191049Z-aaaaaaaa" / "notes.txt").parent
+        read_or_announce(paths.record, _NOW - MIGRATION_NOTICE_SECONDS)
+        record_sighting(sightings, "a" * 36, now=_NOW - 3_600)
+
+        result = run_ttl_scratch(
+            paths.scratch,
+            (),
+            now=_NOW,
+            session_id="b" * 36,
+            record=paths.record,
+            events=paths.events,
+            sightings=sightings,
+            process_cwds=_no_cwds,
+            ctime_of=_old_ctime,
+        )
+
+        assert _names(paths.scratch) == ["s-20261220T191049Z-aaaaaaaa"]
+        assert result.migrated == 0
+        assert [reason for _path, reason in result.skipped] == [
+            "its session is still live: moved once it ends"
+        ]
+        _write(old / "more.txt")
+        assert (old / "more.txt").is_file()
+
+    def test_a_session_quiet_for_over_24_hours_has_its_old_directory_moved(
+        self, tmp_path: Path
+    ) -> None:
+        paths, sightings = self._paths(tmp_path)
+        _write(paths.scratch / "s-20261220T191049Z-aaaaaaaa" / "notes.txt")
+        read_or_announce(paths.record, _NOW - MIGRATION_NOTICE_SECONDS)
+        record_sighting(sightings, "a" * 36, now=_NOW - _DAY - 1)
+
+        result = run_ttl_scratch(
+            paths.scratch,
+            (),
+            now=_NOW,
+            session_id="b" * 36,
+            record=paths.record,
+            events=paths.events,
+            sightings=sightings,
+            process_cwds=_no_cwds,
+            ctime_of=_old_ctime,
+        )
+
+        assert result.migrated == 1
+        assert _names(paths.scratch / "ttl-24h") == [f"{int(_NOW)}-s-20261220T191049Z-aaaaaaaa"]
+
+    def test_each_run_records_its_own_session_as_seen(self, tmp_path: Path) -> None:
+        paths, sightings = self._paths(tmp_path)
+
+        run_ttl_scratch(
+            paths.scratch,
+            (),
+            now=_NOW,
+            session_id="a" * 36,
+            record=paths.record,
+            events=paths.events,
+            sightings=sightings,
+            process_cwds=_no_cwds,
+            ctime_of=_old_ctime,
+        )
+
+        assert record_sighting(sightings, "b" * 36, now=_NOW + 60) == ("a" * 36, "b" * 36)
+
+    def test_the_record_forgets_sessions_quiet_for_over_24_hours(self, tmp_path: Path) -> None:
+        _paths, sightings = self._paths(tmp_path)
+        record_sighting(sightings, "a" * 36, now=_NOW - _DAY - 1)
+
+        assert record_sighting(sightings, "b" * 36, now=_NOW) == ("b" * 36,)
+        assert json.loads(sightings.read_text(encoding="utf-8")) == {"b" * 36: _NOW}
+
+    def test_an_unreadable_record_is_started_again_and_still_counts_this_session(
+        self, tmp_path: Path
+    ) -> None:
+        _paths, sightings = self._paths(tmp_path)
+        _write(sightings, "{not json")
+
+        assert record_sighting(sightings, "a" * 36, now=_NOW) == ("a" * 36,)
 
 
 class TestTheEventsFile:

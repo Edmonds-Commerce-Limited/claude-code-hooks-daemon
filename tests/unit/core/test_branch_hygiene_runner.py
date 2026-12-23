@@ -162,7 +162,7 @@ class TestTheAutomaticScratchStepIsTheTtlSweep:
             sweep_ttl_scratch_quietly,
         )
         from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-        from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME
+        from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME, SIGHTINGS_NAME
 
         (tmp_path / "untracked" / "scratch").mkdir(parents=True)
         calls = self._capture(monkeypatch)
@@ -175,6 +175,7 @@ class TestTheAutomaticScratchStepIsTheTtlSweep:
         assert call["budget_seconds"] == TTL_SWEEP_BUDGET_SECONDS
         assert call["record"] == tmp_path / "untracked" / RECORD_NAME
         assert call["events"] == tmp_path / "untracked" / EVENTS_FILE_NAME
+        assert call["sightings"] == tmp_path / "untracked" / SIGHTINGS_NAME
         assert TTL_SWEEP_BUDGET_SECONDS <= 5.0
 
     def test_an_unknown_session_is_passed_as_none(

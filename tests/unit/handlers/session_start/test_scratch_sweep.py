@@ -7,13 +7,14 @@ date (DESIGN-scratch-ttl.md 8.02 and 8.07).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
-from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME
+from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME, SIGHTINGS_NAME
 from claude_code_hooks_daemon.handlers.session_start import scratch_sweep as module
 from claude_code_hooks_daemon.handlers.session_start.scratch_sweep import ScratchSweepHandler
 
@@ -82,6 +83,13 @@ class TestCreates:
         result = handler.handle(_input(tmp_path))
         assert "Scratch migration is set for" in "\n".join(result.context)
         assert (tmp_path / "untracked" / RECORD_NAME).is_file()
+
+    def test_the_starting_session_is_recorded_as_seen_so_its_old_directory_is_spared(
+        self, handler: ScratchSweepHandler, tmp_path: Path
+    ) -> None:
+        handler.handle(_input(tmp_path))
+        seen = json.loads((tmp_path / "untracked" / SIGHTINGS_NAME).read_text(encoding="utf-8"))
+        assert list(seen) == [SID]
 
     def test_a_session_in_a_linked_worktree_gets_its_directory_in_the_main_scratch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
