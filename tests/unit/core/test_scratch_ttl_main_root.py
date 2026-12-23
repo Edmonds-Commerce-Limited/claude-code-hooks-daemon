@@ -87,6 +87,32 @@ def test_a_main_tree_reached_through_a_symlinked_parent_is_still_proven(tmp_path
     assert os.path.realpath(root) == os.path.realpath(main / "untracked" / "scratch")
 
 
+def test_a_common_dir_given_in_its_linked_spelling_is_still_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This git prints a canonical common dir, so the case above passes either way; a git that
+    # prints the linked spelling is injected here, which only a real-path comparison accepts.
+    real = tmp_path / "real"
+    _repo(real / "main")
+    (tmp_path / "via").symlink_to(real)
+    linked = tmp_path / "linked"
+    _git(real / "main", "worktree", "add", "-q", "-b", "wt", str(linked))
+    real_run_git = git_repo.run_git
+
+    def run_git(cwd: Path, *args: str) -> Any:
+        result = real_run_git(cwd, *args)
+        if "--git-common-dir" in args:
+            result.stdout = str(tmp_path / "via" / "main" / ".git") + "\n"
+        return result
+
+    monkeypatch.setattr(scratch_ttl, "run_git", run_git)
+
+    root, reason = scratch_root_for(linked)
+
+    assert reason is None
+    assert os.path.realpath(root) == os.path.realpath(real / "main" / "untracked" / "scratch")
+
+
 class TestTheCache:
     """Every Write, Edit and Bash may ask, so git is spawned once per checkout, not per call."""
 

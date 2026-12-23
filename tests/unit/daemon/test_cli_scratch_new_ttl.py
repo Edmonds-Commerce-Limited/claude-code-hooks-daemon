@@ -131,6 +131,49 @@ class TestTheEntry:
         assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
         assert not (elsewhere / "untracked").exists()
 
+    def test_with_neither_cwd_nor_project_root_in_a_checkout_nothing_is_made(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        nowhere = tmp_path / "nowhere"
+        nowhere.mkdir()
+        loose = tmp_path / "loose-root"
+        loose.mkdir()
+
+        assert _run(loose, nowhere, ttl="5m") != 0
+
+        err = capsys.readouterr().err
+        assert str(nowhere) in err
+        assert str(loose) in err
+        assert not (nowhere / "untracked").exists()
+        assert not (loose / "untracked").exists()
+
+
+class TestTheRetiredOptions:
+    @pytest.mark.parametrize("option", [{"purpose": "a note"}, {"plan": "00665"}])
+    def test_purpose_and_plan_are_said_to_be_unrecorded(
+        self,
+        checkouts: tuple[Path, Path],
+        capsys: pytest.CaptureFixture[str],
+        option: dict[str, str],
+    ) -> None:
+        main, _linked = checkouts
+
+        assert _run(main, main, ttl="5m", **option) == 0
+
+        assert (
+            "--purpose/--plan are no longer recorded and will be refused in the next release"
+            in capsys.readouterr().err
+        )
+
+    def test_without_them_nothing_is_said(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, _linked = checkouts
+
+        assert _run(main, main, ttl="5m") == 0
+
+        assert capsys.readouterr().err == ""
+
 
 class TestTheParser:
     @pytest.mark.parametrize(
