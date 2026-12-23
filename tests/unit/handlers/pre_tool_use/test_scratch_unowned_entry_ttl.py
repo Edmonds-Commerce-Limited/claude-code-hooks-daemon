@@ -9,12 +9,14 @@ inside an entry that exists is never judged. A write into a session directory of
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import scratch_unowned_entry
 from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_unowned_entry import (
     ScratchUnownedEntryHandler,
 )
@@ -114,3 +116,133 @@ class TestAPathCachedAcrossMidnight:
 
         assert result.decision == Decision.DENY
         assert "already past its limit" in result.reason
+
+
+class TestAnEntryPastItsLimit:
+    def test_a_write_inside_an_existing_entry_past_its_limit_is_allowed_with_advice(
+        self, root: Path
+    ) -> None:
+        due = root / "ttl-5m" / f"{_T0 - 900}-old-probe"
+        due.mkdir()
+
+        result = _handler().handle(_write(due / "more.txt"))
+
+        assert result.decision == Decision.ALLOW
+        joined = " ".join(result.context)
+        assert "past its limit" in joined
+        assert "removed at the next sweep" in joined
+
+
+def _bash(command: str, cwd: Path) -> dict[str, Any]:
+    return {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(cwd),
+        "session_id": _SID,
+    }
+
+
+class TestBashMakesEntriesToo:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "mkdir untracked/scratch/notes",
+            "echo x > untracked/scratch/loose.txt",
+            "mv old untracked/scratch/ttl-60m/old",
+            "tee untracked/scratch/ttl-5m/unstamped/out.txt < in.txt",
+        ],
+    )
+    def test_a_bash_command_making_a_stray_is_denied_naming_scratch_new(
+        self, root: Path, command: str
+    ) -> None:
+        project = root.parent.parent
+
+        result = _handler().handle(_bash(command, project))
+
+        assert result.decision == Decision.DENY
+        assert "scratch new <name> --ttl" in result.reason
+
+    def test_a_bash_command_writing_inside_a_stamped_entry_is_allowed(self, root: Path) -> None:
+        project = root.parent.parent
+        command = f"echo x > untracked/scratch/ttl-5m/{_T0 - 30}-probe/out.txt"
+
+        assert _handler().handle(_bash(command, project)).decision == Decision.ALLOW
+
+    def test_a_command_the_scan_cannot_place_is_advised_never_denied(self, root: Path) -> None:
+        project = root.parent.parent
+        command = 'eval "$(printf %s mkdir) untracked/scratch/$NAME"'
+
+        result = _handler().handle(_bash(command, project))
+
+        assert result.decision == Decision.ALLOW
+        assert any("could not tell where" in line for line in result.context)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(key, "t")
+    for key in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t@example.invalid")
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / ".gitignore").write_text("untracked/\n", encoding="utf-8")
+    _git(main, "add", ".gitignore")
+    _git(main, "commit", "-q", "-m", "Initial commit")
+    linked = tmp_path / "linked"
+    _git(main, "worktree", "add", "-q", "-b", "wt", str(linked))
+    return main, linked
+
+
+class TestAWorktreesOwnScratch:
+    def test_a_write_into_a_worktrees_own_scratch_is_denied_naming_the_main_path(
+        self, checkouts: tuple[Path, Path]
+    ) -> None:
+        main, linked = checkouts
+        write = _write(linked / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-x" / "a.txt")
+        write["cwd"] = str(linked)
+
+        result = _handler().handle(write)
+
+        assert result.decision == Decision.DENY
+        assert str(main / "untracked" / "scratch") in result.reason
+
+    def test_it_is_allowed_when_the_resolution_fell_back_to_that_worktree(
+        self, checkouts: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _main, linked = checkouts
+        own = linked / "untracked" / "scratch"
+        monkeypatch.setattr(
+            scratch_unowned_entry,
+            "scratch_root_for",
+            lambda _cwd, **_kw: (own, "the main tree cannot be written"),
+            raising=False,
+        )
+        write = _write(own / "ttl-5m" / f"{_T0}-x" / "a.txt")
+        write["cwd"] = str(linked)
+
+        result = _handler().handle(write)
+
+        assert result.decision == Decision.ALLOW
+        assert any("the main tree cannot be written" in line for line in result.context)
+
+
+class TestAnInternalError:
+    def test_a_guard_that_cannot_judge_advises_and_allows(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(_cwd: Path, **_kw: object) -> tuple[Path, str | None]:
+            raise OSError("git is missing")
+
+        monkeypatch.setattr(scratch_unowned_entry, "scratch_root_for", broken, raising=False)
+
+        result = _handler().handle(_write(root / "loose.txt"))
+
+        assert result.decision == Decision.ALLOW
+        assert any("could not judge" in line for line in result.context)
