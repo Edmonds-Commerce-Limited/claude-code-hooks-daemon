@@ -52,7 +52,10 @@ Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was 
 10. APPROVED TO BUILD (second review), with these binding points \[A<n>\]:
     - A1: 1e PINS. Reflog-only commits go under refs/reaped/<name>/<n>, each tied to its hold id; the purge and the TTL
       that remove the held entries delete those refs too. The pins are listed in the proof line. Refuse only if
-      pinning fails.
+      pinning fails. Seen in the field: the current reaper, proving by the tip alone, reaped a detached worktree and
+      lost the only reference to a commit whose content is regenerable. That was a clean merge of main into one
+      daemon-regenerated CLAUDE.md line on no ref. Its pin was then refused by a path guard's false deny. This is
+      the red test's first example (a reflog-only merge over a commit on no ref).
     - A2: one bounded walk serves both 1g's quiet period and section 2's st_dev check. A walk that cannot finish within
       its budget gives SKIPPED with the reason, never "quiet" or "same device" by default.
     - A3: after the moves, all of 1c to 1h are re-read. A move-back that fails because the name was recreated leaves

@@ -422,6 +422,34 @@ class TestPins:
         listing = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/reaped/")
         return [(row.split()[0], row.split()[1]) for row in listing.splitlines()]
 
+    def test_a_reflog_only_merge_over_a_commit_on_no_ref_is_pinned_first(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # A1, first example, the shape seen in the field: a detached HEAD made one commit on
+        # no ref, then merged main into it; the worktree then returned to a merged tip, so a
+        # proof by the tip alone passes while the merge and its first parent die with the
+        # worktree's HEAD reflog. Pinning the merge keeps both.
+        git(worktree, "checkout", "--quiet", "--detach")
+        write(worktree / "regenerated.md", "a line only this commit holds\n")
+        git(worktree, "add", "regenerated.md")
+        git(worktree, "commit", "-m", "Auto: regenerated guidance")
+        unreferenced = git(worktree, "rev-parse", "HEAD").strip()
+        write(repo / "later.txt", "main moved on\n")
+        git(repo, "add", "later.txt")
+        git(repo, "commit", "-m", "Later work on main")
+        git(repo, "push", "--quiet", "origin", "main")
+        git(worktree, "merge", "--no-ff", "--no-edit", "main")
+        merge = git(worktree, "rev-parse", "HEAD").strip()
+        git(worktree, "checkout", "--quiet", NAME)
+
+        run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert line_for(out).startswith("REAPED"), out
+        assert f"refs/reaped/{NAME}/1" in line_for(out)
+        assert self._pins(repo) == [(f"refs/reaped/{NAME}/1", merge)]
+        git(repo, "merge-base", "--is-ancestor", unreferenced, f"refs/reaped/{NAME}/1")
+
     def test_a_reflog_only_commit_is_pinned_and_restoring_removes_the_ref(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
