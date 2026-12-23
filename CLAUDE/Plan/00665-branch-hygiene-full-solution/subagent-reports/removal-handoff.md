@@ -10,9 +10,42 @@ Map of modules and cut edges: `/workspace/untracked/agent-reports/auto/261223-13
   in `core/scratch_ttl.py`, removed ids), `tests/unit/config/test_scratch_obsolete_keys.py`,
   `tests/unit/daemon/test_scratch_verbs_removed.py` (parser refuses the verbs; `housekeeping --run`, `RUN_FLAG`,
   `RUNNABLE_STEP_NAMES`, `SCRATCH_SWEEP_APPLY_STEP` gone).
+
 - `dc32db54f` Remove: the three handlers (modules, tests, HandlerID, Priority, init_config, RuleID, example config,
   HANDLER_REFERENCE.md) and the three names added to `RETIRED_HANDLERS` (handlers.py). Handler tests that named them
   were fixed (hot-path tests now use `ScratchUnownedEntryHandler`).
+
+- `ba5afe0ae` Step 01 DONE: config models. The six models and the lifetime/hold/background fields are gone; one
+  `_drop_obsolete_keys` helper warns once per dotted key (`scratch.<key> ... obsolete`), used by `ScratchConfig`
+  (`_ignore_obsolete_keys`) and `ScratchSweepConfig` (`max_listed`, plus the old `auto_apply` text). REVIEWED_COERCIONS
+  entry added, `validate_lifetimes` removed, `current.json` regenerated. FORCED EXTRA (was step 07): the SessionStart
+  `scratch_sweep` handler lost its inventory report, caps, hold share, refresh and its verifier mixin (it is a plain
+  `SessionStartHandlerBase`); its `test_scratch_sweep_report/_must_do` tests and `session_start/conftest.py` were
+  deleted. Step 07 therefore only has `tests/unit/config/test_project_config_path.py` (~108, `_caps_config`) left to check.
+  `test_scratch_obsolete_keys.py` fully passes. `test_pin_check::..own_config..` still fails ONLY because the repo yaml
+  carries `auto_apply` (the surface omits it; a human must edit the yaml).
+
+- `1b7513da3` Step 02 DONE: CLI verbs and `housekeeping --run` removed; `test_scratch_verbs_removed.py` passes.
+  `cli.py` still imports `project_config as _project_config` from `scratch_apply` (used at `_settings_merge_project_config`,
+  ~line 5065): step 04 must re-point it together with `pre_push_guard.py`.
+
+- Step 03 STARTED, uncommitted-then-committed: `core/merged_proof.py` (`default_merged_commit_proof`, `default_merged_proof`,
+  `_NOT_A_SYMBOLIC_REF`, `live_refusal`, copied verbatim) and `tests/unit/core/test_merged_proof.py` (10 pass). NOT yet done:
+  re-pointing the callers, deleting the disposal parts of `merged_worktree_disposal.py` (then the file), the
+  `branch_cleanup` / `worktree_verdict` / cli `worktree-reap` seams and the test deletions/updates listed in step 03.
+  Until the callers are re-pointed `merged_worktree_disposal.py` still holds duplicates of these four functions.
+
+## Notes found while doing 01-02 (for 05-10)
+
+- `scratch_caps.py`, `scratch_inventory.py` import the deleted `ScratchCapsConfig`/`ScratchThresholdConfig`, and
+  `scratch_apply.py` / `scratch_hold_store.py` read removed config fields: they are broken-on-import dead code until step 05
+  deletes them (nothing live imports them now except `idle_housekeeping_advisor.py:122`, which is step 05's cut).
+- Not in the original plan, add to step 08: `handlers/user_prompt_submit/standing_authorisations.py` still carries the
+  `scratch-expired-cleanup` authorisation whose text names `housekeeping --run scratch-sweep-apply` (lines ~96-175, 219-225,
+  334, 631) and tests in `tests/unit/handlers/user_prompt_submit/test_standing_authorisations.py` (145-168);
+  `idle_housekeeping_advisor.py:126,444` names `scratch-sweep`; `tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py:143`
+  asserts the release-note callout mentions `scratch-sweep-apply` (a release note, leave).
+- `cli.py` still imports/uses `merged_worktree_disposal` at ~11694 (worktree-reap) and `scratch_deletion.EVENTS_FILE_NAME`.
 
 ## Still red on purpose (the reds of the next steps)
 
