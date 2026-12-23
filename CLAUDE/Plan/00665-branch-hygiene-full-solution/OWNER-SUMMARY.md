@@ -60,9 +60,17 @@ Otherwise it is done, and it is REMOVED whole:
 - any commit only its reflog holds is pinned under `refs/reaped/<name>/<n>` for 14 days first. A
   pin is cleared at the start of a later `--whole` run once it is 14 days old.
 
+## What the automatic cleanup does less of, for one release
+
+- Today the automatic branch cleanup removes a merged worktree whose only leftovers are cache or build
+  output, such as `__pycache__`. In v3.81.0 it keeps that worktree, and only
+  `worktree-reap --reap --whole`, run by hand, removes it. So fewer done worktrees go away by
+  themselves than today. A merged worktree with no leftovers at all is still removed automatically.
+- The next release makes the automatic cleanup call the same whole-worktree removal, with all its checks.
+
 ## What the release needs from a human
 
-- The project's own `.claude/hooks-daemon.yaml` still carries `scratch.sweep.auto_apply` and other
-  scratch keys this release retires. They load with one warning each, so nothing breaks, but removing
+- The project's own `.claude/hooks-daemon.yaml` still carries two keys this release retires:
+  `scratch.sweep.auto_apply` and `scratch.caps`. They load with one warning each, so nothing breaks, but removing
   them is a config edit, and only a human makes those.
 - The release itself runs under the existing standing grant. Nothing else in this work needs a human.
