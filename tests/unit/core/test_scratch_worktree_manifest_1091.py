@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import scratch_worktree_dispose
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_retire
 from tests.support.scratch_tree import GitProject, build_git_project, commit_file, git
 from tests.unit.core.test_scratch_worktree_dispose_named_1091 import (
@@ -326,3 +327,32 @@ class TestParser:
         text = " ".join(capsys.readouterr().out.split())
         assert "--worktree-manifest" in text
         assert "Applies the named entries of many worktrees in one run" in text
+
+
+class TestDeletionBeforeAWorktreeRefusal:
+    def test_a_credentials_entry_deleted_before_the_refusal_still_has_its_removed_row(
+        self,
+        gp: GitProject,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        one = _add(gp, "wt-one")
+        kept = _file(one, "a.md")
+        folder = kept.parent / ".aws"
+        folder.mkdir()
+        (folder / "token.txt").write_text("TOPSEKRIT-value-7f3a")
+        monkeypatch.setattr(
+            scratch_worktree_dispose,
+            "judge_scratch_root",
+            lambda sources: (None, "classification incomplete"),
+        )
+        code = _run(_args(gp, _manifest(gp, f"{one}\ta.md")))
+        out = capsys.readouterr().out
+        assert code == 1
+        assert not folder.exists()
+        assert kept.exists()
+        removed_row = next(line for line in out.splitlines() if ".aws" in line)
+        assert "removed" in removed_row
+        assert "1 removed" in out
+        assert "classification incomplete" in out
+        assert "TOPSEKRIT" not in out
