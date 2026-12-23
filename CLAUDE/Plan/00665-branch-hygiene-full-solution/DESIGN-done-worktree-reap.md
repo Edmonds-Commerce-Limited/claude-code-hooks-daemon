@@ -69,3 +69,40 @@ Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was 
       assume-unchanged with an edit; a nested registered worktree; a crash mid-batch, then the rollback on the next
       run; a full store (nothing moved); an expired entry with a mount below it (one-filesystem); and a squash-merged
       branch (not done).
+11. ONE SCRATCH RELEASE (owner, 2026-12-23): the groups the scratch table adds to this design. Each was ruled by the
+    coordinator and goes to the reviewer's attack before its red tests \[S<n>\].
+    - S1, G18, scratch follows the main checkout. A session's directory and every `scratch new` entry resolve to the
+      MAIN checkout's `untracked/scratch/` through the git common dir, never to the worktree the cwd sits in. That
+      covers the SessionStart handler (`handlers/session_start/scratch_sweep.py:226-238`) and the verb
+      (`daemon/cli.py:7759-7768`). Measured cause: 55 of 69 worktrees here were kept only for their own inner scratch,
+      and 25 of the 28 inner session directories were made by one long session. With no main checkout on this
+      machine (a shared-checkout other side), the worktree's own scratch is used, and the SessionStart line says so.
+      Existing inner scratch is never moved: it is held or reaped by section 3 only. The verb prints an absolute
+      path, and briefs say "use the path the verb prints". The cap counts only the roots it judges: the main root,
+      plus each named fallback root.
+    - S2, G19, root scratch is held, never kept for ever. An entry past its TTL whose verdict is UNCERTAIN or
+      REFERENCED goes into the hold (section 6's bounds and TTL), restorable by id. LIVE, STUCK, PROTECTED and a
+      `.scratch-keep` entry stay. A full hold refuses the entry, says so, and never deletes it. This is what clears a
+      machine whose pile is root scratch with no proof (1,067 UNCERTAIN and 107 REFERENCED on one client).
+    - S3, P1 by name holds, never deletes. A file that is disposable only by its NAME (`CONSUMED_SHAPES`,
+      `core/scratch_verdict.py:76-91`) is moved into the hold, not deleted. Probed on v3.80.17: a prose file named
+      `journal-notes.md` was deleted for good by both the automatic and the manual apply, while a same-content
+      `notes.txt` was kept. Every disposal line names its proof (P1..P5) [#1103, G10].
+    - S4, a manifest honours its names. `retire --worktree-manifest` disposes only the entries its lines name.
+      Anything else in that worktree it would have disposed is listed as "not named, left" [#1103, G13].
+    - S5, G17, no worktree under scratch. A `git worktree add`, or a worktree move, whose target resolves into a
+      scratch root is refused. The refusal prints the same command with the caller's own arguments under
+      `<worktree_root>/<name>`. Detection reuses the shared segmenter and the cap guard's path logic, and an
+      unparseable command gets an advisory, never a deny. A sweep root that contains a worktree root is refused in
+      config. Existing worktrees under scratch are migrated by `git worktree move` only; locked, live and other-side
+      ones are skipped, each named. The location is ONE setting, `worktree_root` (default `untracked/worktrees`). Our
+      WorktreeCreate hook places Claude Code's worktrees there too: one constant today
+      (`core/worktree_naming.py:25`), and accepted by Claude Code 2.1.353 in a live test.
+    - S6, protected worktrees and a count cap at `worktree_root`. The reap honours protected, ledgered and release
+      worktrees and branch policy [#694, #695]. A count advisory and a size advisory over `worktree_root` ship with
+      it, so the pile cannot move there.
+    - S7, the inventory finishes or says it did not. The P3 hashing budget and the walk deadline resume from a saved
+      cursor across runs. An entry not yet judged is reported as "not yet judged", never as STUCK [G5].
+    - S8, an abnormal exit is covered. A session that ends without WorktreeRemove (measured: an aborted headless
+      session left its hook-made worktree registered) is caught by section 8's sweep. After the release, one
+      observed session must show WorktreeRemove firing on a clean exit: an acceptance check, not a blocker.
