@@ -7768,14 +7768,28 @@ def cmd_scratch_new(
             file=sys.stderr,
         )
         return 1
+    if getattr(args, "purpose", None) is not None or getattr(args, "plan", None) is not None:
+        print(
+            "scratch new: --purpose/--plan are no longer recorded and will be refused in the "
+            "next release",
+            file=sys.stderr,
+        )
     moment = (now or (lambda: datetime.datetime.now(datetime.UTC)))()
+    here = Path.cwd() if cwd is None else cwd
     try:
-        root, reason = scratch_root_for(Path.cwd() if cwd is None else cwd)
+        root, reason = scratch_root_for(here)
         if reason == NOT_A_CHECKOUT:
             # Run from outside any checkout: the project's scratch, never one under the cwd.
             given = getattr(args, "project_root", None)
             project = Path(given) if given is not None else get_project_path(None)
             root, reason = scratch_root_for(project)
+            if reason == NOT_A_CHECKOUT:
+                print(
+                    f"scratch new: refused: neither the working directory {here} nor the "
+                    f"project root {project} is inside a git checkout; nothing was made",
+                    file=sys.stderr,
+                )
+                return 1
         if reason is not None:
             print(f"scratch new: this checkout's own scratch is used: {reason}", file=sys.stderr)
         path = new_entry(root, args.name, limit, now=moment.timestamp())
