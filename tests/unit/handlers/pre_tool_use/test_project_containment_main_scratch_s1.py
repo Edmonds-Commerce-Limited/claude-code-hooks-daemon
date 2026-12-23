@@ -58,14 +58,19 @@ def _decide(project_root: Path, file_path: Path) -> Decision:
         return_value=project_root,
     ):
         handler = ProjectContainmentHandler()
-        hook_input = {"tool_name": "Write", "tool_input": {"file_path": str(file_path), "content": "x"}}
+        hook_input = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(file_path), "content": "x"},
+        }
         if not handler.matches(hook_input):
             return Decision.ALLOW
         return handler.handle(hook_input).decision
 
 
 class TestAWorktreeSessionAndTheMainScratch:
-    def test_a_write_into_the_main_checkouts_scratch_is_allowed(self, checkouts: tuple[Path, Path]) -> None:
+    def test_a_write_into_the_main_checkouts_scratch_is_allowed(
+        self, checkouts: tuple[Path, Path]
+    ) -> None:
         main, linked = checkouts
         target = main / "untracked" / "scratch" / "s-20260101T000000Z-0000aaaa" / "notes.txt"
 
@@ -84,4 +89,7 @@ class TestAWorktreeSessionAndTheMainScratch:
     ) -> None:
         _main, linked = checkouts
 
-        assert _decide(linked, tmp_path / "stranger" / "untracked" / "scratch" / "f.txt") == Decision.DENY
+        assert (
+            _decide(linked, tmp_path / "stranger" / "untracked" / "scratch" / "f.txt")
+            == Decision.DENY
+        )

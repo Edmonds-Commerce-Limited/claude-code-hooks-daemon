@@ -39,21 +39,39 @@ class TestNewEntry:
         assert made.is_dir()
 
     @pytest.mark.parametrize("limit", ["", "2m", "7d", "24H", "ttl-5m", "300"])
-    def test_any_other_limit_is_refused_and_the_refusal_lists_the_four(self, tmp_path: Path, limit: str) -> None:
+    def test_any_other_limit_is_refused_and_the_refusal_lists_the_four(
+        self, tmp_path: Path, limit: str
+    ) -> None:
         with pytest.raises(ValueError, match=r"1m, 5m, 60m, 24h"):
             new_entry(tmp_path, "x", limit, now=float(_T0))
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.parametrize(
         "name",
-        ["", ".", "..", "a/b", "../escape", ".hidden", "-dash", "a\nb", "a\x00b", "a\x07b", "x" * 250],
+        [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "../escape",
+            ".hidden",
+            "-dash",
+            "a\nb",
+            "a\x00b",
+            "a\x07b",
+            "x" * 250,
+        ],
     )
-    def test_a_name_that_is_not_one_plain_segment_is_refused(self, tmp_path: Path, name: str) -> None:
+    def test_a_name_that_is_not_one_plain_segment_is_refused(
+        self, tmp_path: Path, name: str
+    ) -> None:
         with pytest.raises(ValueError):
             new_entry(tmp_path, name, "5m", now=float(_T0))
         assert list(tmp_path.rglob("*")) == []
 
-    def test_two_entries_of_one_name_in_one_second_never_share_a_directory(self, tmp_path: Path) -> None:
+    def test_two_entries_of_one_name_in_one_second_never_share_a_directory(
+        self, tmp_path: Path
+    ) -> None:
         first = new_entry(tmp_path, "notes", "5m", now=float(_T0))
         (first / "mine.txt").write_text("first\n", encoding="utf-8")
 
@@ -96,7 +114,9 @@ class TestNewEntry:
             new_entry(root, "x", "5m", now=float(_T0))
         assert list(real.iterdir()) == []
 
-    def test_the_path_it_returns_is_absolute(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_path_it_returns_is_absolute(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.chdir(tmp_path)
 
         made = new_entry(Path("scratch"), "x", "5m", now=float(_T0))
@@ -115,7 +135,9 @@ class TestNewEntry:
 
 
 class TestTheSessionDirectory:
-    def test_it_is_a_stamped_entry_in_ttl_24h_named_for_its_day_and_session(self, tmp_path: Path) -> None:
+    def test_it_is_a_stamped_entry_in_ttl_24h_named_for_its_day_and_session(
+        self, tmp_path: Path
+    ) -> None:
         made = session_dir(tmp_path, _SID, now=float(_T0))
 
         assert made == tmp_path / "ttl-24h" / f"{_T0}-s-{_day(_T0)}-{_SID}"
@@ -140,7 +162,9 @@ class TestTheSessionDirectory:
         assert after.is_dir()
         assert (before / "capture.txt").read_text(encoding="utf-8") == "written before midnight\n"
 
-    def test_another_sessions_directory_of_the_same_day_is_never_reused(self, tmp_path: Path) -> None:
+    def test_another_sessions_directory_of_the_same_day_is_never_reused(
+        self, tmp_path: Path
+    ) -> None:
         mine = session_dir(tmp_path, _SID, now=float(_T0))
 
         theirs = session_dir(tmp_path, _OTHER_SID, now=float(_T0 + 10))
@@ -148,7 +172,9 @@ class TestTheSessionDirectory:
         assert theirs == tmp_path / "ttl-24h" / f"{_T0 + 10}-s-{_day(_T0)}-{_OTHER_SID}"
         assert theirs != mine
 
-    def test_two_ids_sharing_their_first_eight_characters_never_share_a_directory(self, tmp_path: Path) -> None:
+    def test_two_ids_sharing_their_first_eight_characters_never_share_a_directory(
+        self, tmp_path: Path
+    ) -> None:
         first = session_dir(tmp_path, "aaaaaaaa-one", now=float(_T0))
 
         second = session_dir(tmp_path, "aaaaaaaa-two", now=float(_T0))
@@ -175,7 +201,9 @@ class TestTheSessionDirectory:
         assert made.is_dir()
 
     @pytest.mark.parametrize("bad", ["", "../x", "a/b", "has space"])
-    def test_a_session_id_outside_the_strict_charset_is_refused(self, tmp_path: Path, bad: str) -> None:
+    def test_a_session_id_outside_the_strict_charset_is_refused(
+        self, tmp_path: Path, bad: str
+    ) -> None:
         with pytest.raises(ValueError):
             session_dir(tmp_path, bad, now=float(_T0))
         assert list(tmp_path.rglob("*")) == []

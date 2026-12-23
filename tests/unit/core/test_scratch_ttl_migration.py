@@ -26,7 +26,9 @@ def _names(folder: Path) -> list[str]:
 
 
 class TestWhatMoves:
-    def test_every_entry_of_the_main_scratch_is_stamped_into_ttl_24h_whole(self, tmp_path: Path) -> None:
+    def test_every_entry_of_the_main_scratch_is_stamped_into_ttl_24h_whole(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         _write(main / "old-notes" / "a.txt", "kept\n")
         _write(main / "loose.log")
@@ -34,7 +36,9 @@ class TestWhatMoves:
         report = migrate_scratch(main, (), now=float(_NOW), process_cwds=())
 
         assert _names(main / "ttl-24h") == [f"{_NOW}-loose.log", f"{_NOW}-old-notes"]
-        assert (main / "ttl-24h" / f"{_NOW}-old-notes" / "a.txt").read_text(encoding="utf-8") == "kept\n"
+        assert (main / "ttl-24h" / f"{_NOW}-old-notes" / "a.txt").read_text(
+            encoding="utf-8"
+        ) == "kept\n"
         assert sorted(p.name for p in main.iterdir()) == ["ttl-24h"]
         assert len(report.moved) == 2
 
@@ -49,7 +53,9 @@ class TestWhatMoves:
         assert _names(main / "ttl-24h") == [f"{_NOW}-s-20261220T191049Z-aaaaaaaa"]
         assert _names(inner) == []
 
-    def test_the_same_name_from_two_places_gets_a_suffix_never_a_merge(self, tmp_path: Path) -> None:
+    def test_the_same_name_from_two_places_gets_a_suffix_never_a_merge(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         _write(main / "notes" / "from-main.txt")
         inner = tmp_path / "wt" / "untracked" / "scratch"
@@ -61,7 +67,9 @@ class TestWhatMoves:
         assert _names(main / "ttl-24h" / f"{_NOW}-notes") == ["from-main.txt"]
         assert _names(main / "ttl-24h" / f"{_NOW}-notes-2") == ["from-worktree.txt"]
 
-    def test_an_entry_already_in_a_ttl_folder_is_left_exactly_as_it_is(self, tmp_path: Path) -> None:
+    def test_an_entry_already_in_a_ttl_folder_is_left_exactly_as_it_is(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         stamped = _write(main / "ttl-5m" / f"{_NOW - 60}-probe" / "p.txt").parent
         _write(main / "loose")
@@ -72,7 +80,9 @@ class TestWhatMoves:
         assert _names(main / "ttl-5m") == [f"{_NOW - 60}-probe"]
         assert _names(main / "ttl-24h") == [f"{_NOW}-loose"]
 
-    def test_the_stamp_is_the_migration_time_never_the_entrys_old_mtime(self, tmp_path: Path) -> None:
+    def test_the_stamp_is_the_migration_time_never_the_entrys_old_mtime(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         old = _write(main / "ancient").parent / "ancient"
         long_ago = float(_NOW - 400 * 86400)
@@ -92,7 +102,9 @@ class TestWhatMoves:
         assert again.moved == ()
         assert _names(main / "ttl-24h") == [f"{_NOW}-one"]
 
-    def test_a_symlink_entry_moves_as_a_link_and_its_target_is_untouched(self, tmp_path: Path) -> None:
+    def test_a_symlink_entry_moves_as_a_link_and_its_target_is_untouched(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         main.mkdir()
         target = _write(tmp_path / "elsewhere" / "keep.txt").parent
@@ -115,7 +127,9 @@ class TestWhatIsSkippedAndNamed:
         assert clone.is_dir()
         assert report.skipped == ((clone, "holds a .git: left for the worktree rule"),)
 
-    def test_an_entry_with_a_process_inside_is_left_in_place_and_named(self, tmp_path: Path) -> None:
+    def test_an_entry_with_a_process_inside_is_left_in_place_and_named(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         busy = _write(main / "busy" / "deep" / "f.txt").parent.parent
 
@@ -124,7 +138,9 @@ class TestWhatIsSkippedAndNamed:
         assert busy.is_dir()
         assert report.skipped == ((busy, "a process has its working directory inside"),)
 
-    def test_an_entry_on_another_filesystem_is_left_in_place_and_named(self, tmp_path: Path) -> None:
+    def test_an_entry_on_another_filesystem_is_left_in_place_and_named(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         main.mkdir()
         inner = tmp_path / "wt" / "untracked" / "scratch"
@@ -134,12 +150,16 @@ class TestWhatIsSkippedAndNamed:
         def device_of(path: Path) -> int:
             return main_device + 1 if path == far or far in path.parents else main_device
 
-        report = migrate_scratch(main, (inner,), now=float(_NOW), process_cwds=(), device_of=device_of)
+        report = migrate_scratch(
+            main, (inner,), now=float(_NOW), process_cwds=(), device_of=device_of
+        )
 
         assert far.is_dir()
         assert report.skipped == ((far, "on another filesystem"),)
 
-    def test_a_rename_that_fails_is_reported_and_the_entry_is_left_never_deleted(self, tmp_path: Path) -> None:
+    def test_a_rename_that_fails_is_reported_and_the_entry_is_left_never_deleted(
+        self, tmp_path: Path
+    ) -> None:
         main = tmp_path / "main-scratch"
         stuck = _write(main / "stuck" / "f.txt", "still here\n").parent
         _write(main / "fine")
@@ -154,6 +174,34 @@ class TestWhatIsSkippedAndNamed:
         assert (stuck / "f.txt").read_text(encoding="utf-8") == "still here\n"
         assert report.skipped == ((stuck, "could not be renamed: PermissionError"),)
         assert _names(main / "ttl-24h") == [f"{_NOW}-fine"]
+
+    def test_a_live_sessions_own_directory_waits_for_that_session_to_end(
+        self, tmp_path: Path
+    ) -> None:
+        # The session writes there by a cached absolute path, so no cwd is inside it.
+        main = tmp_path / "main-scratch"
+        live = _write(main / "s-20261220T191049Z-aaaaaaaa" / "reply.txt").parent
+        ended = _write(main / "s-20261219T101010Z-bbbbbbbb" / "old.txt").parent
+
+        first = migrate_scratch(
+            main,
+            (),
+            now=float(_NOW),
+            process_cwds=(),
+            live_session_ids=("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",),
+        )
+
+        assert live.is_dir()
+        assert first.skipped == ((live, "its session is still live: moved once it ends"),)
+        assert _names(main / "ttl-24h") == [f"{_NOW}-{ended.name}"]
+
+        later = migrate_scratch(
+            main, (), now=float(_NOW + 3600), process_cwds=(), live_session_ids=()
+        )
+
+        assert not live.exists()
+        assert later.skipped == ()
+        assert f"{_NOW + 3600}-{live.name}" in _names(main / "ttl-24h")
 
     def test_skips_never_stop_the_rest(self, tmp_path: Path) -> None:
         main = tmp_path / "main-scratch"

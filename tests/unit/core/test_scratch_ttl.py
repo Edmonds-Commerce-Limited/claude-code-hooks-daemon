@@ -90,7 +90,9 @@ class TestTheStamp:
         assert kept.is_dir()
         assert _removed(tmp_path, _T0 + 61 * _MINUTE) == [f"ttl-60m/{_T0}-copied"]
 
-    def test_a_stamp_a_little_ahead_is_clock_skew_and_is_kept_as_stamped(self, tmp_path: Path) -> None:
+    def test_a_stamp_a_little_ahead_is_clock_skew_and_is_kept_as_stamped(
+        self, tmp_path: Path
+    ) -> None:
         ahead = _entry(tmp_path, "ttl-5m", "skewed", stamp=_T0 + _MINUTE)
         _entry(tmp_path, "ttl-5m", "due")
 
@@ -117,7 +119,9 @@ class TestTheStamp:
             "\uff11\uff18\uff10\uff10\uff10\uff10\uff10\uff10\uff10\uff10-x",  # full-width digits pass str.isdigit
         ],
     )
-    def test_a_name_that_only_looks_like_a_stamp_ages_by_ctime(self, tmp_path: Path, name: str) -> None:
+    def test_a_name_that_only_looks_like_a_stamp_ages_by_ctime(
+        self, tmp_path: Path, name: str
+    ) -> None:
         (tmp_path / "ttl-5m" / name).mkdir(parents=True)
 
         assert _removed(tmp_path, _T0 + 1 * _MINUTE) == []
@@ -133,7 +137,9 @@ class TestTheStamp:
 
 
 class TestAnUnstampedStray:
-    def test_a_stray_ages_from_its_ctime_so_an_old_mtime_never_removes_it_early(self, tmp_path: Path) -> None:
+    def test_a_stray_ages_from_its_ctime_so_an_old_mtime_never_removes_it_early(
+        self, tmp_path: Path
+    ) -> None:
         stray = tmp_path / "ttl-24h" / "no-stamp"
         stray.mkdir(parents=True)
         os.utime(stray, (_LONG_AGO, _LONG_AGO))
@@ -152,7 +158,9 @@ class TestAnUnstampedStray:
 
 
 class TestWhatTheSweepNeverRemoves:
-    def test_a_git_directory_at_the_top_leaves_the_entry_for_the_worktree_rule(self, tmp_path: Path) -> None:
+    def test_a_git_directory_at_the_top_leaves_the_entry_for_the_worktree_rule(
+        self, tmp_path: Path
+    ) -> None:
         clone = _entry(tmp_path, "ttl-5m", "a-clone")
         (clone / ".git").mkdir()
         _entry(tmp_path, "ttl-5m", "plain")
@@ -187,7 +195,9 @@ class TestWhatTheSweepNeverRemoves:
         assert len(report.removed) == 1
         assert sorted(p.name for p in tmp_path.iterdir()) == sorted(TTL_FOLDERS)
 
-    def test_a_folder_that_is_a_symlink_is_refused_and_its_target_survives(self, tmp_path: Path) -> None:
+    def test_a_folder_that_is_a_symlink_is_refused_and_its_target_survives(
+        self, tmp_path: Path
+    ) -> None:
         elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
         (elsewhere / f"{_T0}-victim").mkdir(parents=True)
         (tmp_path / "ttl-5m").symlink_to(elsewhere)
@@ -211,7 +221,9 @@ class TestWhatTheSweepNeverRemoves:
 
 
 class TestLinksMountsAndRaces:
-    def test_a_symlink_entry_is_removed_as_a_link_and_its_target_survives(self, tmp_path: Path) -> None:
+    def test_a_symlink_entry_is_removed_as_a_link_and_its_target_survives(
+        self, tmp_path: Path
+    ) -> None:
         target = tmp_path.parent / f"{tmp_path.name}-outside"
         target.mkdir()
         (target / "keep.txt").write_text("k\n", encoding="utf-8")
@@ -260,7 +272,9 @@ class TestLinksMountsAndRaces:
         assert report.failed == ()
         assert neighbour in report.removed
 
-    def test_an_entry_it_may_not_remove_is_a_failure_and_the_rest_still_run(self, tmp_path: Path) -> None:
+    def test_an_entry_it_may_not_remove_is_a_failure_and_the_rest_still_run(
+        self, tmp_path: Path
+    ) -> None:
         refused = _entry(tmp_path, "ttl-5m", "not-ours")
         other = _entry(tmp_path, "ttl-5m", "ours")
 
@@ -287,7 +301,9 @@ class TestTheReport:
             [(gone, "removed", 2.0 * _MINUTE), (clone, "left-for-worktree-rule", 2.0 * _MINUTE)]
         )
 
-    def test_a_run_past_its_budget_stops_says_so_and_the_next_run_finishes(self, tmp_path: Path) -> None:
+    def test_a_run_past_its_budget_stops_says_so_and_the_next_run_finishes(
+        self, tmp_path: Path
+    ) -> None:
         for n in range(5):
             _entry(tmp_path, "ttl-5m", f"e{n}")
         ticks = iter(range(0, 1000, 10))
@@ -303,7 +319,9 @@ class TestTheReport:
         assert len(second.removed) == 5 - len(first.removed)
         assert not second.incomplete
 
-    def test_a_budget_that_ends_inside_one_large_entry_is_incomplete_not_failed(self, tmp_path: Path) -> None:
+    def test_a_budget_that_ends_inside_one_large_entry_is_incomplete_not_failed(
+        self, tmp_path: Path
+    ) -> None:
         # The real remover, on a real tree: it checks the budget as it goes, file by file.
         big = _entry(tmp_path, "ttl-5m", "big")
         for n in range(50):
@@ -323,7 +341,9 @@ class TestTheReport:
 
 
 class TestTheRealRemover:
-    def test_it_removes_a_deep_real_tree_and_never_follows_a_link_anywhere_in_it(self, tmp_path: Path) -> None:
+    def test_it_removes_a_deep_real_tree_and_never_follows_a_link_anywhere_in_it(
+        self, tmp_path: Path
+    ) -> None:
         outside = tmp_path.parent / f"{tmp_path.name}-untouchable"
         (outside / "inner").mkdir(parents=True)
         (outside / "inner" / "keep.txt").write_text("k\n", encoding="utf-8")
@@ -338,4 +358,7 @@ class TestTheRealRemover:
         assert report.removed == (entry,)
         assert not entry.exists()
         assert (outside / "inner" / "keep.txt").read_text(encoding="utf-8") == "k\n"
-        assert sorted(str(p.relative_to(outside)) for p in outside.rglob("*")) == ["inner", "inner/keep.txt"]
+        assert sorted(str(p.relative_to(outside)) for p in outside.rglob("*")) == [
+            "inner",
+            "inner/keep.txt",
+        ]

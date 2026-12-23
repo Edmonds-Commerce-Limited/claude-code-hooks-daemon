@@ -71,9 +71,13 @@ def migrate_scratch(
     process_cwds: tuple[Path, ...],
     device_of: Callable[[Path], int] | None = None,
     rename: Callable[[Path, Path], None] | None = None,
+    live_session_ids: tuple[str, ...] = (),
 ) -> MigrationReport:
-    """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest."""
-    del main_scratch, worktree_scratches, now, process_cwds, device_of, rename
+    """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest.
+
+    A session directory whose session is in ``live_session_ids`` is left until that session ends.
+    """
+    del main_scratch, worktree_scratches, now, process_cwds, device_of, rename, live_session_ids
     return MigrationReport()
 
 

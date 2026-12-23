@@ -95,7 +95,9 @@ class TestTheOtherSide:
         # The record names the worktree at the other side's root; this side holds it locally.
         admin = repo / ".git" / "worktrees" / NAME / "gitdir"
         other_root = Path("/other-side-root") / "repo"
-        admin.write_text(f"{other_root / '.claude' / 'worktrees' / NAME / '.git'}\n", encoding="utf-8")
+        admin.write_text(
+            f"{other_root / '.claude' / 'worktrees' / NAME / '.git'}\n", encoding="utf-8"
+        )
         assert worktree.is_dir()
 
     def test_a_foreign_side_worktree_is_never_touched_and_is_named(
