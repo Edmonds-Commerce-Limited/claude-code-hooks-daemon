@@ -355,6 +355,20 @@ _MAX_CLASH_SUFFIX: Final[int] = 1000
 
 _SESSION_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", re.ASCII)
 
+_SHORT_ID_LENGTH: Final[int] = 8
+_STRICT_SESSION_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9]{8}[A-Za-z0-9_-]{0,120}")
+
+
+class SessionError(Exception):
+    """A session directory or entry could not be made or read; the message says why."""
+
+
+def check_session_id(session_id: str) -> str:
+    """The id's first 8 characters; raises SessionError for an id outside the strict charset."""
+    if _STRICT_SESSION_ID.fullmatch(session_id) is None:
+        raise SessionError("the session id is missing or holds characters outside [A-Za-z0-9_-]")
+    return session_id[:_SHORT_ID_LENGTH]
+
 
 def _plain_segment(name: str) -> bool:
     if not name or len(name.encode("utf-8")) > MAX_NAME_BYTES or name[0] in ".-" or "/" in name:

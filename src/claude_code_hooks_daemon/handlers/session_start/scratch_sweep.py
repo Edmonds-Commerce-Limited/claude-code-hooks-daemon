@@ -24,8 +24,12 @@ from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.scratch_session import SessionError, check_session_id
-from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for, session_dir
+from claude_code_hooks_daemon.core.scratch_ttl import (
+    SessionError,
+    check_session_id,
+    scratch_root_for,
+    session_dir,
+)
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     RECORD_NAME,
     read_or_announce,

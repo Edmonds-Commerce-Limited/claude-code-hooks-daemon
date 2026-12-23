@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Final
 
-from claude_code_hooks_daemon.core.scratch_deletion import append_event
+from claude_code_hooks_daemon.core.disposal_events import append_event
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     ensure_session_dir,

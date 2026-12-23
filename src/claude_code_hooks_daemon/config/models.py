@@ -4482,6 +4482,26 @@ class Config(BaseModel):
         return claude_dir / PROJECT_CONFIG_FILE_NAMES[0]
 
     @classmethod
+    def load_project(cls, project_root: str | Path) -> "Config":
+        """``project_root``'s own config, defaults when it has none; a failure to read raises.
+
+        Only ``project_root/.claude`` is searched, never a parent: the root was named
+        explicitly. A path that cannot be examined counts as present, so the load
+        fails and the caller refuses rather than act on defaults.
+
+        Raises:
+            OSError: The config file could not be read.
+            ValueError: The config file is not valid.
+        """
+        from claude_code_hooks_daemon.utils.path_predicates import path_exists
+
+        for name in PROJECT_CONFIG_FILE_NAMES:
+            path = Path(project_root) / ".claude" / name
+            if path_exists(path, unreadable_means=True):
+                return cls.load(path)
+        return cls()
+
+    @classmethod
     def find_and_load(cls, start_dir: str | Path = ".") -> "Config":
         """Find and load configuration by searching upward.
 

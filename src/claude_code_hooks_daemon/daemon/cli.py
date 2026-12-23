@@ -79,9 +79,6 @@ from claude_code_hooks_daemon.core.release_authorise import (
     main_checkout_root,
     withdraw,
 )
-from claude_code_hooks_daemon.core.scratch_apply import (
-    project_config as _project_config,
-)
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
 from claude_code_hooks_daemon.daemon.arrival_path import forwarder_share_line
@@ -5048,7 +5045,7 @@ def _settings_merge_project_config(client_settings: Path) -> Config:
     config there must not stop the settings file being repaired.
     """
     try:
-        return _project_config(client_settings.parent.parent)
+        return Config.load_project(client_settings.parent.parent)
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,

@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import record_open_prs_default
+from claude_code_hooks_daemon.core.disposal_events import EVENTS_FILE_NAME
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
@@ -41,7 +42,6 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     drop_owned,
     read_owned,
 )
-from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
 from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     RECORD_NAME,

@@ -161,7 +161,7 @@ class TestTheAutomaticScratchStepIsTheTtlSweep:
             TTL_SWEEP_BUDGET_SECONDS,
             sweep_ttl_scratch_quietly,
         )
-        from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+        from claude_code_hooks_daemon.core.disposal_events import EVENTS_FILE_NAME
         from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME, SIGHTINGS_NAME
 
         (tmp_path / "untracked" / "scratch").mkdir(parents=True)

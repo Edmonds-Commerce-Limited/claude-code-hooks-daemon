@@ -35,6 +35,26 @@ class TestProjectConfigPath:
         assert Config.project_config_path(tmp_path) == tmp_path / ".claude" / "hooks-daemon.yaml"
 
 
+class TestLoadProject:
+    """``Config.load_project``: a project's own config, defaults when none, a failure raised."""
+
+    def test_reads_the_yaml(self, tmp_path: Path) -> None:
+        _write(tmp_path, "hooks-daemon.yaml")
+        assert Config.load_project(tmp_path).branches.default == "trunk"
+
+    def test_reads_the_yml(self, tmp_path: Path) -> None:
+        _write(tmp_path, "hooks-daemon.yml")
+        assert Config.load_project(tmp_path).branches.default == "trunk"
+
+    def test_defaults_when_there_is_no_config(self, tmp_path: Path) -> None:
+        assert Config.load_project(tmp_path).branches.default == Config().branches.default
+
+    def test_a_config_that_exists_but_is_invalid_raises(self, tmp_path: Path) -> None:
+        _write(tmp_path, "hooks-daemon.yaml", "daemon: [unclosed")
+        with pytest.raises(ValueError):
+            Config.load_project(tmp_path)
+
+
 class TestCallSitesHonourYml:
     def test_branches_config(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.daemon.cli import _branches_config
