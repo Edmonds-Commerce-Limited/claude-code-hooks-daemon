@@ -95,7 +95,22 @@ class TestBatchRun:
         assert "probe.md" in out
         assert "kept" in out
         assert "removed" in out
+        kept_row = next(line for line in out.splitlines() if "probe.md" in line)
+        assert "REFERENCED" in kept_row or "tracked" in kept_row.lower()
         assert len(_events(gp)) == 2
+
+    def test_worktrees_are_judged_in_file_order(
+        self, gp: GitProject, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        one, two, three = _add(gp, "wt-zz"), _add(gp, "wt-aa"), _add(gp, "wt-mm")
+        for path in (one, two, three):
+            _file(path, "n.md")
+        manifest = _manifest(gp, f"{one}\tn.md", f"{two}\tn.md", f"{three}\tn.md")
+        assert _run(_args(gp, manifest)) == 0
+        out = capsys.readouterr().out
+        # File order, not sorted order: wt-zz, then wt-aa, then wt-mm.
+        positions = [out.index(str(path)) for path in (one, two, three)]
+        assert positions == sorted(positions)
 
     def test_all_removed_exits_zero(
         self, gp: GitProject, capsys: pytest.CaptureFixture[str]
@@ -196,6 +211,7 @@ class TestBudget:
         assert out.count("not judged: budget") == 2
         remaining = Path(f"{manifest}.remaining")
         assert str(remaining) in out
+        assert f"re-run the rest: scratch retire --worktree-manifest {remaining}" in out
         assert remaining.read_text().splitlines() == [f"{two}\tb.md", f"{three}\tc.md"]
 
 
