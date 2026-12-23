@@ -2660,6 +2660,38 @@ class BranchRejectConfig(BaseModel):
         return normalised
 
 
+class BranchDeleteConfig(BaseModel):
+    """``branches.delete``: how long ``delete-branch`` may take to judge a large batch.
+
+    ``slice_ceiling_seconds`` is the longest one proof slice may grow to. A slice that
+    records no holder check doubles the next one's time, from the hook budget
+    (``Timeout.CHAIN_DEADLINE_DEFAULT``) up to this ceiling; a branch whose single holder
+    check needs more than the ceiling is refused naming it. Raising it is a project
+    decision: a larger value lets one ``delete-branch`` run take longer, and the run holds
+    no lock between slices. A value below the hook budget is rejected at load. A slice's
+    holder walk never passes the ceiling (time spent before the walk is credited to it only
+    up to the ceiling); a run's total is bounded by up to two slices at the ceiling (the
+    last one live) plus the slices that grew to it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    slice_ceiling_seconds: float = Field(
+        default=60,
+        description="Longest one delete-branch proof slice may grow to, in seconds (minimum: the hook budget)",
+    )
+
+    @field_validator("slice_ceiling_seconds")
+    @classmethod
+    def _not_below_the_hook_budget(cls, value: float) -> float:
+        if value < Timeout.CHAIN_DEADLINE_DEFAULT:
+            raise ValueError(
+                f"branches.delete.slice_ceiling_seconds must be at least the hook budget "
+                f"({Timeout.CHAIN_DEADLINE_DEFAULT:g} s), got {value:g}"
+            )
+        return value
+
+
 #: A holder namespace: ``refs/``, one or more plain components, then ``/*``.
 _HOLDER_NAMESPACE: Final[re.Pattern[str]] = re.compile(
     r"refs(?:/(?!\.\.?/)[A-Za-z0-9_][A-Za-z0-9._-]*)+/\*"
@@ -2757,6 +2789,7 @@ class BranchesConfig(BaseModel):
     sweep: BranchSweepConfig = Field(default_factory=BranchSweepConfig)
     reject: BranchRejectConfig = Field(default_factory=BranchRejectConfig)
     rescue: BranchRescueConfig = Field(default_factory=BranchRescueConfig)
+    delete: BranchDeleteConfig = Field(default_factory=BranchDeleteConfig)
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)

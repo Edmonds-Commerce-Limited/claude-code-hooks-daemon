@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/prompt-caching.md
-fetched_at: '2026-12-22T21:58:37.232945+00:00'
+fetched_at: '2026-12-23T03:18:18.789988+00:00'
 fidelity: converted
-source_sha256: 40c7d059ac906ac059751a7606e1447b1d33cd5950db2ac7a59f8e0fa4c539bd
+source_sha256: dd0162ecb5e5dc95ee3086088e4cc3a99b1d4957aede56e6a41176ab4952ab53
 licence: unreviewed
-stale_after: '2027-03-22'
+stale_after: '2027-03-23'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -210,7 +210,7 @@ If you leave a long conversation idle while it is on the [one-hour TTL](#which-t
 
 The API limits how many images and PDFs each request can carry. For the current numbers, see [Request limits](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits) in the API docs. Claude Code also caps the total size of the images and PDFs in a request, so large screenshots reach the limit with fewer images than small ones.
 
-When the next request would pass either limit, Claude Code removes a batch of the oldest images and PDFs from what it sends, which leaves room for more before it needs to remove any again. Claude can no longer see the removed images. If Claude needs one of them again, share it again.
+When the next request would pass either limit, Claude Code removes a batch of older images and PDFs from what it sends. Claude can no longer see the removed images. If Claude needs one of them, share it again.
 
 Removing images changes the messages that held them, so the next request reprocesses the conversation from the earliest of those messages onward. Because Claude Code removes a batch at a time, you see one slower turn per batch rather than one with each new screenshot.
 

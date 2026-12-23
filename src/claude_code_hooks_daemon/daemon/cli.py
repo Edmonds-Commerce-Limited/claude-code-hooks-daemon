@@ -7790,8 +7790,9 @@ def cmd_scratch_retire(
     environ: Mapping[str, str] | None = None,
     cwd: Path | None = None,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+    budget_clock: Callable[[], float] | None = None,
 ) -> int:
-    """``scratch retire <entry> [...] | --worktree <path> [--dry-run]`` (GitHub #858, #596).
+    """``scratch retire <entry> [...] | --worktree <path> | --worktree-manifest <file>`` (#858, #596, #1091).
 
     With entries: removes the named entries of THIS session's own scratch directory, now,
     when the sweep's verdict for each is DISPOSABLE, or when it is UNCERTAIN and all plain
@@ -7813,10 +7814,19 @@ def cmd_scratch_retire(
     )
 
     worktree = getattr(args, "worktree", None)
-    if bool(args.entries) == bool(worktree):
+    manifest = getattr(args, "worktree_manifest", None)
+    if manifest:
+        return _scratch_retire_manifest(
+            args,
+            Path(manifest),
+            process_cwds,
+            (os.environ if environ is None else environ).get("CLAUDE_CODE_SESSION_ID", "").strip(),
+            budget_clock,
+        )
+    if not args.entries and not worktree:
         print(
-            "scratch retire: refused: name entries of this session's scratch, or --worktree "
-            "<path>, and not both",
+            "scratch retire: refused: name entries of this session's scratch, or give "
+            "--worktree <path> (with entry names to remove plain content from it)",
             file=sys.stderr,
         )
         return 1
@@ -7862,9 +7872,10 @@ def _scratch_retire_worktree(
     process_cwds: Callable[[], Mapping[int, Path]] | None,
     own_session: str,
 ) -> int:
-    """``scratch retire --worktree <path>``: dispose of a finished worktree's scratch (GitHub #596).
+    """``scratch retire --worktree <path> [entry ...]``: dispose of a finished worktree's scratch (#596).
 
-    Prints one line per entry (top-level ``session/entry`` names only, never a path inside
+    Plain content is kept unless named (GitHub #1091): each ``entry`` is the caller's value
+    call that it may go. Prints one line per entry (top-level ``session/entry`` names only, never a path inside
     an entry) and, after a real run, the top of what still blocks a plain worktree removal.
     The caller's own session directory in the worktree is kept, as is any live one.
     """
@@ -7877,6 +7888,8 @@ def _scratch_retire_worktree(
         dry_run=args.dry_run,
         process_cwds=process_cwds,
         own_session=own_session or None,
+        named=tuple(args.entries),
+        allow_young=bool(getattr(args, "now", False)),
     )
     for line in result.lines:
         # A refusal of the worktree itself is an error; a kept entry is a result.
@@ -7887,6 +7900,95 @@ def _scratch_retire_worktree(
         shown = sorted({"/".join(path.split("/")[:4]) for path in result.remaining})
         print(f"still blocking a plain worktree removal: {', '.join(shown)}")
     return 1 if result.refused else 0
+
+
+class _ExcludesAction(argparse.Action):
+    """Store the value; refuse it when the option named by ``exclusive_with`` was also given.
+
+    A mutually exclusive group cannot hold the bare ``entries`` positional beside
+    ``--worktree-manifest`` while ``--worktree`` keeps taking entries, so the pair checks each
+    other as each is parsed, whichever comes first.
+    """
+
+    def __init__(self, *args: Any, exclusive_with: str, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.exclusive_with = exclusive_with
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        if values and getattr(namespace, self.exclusive_with, None):
+            raise argparse.ArgumentError(self, f"not allowed with {self.exclusive_with}")
+        setattr(namespace, self.dest, values)
+
+
+def _scratch_retire_manifest(
+    args: argparse.Namespace,
+    manifest: Path,
+    process_cwds: Callable[[], Mapping[int, Path]] | None,
+    own_session: str,
+    budget_clock: Callable[[], float] | None,
+) -> int:
+    """``scratch retire --worktree-manifest <file>``: the named-entry route for many worktrees (#1091).
+
+    One result table (a row per worktree and entry), then a summary. When the run's time budget
+    runs out the rest is written next to the manifest as ``<file>.remaining`` and named.
+    """
+    import time
+
+    from claude_code_hooks_daemon.core.scratch_worktree_manifest import (
+        ManifestError,
+        read_manifest,
+        run_manifest,
+    )
+
+    try:
+        lines = read_manifest(manifest)
+    except ManifestError as exc:
+        print(f"scratch retire: refused: {exc}", file=sys.stderr)
+        return 1
+    repo = get_project_path(getattr(args, "project_root", None))
+    report = run_manifest(
+        repo,
+        lines,
+        dry_run=args.dry_run,
+        allow_young=bool(getattr(args, "now", False)),
+        own_session=own_session or None,
+        process_cwds=process_cwds,
+        budget_clock=budget_clock or time.monotonic,
+    )
+    if not report.rows:
+        print(f"scratch retire: refused: manifest {manifest} names no worktree", file=sys.stderr)
+        return 1
+    verb = "would remove" if args.dry_run else "removed"
+    for row in report.rows:
+        status = verb if row.removed else "kept"
+        print(f"{status}\tline {row.line}\t{row.worktree}\t{row.entry}\t{row.text}")
+    done = "would be removed" if args.dry_run else "removed"
+    print(
+        f"{report.removed} {done}, {report.kept} kept"
+        f" ({len(report.unjudged)} worktree line(s) left unjudged by the time budget)"
+    )
+    if report.unjudged:
+        rest = Path(f"{manifest}.remaining")
+        try:
+            # Exclusive create: an existing .remaining may be the caller's earlier rest.
+            with rest.open("x", encoding="utf-8") as handle:
+                handle.write("".join(f"{raw}\n" for _, raw in report.unjudged))
+        except OSError as exc:
+            first = report.unjudged[0][0]
+            print(
+                f"could not write {rest} ({type(exc).__name__}): re-run the manifest "
+                f"from line {first}, then every line from there on is the unjudged rest",
+                file=sys.stderr,
+            )
+        else:
+            print(f"re-run the rest: scratch retire --worktree-manifest {rest}")
+    return 0 if report.ok else 1
 
 
 def _scratch_store_refusal(repo: Path, sweep_root: Any, *, action: str | None) -> str:
@@ -9018,6 +9120,9 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             remote=branches.remote,
             reject_route=reject_route,
             skip_refused=True,
+            until_judged=True,
+            progress=lambda line: print(line, file=sys.stderr),
+            slice_ceiling=branches.delete.slice_ceiling_seconds,
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -16839,21 +16944,43 @@ def build_parser() -> argparse.ArgumentParser:
         "are deleted unread and named only by their top-level entry, and nested fixture "
         "repositories go only when every commit in them is already in the project's history. "
         "Plain content you wrote yourself (files, links, directories; no repository of any "
-        "shape; one filesystem) is removed too, once nothing in it has changed for five "
-        "minutes (--now waives that); the TTL sweep never removes it. Removal is final: there "
+        "shape; one filesystem) is kept unless you name it, on both routes: only an entry "
+        "named on the command line is removed, once nothing in it has changed for five "
+        "minutes (--now waives that); the TTL sweep never removes it. Naming is your value "
+        'call: it overrides "covered by no proof" and nothing else, so a tracked reference, '
+        "a live, protected or stuck entry, a keep marker, a repository, an entry that is "
+        "itself a link, a session directory and content that looks like credentials still "
+        "refuse; links inside a named entry are removed as links, never followed. With "
+        "--worktree an entry is a top-level name or <session>/<entry>. Removal is final: there "
         "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(
         "entries",
         nargs="*",
         metavar="entry",
-        help="An entry name in this session's scratch directory (not with --worktree)",
+        action=_ExcludesAction,
+        exclusive_with="worktree_manifest",
+        help="An entry to remove: a name in this session's scratch directory, or with "
+        "--worktree a top-level name or <session>/<entry> of that worktree's scratch",
     )
-    parser_scratch_retire.add_argument(
+    retire_target = parser_scratch_retire.add_mutually_exclusive_group()
+    retire_target.add_argument(
         "--worktree",
         metavar="PATH",
         default=None,
         help="A finished linked worktree: dispose of its own untracked/scratch (no session needed)",
+    )
+    retire_target.add_argument(
+        "--worktree-manifest",
+        metavar="FILE",
+        default=None,
+        action=_ExcludesAction,
+        exclusive_with="entries",
+        help="Applies the named entries of many worktrees in one run: one line per worktree, "
+        "<absolute worktree path><TAB><entry><TAB><entry>..., judged exactly as --worktree "
+        "does (plain content kept unless named); one result table, exit 0 only when every "
+        "named entry was removed. The time budget is checked between worktrees; lines left "
+        "unjudged are written to a new <file>.remaining, never over an existing one",
     )
     parser_scratch_retire.add_argument(
         "--dry-run", action="store_true", help="Judge and report; delete nothing"

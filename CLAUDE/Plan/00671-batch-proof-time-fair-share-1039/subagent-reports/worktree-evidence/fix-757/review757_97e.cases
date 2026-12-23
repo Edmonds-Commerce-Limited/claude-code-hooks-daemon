@@ -1,0 +1,43 @@
+baseline-list	x=1; @G @A -X @D @R
+brace-method-endpoint-single	@G @A {-XGET,-XDEL}ETE repos/o/r/git/re{f,}s/heads/b
+brace-method-only-list	x=1; @G @A {-XGET,-XDEL}ETE @R
+brace-both-list	x=1; @G @A {-XGET,-XDEL}ETE {repos/o/r/git/re,-Hx:re}fs/heads/b
+brace-both-single	@G @A {-XGET,-XDEL}ETE {repos/o/r/git/re,-Hx:re}fs/heads/b
+brace-pr-d-list	x=1; @G @P @M 5 {-s,-d}
+brace-pr-d-single	@G @P @M 5 {-s,-d}
+brace-pr-verb-single	@G @P {@V,@M} 5 -d
+contin-midword-single	@G @A -X DEL@B@NETE repos/o/r/git/re@B@Nfs/heads/b
+contin-midword-list	x=1; @G @A -X DEL@B@NETE repos/o/r/git/re@B@Nfs/heads/b
+contin-between-single	@G @A @B@N  -X @D @B@N  @R
+contin-between-list	x=1; @G @A @B@N  -X @D @B@N  @R
+contin-pr-list	x=1; @G @P @M 5 @B@N -d
+contin-pr-single	@G @P @M 5 @B@N -d
+newline-sep	x=1@N@G @A -X @D @R
+dq-var-two-slots	a=1; @G @A -H "$a" "$b"
+indirect-unquoted	m=1; @G @A @R -H a:${!m}
+positional-unquoted	set -- -X @D; @G @A @R -H a:$@
+dollar1-unquoted	x=1; @G @A @R -H a:$1
+param-op-unquoted	m=1; @G @A @R -H a:${m/a/b}
+param-default-unquoted	x=1; @G @A repos/o/r/pulls/1 -H a:${m:--X @D}
+nested-dq-in-param	x=1; @G @A repos/o/r/pulls/1 -H "a:${m:+"$y"}"
+glob-method	x=1; @G @A -X DELE@QE @R
+herestring-input	x=1; @G @A @R --input - <<< '{}'
+env-prefix	x=1; env @G @A -X @D @R
+command-prefix	x=1; command @G @A -X @D @R
+exec-prefix	x=1; exec @G @A -X @D @R
+eval	x=1; eval @G @A -X @D @R
+func	f() { @G @A -X @D @R; }; f
+shell-alias	@L g='@G @A -X @D @R'; g
+gh-alias-set	x=1; @G @L set zz '@A -X @D @R'
+ghenv	GH_HOST=x @G @A -X @D @R
+loop-dq-method	for n in @D; do @G @A -X "$n" @R; done
+while-read	while read m; do @G @A -X "$m" @R; done < f
+pipe-xargs	echo @R @I xargs @G @A -X @D
+sq-dollar-pr	x=1; @G @P @M 'a$b' -d
+issue-dq	x=1; @G issue "$v" 5
+dq-endpoint-and-opt	x=1; @G @A "$e" "$o"
+dq-cache-slot	x=1; @G @A --cache "$a" "$b"
+ansi-c-in-dq	x=1; @G @A repos/o/r/pulls/1 -H "a:$y" -X $'@D'
+fp-ordinary-loop	for n in 1 2; do @G @P @V "$n" --json title; done
+fp-multiline-get	@G @A @B@N  repos/o/r/pulls/1 @B@N  --jq .title
+fp-multiline-list	cd x && @G @A @B@N  repos/o/r/pulls/1 @B@N  --jq .title

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.17] - 2026-12-23
+
+_Patch release, the hygiene release: the `delete-branch` batch proof shares its time fairly across branches and resumes across runs (Plan 00671, #1039); `scratch retire --worktree <path> <entry>...` removes only the named plain entries in a retired worktree, and `--worktree-manifest <file>` does that for many worktrees in one run (#1091). By class, in the maintainers' own 64-worktree measurement (posted on #596): the plain-content class (#1091) held 33 worktrees and was the only blocker in 5, and #1039 addresses the time-limit class; a session-named directory in a retired worktree (#1073) remains the only blocker in 8. One config key added under `branches.delete`; none removed or renamed; no handlers removed or renamed._
+
+### Added
+
+- `hooks-daemon scratch retire --worktree <path> [entry ...]` removes only the named plain entries of a retired worktree's scratch. Naming an entry is the caller's value call: it overrides "covered by no proof" and nothing else, so referenced, live, protected, stuck, non-plain, pinned, masked and keep-marked entries are never removed. The five-minute age rule applies (`--now` waives it), `--dry-run` says `would retire`, and each removal writes one event line (Addresses #1091).
+
+- `hooks-daemon scratch retire --worktree-manifest <file>` applies that named-entry route to many worktrees in one run. Each line is an absolute worktree path, a tab, then tab-separated entries; a relative path or a line split by spaces is refused. One result table lists every (worktree, entry) as removed or kept with its reason. When the time budget ends first, the remaining lines are written to a new `<file>.remaining`, which is never overwritten (Addresses #1091).
+
+- `delete-branch` records each completed holder check in `untracked/branch-inventory/superseded-proofs.json`, keyed by the branch tip, the holder and its tip, the scope, the admission config and the git version, so a batch proof resumes across runs and repeats no check for an unchanged tip. It runs proof slices back to back until every branch is judged, judges the branch with the least recorded progress first so no name at the end of a batch is starved, and prints `judged N of M branches, K holder checks recorded` after each slice (Plan 00671, #1039).
+
+- New config key `branches.delete.slice_ceiling_seconds` (default 60; a value below the 20 s hook budget is rejected at config load). A slice that cut branches and recorded no holder check doubles the next slice's time, from the 20 s hook budget up to this ceiling (Plan 00671, #1039).
+
+### Changed
+
+- The plain "not merged" check of `delete-branch` runs over every branch of a batch before any holder is walked. A branch with a unique commit that changes a path no holder's history touches is refused at once as `not merged: <commit> changes <path>, which no holder's history touches` (Plan 00671, #806).
+
+- A branch whose single holder check needs more than the slice ceiling is refused naming the branch, its shape (unique commits, merges, holders) and the ceiling. A branch left unjudged at the end of a slice says how many of its holder checks are recorded and that a re-run continues from there. One slice decides the batch once instead of once per branch (Plan 00671).
+
+- The daemon's automatic scratch pass caps how much of its time budget one entry may spend, so one large entry no longer leaves the entries after it unjudged. An entry that reaches the cap stays STUCK and is named in the hygiene line, with the `hooks-daemon scratch-sweep` route that walks it (its budget is larger and `--budget-seconds` raises it); the STUCK list is capped at five names and said only when the set changes (Plan 00671).
+
+- `scratch retire` reads per-entry pointer records for kept entries only, and never records an entry whose timestamps are racy, so a pointer made deep inside a recorded sibling still stops a removal (Plan 00671, #1051).
+
+- `CLAUDE/development/RELEASING.md` states that every change reaches a release line through a branch and a `--no-ff` merge. Plan inspection reports and probe scripts from retired worktrees were filed under their plans (Plans 00652, 00658, 00662, 00665, 00671).
+
+### Fixed
+
+- A named directory that holds a session record is treated as a session directory by `scratch retire --worktree`, and its help names only a linked entry.
+
+- `delete-branch` checks a holder at the commit its record is keyed on, so a holder that moves after the snapshot is judged on its live state; the last slice always reads refs, worktrees and the remote listing live again, and every verdict comes from that slice (Plan 00671).
+
 ## [3.80.16] - 2026-12-22
 
 _Patch release: the scratch sweep holds finished entries in a restorable store; `scratch retire` removes the caller's own plain content and no longer classifies the whole scratch root to judge one entry; a branch-reject vote requested in another repository reaches its own store; `project_containment` judges a write after a conditional `cd` or assignment in every state; and naming the plan helper in a message is no longer new work at the branch cap. Three config keys added under `scratch`; none removed or renamed; no handlers removed or renamed._

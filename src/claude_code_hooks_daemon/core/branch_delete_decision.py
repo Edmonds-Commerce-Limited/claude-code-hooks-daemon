@@ -34,21 +34,29 @@ Work proven only by a holder stays on that holder.
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import json
 import logging
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.core.superseded_proof_records import (
+    RECORDS_RELATIVE_PATH,
+    HolderRecord,
+    ProofRecords,
+)
 from claude_code_hooks_daemon.utils.clean_merge import is_clean_merge, merge_parents
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -444,7 +452,7 @@ def decide_deletions(
     word_stale_default: bool = True,
     holder_lines: Sequence[str] | None = None,
     own_copy_proves: bool = False,
-    budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
+    budget: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
@@ -467,6 +475,9 @@ def decide_deletions(
 
     ``budget`` is the seconds the superseded proofs of the whole batch may spend between
     them (``clock`` times it); a branch the budget leaves unproven is refused and says so.
+    None takes the budget of the enclosing :func:`proof_run` slice, else the hook budget.
+    Inside a :func:`proof_run` the same batch is decided once a slice: a repeat call with
+    the same arguments returns that decision.
 
     ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
@@ -484,14 +495,59 @@ def decide_deletions(
     be a holder: no pair or chain of candidates vouches for each other.
     """
     names = sorted(set(candidates))
+    run = _RUN.get()
+    if budget is None:
+        budget = (
+            run.budget
+            if run is not None and run.budget is not None
+            else Timeout.CHAIN_DEADLINE_DEFAULT
+        )
+    memo_key = (
+        None
+        if run is None
+        else (
+            str(repo),
+            config.model_dump_json(),
+            default,
+            tuple(names),
+            scope,
+            None if live_tips is None else tuple(sorted(live_tips.items())),
+            tuple(refusals),
+            live_check,
+            ignore_checkouts,
+            word_stale_default,
+            None if holder_lines is None else tuple(holder_lines),
+            own_copy_proves,
+            budget,
+            clock,
+        )
+    )
+    if run is not None and memo_key in run.memo:
+        # The same batch, decided already in this slice: one slice makes one decision.
+        return dict(run.memo[memo_key])
     default_note: str | None = None
     prefix = f"{_TRACKING}{config.remote}/"
-    tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
-    if tracking is None:
-        return {name: _refuse(name, "git could not list the refs") for name in names}
-    checkouts = _checkouts(repo)
-    if checkouts is None:
-        return {name: _refuse(name, "git could not list the worktrees") for name in names}
+    snapshot_key = (str(repo), config.remote, scope.value)
+    reused = (
+        run.session.snapshots.get(snapshot_key)
+        if run is not None and run.session is not None and not run.live
+        else None
+    )
+    if reused is not None:
+        # A reused snapshot only orders holders and chooses which to check; the last slice
+        # of a run reads it live again, and every verdict comes from that slice.
+        tracking: dict[str, str] | None = reused[0]
+        checkouts: dict[str, tuple[Path, bool, bool]] | None = reused[1]
+    else:
+        tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
+        if tracking is None:
+            return {name: _refuse(name, "git could not list the refs") for name in names}
+        checkouts = _checkouts(repo)
+        if checkouts is None:
+            return {name: _refuse(name, "git could not list the worktrees") for name in names}
+        if run is not None and run.session is not None:
+            run.session.snapshots[snapshot_key] = (tracking, checkouts)
+    assert tracking is not None and checkouts is not None  # narrowed by the branches above
     if scope is Scope.LOCAL and has_no_remote(repo):
         local_default = _local_default(repo, config, tracking)
         if local_default is None:
@@ -514,73 +570,265 @@ def decide_deletions(
             default_note = _stale_default_note(config.remote, default, live_default, default_tip)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
-    check = live_check or _process_live_check
-    batch = set(names)
-    deadline = clock() + budget
-    proofs = _ProofBudget(total=budget)
-    wording: dict[str, Callable[[], str | None]] = {}
-    labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
-    staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
-    decisions = {
-        name: _decide_one(
-            repo,
-            config,
-            default,
-            name,
-            scope=scope,
-            tracking=tracking,
-            prefix=prefix,
-            batch=batch,
-            live_tips=live_tips,
-            default_ref=default_ref,
-            default_fresh=default_fresh,
-            default_note=default_note,
-            checkouts=checkouts,
-            live_check=check,
-            refusals=refusals,
-            ignore_checkouts=ignore_checkouts,
-            holder_lines=holder_lines,
-            own_copy_proves=own_copy_proves,
-            deadline=deadline,
-            clock=clock,
-            proofs=proofs,
-            wording=wording,
-            labelling=labelling,
-            staleness=staleness,
-        )
-        for name in names
-    }
-    # Second pass: every verdict is made. Wording may only use the time that is left, and
-    # never re-decides: the refusal text alone changes.
-    for name, find_labels in labelling.items():
-        if clock() >= deadline:
-            break
-        labels = find_labels()
-        if labels:
-            decisions[name] = replace(
-                decisions[name],
-                refusal=_checked_out_wording(name, labels),
-                held_by=labels,
-                remaining=(),
+    records = ProofRecords.load(
+        repo / RECORDS_RELATIVE_PATH, _record_context(repo, config, default, scope)
+    )
+    token = _RECORDS.set(records)
+    try:
+        check = live_check or _process_live_check
+        batch = set(names)
+        proofs = _ProofBudget(total=budget)
+        wording: dict[str, Callable[[], str | None]] = {}
+        labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
+        staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
+        # The branch with the least recorded progress is judged first, not the first by
+        # name, so no branch is starved by the ones before it.
+        own_tips = {
+            name: tracking.get(
+                f"{HEADS_PREFIX}{name}" if scope is Scope.LOCAL else f"{prefix}{name}"
             )
-    for name, search in wording.items():
-        if clock() >= deadline:
-            break
-        in_batch = search()
-        if in_batch is not None:
-            decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
-    # Last, and only over a refusal no wording above has already made more specific.
-    for name, (plain, find_stale) in staleness.items():
-        if clock() >= deadline:
-            break
-        if decisions[name].refusal != plain:
-            continue
-        stale = find_stale()
-        if stale is not None:
-            decisions[name] = replace(
-                decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
+            for name in names
+        }
+        order = sorted(names, key=lambda n: (records.progress(own_tips[n] or ""), n))
+
+        def decide(name: str, until: float, plain: PlainMode) -> DeleteDecision:
+            return _decide_one(
+                repo,
+                config,
+                default,
+                name,
+                scope=scope,
+                tracking=tracking,
+                prefix=prefix,
+                batch=batch,
+                live_tips=live_tips,
+                default_ref=default_ref,
+                default_fresh=default_fresh,
+                default_note=default_note,
+                checkouts=checkouts,
+                live_check=check,
+                refusals=refusals,
+                ignore_checkouts=ignore_checkouts,
+                holder_lines=holder_lines,
+                own_copy_proves=own_copy_proves,
+                deadline=until,
+                clock=clock,
+                proofs=proofs,
+                wording=wording,
+                labelling=labelling,
+                staleness=staleness,
+                plain=plain,
             )
-    return decisions
+
+        # The plain not-merged pass first, over every branch, on its own time: a cheap answer
+        # never waits behind a costly branch, and is never refused for the slice's budget. A
+        # branch it answers stays a member of ``batch``, so it is still no one's holder.
+        # Outside a ceiling run (the hook routes) there is ONE deadline for the whole batch,
+        # set before the plain pass, so N branches never take N times the budget: a branch the
+        # plain pass has no time left for goes to the walk, which refuses it out of time.
+        judged_first: dict[str, DeleteDecision] = {}
+        needs_walk: list[str] = []
+        began = clock()
+        batch_deadline = None if _ceiling_run() else began + budget
+        for name in order:
+            # Only time the batch has really spent counts: a zero budget still lets the cheap
+            # plain pass answer, as the plain pass is never refused for a budget. So the
+            # first branch's plain pass may run past a budget under the chain default; the
+            # overrun is bounded to that one branch, as every later one shares the deadline.
+            if batch_deadline is not None and clock() >= batch_deadline and clock() > began:
+                needs_walk.append(name)
+                continue
+            plain_until = (
+                batch_deadline
+                if batch_deadline is not None and clock() > began
+                else clock() + Timeout.CHAIN_DEADLINE_DEFAULT
+            )
+            try:
+                judged_first[name] = decide(name, plain_until, "only")
+            except WalkDeferred:
+                needs_walk.append(name)
+        deadline = batch_deadline if batch_deadline is not None else clock() + budget
+        for name in needs_walk:
+            judged_first[name] = decide(name, deadline, "skip")
+        decisions = {name: judged_first[name] for name in names}
+        # Second pass: every verdict is made. Wording may only use the time that is left, and
+        # never re-decides: the refusal text alone changes.
+        for name, find_labels in labelling.items():
+            if clock() >= deadline:
+                break
+            labels = find_labels()
+            if labels:
+                decisions[name] = replace(
+                    decisions[name],
+                    refusal=_checked_out_wording(name, labels),
+                    held_by=labels,
+                    remaining=(),
+                )
+        for name, search in wording.items():
+            if clock() >= deadline:
+                break
+            in_batch = search()
+            if in_batch is not None:
+                decisions[name] = replace(
+                    decisions[name], refusal=_batch_holder_reason(name, in_batch)
+                )
+        # Last, and only over a refusal no wording above has already made more specific.
+        for name, (plain, find_stale) in staleness.items():
+            if clock() >= deadline:
+                break
+            if decisions[name].refusal != plain:
+                continue
+            stale = find_stale()
+            if stale is not None:
+                decisions[name] = replace(
+                    decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
+                )
+    finally:
+        _RECORDS.reset(token)
+        _flush_records(repo, config, records)
+    if run is not None and memo_key is not None:
+        run.memo[memo_key] = decisions
+    return dict(decisions)
+
+
+def _flush_records(repo: Path, config: BranchesConfig, records: ProofRecords) -> None:
+    """Save the run's new holder checks, pruning those of branch tips that are gone."""
+    if not records.dirty:
+        return
+    live = _refs(repo, HEADS_PREFIX.rstrip("/"), f"{_TRACKING}{config.remote}")
+    if live is not None:
+        records.flush(live_tips=set(live.values()))
+
+
+@dataclass
+class ProofRun:
+    """What the decisions of one proof run saw: the branches left unjudged for time.
+
+    ``unfinished`` maps a branch to how far its holder checks got; ``recorded`` counts the
+    holder checks the run recorded, so a caller can tell a slice that moved from one that
+    did not.
+    """
+
+    unfinished: dict[str, SupersededOutOfTime] = field(default_factory=dict)
+    recorded: int = 0
+    #: The branch tips (as judged) this slice recorded a check new to the run for: a branch
+    #: in it made progress, so a slice at the ceiling did not record nothing for it.
+    recorded_tips: set[str] = field(default_factory=set)
+    #: How many times a branch's proof ran out of time at all, even when a later decision
+    #: of the same run finished it: an earlier decision's verdict is then stale.
+    cut: int = 0
+    #: The slice's time budget for :func:`decide_deletions`; None leaves its own default.
+    budget: float | None = None
+    #: The longest a slice may grow to; a slice that ran this long and was cut says so.
+    ceiling: float | None = None
+    #: What the slices of one run share, and whether this slice reads admission live.
+    session: ProofSession | None = None
+    live: bool = True
+    #: The batches this slice has decided, so one slice decides one batch once.
+    memo: dict[tuple[object, ...], dict[str, DeleteDecision]] = field(default_factory=dict)
+
+
+@dataclass
+class ProofSession:
+    """What the slices of one run share: the refs and worktrees the first slice read.
+
+    A later slice that is not ``live`` reuses them, to order holders and to choose which to
+    check. Never a proof: the last slice of a run is live, and every verdict is its.
+    """
+
+    snapshots: dict[
+        tuple[str, str, str], tuple[dict[str, str], dict[str, tuple[Path, bool, bool]]]
+    ] = field(default_factory=dict)
+    #: The holder checks this RUN has recorded, keyed (branch tip, holder ref, holder tip,
+    #: scope): progress is counted against these, never against what the disk kept.
+    checked: set[tuple[str, str, str, str]] = field(default_factory=set)
+    #: Every (branch tip, holder ref) pair any slice of the run has met: the slice bound's size.
+    pairs: set[tuple[str, str]] = field(default_factory=set)
+    #: Set before the run's last slice, so a branch it cannot settle says why.
+    bound_hit: bool = False
+    #: The slices the run has started, counting the current one: the number its refusal names.
+    slices: int = 0
+
+
+def slice_bound(session: ProofSession) -> int:
+    """The most slices a run may take: twice its distinct branch-and-holder pairs, plus three.
+
+    It scales with the batch, so a large batch is never refused for its size, and it holds
+    whatever the progress accounting says. :data:`MAX_PROOF_SLICES` of the caller may be
+    smaller; the smaller of the two applies.
+    """
+    return 2 * len(session.pairs) + 3
+
+
+_RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=None)
+
+
+@contextmanager
+def proof_run(
+    session: ProofSession | None = None,
+    *,
+    live: bool = True,
+    budget: float | None = None,
+    ceiling: float | None = None,
+) -> Iterator[ProofRun]:
+    """Collect, over every :func:`decide_deletions` call inside the block, what it left unjudged.
+
+    ``session`` carries a run's snapshots from slice to slice; a slice that is not ``live``
+    reuses them, and a ``live`` slice reads them again. ``budget`` is the slice's time and
+    ``ceiling`` the longest a slice may grow to.
+    """
+    run = ProofRun(budget=budget, ceiling=ceiling, session=session, live=live)
+    token = _RUN.set(run)
+    try:
+        yield run
+    finally:
+        _RUN.reset(token)
+
+
+def _ceiling_run() -> bool:
+    """Whether the current slice belongs to a growing ``delete-branch`` run (has a ceiling)."""
+    run = _RUN.get()
+    return run is not None and run.ceiling is not None
+
+
+def _ceiling_reached(slice_seconds: float) -> float | None:
+    """The slice ceiling when this slice ran at it, else None."""
+    run = _RUN.get()
+    if run is not None and run.ceiling is not None and slice_seconds >= run.ceiling:
+        return run.ceiling
+    return None
+
+
+def _note_unfinished(name: str, exc: SupersededOutOfTime) -> None:
+    run = _RUN.get()
+    if run is not None:
+        run.unfinished[name] = exc
+        run.cut += 1
+
+
+def _note_settled(name: str) -> None:
+    run = _RUN.get()
+    if run is not None:
+        run.unfinished.pop(name, None)
+
+
+def _note_recorded(key: tuple[str, str, str, str]) -> None:
+    """Count a holder check as progress only when this RUN has not recorded ``key`` before."""
+    run = _RUN.get()
+    if run is None:
+        return
+    if run.session is not None:
+        if key in run.session.checked:
+            return
+        run.session.checked.add(key)
+    run.recorded += 1
+    run.recorded_tips.add(key[0])
+
+
+def _note_pairs(tip: str, refs: Iterable[str]) -> None:
+    run = _RUN.get()
+    if run is not None and run.session is not None:
+        run.session.pairs.update((tip, ref) for ref in refs)
 
 
 def _stale_default_note(
@@ -636,7 +884,10 @@ def _decide_one(
     wording: dict[str, Callable[[], str | None]],
     labelling: dict[str, Callable[[], tuple[str, ...]]],
     staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]],
+    plain: PlainMode = "both",
 ) -> DeleteDecision:
+    """``name``'s verdict; ``plain="only"`` raises :class:`WalkDeferred` instead of walking."""
+    entered = clock()
     never = never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
@@ -719,9 +970,20 @@ def _decide_one(
     if proof is None and until_merged is not None:
         return finish(_refuse(name, f"{name} {until_merged}", tip))
     held: _Held | None = None
+    plain_no: PlainNotMerged | None = None
     if proof is None and live_tips is not None and default_fresh and name not in held_names:
         earlier = proofs.spent
         started = clock()
+        if plain != "only" and _ceiling_run():
+            # A delete-branch slice is time for the holder walk: what this branch spent
+            # before it (its ancestry proofs, which no record saves) does not use it up.
+            # The credit is capped so no slice's walk runs past the ceiling: the budget plus
+            # every credit stays within ``ceiling``.
+            run = _RUN.get()
+            assert run is not None and run.ceiling is not None  # _ceiling_run() said so
+            proofs.credit = min(
+                proofs.credit + (started - entered), max(run.ceiling - proofs.total, 0.0)
+            )
         try:
             held = _superseded(
                 repo,
@@ -733,10 +995,39 @@ def _decide_one(
                 tracking,
                 live_tips,
                 scope,
-                deadline,
+                deadline + proofs.credit,
                 clock,
+                plain=plain,
             )
-        except SupersededOutOfTime:
+        except PlainNotMerged as exc:
+            plain_no = exc
+            _note_settled(name)
+        except SupersededOutOfTime as exc:
+            run_now = _RUN.get()
+            session_now = run_now.session if run_now is not None else None
+            bound_slices = (
+                session_now.slices if session_now is not None and session_now.bound_hit else None
+            )
+            if not exc.shape and (
+                _ceiling_reached(proofs.total) is not None or bound_slices is not None
+            ):
+                # A refusal at the ceiling names the branch's shape even when the slice's time
+                # was gone before the search counted it: counted here, outside the deadline.
+                holders = sum(
+                    1
+                    for h in live_tips
+                    if h not in {name, "HEAD", *batch}
+                    and live_tips[h] == tracking.get(f"{prefix}{h}")
+                )
+                exc.shape = _branch_shape(repo, judged, default_ref, holders)
+            _note_unfinished(name, exc)
+            # The ceiling wording says the slice recorded nothing: it is true only of a branch
+            # this slice recorded no new check for (the run's own progress accounting).
+            ceiling_stop = (
+                None
+                if run_now is not None and judged in run_now.recorded_tips
+                else _ceiling_reached(proofs.total)
+            )
             return finish(
                 DeleteDecision(
                     name=name,
@@ -748,12 +1039,19 @@ def _decide_one(
                         earlier=earlier,
                         left=max(deadline - started, 0.0),
                         total=proofs.total,
+                        progress=exc,
+                        ceiling=ceiling_stop,
+                        bound_slices=bound_slices,
                     ),
                     unproven=True,
                 )
             )
+        else:
+            _note_settled(name)
         finally:
-            proofs.spent += clock() - started
+            if plain != "only":
+                # The plain pass runs on its own time and is no part of the walk's budget.
+                proofs.spent += clock() - started
     if held is not None:
         decision = DeleteDecision(
             name,
@@ -790,6 +1088,8 @@ def _decide_one(
                 clock,
             )
         unproven_why = _unproven_reason(name, scope, live_tips, batch, default_note)
+        if plain_no is not None:
+            unproven_why = f"{unproven_why}; {plain_no.wording()}"
         if live_tips is not None and default_note is None:
             # Wording only (#1014): a holder skipped for a stale tracking ref is named, with
             # the fix. Searched after every verdict is made, on the time left over.
@@ -883,11 +1183,11 @@ def _held_labels(
             clock,
             with_tags=False,
         )
-    except SupersededOutOfTime as exc:
+    except (SupersededOutOfTime, PlainNotMerged) as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"no time left to name where {name}'s work is held; unworded",
+            reason=f"no time left, or no holder, to name where {name}'s work is held; unworded",
             level=logging.DEBUG,
         )
         return ()
@@ -1022,8 +1322,143 @@ _EQUIVALENT_MARK: Final[str] = "="
 _PEELED: Final[str] = "^{}"
 
 
+#: Which part of the superseded search a call makes: ``both`` is the whole search; ``only``
+#: stops after the plain not-merged check (raising :class:`WalkDeferred` when the branch
+#: needs a holder walk); ``skip`` is the walk alone, the plain check having been made.
+PlainMode = Literal["both", "only", "skip"]
+
+
+class WalkDeferred(Exception):
+    """The plain not-merged pass found no answer: the branch needs the holder walk."""
+
+
 class SupersededOutOfTime(Exception):
-    """The superseded proof used its whole time budget without finding a holder."""
+    """The superseded proof used its whole time budget without finding a holder.
+
+    ``done`` of ``total`` holder checks were settled when it ran out (each recorded, so a
+    re-run continues from there); ``shape`` words the branch (commits and holders). All
+    zero or empty when the search was cut without that count.
+    """
+
+    def __init__(self, done: int = 0, total: int = 0, shape: str = "") -> None:
+        super().__init__(f"{done} of {total} holder checks")
+        self.done = done
+        self.total = total
+        self.shape = shape
+
+
+#: Bump when the rule a recorded holder check stands for changes, so no old record is read.
+PROOF_RECORD_VERSION: Final[str] = "v1"
+_RECORDS: ContextVar[ProofRecords | None] = ContextVar("superseded_proof_records", default=None)
+
+
+@functools.cache
+def _git_version(repo: str) -> str:
+    """git's own version text: ``patch-id --verbatim`` output is git's, so it is in the key."""
+    done = run_git(Path(repo), "version", timeout=Timeout.GIT_CONTEXT)
+    return done.stdout.strip() or "unknown"
+
+
+def _record_context(repo: Path, config: BranchesConfig, default: str, scope: Scope) -> str:
+    """The part of a record's key that names the rule: algorithm, git, scope, admission."""
+    admission = json.dumps(
+        [
+            config.remote,
+            sorted(config.integration_lines),
+            list(never_candidate_patterns(config, default)),
+        ],
+        sort_keys=True,
+    )
+    digest = hashlib.sha1(admission.encode(), usedforsecurity=False).hexdigest()[:12]
+    version = _git_version(str(repo)).replace(":", "_").replace(" ", "_")
+    return f"{PROOF_RECORD_VERSION}:{version}:{scope.value}:{digest}"
+
+
+#: Most unique commits, and most paths in all, the plain not-merged check looks at. It only
+#: ever refuses, so a branch past either bound is simply walked as before.
+MAX_PLAIN_NO_COMMITS: Final[int] = 20
+MAX_PLAIN_NO_PATHS: Final[int] = 40
+
+
+class PlainNotMerged(Exception):
+    """A unique commit changes a path that no holder's history ever touched (Plan 00671).
+
+    No holder can then carry a patch-equivalent of that commit, so the branch is not
+    merged: a refusal found without walking a single holder.
+    """
+
+    def __init__(self, commit: str, path: str) -> None:
+        super().__init__(f"{commit} changes {path}")
+        self.commit = commit
+        self.path = path
+
+    def wording(self) -> str:
+        """The refusal's tail: the commit, the path and why no holder can hold it."""
+        return (
+            f"not merged: {self.commit[:12]} changes {self.path}, which no holder's "
+            "history touches"
+        )
+
+
+def _commit_paths(repo: Path, sha: str) -> list[str] | None:
+    """Every path a non-merge commit changes, both sides of a rename; None when git fails."""
+    done = run_git(
+        repo,
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--root",
+        "--name-only",
+        sha,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if done.returncode != 0:
+        return None
+    return [path for path in done.stdout.split("\0") if path]
+
+
+def _plain_not_merged(
+    repo: Path, commits: Collection[str], refs: Sequence[str]
+) -> PlainNotMerged | None:
+    """The first unique commit whose path no ref's history touches, else None.
+
+    ``refs`` must be a superset of every holder any proof could use. History is read with
+    ``--full-history``: the default simplification hides a side-branch commit behind a
+    merge that is TREESAME to the other parent, and a holder containing that commit by
+    identity would be missed. Refusal-only: any doubt (git failing, an empty commit, a
+    bound reached) returns None and the holders are walked.
+    """
+    chosen = sorted(commits)[:MAX_PLAIN_NO_COMMITS]
+    changed: dict[str, list[str]] = {}
+    for sha in chosen:
+        paths = _commit_paths(repo, sha)
+        if not paths:
+            return None
+        changed[sha] = paths
+    budget = MAX_PLAIN_NO_PATHS
+    for sha in chosen:
+        for path in changed[sha][:budget]:
+            seen = run_git(
+                repo,
+                "--literal-pathspecs",
+                "rev-list",
+                "-1",
+                "--full-history",
+                *refs,
+                "--",
+                path,
+                timeout=Timeout.GIT_CONTEXT,
+            )
+            if seen.returncode != 0:
+                return None
+            if not seen.stdout.strip():
+                return PlainNotMerged(sha, path)
+        budget -= len(changed[sha][:budget])
+        if budget <= 0:
+            return None
+    return None
 
 
 @dataclass
@@ -1032,19 +1467,69 @@ class _ProofBudget:
 
     total: float
     spent: float = 0.0
+    #: Seconds the branches' own non-walk work took, added to the walk deadline in a
+    #: ``delete-branch`` slice (see :func:`_ceiling_run`).
+    credit: float = 0.0
 
 
 def _out_of_time_refusal(
-    name: str, batch_size: int, *, earlier: float, left: float, total: float
+    name: str,
+    batch_size: int,
+    *,
+    earlier: float,
+    left: float,
+    total: float,
+    progress: SupersededOutOfTime | None = None,
+    ceiling: float | None = None,
+    bound_slices: int | None = None,
 ) -> str:
     """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
 
-    The budget belongs to the whole batch, so a branch whose proof began after earlier
-    branches' proofs had spent some of it (``earlier`` seconds, leaving ``left`` of
+    ``bound_slices`` is set in the run's last slice, taken at the slice bound
+    (:func:`slice_bound`, or the caller's slice limit when that is smaller): the branch was
+    not settled within that many slices. It never says the run made no progress, because a
+    run whose holders keep moving progresses in every slice and can still reach the bound.
+
+    When the search counted its holder checks (``progress``), the refusal says how many
+    are recorded against the branch's tip and the branch's shape: a re-run continues from
+    there and repeats none of them, so it is never refused for time alone.
+
+    Otherwise the budget belongs to the whole batch, so a branch whose proof began after
+    earlier branches' proofs had spent some of it (``earlier`` seconds, leaving ``left`` of
     ``total``) had less than the whole. Re-running the same batch meets the same limit;
     deciding the branch on its own gives it all of ``total``. A branch whose proof had
     the whole budget gets no such advice: alone it would meet the same limit.
+
+    ``ceiling`` is set when the slice ran at the slice ceiling (``delete-branch`` grows a
+    slice up to it): a slice that long recorded nothing, so a single holder check exceeds
+    it, and the refusal says so. It never blames a shared batch budget. It wins over
+    ``bound_slices``: when the bound and the ceiling end the run on the same slice, the
+    ceiling is the more specific true reason.
     """
+    if ceiling is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} exceeds the slice ceiling of {ceiling:g} s: a slice at the ceiling "
+            f"recorded nothing, so a single holder check ({shape}) takes longer than that "
+            "and a re-run would stop here again; raise branches.delete.slice_ceiling_seconds "
+            "(a project decision, since it lets one delete-branch run take longer) or prove "
+            "it another way"
+        )
+    if bound_slices is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
+            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
+            "is refused rather than looped on; run delete-branch again (it continues from its "
+            "records) or prove it another way"
+        )
+    if progress is not None and progress.total > 0:
+        return (
+            f"{name} is not yet judged: {progress.done} of {progress.total} holder checks "
+            f"({progress.shape}) are recorded against its tip before this slice's time "
+            "ran out; a re-run continues from there and repeats none of them, so run it "
+            "again (delete-branch takes the next slice itself)"
+        )
     head = (
         f"{name} is not proven held: the superseded proof ran out of its time budget "
         "before it found every commit on another branch"
@@ -1234,17 +1719,18 @@ def _exact_counterparts(repo: Path, ref: str, tip: str) -> set[str] | None:
 
 def _inexact(
     repo: Path, ref: str, tip: str, equivalent: set[str], ours: Mapping[str, str] | None
-) -> set[str]:
+) -> tuple[set[str], bool]:
     """The ``-`` commits with no whitespace-exact counterpart on ``ref``; all on doubt.
 
-    ``ours`` is the branch's own verbatim patch ids, computed once by the caller.
+    ``ours`` is the branch's own verbatim patch ids, computed once by the caller. The flag
+    is False on doubt (git could not say), so the caller never records a doubtful answer.
     """
     if not equivalent:
-        return set()
+        return set(), True
     exact = None if ours is None else _exact_counterparts(repo, ref, tip)
     if ours is None or exact is None:
-        return set(equivalent)
-    return {sha for sha in equivalent if ours.get(sha) not in exact}
+        return set(equivalent), False
+    return {sha for sha in equivalent if ours.get(sha) not in exact}, True
 
 
 def _local_tags(repo: Path) -> dict[str, str]:
@@ -1280,6 +1766,7 @@ def _superseded(
     clock: Callable[[], float],
     *,
     with_tags: bool = True,
+    plain: PlainMode = "both",
 ) -> _Held | None:
     """The surviving refs holding all of ``name``'s work as patch-equivalents, or None.
 
@@ -1329,10 +1816,28 @@ def _superseded(
             clock,
             deadline,
             with_tags=with_tags,
+            plain=plain,
         )
     if held is None and clock() >= deadline:
+        if plain == "only":
+            # The plain pass was cut before it could answer: the branch is walked, not refused.
+            raise WalkDeferred
         raise SupersededOutOfTime
     return held
+
+
+def _shape_text(unique: int, merges: int, holders: int) -> str:
+    """A branch's shape as a refusal words it: unique commits, merges and holders."""
+    return f"{unique} unique commit(s), {merges} merge(s), {holders} holder(s)"
+
+
+def _branch_shape(repo: Path, tip: str, default_ref: str, holders: int) -> str:
+    """:func:`_shape_text` for ``tip``, counted outside any deadline; blank when git fails."""
+    unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
+    merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
+    if unique is None or merges is None:
+        return ""
+    return _shape_text(len(unique), len(merges), min(holders, MAX_SUPERSEDED_HOLDERS))
 
 
 def _search_holders(
@@ -1349,8 +1854,13 @@ def _search_holders(
     deadline: float,
     *,
     with_tags: bool = True,
+    plain: PlainMode = "both",
 ) -> _Held | None:
-    """:func:`_superseded`'s search; the caller bounds it with a git deadline."""
+    """:func:`_superseded`'s search; the caller bounds it with a git deadline.
+
+    ``plain`` splits the search in two (see :data:`PlainMode`): the plain not-merged pass
+    over every branch of a batch runs first, then the holder walk of the rest.
+    """
     unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
     merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
     if unique is None or merges is None or not (unique or merges):
@@ -1372,31 +1882,91 @@ def _search_holders(
     ]
     # A tag is never re-read live before a remote delete, so only a local delete counts one.
     tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL and with_tags else None
+    local_tags: dict[str, str] = {}
     if tags is not None:
         local = _local_tags(repo)
+        local_tags = {f"{TAGS_PREFIX}{t}": local[t] for t in tags if local.get(t) == tags[t]}
         candidates += [
             (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
+    if unique and plain != "skip":
+        # Every holder any proof could use, and the batch's names too (a name of this run
+        # may hold the path, which only words the refusal): a superset, so it only refuses.
+        everywhere = [
+            default_ref,
+            *(
+                f"{prefix}{h}"
+                for h in sorted(live_tips)
+                if h not in {name, "HEAD"} and f"{prefix}{h}" in tracking
+            ),
+            *(ref for ref, _label, branch in candidates if branch is None),
+        ]
+        plain_no = _plain_not_merged(repo, unique, list(dict.fromkeys(everywhere)))
+        if plain_no is not None:
+            raise plain_no
+    if plain == "only":
+        raise WalkDeferred
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
     labels: list[str] = []
     held_ids = candidates[:MAX_SUPERSEDED_HOLDERS]
-    # The branch's own patch ids are the same for every holder: diff them once.
-    ours = _verbatim_ids(repo, unique) if held_ids else {}
-    for ref, label, branch in held_ids:
+    _note_pairs(tip, (ref for ref, _label, _branch in held_ids))
+    universe = frozenset(unique | merges)
+    records = _RECORDS.get()
+    holder_tips = {ref: tracking.get(ref) or local_tags.get(ref) for ref, _l, _b in held_ids}
+    known = {
+        ref: records.get(tip, ref, holder_tips[ref] or "")
+        for ref, _l, _b in held_ids
+        if records is not None and holder_tips[ref]
+    }
+    # A record stands in for a live check only to SKIP a holder that covered nothing, and
+    # only when it looked at every commit this run has. A holder that covered something is
+    # a hint: it is checked first, and live, since a proof never rests on a record.
+    usable = {
+        ref: rec for ref, rec in known.items() if rec is not None and universe <= rec.considered
+    }
+    hinted = [
+        item for item in held_ids if usable.get(item[0]) and usable[item[0]].covered & universe
+    ]
+    ordered = [*hinted, *(item for item in held_ids if item not in hinted)]
+    shape = _shape_text(len(unique), len(merges), len(held_ids))
+    settled = 0
+    ours: Mapping[str, str] | None = None
+    ours_made = False
+    for ref, label, branch in ordered:
+        record = usable.get(ref)
+        if record is not None and not record.covered & universe:
+            settled += 1
+            continue
         if clock() >= deadline:
-            return None
-        verdict = _cherry(repo, ref, tip)
-        unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{ref}")
+            raise SupersededOutOfTime(settled, len(held_ids), shape)
+        if not ours_made:
+            # The branch's own patch ids are the same for every holder: diff them once.
+            ours, ours_made = _verbatim_ids(repo, unique), True
+        # Checked at the commit the record is keyed on, never the ref name: a holder that
+        # moves after the run's snapshot must not be recorded under a tip it was not run at.
+        target = holder_tips[ref] or ref
+        verdict = _cherry(repo, target, tip)
+        unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{target}")
         if verdict is None or unheld is None:
             continue
         plus, equivalent = verdict
-        equivalent = equivalent - _inexact(repo, ref, tip, equivalent, ours)
-        covered = remaining & equivalent
+        inexact, sound = _inexact(repo, target, tip, equivalent, ours)
+        equivalent = equivalent - inexact
+        full = set(unique & equivalent)
         if scope is Scope.LOCAL:
             # A local delete also accepts a commit the holder contains by identity.
             unequal = verdict[1] - equivalent
-            covered = (remaining - plus - unequal) | (loose_merges - unheld)
+            full = (unique - plus - unequal) | (merges - unheld)
+        if records is not None and sound and holder_tips[ref]:
+            # Only a check git answered in full is recorded: a git call the deadline cut
+            # fails, which leaves ``verdict``, ``unheld`` or ``sound`` saying doubt.
+            records.put(tip, ref, holder_tips[ref] or "", HolderRecord(universe, full))
+            # A hint is checked live again every slice, and a flush may fail: progress is
+            # a check this run has not recorded, whatever the disk kept.
+            _note_recorded((tip, ref, holder_tips[ref] or "", str(scope)))
+        settled += 1
+        covered = full & (remaining | loose_merges)
         if not covered:
             continue
         remaining -= covered
@@ -1445,11 +2015,11 @@ def _batch_holder(
         held = _superseded(
             repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
         )
-    except SupersededOutOfTime as exc:
+    except (SupersededOutOfTime, PlainNotMerged) as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"ran out of time naming the in-run holder of {name}; refusal unworded",
+            reason=f"no in-run holder of {name} can be named (out of time, or held nowhere)",
             level=logging.DEBUG,
         )
         holders: tuple[str, ...] = ()

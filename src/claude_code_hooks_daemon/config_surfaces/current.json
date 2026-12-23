@@ -127,6 +127,17 @@
       "kind": "scalar",
       "type": "str"
      },
+     "delete": {
+      "fields": {
+       "slice_ceiling_seconds": {
+        "kind": "scalar",
+        "type": "float"
+       }
+      },
+      "kind": "model",
+      "model": "BranchDeleteConfig",
+      "open": false
+     },
      "dormancy": {
       "fields": {
        "advisory_days": {

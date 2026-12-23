@@ -27,8 +27,9 @@ v3.80.16 re-run shows no lone time-out.
 
 ## Goals
 
-- In a batch, no branch is refused for time before it has had a fair share of the budget,
-  so a branch that is proven alone within its share is also proven in a batch.
+- In a batch, no branch is refused for time before the slice ceiling, so a branch that is
+  proven alone within the ceiling is also proven in a batch. A refusal at the ceiling
+  names the ceiling, never the batch budget.
 - A single branch whose proof runs long is either proven or refused with a reason that
   names its shape, never refused only for time when it is alone. A branch whose answer
   is a plain "not merged" (a unique commit with no patch-equivalent on any holder) is
@@ -44,8 +45,9 @@ v3.80.16 re-run shows no lone time-out.
 
 ### Phase 1: Design
 
-- [ ] ⬜ **Task 1.1**: Measure how proof time is spread across the branches of a large
-  batch, using a fixture of rebuilt merges and plain superseded branches.
+- [x] ✅ **Task 1.1**: Measure how proof time is spread across the branches of a large
+  batch, using a fixture of rebuilt merges and plain superseded branches. Result:
+  [MEASUREMENT.md](MEASUREMENT.md).
 - [x] ✅ **Task 1.2**: Design chosen by the coordinator (2026-12-22), following the owner's
   word that time limits must never stop a large batch: a **resumable** batch, not only a
   per-branch floor. Each branch's verdict is recorded against its tip; each run takes
@@ -62,16 +64,24 @@ v3.80.16 re-run shows no lone time-out.
 
 ### Phase 2: Build
 
-- [ ] ⬜ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
+- [x] ✅ **Task 2.1**: Red tests: a batch whose first branch would use the whole budget
   still has every branch judged by re-runs, with no holder check repeated.
-- [ ] ⬜ **Task 2.2**: Implement the ruled design: the plain-no check, then the
+- [x] ✅ **Task 2.2**: Implement the ruled design: the plain-no check, then the
   holder-check record and resume in `branch_delete_decision.py`, then CLI slices until
   every branch is judged.
-- [ ] ⬜ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
+- [x] ✅ **Task 2.3**: Red tests, from the lone time-out shapes on #806 and with no client
   branch names: a single branch with a long proof is proven or refused with a reason
   that names its shape, never refused only for time; and a branch with one unique
   commit held nowhere is refused as "not merged" well inside the budget.
-- [ ] ⬜ **Task 2.4**: Independent read-only review by seat .2 on Opus.
+- [x] ✅ **Task 2.4**: Independent read-only review by seat .2 on Opus. Approved at
+  `eb794f85d` (2026-12-22): no delete route trusts a record
+  ([LIVE-RECHECK.md](LIVE-RECHECK.md)); the holder-tip race it found is fixed red first.
+- [x] ✅ **Task 2.4a**: Slice escalation, from the Task 1.1 finding that a slice budget below
+  the batch's fixed cost stalls the loop: [SLICE-ESCALATION.md](SLICE-ESCALATION.md),
+  ruled by the coordinator (2026-12-22). Reviewed by .2 as a design change, then built
+  red first (branch `fix/00671-escalation`; profile in MEASUREMENT.md). Second review by
+  .2 approved at `70038c744` (2026-12-22): the hook routes share one batch deadline, and
+  the walk credit is capped at the ceiling.
 - [x] ✅ **Task 2.5**: Before the v3.80.16 cut, not after: make the holding-area release
   test (`tests/integration/test_suite_passes_on_a_released_unreleased_tree.py`, inner
   cap `RUN_TIMEOUT_SECONDS = 900`) faster, or give it a budget that follows the suite,
@@ -81,18 +91,25 @@ v3.80.16 re-run shows no lone time-out.
   cause; the fix names the time-out. Coordinator ruling: its own small PR, after #895,
   reviewed by .2. Landed on `release/3.80.16` (2026-12-22): a time-out reports as one,
   and the cap is 200 s per reader file, load-scaled and clamped to one hour.
-- [ ] ⬜ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
-  (with #1051).
-- [ ] ⬜ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
-  cursor inside one scratch entry, so an entry larger than one slice is walked across
-  runs instead of staying STUCK.
+- [x] ✅ **Task 2.6**: Scratch retire on the sweep's cursor, with per-entry walk records
+  (with #1051). Approved by .2 at `03b2e24ce` (2026-12-22): a record proves the whole
+  entry tree unchanged, and no record is written when a checked timestamp is within the
+  2 s racy window of the walk.
+- [x] ✅ **Task 2.7**: After the rest, and shipping in this plan (coordinator ruling): a
+  per-entry cap on the daemon pass so one large entry cannot starve its siblings, with
+  every budget stop routed to the CLI sweep (cursor design in
+  [ENTRY-CURSOR.md](ENTRY-CURSOR.md) superseded by measurement,
+  [STUCK-ENTRIES.md](STUCK-ENTRIES.md)). Measured: 14 STUCK at the daemon budget, all on
+  the deadline; all 584 entries across 66 roots walked whole at the CLI budget. Built in
+  `a3e212893` (the cap and the route), `ebaf3d69f` (the deferral names the CLI sweep) and
+  `154f3cee3` (the daemon's hygiene line names a STUCK entry, red first at `ae4c2847e`).
 
 ## Success Criteria
 
-- [ ] Red tests for both goals pass, and batch CI is green on the release branch.
-- [ ] The fix ships in v3.80.16, with its entry in the pending-release holding area
+- [ ] Red tests for both goals pass, and batch CI is green on the v3.80.17 release branch.
+- [ ] The fix ships in v3.80.17, with its entry in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED` until then.
-- [ ] A client seat re-runs a large batch, and the lone branches, on v3.80.16. #1039 and
+- [ ] A client seat re-runs a large batch, and the lone branches, on v3.80.17. #1039 and
   #806 close only after that re-run.
 
 ## Delivery & Milestones

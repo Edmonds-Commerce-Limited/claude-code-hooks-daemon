@@ -21,12 +21,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 
 #: ``os.scandir`` as the walker calls it: one string path in, an iterator of entries out.
 ScandirFn = Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]]
 
 #: The name git gives its directory, or the file pointing at it, in a checkout.
 GIT_MARKER = ".git"
+
+#: A repository's list of other object stores it borrows from (N1).
+ALTERNATES_PATH = "objects/info/alternates"
 
 #: A scratch root's own ignore file: part of the root, never an entry.
 ROOT_IGNORE_FILE = ".gitignore"
@@ -93,8 +97,24 @@ class EntryStats:
     link_target: str | None = None
 
 
+#: Said by every budget stop: the CLI sweep has the larger budget that walks an entry whole.
+def cli_sweep_route() -> str:
+    """The budget-stop advice, naming the sweep command as this install mode spells it."""
+    return (
+        f"run `{daemon_cli_command_for_docs('scratch-sweep')}` "
+        "(its budget is larger; --budget-seconds raises it)"
+    )
+
+
 class WalkBudget:
-    """One deadline and one inode cap, shared by every entry of one sweep."""
+    """One deadline and one inode cap, shared by every entry of one sweep.
+
+    With ``entry_share`` (the daemon's automatic pass) one entry may also spend at most
+    that fraction of the deadline: :meth:`begin_entry` starts its allowance, and an entry
+    that overruns it stops with a reason of its own while the shared budget stays unspent,
+    so the walk goes on with the entries after it. The deadline always wins: an allowance
+    longer than the time left ends on the deadline.
+    """
 
     def __init__(
         self,
@@ -102,25 +122,51 @@ class WalkBudget:
         seconds: float,
         max_inodes: int,
         clock: Callable[[], float] = time.monotonic,
+        entry_share: float | None = None,
     ) -> None:
         if seconds <= 0 or max_inodes < 1:
             raise ValueError("a walk budget needs positive seconds and at least one inode")
+        if entry_share is not None and not 0 < entry_share <= 1:
+            raise ValueError("an entry share is a fraction of the deadline, above 0 up to 1")
         self._clock = clock
         self._deadline = clock() + seconds
         self._max_inodes = max_inodes
         self._inodes = 0
+        self._entry_allowance = None if entry_share is None else seconds * entry_share
+        self._entry_share = entry_share
+        self._entry_deadline: float | None = None
+        self._entry_reason = ""
         self.spent_reason = ""
 
+    def begin_entry(self) -> None:
+        """Start the next entry's allowance; a no-op without an ``entry_share``."""
+        self._entry_reason = ""
+        if self._entry_allowance is not None:
+            self._entry_deadline = self._clock() + self._entry_allowance
+
     def spend(self) -> str:
-        """Charge one inode. Returns why the budget is spent, or "" while it is not."""
+        """Charge one inode. Returns why the walk must stop, or "" while it may go on.
+
+        The reason is the shared budget's once that is spent, else the current entry's cap.
+        """
         if self.spent_reason:
             return self.spent_reason
+        if self._entry_reason:
+            return self._entry_reason
         self._inodes += 1
         if self._inodes > self._max_inodes:
-            self.spent_reason = f"inode cap of {self._max_inodes} reached"
-        elif self._clock() >= self._deadline:
-            self.spent_reason = "walk deadline reached"
-        return self.spent_reason
+            self.spent_reason = f"inode cap of {self._max_inodes} reached; {cli_sweep_route()}"
+            return self.spent_reason
+        now = self._clock()
+        if now >= self._deadline:
+            self.spent_reason = f"walk deadline reached; {cli_sweep_route()}"
+            return self.spent_reason
+        if self._entry_deadline is not None and now >= self._entry_deadline:
+            share = f"{(self._entry_share or 0):.0%}"
+            self._entry_reason = (
+                f"entry cap of {share} of the walk deadline reached; {cli_sweep_route()}"
+            )
+        return self._entry_reason
 
 
 def kind_of(mode: int) -> NodeKind:
@@ -325,6 +371,7 @@ __all__ = [
     "NodeKind",
     "ScandirFn",
     "WalkBudget",
+    "cli_sweep_route",
     "kind_of",
     "list_entries",
     "walk_entry",

@@ -53,6 +53,10 @@ from claude_code_hooks_daemon.core.scratch_own_plain import (
     newest_change_seconds,
     remove_inventory,
 )
+from claude_code_hooks_daemon.core.scratch_pointer_records import (
+    RECORDS_FILE_NAME,
+    PointerRecords,
+)
 from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
 from claude_code_hooks_daemon.core.scratch_sweep import (
     EntryRow,
@@ -63,6 +67,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 from claude_code_hooks_daemon.core.scratch_walk import Node
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
@@ -202,6 +207,8 @@ def judge_scratch_root(sources: ScratchSources) -> tuple[SweepReport | None, str
     if refusal:
         return None, refusal
     report = sources.classify(sweep_root)
+    if sources.pointer_records is not None:
+        sources.pointer_records.save(sources.wall_clock())
     blocking = blocking_reasons(report)
     if blocking:
         return None, "the classification is incomplete: " + "; ".join(blocking)
@@ -420,6 +427,7 @@ def retire_entries(
             retiring=True,
             priority_session=session.name,
             scoped_entries=frozenset(candidates.values()),
+            pointer_records=PointerRecords(get_untracked_dir(repo) / RECORDS_FILE_NAME),
             proc_root=proc_root,
             own_pid=own_pid,
         )
@@ -491,13 +499,23 @@ def _young_refusal(row: EntryRow, now: float, allow_young: bool) -> str:
 
 
 def _delete_plain(
-    sources: ScratchSources, session: Path, name: str, nodes: tuple[Node, ...]
+    sources: ScratchSources,
+    directory: Path,
+    name: str,
+    nodes: tuple[Node, ...],
+    *,
+    label: str | None = None,
+    described: str = "own plain content",
+    event_extra: Mapping[str, object] | None = None,
+    guard: Callable[[], str] | None = None,
 ) -> RetireLine:
-    """Remove the judged inventory of the caller's own plain entry; one line.
+    """Remove the judged inventory of a plain entry of scratch ``directory``; one line.
 
-    The keep marker and "in use" are read again here, just before anything goes. Only the
-    nodes judged are removed, each re-checked (:func:`remove_inventory`); anything new or
-    changed stays and the line says so. One event line is written for what was removed.
+    The keep marker and "in use" are read again here, just before anything goes, and so is
+    ``guard`` (a reason to refuse that only the caller can read, such as the state of the
+    session directory the entry sits in). Only the nodes judged are removed, each re-checked
+    (:func:`remove_inventory`); anything new or changed stays and the line says so. One event
+    line is written for what was removed, with ``event_extra`` added to it.
     """
     from claude_code_hooks_daemon.core.scratch_deletion import (
         EVENTS_FILE_NAME,
@@ -505,41 +523,46 @@ def _delete_plain(
         held_reason,
     )
 
-    resolved, in_use = _last_moment_in_use(sources, session)
+    shown = label or name
+    resolved, in_use = _last_moment_in_use(sources, directory)
     path = resolved / name
     try:
         held = held_reason(path, os.lstat(path).st_mode, name, in_use, resolved)
     except OSError as exc:
-        log_and_continue(_LOG, exc, reason=f"{name}: unreadable before removal, refused")
-        return _refusal_line(name, f"not deleted: unreadable: {type(exc).__name__}")
+        log_and_continue(_LOG, exc, reason=f"{shown}: unreadable before removal, refused")
+        return _refusal_line(shown, f"not deleted: unreadable: {type(exc).__name__}")
+    held = held or (guard() if guard else "")
     if held:
-        return _refusal_line(name, f"{held}: nothing removed")
+        return _refusal_line(shown, f"{held}: nothing removed")
     try:
         removal = remove_inventory(resolved, nodes)
     except OSError as exc:
-        log_and_continue(_LOG, exc, reason=f"{name}: not removed, kept as it was")
-        return _refusal_line(name, f"not deleted: {exc}")
+        log_and_continue(_LOG, exc, reason=f"{shown}: not removed, kept as it was")
+        return _refusal_line(shown, f"not deleted: {exc}")
     if removal.removed:
         append_event(
             (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME,
-            disposal_event(
-                directory=resolved,
-                entry=name,
-                nodes=nodes,
-                removal=removal,
-                now=sources.wall_clock(),
-            ),
+            {
+                **disposal_event(
+                    directory=resolved,
+                    entry=name,
+                    nodes=nodes,
+                    removal=removal,
+                    now=sources.wall_clock(),
+                ),
+                **(event_extra or {}),
+            },
         )
     if removal.changed:
         return _refusal_line(
-            name,
+            shown,
             f"retired partially: {removal.changed} path(s) changed since judged and stay; "
             f"the rest ({removal.removed}) was removed for good, no archive",
         )
     size = sum(node.size for node in nodes)
     return RetireLine(
-        name,
+        shown,
         True,
-        f"retired {name} (own plain content, {len(nodes)} path(s), {size} bytes: "
+        f"retired {shown} ({described}, {len(nodes)} path(s), {size} bytes: "
         "removed for good, no archive)",
     )
