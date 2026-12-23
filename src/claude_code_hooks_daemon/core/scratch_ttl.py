@@ -18,6 +18,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+from claude_code_hooks_daemon.utils.git_repo import run_git
+
 #: Each folder and its limit in seconds; there are no other limits (design section 1).
 TTL_FOLDERS: Final[Mapping[str, float]] = MappingProxyType(
     {"ttl-1m": 60.0, "ttl-5m": 300.0, "ttl-60m": 3600.0, "ttl-24h": 86400.0}
@@ -511,10 +513,58 @@ def scratch_root_for(
     """The scratch root ``cwd`` writes to, and why it is not the main tree's (None when it is).
 
     The main tree's ``untracked/scratch`` only when it is proven (Plan 00665 S1); otherwise the
-    current checkout's own.
+    current checkout's own. With C the absolute git common dir and M = dirname(C), M is the main
+    tree only when ``core.bare`` is false, ``M/.git`` is the same file as C, ``git -C M rev-parse
+    --show-toplevel`` prints M, and ``M/untracked`` can be written.
     """
-    del writable
-    return cwd, "not built"
+    can_write = writable or _real_writable
+    cwd = cwd.absolute()
+    toplevel = _git_line(cwd, "rev-parse", "--show-toplevel")
+    own = (Path(toplevel) if toplevel else cwd) / _SCRATCH
+    if toplevel is None:
+        return own, "not inside a git checkout"
+    common = _git_line(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return own, "the git common dir could not be read"
+    if _git_line(cwd, "config", "--bool", "core.bare") == "true":
+        return own, "the repository is bare: it has no main tree"
+    common_dir = Path(common)
+    main = common_dir.parent
+    try:
+        same = (main / ".git").exists() and (main / ".git").samefile(common_dir)
+    except OSError as exc:
+        return own, f"{main / '.git'} could not be read: {type(exc).__name__}"
+    if not same:
+        return (
+            own,
+            f"{main / '.git'} is not the main tree's .git (a separate git dir or a submodule)",
+        )
+    if _git_line(main, "rev-parse", "--show-toplevel") != str(main):
+        return own, f"{main} is not the top of a work tree"
+    if not can_write(main / "untracked"):
+        return own, f"{main / 'untracked'} cannot be written"
+    return main / _SCRATCH, None
+
+
+_SCRATCH: Final[Path] = Path("untracked") / "scratch"
+
+
+def _git_line(cwd: Path, *args: str) -> str | None:
+    """git's one line of output, or None when git failed (the shared runner never raises)."""
+    result = run_git(cwd, *args)
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _real_writable(path: Path) -> bool:
+    """``path`` can be written, or (missing) its nearest existing parent can be."""
+    probe = path
+    while not probe.exists():
+        if probe.parent == probe:
+            return False
+        probe = probe.parent
+    return probe.is_dir() and os.access(probe, os.W_OK | os.X_OK)
 
 
 def migration_notice(stamped_at: float) -> str:
