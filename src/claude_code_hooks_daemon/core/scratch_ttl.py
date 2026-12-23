@@ -133,13 +133,6 @@ def _holds_a_git(paths: list[tuple[Path, bool]]) -> bool:
     return any(path.name == ".git" for path, _is_dir in paths)
 
 
-def _unlink(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-
-
 class _Sweep:
     """One run: the clock, the budget and the seams, and what it has done so far."""
 
@@ -187,32 +180,37 @@ class _Sweep:
 
     def judge(self, entry: Path, limit: float) -> None:
         """Remove ``entry`` when it is past ``limit``; leave a ``.git`` holder; record the outcome."""
+        age: float | None = None
+        is_dir = entry.is_dir() and not entry.is_symlink()
         try:
-            is_link = entry.is_symlink()
-            is_dir = not is_link and entry.is_dir()
             age = self.age_of(entry)
-        except FileNotFoundError:
-            return
-        if age <= limit:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger, exc, reason="the entry went before it was judged", level=logging.DEBUG
+            )
+        if age is None or age <= limit:
             return
         self.check_budget()
         try:
             if is_dir:
                 self._remove_directory(entry, age)
-                return
-            _unlink(entry)
-        except OSError:
-            # Not ENOENT (that is success, handled below this level): the filesystem refused.
+            else:
+                entry.unlink(missing_ok=True)
+                self._removed(entry, age)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger, exc, reason="something else removed part of the entry", level=logging.DEBUG
+            )
+            self._removed_if_gone(entry, age)
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason="the entry is reported as failed", level=logging.INFO
+            )
             self._fail(entry, age)
-            return
-        self._removed(entry, age)
 
     def _remove_directory(self, entry: Path, age: float) -> None:
-        try:
-            paths = _walk_bottom_up(entry, self.check_budget)
-        except FileNotFoundError:
-            self._removed_if_gone(entry, age)
-            return
+        """Remove a directory entry; an ``OSError`` on the way is the caller's to judge."""
+        paths = _walk_bottom_up(entry, self.check_budget)
         if _holds_a_git(paths):
             self.left.append(entry)
             self.events.append((entry, OUTCOME_LEFT, age))
@@ -220,17 +218,10 @@ class _Sweep:
         if any(self.device_of(path) != self.root_device for path, _is_dir in paths):
             self._fail(entry, age)
             return
-        try:
-            if self.remove_tree is not None:
-                self.remove_tree(entry)
-            else:
-                self._remove_paths(paths)
-        except FileNotFoundError:
-            self._removed_if_gone(entry, age)
-            return
-        except OSError:
-            self._fail(entry, age)
-            return
+        if self.remove_tree is not None:
+            self.remove_tree(entry)
+        else:
+            self._remove_paths(paths)
         self._removed(entry, age)
 
     def _remove_paths(self, paths: list[tuple[Path, bool]]) -> None:
@@ -238,11 +229,13 @@ class _Sweep:
             if is_dir:
                 try:
                     path.rmdir()
-                except FileNotFoundError:
-                    continue
+                except FileNotFoundError as exc:
+                    log_and_continue(
+                        logger, exc, reason="the directory is already gone", level=logging.DEBUG
+                    )
             else:
                 self.check_budget()
-                _unlink(path)
+                path.unlink(missing_ok=True)
 
     def _removed_if_gone(self, entry: Path, age: float) -> None:
         """ENOENT is success only when the entry itself is gone (by lstat); else the next run."""
@@ -417,7 +410,10 @@ def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
         candidate = folder / (base if n == 1 else f"{base}-{n}")
         try:
             candidate.mkdir()
-        except FileExistsError:
+        except FileExistsError as exc:
+            log_and_continue(
+                logger, exc, reason="the name is taken; the next one is tried", level=logging.DEBUG
+            )
             continue
         return candidate
     raise ValueError(f"{_MAX_CLASH_SUFFIX} entries named {base!r} already exist in {folder}")
@@ -554,7 +550,10 @@ def _claim(folder: Path, base: str, entry: Path) -> Path:
                 candidate.mkdir()
             else:
                 os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        except FileExistsError:
+        except FileExistsError as exc:
+            log_and_continue(
+                logger, exc, reason="the name is taken; the next one is tried", level=logging.DEBUG
+            )
             continue
         return candidate
     raise FileExistsError(f"{_MAX_CLASH_SUFFIX} names {base!r} are taken in {folder}")
@@ -566,9 +565,9 @@ def _release(placeholder: Path) -> None:
         if placeholder.is_dir() and not placeholder.is_symlink():
             placeholder.rmdir()
         else:
-            placeholder.unlink()
-    except FileNotFoundError:
-        return
+            placeholder.unlink(missing_ok=True)
+    except FileNotFoundError as exc:
+        log_and_continue(logger, exc, reason="the placeholder is already gone", level=logging.DEBUG)
 
 
 def scratch_root_for(
@@ -613,7 +612,10 @@ def _cache_key(cwd: Path) -> tuple[str, str, int, int] | None:
     for directory in (cwd, *cwd.parents):
         try:
             found = os.lstat(directory / ".git")
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger, exc, reason="no .git here; the parent is tried", level=logging.DEBUG
+            )
             continue
         except OSError as exc:
             log_and_continue(logger, exc, reason="an unreadable .git is judged without the cache")

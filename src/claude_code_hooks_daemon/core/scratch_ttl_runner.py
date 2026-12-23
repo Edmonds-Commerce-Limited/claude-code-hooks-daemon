@@ -113,8 +113,13 @@ def collect_process_cwds(
     for pid in pids:
         try:
             cwds.append(Path(read(pid / "cwd")))
-        except FileNotFoundError:
-            logger.debug("process %s exited before its cwd was read", pid.name)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"process {pid.name} exited before its cwd was read",
+                level=logging.DEBUG,
+            )
         except OSError:
             unreadable += 1
     if unreadable:
@@ -128,9 +133,9 @@ def collect_process_cwds(
 
 def _read_schedule(record: Path) -> MigrationSchedule | None:
     try:
+        if not record.exists():
+            return None
         data = json.loads(record.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
     except (OSError, ValueError) as exc:
         log_and_continue(logger, exc, reason="the migration record is announced again")
         return None
@@ -309,10 +314,7 @@ def session_scratch_step(root: Path, session_id: str, *, now: float) -> str | No
             _TODAY[key] = (day, made)
     except (OSError, ValueError) as exc:
         log_and_continue(
-            logger,
-            exc,
-            reason="the per-prompt scratch step failed; the next prompt tries again",
-            level=logging.INFO,
+            logger, exc, reason="the per-prompt scratch step failed; the next prompt tries again"
         )
         return None
     return f"{TODAY_PREFIX}{made}" if is_new else None

@@ -122,8 +122,10 @@ def scratch_sweep_report(project_root: Path) -> str | None:
         try:
             with os.scandir(scratch / folder) as listing:
                 total += sum(1 for _ in listing)
-        except FileNotFoundError:
-            continue
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger, exc, reason=f"there is no {folder} folder yet", level=logging.DEBUG
+            )
         except OSError as exc:
             log_and_continue(
                 logger, exc, reason=f"an unreadable {folder} folder is left out of the count"

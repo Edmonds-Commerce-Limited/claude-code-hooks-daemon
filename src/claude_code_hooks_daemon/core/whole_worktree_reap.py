@@ -164,11 +164,15 @@ def collect_open_files(proc_root: Path = Path("/proc")) -> OpenFiles:
             for descriptor in (entry / "fd").iterdir():
                 try:
                     target = str(descriptor.readlink())
-                except OSError:
+                except OSError as exc:
+                    log_and_continue(
+                        logger, exc, reason="the descriptor was closed", level=logging.DEBUG
+                    )
                     continue
                 if target.startswith("/"):
                     found.append(Path(target.removesuffix(_DELETED_SUFFIX)))
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(logger, exc, reason="the process has exited", level=logging.DEBUG)
             continue
         except OSError:
             unreadable += 1
@@ -322,9 +326,11 @@ class WholeReap:
             busy: str | None = None
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            except BlockingIOError as exc:
                 busy = "another reap holds the lock"
+                log_and_continue(logger, exc, reason=busy, level=logging.INFO)
             except OSError as exc:
+                log_and_continue(logger, exc, reason="no reap without the reap lock")
                 busy = f"could not take the reap lock ({exc})"
             yield busy
         finally:
@@ -457,7 +463,10 @@ class WholeReap:
             try:
                 self._refuse_by_side(item, self._name_of(item))
                 self._judge(item, every)
-            except _Refusal:
+            except _Refusal as refusal:
+                log_and_continue(
+                    logger, refusal, reason="a refused worktree is not counted", level=logging.DEBUG
+                )
                 continue
             except OSError as exc:
                 log_and_continue(

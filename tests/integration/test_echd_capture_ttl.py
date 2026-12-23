@@ -13,6 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.scratch_ttl import sweep_scratch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -91,7 +92,7 @@ def test_a_capture_still_being_written_after_an_hour_outlives_a_sweep(tmp_path: 
         helper.stdin.write("late\n")
         helper.stdin.close()
         shown = helper.stdout.read()
-        assert helper.wait(timeout=20) == 0
+        assert helper.wait(timeout=Timeout.QA_TEST_TIMEOUT) == 0
 
     (capture,) = scratch.glob("ttl-60m/*")
     assert _STAMPED.match(capture.name), capture.name

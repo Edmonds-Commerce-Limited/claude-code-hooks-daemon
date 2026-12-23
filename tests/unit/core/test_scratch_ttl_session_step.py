@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import scratch_ttl
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     LOCK_WAIT_SECONDS,
@@ -236,7 +237,7 @@ class TestLockHeldByAnotherProcess:
         finally:
             assert holder.stdin is not None
             holder.stdin.close()
-            holder.wait(timeout=10)
+            holder.wait(timeout=Timeout.QA_TEST_TIMEOUT)
 
         assert LOCK_WAIT_SECONDS < 0.5
         assert elapsed < 0.5
