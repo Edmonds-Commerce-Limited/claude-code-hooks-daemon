@@ -12,6 +12,7 @@ Real repositories throughout; the process table is injected at its seam.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,22 @@ class TestTheCountNeverWalksTheOpenFileTable:
         assert seen, "count_reapable judged nothing"
         assert seen[0].open_files_fn is not collect_open_files
         assert seen[0].open_files_fn() == OpenFiles()
+
+
+class TestPinExpiryDeletesOnlyPins:
+    def test_a_ledger_entry_naming_a_branch_is_never_deleted_and_is_named(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        git(repo, "branch", "keep-me")
+        ledger = repo / ".git" / whole_worktree_reap.PINS_LEDGER_NAME
+        ledger.write_text(json.dumps({"refs/heads/keep-me": 0.0}), encoding="utf-8")
+
+        run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert "keep-me" in git(repo, "branch", "--list", "keep-me"), out
+        assert "refs/heads/keep-me" in out
+        assert "not a pin" in out
 
 
 class TestARemoteOnlyCommitIsPinned:
