@@ -99,7 +99,14 @@ Each line is checked by a test or a measurement.
 
 - [ ] 🔄 **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first. Set 1:
   A1, A13, A2, A6 and B10 merged. Set 2: groups A, C and D, C8, G9, N979 with the multi-name delete, the
-  GraphQL route, and the acceptance builds for A1, A3 and A7 merged (release tip a06ba1eab).
+  GraphQL route, and the acceptance builds for A1, A3 and A7 merged (release tip a06ba1eab). Set 3 (v3.80.18):
+  S1 to S6, ranked by worktrees freed (measured first, then unmeasured); see GAPS.md.
+- [ ] 🔄 **Task 3.2**: Set 3: done-worktree reap (owner direction 2026-12-23: a worktree that is done is done and
+  must be cleaned up). Design: [DESIGN-done-worktree-reap.md](DESIGN-done-worktree-reap.md).
+  - [ ] 🔄 **3.2a** Red tests
+  - [ ] ⬜ **3.2b** Review of the red tests
+  - [ ] ⬜ **3.2c** Implementation
+  - [ ] ⬜ **3.2d** Review of the implementation
 
 ### Phase 4: Prove it
 
