@@ -1,11 +1,11 @@
-"""ScratchSweepHandler - the session's scratch directory at SessionStart (Plan 00627).
+"""ScratchSweepHandler - the session's scratch directory at SessionStart (Plan 00627, Plan 00665).
 
-DESIGN.md section 7: each session works in its own directory under the scratch
-root of the checkout it starts in, ``untracked/scratch/s-<UTC>-<sid8>/``, with a
-daemon-written manifest recording the session id, birth, checkout and branch.
-This handler creates it (idempotent per session id, so resume and compact reuse
-it) and announces it as "your scratch directory", with the ``scratch new``
-command that makes a recorded entry inside it.
+Each session works in today's directory ``ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``
+under the scratch root its checkout resolves to: the main checkout's when S1 proves
+it, else the checkout's own, with the reason said (DESIGN-scratch-ttl.md 8.02). This
+handler creates it (once per session id and UTC day, so resume and compact reuse it),
+announces it as "your scratch directory" with the ``scratch new <name> --ttl`` command,
+and names the migration date (8.07).
 
 It fires on every source because a compaction drops the earlier announcement.
 It never raises and never blocks: a failure to create the directory is said in
@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -29,10 +28,12 @@ from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.scratch_session import (
-    SessionError,
-    check_session_id,
-    ensure_session_dir,
+from claude_code_hooks_daemon.core.scratch_session import SessionError, check_session_id
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for, session_dir
+from claude_code_hooks_daemon.core.scratch_ttl_runner import (
+    RECORD_NAME,
+    read_or_announce,
+    schedule_line,
 )
 from claude_code_hooks_daemon.core.session_start_tiers import (
     SessionStartVerifiable,
@@ -41,7 +42,6 @@ from claude_code_hooks_daemon.core.session_start_tiers import (
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import GitRepo
-from claude_code_hooks_daemon.utils.git_sync import current_branch
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 
 if TYPE_CHECKING:
@@ -259,20 +259,19 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
         except SessionError:
             return AdvisoryResult(decision=Decision.ALLOW, context=[])
         checkout = self._checkout(hook_input)
+        now = time.time()
         try:
             linked = _linked_component(checkout)
             if linked is not None:
                 raise SessionError(f"{linked} is a symlink, which the sweep never follows")
-            ensure_scratch_dir(checkout)
-            made = ensure_session_dir(
-                checkout / ProjectPath.SCRATCH_DIR,
-                session_id,
-                now=datetime.now(UTC),
-                checkout=str(checkout),
-                branch=current_branch(checkout),
-            )
-        except (SessionError, OSError) as exc:
-            reason = str(exc) if isinstance(exc, SessionError) else type(exc).__name__
+            root, fallback = scratch_root_for(checkout)
+            if fallback is None:
+                ensure_scratch_dir(root.parent.parent)
+            else:
+                ensure_scratch_dir(checkout)
+            made = session_dir(root, session_id, now=now)
+        except (SessionError, OSError, ValueError) as exc:
+            reason = str(exc) if not isinstance(exc, OSError) else type(exc).__name__
             logger.info("scratch session directory not created: %s", reason)
             return AdvisoryResult(
                 decision=Decision.ALLOW,
@@ -290,13 +289,16 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
             held=_held_share(project_root),
         )
         _start_refresh(project_root)
+        schedule = schedule_line(read_or_announce(root.parent / RECORD_NAME, now), now)
         return AdvisoryResult(
             decision=Decision.ALLOW,
             context=[
-                f"{_ICON} Your scratch directory: {made.path}",
-                f"   Make each piece of throwaway work an entry in it: `{command} <name> "
-                "--purpose '...' [--plan NNNNN]` prints the path. Entries expire after "
-                "their TTL; anything worth keeping is filed where git carries it.",
+                f"{_ICON} Your scratch directory: {made}",
+                f"   Make each piece of throwaway work an entry: `{command} <name> --ttl "
+                "<1m|5m|60m|24h>` prints its path, and the entry is removed once its time "
+                "limit is up. There is no keep: file anything worth keeping where git carries it.",
+                *([f"   Scratch is this checkout's own: {fallback}"] if fallback else []),
+                *([f"   {schedule}"] if schedule else []),
                 *report,
             ],
         )
@@ -306,14 +308,14 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
         command = daemon_cli_command_for_docs("scratch", "new")
         return (
             "## scratch_sweep — your session's scratch directory\n\n"
-            "At every SessionStart the daemon creates (once per session id) and announces "
-            "`untracked/scratch/s-<UTC>-<first 8 of the session id>/` in the checkout the "
-            "session starts in, with a daemon-written `.scratch-session.json` manifest. Put "
-            f"throwaway work there as entries made by `{command} <name> --purpose '...' "
-            "[--plan NNNNN] [--ttl-hours N]`, which records each entry's birth, purpose, plan "
-            "and TTL and prints its path; a sub-agent in a worktree gets the same directory "
-            "name in its own checkout. Scratch expires: anything worth keeping is filed where "
-            "git carries it (a plan's `subagent-reports/`, a journal entry, a test). "
+            "At every SessionStart the daemon creates (once per session id and UTC day) and "
+            "announces `untracked/scratch/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>/` in the "
+            "main checkout's scratch, which a session in a linked worktree shares. Make each "
+            f"piece of throwaway work an entry with `{command} <name> --ttl <1m|5m|60m|24h>`, "
+            "which prints its path; the entry is removed once its time limit is up. There is "
+            "no keep: anything worth keeping is filed where git carries it (a plan's "
+            "`subagent-reports/`, a journal entry, a test). The start also names the date of "
+            "the one-off migration of older scratch into `ttl-24h`. "
             "The same handler then reports, from the cached "
             "`untracked/scratch-inventory.json` only (refreshed in the background at each "
             "SessionStart and by every scratch deletion run)"

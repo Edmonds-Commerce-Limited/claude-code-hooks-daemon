@@ -3,11 +3,11 @@
 The every-prompt surface calls :meth:`HygieneRunner.kick`; at most once per
 interval per repository it starts a background run of
 :func:`branch_handover.handed_over` and :func:`branch_handover.remove_handed_over`,
-so a prompt never waits on git or the remote. The same run applies the expired-scratch
-sweep in this process (:func:`scratch_apply.apply_expired_scratch`, Plan 00656 Task 2.8)
-and adds its removed count to the one line. That step is told which session is
-prompting (it never reads the environment: the daemon's own is not a session's),
-runs on a small walk budget, and ``scratch.sweep.auto_apply: false`` turns it off. The
+so a prompt never waits on git or the remote. The same run applies the scratch time-limit
+sweep in this process (:func:`scratch_ttl_runner.run_ttl_scratch`, Plan 00665) and adds
+its removed count, and the migration notice when it changes, to the one line. That step
+is told which session is prompting (it never reads the environment: the daemon's own is
+not a session's) and runs on a small walk budget; nothing turns it off. The
 run's one-line summary is held
 until the next prompt takes it with :meth:`HygieneRunner.take_report`. Nothing here
 asks a question and nothing here raises: a failed run is logged and is silence.
@@ -41,15 +41,13 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     drop_owned,
     read_owned,
 )
-from claude_code_hooks_daemon.core.scratch_apply import (
-    SCRATCH_AUTO_APPLY_ENTRY_SHARE,
-    SCRATCH_AUTO_APPLY_MAX_INODES,
-    SCRATCH_AUTO_APPLY_SECONDS,
-    ScratchApplyResult,
-    apply_expired_scratch,
-    project_config,
+from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
+from claude_code_hooks_daemon.core.scratch_ttl_runner import (
+    RECORD_NAME,
+    TtlRunResult,
+    run_ttl_scratch,
 )
-from claude_code_hooks_daemon.core.scratch_walk import cli_sweep_route
 from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_worktrees,
@@ -68,11 +66,13 @@ logger = logging.getLogger(__name__)
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
 #: Seconds the whole registration prune (listings, reachability check, prune) may take.
 PRUNE_BUDGET_SECONDS: Final[float] = 60.0
-#: How many STUCK scratch entries the hygiene line names before "+N more".
+#: How many scratch entries that could not be removed the hygiene line names before "+N more".
 STUCK_NAME_CAP: Final[int] = 5
+#: Seconds the prompt-time scratch sweep may walk; the next run resumes where it stopped.
+TTL_SWEEP_BUDGET_SECONDS: Final[float] = 5.0
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
-ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
+ScratchStep = Callable[[Path, str | None], TtlRunResult]
 Starter = Callable[[Callable[[], None]], None]
 #: ``(repo, config, session id or None)`` -> what the seat's own merges let it remove.
 OwnerStep = Callable[[Path, BranchesConfig, str | None], HandoverRemoval]
@@ -121,66 +121,70 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
     return tuple(sorted(before - after))
 
 
-def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> ScratchApplyResult:
-    """The expired-scratch apply, in this process, printing nothing (Plan 00656 Task 2.8).
+def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
+    """Each live worktree's own ``untracked/scratch`` on this side, for the migration to empty.
 
-    It is the same core as ``housekeeping --run scratch-sweep-apply`` and keeps every
-    guard of it (TTL, ``.scratch-keep``, in-use liveness, the ``scratch`` config: a root
-    whose TTL is ``"*"`` is never cleared). With no ``emit`` and no progress it writes
-    nothing to the daemon's output.
-
-    ``session_id`` is the prompting session, from the hook event: its own session
-    directory is never touched, and None (unknown) leaves every session directory alone.
-    The walk gets the small automatic budget, not the CLI's. ``scratch.sweep.auto_apply:
-    false`` turns the step off; a config that cannot be read falls through so the core
-    refuses it by name.
+    A foreign-side or unverifiable record is never touched (section 7). None when the records
+    cannot be read: the migration then empties the main scratch alone, and the next run retries.
     """
     try:
-        enabled = project_config(repo).scratch.sweep.auto_apply
-    except (OSError, ValueError) as exc:
+        items = classify_worktrees(repo)
+    except (RuntimeError, OSError) as exc:
         log_and_continue(
-            logger,
-            exc,
-            reason="branch hygiene: the scratch config could not be read; the step stays "
-            "enabled so the core refuses it by name",
+            logger, exc, reason="branch hygiene: worktree scratches are migrated next run"
         )
-        enabled = True
-    if not enabled:
-        return ScratchApplyResult()
-    return apply_expired_scratch(
-        repo,
-        own_session=session_id,
-        budget_seconds=SCRATCH_AUTO_APPLY_SECONDS,
-        max_inodes=SCRATCH_AUTO_APPLY_MAX_INODES,
-        entry_share=SCRATCH_AUTO_APPLY_ENTRY_SHARE,
-        # A daemon thread on a 5 s budget: the worktrees' roots wait for the housekeeping verb.
-        include_worktrees=False,
+        return ()
+    found: list[Path] = []
+    for item in items:
+        if item.side is not WorktreeSide.LIVE:
+            continue
+        scratch = Path(item.record.path) / "untracked" / "scratch"
+        if scratch != main_scratch and scratch.is_dir() and not scratch.is_symlink():
+            found.append(scratch)
+    return tuple(found)
+
+
+def sweep_ttl_scratch_quietly(repo: Path, session_id: str | None) -> TtlRunResult:
+    """The TTL scratch step, in this process, printing nothing (Plan 00665 DESIGN-scratch-ttl.md).
+
+    The root is the main checkout's scratch when S1 proves it, else this checkout's own (the
+    reason is logged). No root means nothing to do and nothing written. ``session_id`` is the
+    prompting session: its own old-shape directory waits for the session to end. There is no
+    switch: ``scratch.sweep.auto_apply`` is obsolete (8.09).
+    """
+    root, reason = scratch_root_for(repo)
+    if reason is not None:
+        logger.info("branch hygiene: scratch root %s is this checkout's own: %s", root, reason)
+    if not root.is_dir():
+        return TtlRunResult()
+    return run_ttl_scratch(
+        root,
+        _worktree_scratches(repo, root),
+        now=time.time(),
+        session_id=session_id,
+        record=root.parent / RECORD_NAME,
+        events=root.parent / EVENTS_FILE_NAME,
+        budget_seconds=TTL_SWEEP_BUDGET_SECONDS,
     )
 
 
-def _scratch_outcome(
-    step: ScratchStep, repo: Path, session_id: str | None
-) -> tuple[int, tuple[str, ...]]:
-    """What ``step`` did: expired entries removed, and the entries it left STUCK by name.
-
-    Nothing when it refuses or fails. A failure here is logged and never stops the
-    branch-hygiene part of the run.
-    """
+def _scratch_outcome(step: ScratchStep, repo: Path, session_id: str | None) -> TtlRunResult:
+    """What ``step`` did; nothing when it fails, which is logged and never stops the branch part."""
     try:
         result = step(repo, session_id)
     except Exception as exc:  # the scratch part must never stop the branch part
         log_and_continue(
             logger,
             exc,
-            reason="branch hygiene: the expired-scratch step failed; branches are still swept",
+            reason="branch hygiene: the scratch step failed; branches are still swept",
             level=logging.WARNING,
         )
-        return 0, ()
-    if result.refusal:
-        logger.warning("branch hygiene: scratch apply refused: %s", result.refusal)
-    for error in result.errors:
-        logger.warning("branch hygiene: scratch entry not deleted: %s", error)
-    return result.deleted, tuple(name for name, _why in result.stuck)
+        return TtlRunResult()
+    for path in result.failed:
+        logger.warning("branch hygiene: scratch entry could not be removed: %s", path)
+    for path, why in result.skipped:
+        logger.info("branch hygiene: scratch entry left where it is: %s: %s", path, why)
+    return result
 
 
 def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
@@ -202,8 +206,9 @@ def run_summary(
     scratch_removed: int,
     pruned: tuple[Path, ...] = (),
     stuck: tuple[str, ...] = (),
+    notice: str | None = None,
 ) -> str | None:
-    """The run's ONE line: branches, scratch, stuck entries and pruned registrations, or None."""
+    """The run's ONE line: branches, scratch, entries not removed, pruned registrations, the notice."""
     parts: list[str] = []
     branches = removal.summary()
     if branches is not None:
@@ -217,14 +222,16 @@ def run_summary(
     if stuck:
         lead = "Scratch hygiene: " if not parts else ""
         parts.append(
-            f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} not judged "
-            f"this run and never removed ({capped_names(stuck, STUCK_NAME_CAP)}); {cli_sweep_route()}."
+            f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} could not "
+            f"be removed ({capped_names(stuck, STUCK_NAME_CAP)}); the next run tries again."
         )
     if pruned:
         noun = "registration" if len(pruned) == 1 else "registrations"
         names = ", ".join(str(path) for path in pruned)
         lead = "Pruned" if parts else "Worktree hygiene: pruned"
         parts.append(f"{lead} {len(pruned)} stale worktree {noun}: {names}.")
+    if notice:
+        parts.append(notice)
     return " ".join(parts) if parts else None
 
 
@@ -402,7 +409,7 @@ class HygieneRunner:
         *,
         sweep: Sweep = sweep_handed_over,
         owner: OwnerStep = run_owner_cleanup,
-        scratch: ScratchStep = apply_expired_scratch_quietly,
+        scratch: ScratchStep = sweep_ttl_scratch_quietly,
         prune: PruneStep = prune_stale_registrations,
         record: RecordStep = record_open_prs_default,
         start: Starter = _background,
@@ -423,8 +430,10 @@ class HygieneRunner:
         self._reports: dict[str, str] = {}
         #: The last line left per repository: an identical one is never left again (#391).
         self._said: dict[str, str] = {}
-        #: The STUCK scratch set of the last run per repository: the same set is not repeated.
+        #: The set of scratch entries the last run could not remove: the same set is not repeated.
         self._stuck_seen: dict[str, frozenset[str]] = {}
+        #: The last migration notice per repository: the same notice is not repeated.
+        self._notice_seen: dict[str, str | None] = {}
         self._keys: dict[str, str] = {}
 
     def kick(self, repo: Path, config: BranchesConfig, session_id: str | None = None) -> None:
@@ -469,23 +478,30 @@ class HygieneRunner:
                     "guard keeps every finding",
                     level=logging.WARNING,
                 )
-            scratch_removed, stuck = _scratch_outcome(self._scratch, repo, session_id)
+            scratch = _scratch_outcome(self._scratch, repo, session_id)
+            stuck = tuple(path.name for path in scratch.failed)
             with self._lock:
                 # Only a changed, non-empty set is news; a clearing is silence.
                 seen = self._stuck_seen.get(key, frozenset())
                 self._stuck_seen[key] = frozenset(stuck)
+                notice_seen = self._notice_seen.get(key)
+                self._notice_seen[key] = scratch.notice
             news = tuple(sorted(stuck)) if frozenset(stuck) != seen else ()
+            notice = scratch.notice if scratch.notice != notice_seen else None
             line = run_summary(
                 removal,
-                scratch_removed,
+                scratch.removed,
                 _pruned_registrations(self._prune, repo),
                 news,
+                notice,
             )
             with self._lock:
                 self._running.discard(key)
                 # A run that changed nothing ("removed nothing; kept N" again) is not news.
-                # A changed STUCK set is news even when its line equals an earlier one.
-                if line is not None and (bool(news) or line != self._said.get(key)):
+                # A changed set or notice is news even when its line equals an earlier one.
+                if line is not None and (
+                    bool(news) or notice is not None or line != self._said.get(key)
+                ):
                     self._reports[key] = line
                     self._said[key] = line
 

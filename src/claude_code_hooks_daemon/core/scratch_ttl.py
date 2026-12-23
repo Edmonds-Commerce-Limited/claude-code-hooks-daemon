@@ -145,8 +145,10 @@ class _Sweep:
         remove_tree: Callable[[Path], None] | None,
         clock: Callable[[], float],
         budget_seconds: float | None,
+        strays: bool = True,
     ) -> None:
         self.root = root
+        self.strays = strays
         self.now = now
         self.ctime_of = ctime_of
         self.device_of = device_of
@@ -257,7 +259,8 @@ class _Sweep:
                     continue
                 limit = TTL_FOLDERS.get(child.name)
                 if limit is None:
-                    self.judge(child, STRAY_LIMIT_SECONDS)
+                    if self.strays:
+                        self.judge(child, STRAY_LIMIT_SECONDS)
                     continue
                 if child.is_symlink() or not child.is_dir():
                     self._fail(child, 0.0)
@@ -293,6 +296,7 @@ def sweep_scratch(
     remove_tree: Callable[[Path], None] | None = None,
     clock: Callable[[], float] | None = None,
     budget_seconds: float | None = None,
+    strays: bool = True,
 ) -> SweepReport:
     """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones.
 
@@ -300,6 +304,8 @@ def sweep_scratch(
     folder's limit is before ``now``. An entry holding a ``.git`` anywhere is left for the worktree
     rule; one with a mount below it fails with nothing removed; a link is removed as a link. A
     symlinked root or folder is refused. A run past ``budget_seconds`` stops and the next resumes.
+    ``strays=False`` walks the four folders only: the prompt-time runner stamps a root stray into
+    ``ttl-24h`` instead, so ctime never decides a removal there.
     """
     if root.is_symlink():
         return SweepReport(failed=(root,))
@@ -313,6 +319,7 @@ def sweep_scratch(
         remove_tree,
         clock if clock is not None else time.monotonic,
         budget_seconds,
+        strays,
     )
     return sweep.report(sweep.run())
 

@@ -133,6 +133,10 @@ REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
         "the removed evacuation_quiet_minutes is accepted and ignored; the surface omits it, "
         "so a judgement against it flags that one key as unknown (the loader does not)"
     ),
+    ("ScratchSweepConfig", "_ignore_obsolete_auto_apply"): (
+        "the obsolete scratch.sweep.auto_apply is accepted and ignored; the surface omits it, "
+        "so a judgement against it flags that one key as unknown (the loader does not)"
+    ),
     ("UsageCeilingConfig", "require_percent_in_range"): "narrows only",
     ("Config", "refuse_release_call_in_main_config"): "narrows only",
     ("Config", "note_unreasoned_exceptions_under_strict_mode"): "logs only",

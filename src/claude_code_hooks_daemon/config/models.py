@@ -2985,6 +2985,16 @@ class ScratchCapsConfig(BaseModel):
     mode: Literal["block", "advise", "off"] = Field(default="block")
 
 
+_OBSOLETE_AUTO_APPLY_KEY: Final = "auto_apply"
+_OBSOLETE_AUTO_APPLY_TEXT: Final = (
+    "scratch.sweep.auto_apply is gone and ignored: scratch is now removed by its declared "
+    "time limit, and existing scratch was stamped by the migration and goes 24 hours after "
+    "it; delete the key from your hooks-daemon.yaml"
+)
+#: The obsolete keys already warned about in this daemon process: one warning per start.
+_OBSOLETE_KEYS_WARNED: set[str] = set()
+
+
 class ScratchSweepConfig(BaseModel):
     """``scratch.sweep``: what the sweep judges and how much it lists."""
 
@@ -2992,14 +3002,23 @@ class ScratchSweepConfig(BaseModel):
 
     max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
     unowned_entry: Literal["advise", "block", "off"] = Field(default="block")
-    auto_apply: bool = Field(
-        default=True,
-        description=(
-            "Whether the automatic branch-hygiene run also deletes expired scratch "
-            "(Plan 00656 Task 2.8). False leaves it to `housekeeping --run "
-            "scratch-sweep-apply`; branch hygiene itself is not affected."
-        ),
-    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_obsolete_auto_apply(cls, data: object) -> object:
+        """Accept the obsolete ``auto_apply`` key, drop it and warn once per daemon start.
+
+        The TTL sweep removes only what is past the limit its author declared, so there is
+        nothing left to switch off (DESIGN-scratch-ttl.md 8.09). A config that still carries
+        the key must load: failing here would take every guard down. Any other unknown key
+        is still refused by ``extra="forbid"``.
+        """
+        if not isinstance(data, dict) or _OBSOLETE_AUTO_APPLY_KEY not in data:
+            return data
+        if _OBSOLETE_AUTO_APPLY_KEY not in _OBSOLETE_KEYS_WARNED:
+            _OBSOLETE_KEYS_WARNED.add(_OBSOLETE_AUTO_APPLY_KEY)
+            logger.warning(_OBSOLETE_AUTO_APPLY_TEXT)
+        return {k: v for k, v in data.items() if k != _OBSOLETE_AUTO_APPLY_KEY}
 
 
 class ScratchArchiveConfig(BaseModel):

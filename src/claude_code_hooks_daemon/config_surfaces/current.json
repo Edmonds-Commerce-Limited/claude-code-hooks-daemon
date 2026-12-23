@@ -2925,10 +2925,6 @@
      },
      "sweep": {
       "fields": {
-       "auto_apply": {
-        "kind": "scalar",
-        "type": "bool"
-       },
        "max_listed": {
         "kind": "scalar",
         "type": "int"
