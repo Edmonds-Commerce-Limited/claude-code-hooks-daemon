@@ -298,7 +298,7 @@ def test_the_branch_side_is_diffed_once_and_only_equivalent_holder_commits_are(
     diffed: list[int] = []
 
     def counting(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if args[:1] == ("diff-tree",):
+        if args[:1] == ("diff-tree",) and "stdin_text" in kwargs:
             diffed.append(len(kwargs["stdin_text"].split()))
         return real(cwd, *args, **kwargs)
 

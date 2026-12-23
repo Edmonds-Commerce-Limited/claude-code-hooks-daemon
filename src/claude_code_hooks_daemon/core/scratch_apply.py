@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_pointer_records import PointerRecords
     from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
     from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
@@ -42,6 +43,10 @@ SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 #: and a bounded inode count, not the CLI's. A walk cut short resumes from the walk cursor.
 SCRATCH_AUTO_APPLY_SECONDS: Final[float] = 5.0
 SCRATCH_AUTO_APPLY_MAX_INODES: Final[int] = 100_000
+#: The fraction of that deadline one entry may spend, so a large entry first in the rotation
+#: cannot starve its siblings. An entry that reaches it is STUCK and names the CLI sweep.
+#: A constant, not config. The CLI sweep has no such cap.
+SCRATCH_AUTO_APPLY_ENTRY_SHARE: Final[float] = 0.25
 #: The label the apply's own lines carry.
 APPLY_LABEL: Final[str] = "scratch-sweep-apply"
 
@@ -68,6 +73,9 @@ class ScratchApplyResult:
     #: removed for these, and ``held_bytes`` is their total size.
     held: tuple[str, ...] = ()
     held_bytes: int = 0
+    #: ``(entry, reason)`` for each entry this run did not walk to the end: never judged, never
+    #: removed. The reason names the CLI sweep, which walks it whole.
+    stuck: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,12 +128,19 @@ class ScratchSources:
     #: other entry is only walked for the git pointers that could protect these. None: the
     #: whole root is judged.
     scoped_entries: frozenset[str] | None = None
+    #: ``scratch retire``: a :class:`~claude_code_hooks_daemon.core.scratch_pointer_records.PointerRecords`
+    #: that spares the pointer walk of the entries it keeps (Plan 00671 Task 2.6). Only read
+    #: with ``scoped_entries``; None: every entry is walked.
+    pointer_records: PointerRecords | None = None
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
     #: ``scratch retire --worktree``: object stores whose every commit the project's own
     #: history holds are not kept back (see ``ProjectGit.release_landed_objects``).
     release_landed_objects: bool = False
+    #: The fraction of the walk deadline one entry may spend (the daemon's automatic pass);
+    #: None: an entry may spend all of it, as the CLI does.
+    entry_share: float | None = None
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -300,7 +315,10 @@ class ScratchSources:
 
         def fresh_budget() -> WalkBudget:
             return WalkBudget(
-                seconds=self.budget_seconds, max_inodes=self.max_inodes, clock=self.budget_clock
+                seconds=self.budget_seconds,
+                max_inodes=self.max_inodes,
+                clock=self.budget_clock,
+                entry_share=self.entry_share,
             )
 
         return scratch_sweep.run_sweep(
@@ -321,6 +339,7 @@ class ScratchSources:
             priority_session=self.priority_session,
             priority_budget=None if self.priority_session is None else fresh_budget,
             scoped_entries=self.scoped_entries,
+            pointer_records=self.pointer_records if self.scoped_entries is not None else None,
         )
 
 
@@ -676,6 +695,7 @@ def apply_expired_scratch(
     git_runner: Callable[..., Any] | None = None,
     include_worktrees: bool = True,
     hold_proc_root: Path | None = None,
+    entry_share: float | None = None,
 ) -> ScratchApplyResult:
     """Delete the project's due scratch entries and say what happened; print nothing.
 
@@ -710,6 +730,8 @@ def apply_expired_scratch(
             Events still go to the main checkout's file.
         hold_proc_root: The process table the hold reads for open files and working
             directories (tests); None is ``/proc``.
+        entry_share: The fraction of the time budget one entry may spend; None is all of it.
+            Only the daemon's automatic pass sets it.
 
     Returns:
         What was removed, skipped and refused, or the refusal.
@@ -749,6 +771,7 @@ def apply_expired_scratch(
         progress=progress,
         walk_cursor=WalkCursor(get_untracked_dir(repo) / CURSOR_FILE_NAME),
         hold_proc_root=hold_proc_root,
+        entry_share=entry_share,
     )
     main = _apply_one_root(sources, sweep_root, say, own_session, main_root=True)
     if main.refusal or not include_worktrees:
@@ -799,6 +822,11 @@ def apply_expired_scratch(
             for name in part.held
         ),
         held_bytes=sum(part.held_bytes for _label, part in parts),
+        stuck=tuple(
+            (name if label == "." else f"{label}:{name}", why)
+            for label, part in parts
+            for name, why in part.stuck
+        ),
     )
 
 
@@ -813,6 +841,7 @@ def _apply_one_root(
     """Classify and sweep ONE root; a refusal (incomplete classification) removes nothing."""
     from claude_code_hooks_daemon.core import scratch_sweep
     from claude_code_hooks_daemon.core.scratch_deletion import remove_empty_sessions
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
@@ -850,6 +879,11 @@ def _apply_one_root(
         empty_sessions=empty,
         held=result.held,
         held_bytes=result.held_bytes,
+        stuck=tuple(
+            (row.name, "; ".join(row.reasons))
+            for row in fresh.rows
+            if row.verdict is Verdict.STUCK and not row.walk_complete
+        ),
     )
 
 

@@ -42,12 +42,14 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     read_owned,
 )
 from claude_code_hooks_daemon.core.scratch_apply import (
+    SCRATCH_AUTO_APPLY_ENTRY_SHARE,
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
     ScratchApplyResult,
     apply_expired_scratch,
     project_config,
 )
+from claude_code_hooks_daemon.core.scratch_walk import CLI_SWEEP_ROUTE
 from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_worktrees,
@@ -58,6 +60,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
+from claude_code_hooks_daemon.utils.name_preview import capped_names
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +68,8 @@ logger = logging.getLogger(__name__)
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
 #: Seconds the whole registration prune (listings, reachability check, prune) may take.
 PRUNE_BUDGET_SECONDS: Final[float] = 60.0
+#: How many STUCK scratch entries the hygiene line names before "+N more".
+STUCK_NAME_CAP: Final[int] = 5
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
@@ -147,15 +152,19 @@ def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> Scratch
         own_session=session_id,
         budget_seconds=SCRATCH_AUTO_APPLY_SECONDS,
         max_inodes=SCRATCH_AUTO_APPLY_MAX_INODES,
+        entry_share=SCRATCH_AUTO_APPLY_ENTRY_SHARE,
         # A daemon thread on a 5 s budget: the worktrees' roots wait for the housekeeping verb.
         include_worktrees=False,
     )
 
 
-def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> int:
-    """How many expired scratch entries ``step`` removed; 0 when it refuses or fails.
+def _scratch_outcome(
+    step: ScratchStep, repo: Path, session_id: str | None
+) -> tuple[int, tuple[str, ...]]:
+    """What ``step`` did: expired entries removed, and the entries it left STUCK by name.
 
-    A failure here is logged and never stops the branch-hygiene part of the run.
+    Nothing when it refuses or fails. A failure here is logged and never stops the
+    branch-hygiene part of the run.
     """
     try:
         result = step(repo, session_id)
@@ -166,12 +175,12 @@ def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> i
             reason="branch hygiene: the expired-scratch step failed; branches are still swept",
             level=logging.WARNING,
         )
-        return 0
+        return 0, ()
     if result.refusal:
         logger.warning("branch hygiene: scratch apply refused: %s", result.refusal)
     for error in result.errors:
         logger.warning("branch hygiene: scratch entry not deleted: %s", error)
-    return result.deleted
+    return result.deleted, tuple(name for name, _why in result.stuck)
 
 
 def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
@@ -189,9 +198,12 @@ def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
 
 
 def run_summary(
-    removal: HandoverRemoval, scratch_removed: int, pruned: tuple[Path, ...] = ()
+    removal: HandoverRemoval,
+    scratch_removed: int,
+    pruned: tuple[Path, ...] = (),
+    stuck: tuple[str, ...] = (),
 ) -> str | None:
-    """The run's ONE line: branches, expired scratch count and pruned registrations, or None."""
+    """The run's ONE line: branches, scratch, stuck entries and pruned registrations, or None."""
     parts: list[str] = []
     branches = removal.summary()
     if branches is not None:
@@ -201,6 +213,12 @@ def run_summary(
         scratch = f"removed {scratch_removed} expired scratch {noun}"
         parts.append(
             f"{scratch[0].upper()}{scratch[1:]}." if parts else f"Scratch hygiene: {scratch}."
+        )
+    if stuck:
+        lead = "Scratch hygiene: " if not parts else ""
+        parts.append(
+            f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} not judged "
+            f"this run and never removed ({capped_names(stuck, STUCK_NAME_CAP)}); {CLI_SWEEP_ROUTE}."
         )
     if pruned:
         noun = "registration" if len(pruned) == 1 else "registrations"
@@ -405,6 +423,8 @@ class HygieneRunner:
         self._reports: dict[str, str] = {}
         #: The last line left per repository: an identical one is never left again (#391).
         self._said: dict[str, str] = {}
+        #: The STUCK scratch set of the last run per repository: the same set is not repeated.
+        self._stuck_seen: dict[str, frozenset[str]] = {}
         self._keys: dict[str, str] = {}
 
     def kick(self, repo: Path, config: BranchesConfig, session_id: str | None = None) -> None:
@@ -449,15 +469,23 @@ class HygieneRunner:
                     "guard keeps every finding",
                     level=logging.WARNING,
                 )
+            scratch_removed, stuck = _scratch_outcome(self._scratch, repo, session_id)
+            with self._lock:
+                # Only a changed, non-empty set is news; a clearing is silence.
+                seen = self._stuck_seen.get(key, frozenset())
+                self._stuck_seen[key] = frozenset(stuck)
+            news = tuple(sorted(stuck)) if frozenset(stuck) != seen else ()
             line = run_summary(
                 removal,
-                _scratch_removed(self._scratch, repo, session_id),
+                scratch_removed,
                 _pruned_registrations(self._prune, repo),
+                news,
             )
             with self._lock:
                 self._running.discard(key)
                 # A run that changed nothing ("removed nothing; kept N" again) is not news.
-                if line is not None and line != self._said.get(key):
+                # A changed STUCK set is news even when its line equals an earlier one.
+                if line is not None and (bool(news) or line != self._said.get(key)):
                     self._reports[key] = line
                     self._said[key] = line
 
