@@ -10,8 +10,10 @@ For the owner, in plain words. The detail is in [DESIGN-scratch-ttl.md](DESIGN-s
   no default: without `--ttl` the command is refused, and the refusal lists the four limits.
 - Each session gets a directory for the day at its start, and a long-running session gets the next
   day's directory at its first prompt of that day. Both are announced in the session.
-- Nothing is ever kept for ever as scratch. Anything that must outlive a day goes in a plan folder, a
-  commit or an issue.
+- Anything that must outlive a day goes in a plan folder, a commit or an issue.
+- One kind of entry is not removed for you. A scratch entry holding a git repository (a clone, or
+  anything with a `.git` inside) is never removed automatically, expired or not. The sweep logs it, and
+  its seat removes it when done. No session line shows such entries yet; only the events file does.
 - A finished worktree is cleaned up with one command: `bin/hooks-daemon worktree-reap --reap --whole`.
   The prompt-time hygiene line names that command whenever there is a worktree it would clean.
 
@@ -22,9 +24,9 @@ For the owner, in plain words. The detail is in [DESIGN-scratch-ttl.md](DESIGN-s
   `ttl-60m/1766505600-test-run`. The number in the name is its age. Nothing reads file times, except
   for an unstamped stray, as a fallback.
 - An automatic sweep, run in the background from the prompt, removes every entry older than its
-  folder's limit. There are no verdicts, holds, archives or keep markers. The limit is the writer's
+  folder's limit, except one holding a git repository. There are no verdicts, holds, archives or keep markers. The limit is the writer's
   promise: an entry still in use past its limit is removed, and the fix is a longer folder.
-- The one exception: the day directory of a session seen in the last 24 hours is never removed, so a
+- The other exception: the day directory of a session seen in the last 24 hours is never removed, so a
   session running for days never loses its working directory.
 - A new file or directory written straight into `untracked/scratch/`, outside the four folders, is
   refused at write time, and the refusal names the command to use.
