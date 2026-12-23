@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/changelog
-fetched_at: '2026-12-22T21:58:27.003931+00:00'
+fetched_at: '2026-12-23T03:18:09.315575+00:00'
 fidelity: converted
-source_sha256: 2d66a5f47a08a6ee0f2d844848ec75537eb52dd4f45faedaf5ac0ded0eecd7eb
+source_sha256: 03c29fc5dd48c5ed83d630bcfd4849eaa62c0b733366c7951d2c8335d5c1759a
 licence: unreviewed
-stale_after: '2027-03-22'
+stale_after: '2027-03-23'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
@@ -32,6 +32,12 @@ agent:
 This page is generated from the [CHANGELOG.md on GitHub](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md). Longer releases are grouped by type of change, with long lists of improvements and bug fixes collapsed.
 
 Run `claude --version` to check your installed version.
+
+**2.1.356**
+
+December 22, 2026
+
+* Bug fixes and reliability improvements
 
 **2.1.355**
 

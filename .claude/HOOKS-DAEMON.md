@@ -1,6 +1,6 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-12-22 (v3.80.16) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-23 (v3.80.17) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 

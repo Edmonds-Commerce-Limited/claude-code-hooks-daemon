@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 
 #: ``os.scandir`` as the walker calls it: one string path in, an iterator of entries out.
 ScandirFn = Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]]
@@ -97,9 +98,12 @@ class EntryStats:
 
 
 #: Said by every budget stop: the CLI sweep has the larger budget that walks an entry whole.
-CLI_SWEEP_ROUTE = (
-    "run `bin/hooks-daemon scratch-sweep` (its budget is larger; --budget-seconds raises it)"
-)
+def cli_sweep_route() -> str:
+    """The budget-stop advice, naming the sweep command as this install mode spells it."""
+    return (
+        f"run `{daemon_cli_command_for_docs('scratch-sweep')}` "
+        "(its budget is larger; --budget-seconds raises it)"
+    )
 
 
 class WalkBudget:
@@ -151,16 +155,16 @@ class WalkBudget:
             return self._entry_reason
         self._inodes += 1
         if self._inodes > self._max_inodes:
-            self.spent_reason = f"inode cap of {self._max_inodes} reached; {CLI_SWEEP_ROUTE}"
+            self.spent_reason = f"inode cap of {self._max_inodes} reached; {cli_sweep_route()}"
             return self.spent_reason
         now = self._clock()
         if now >= self._deadline:
-            self.spent_reason = f"walk deadline reached; {CLI_SWEEP_ROUTE}"
+            self.spent_reason = f"walk deadline reached; {cli_sweep_route()}"
             return self.spent_reason
         if self._entry_deadline is not None and now >= self._entry_deadline:
             share = f"{(self._entry_share or 0):.0%}"
             self._entry_reason = (
-                f"entry cap of {share} of the walk deadline reached; {CLI_SWEEP_ROUTE}"
+                f"entry cap of {share} of the walk deadline reached; {cli_sweep_route()}"
             )
         return self._entry_reason
 
@@ -360,7 +364,6 @@ def list_entries(root: Path, *, scandir: ScandirFn = os.scandir) -> Bounded[tupl
 
 
 __all__ = [
-    "CLI_SWEEP_ROUTE",
     "GIT_MARKER",
     "ROOT_IGNORE_FILE",
     "EntryStats",
@@ -368,6 +371,7 @@ __all__ = [
     "NodeKind",
     "ScandirFn",
     "WalkBudget",
+    "cli_sweep_route",
     "kind_of",
     "list_entries",
     "walk_entry",

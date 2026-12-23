@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from tests.support.scratch_tree import GitProject, build_git_project, git
 
+from claude_code_hooks_daemon.core import scratch_liveness
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 from claude_code_hooks_daemon.daemon.cli import cmd_scratch_retire
 
 _SECRET = "TOPSEKRIT-value-7f3a"
@@ -84,9 +86,31 @@ def test_entries_with_a_worktree_name_entries_of_that_worktree_and_a_missing_one
     gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Since #1091 names go with --worktree: they are entries of THAT worktree's scratch.
-    code = cmd_scratch_retire(_args(gp, worktree, ["x.log"]), environ={})
+    code = cmd_scratch_retire(
+        _args(gp, worktree, ["x.log"]),
+        environ={},
+        process_cwds=lambda: {1: Path("/elsewhere")},
+    )
     assert code == 1
     assert "not found" in capsys.readouterr().err
+
+
+def test_an_uninspectable_process_refuses_whatever_the_entries_named(
+    gp: GitProject,
+    worktree: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The refusal depends on the process table, so the table is injected, not the host's.
+    monkeypatch.setattr(
+        scratch_liveness,
+        "read_process_cwds",
+        lambda **_kwargs: ProcessCwdReading({}, (1898,)),
+    )
+    code = cmd_scratch_retire(_args(gp, worktree, ["x.log"]), environ={})
+    shown = capsys.readouterr()
+    assert code == 1
+    assert "could not be inspected" in shown.out + shown.err
 
 
 def test_neither_entries_nor_a_worktree_is_refused(

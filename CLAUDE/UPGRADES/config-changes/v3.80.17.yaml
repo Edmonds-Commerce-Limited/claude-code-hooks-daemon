@@ -1,6 +1,6 @@
 # Drafted for Plan 00671 (GitHub #1039): delete-branch grows its slice instead of stalling.
 version: "3.80.17"
-date: "UNRELEASED"
+date: "2026-12-23"
 
 breaking: false
 
