@@ -18,11 +18,12 @@ from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport, delete_branches
 
 SLOW_COST = 1000.0
-COVERING_COST = 5.0
+COVERING_COST = 0.5
 BUDGET = 2.0
 CEILING = 4.0
-#: Slice 1 at the base budget, slice 2 doubled to the ceiling, slice 3 at the ceiling ends
-#: the run; a fourth is the live re-read the loop may take at the end.
+#: Slice 1 records the covering holders (progress, so the same budget again); slice 2 only
+#: repeats them (no progress, so the budget doubles to the ceiling); slice 3 at the ceiling
+#: ends the run; a fourth is the live re-read the loop takes at the end.
 MOST_SLICES = 4
 
 
@@ -41,9 +42,9 @@ def _run_with_holders(
 ) -> tuple[DeletionReport, list[float | None]]:
     """``wip`` holds one file per name in ``covering`` plus ``slow.txt``.
 
-    Each covering holder carries one of the commits and costs 5 s to check (more than the
-    slice), so it uses a slice up before the slow holder, which carries the last commit
-    and costs far more than the ceiling, is reached.
+    Each covering holder carries one of the commits and costs 0.5 s to check, so it fits a
+    slice; the slow holder, which carries the last commit and costs far more than the
+    ceiling, is cut by every slice.
     """
     world = World(tmp_path)
     files = [*covering, "slow.txt"]
@@ -101,7 +102,7 @@ def test_a_repeated_hint_check_is_not_progress_so_the_ceiling_refuses(
 ) -> None:
     """Covering holders re-checked each slice do not stop the slice growing to the ceiling."""
     report, budgets = _run_with_holders(tmp_path, monkeypatch, covering)
-    assert budgets[:3] == [BUDGET, CEILING, CEILING], budgets
+    assert budgets == [BUDGET, BUDGET, CEILING, CEILING], budgets
     assert len(budgets) <= MOST_SLICES, budgets
     detail = next(c.detail for c in report.classifications if c.name == "wip")
     assert "wip" in detail and "ceiling of 4" in detail, detail
