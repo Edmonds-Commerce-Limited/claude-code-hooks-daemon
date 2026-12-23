@@ -81,6 +81,18 @@ def migrate_scratch(
     return MigrationReport()
 
 
+def scratch_root_for(
+    cwd: Path, *, writable: Callable[[Path], bool] | None = None
+) -> tuple[Path, str | None]:
+    """The scratch root ``cwd`` writes to, and why it is not the main tree's (None when it is).
+
+    The main tree's ``untracked/scratch`` only when it is proven (Plan 00665 S1); otherwise the
+    current checkout's own.
+    """
+    del writable
+    return cwd, "not built"
+
+
 def migration_notice(stamped_at: float) -> str:
     """The one line naming when existing scratch was stamped and when it is removed (UTC)."""
     del stamped_at
