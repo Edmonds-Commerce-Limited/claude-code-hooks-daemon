@@ -76,14 +76,20 @@ On the first run after the upgrade:
 Every answer below is mechanical; none judges an entry. Each has one test, with an injected clock and a
 real temporary tree.
 
-01. **Age is the time the sweep first saw the entry, not its mtime.** A small first-seen record per entry
-    path catches a `mv`, a `cp -p` or a `tar -x` that keeps an old mtime. The sweep removes an entry when
-    its first-seen time is past its folder's limit. Answers point 5.
-    - It stays a mechanical record. There is one small JSON file per folder, `<folder>/.first-seen`, mapping
-      each top-level name to the time the sweep first listed it, and nothing else. It is rewritten
-      atomically each run, it drops names that are gone, and it is never swept itself.
-    - A lost or unreadable record means every entry in that folder ages from NOW, never earlier. Losing it
-      can only delay a removal by one limit, never bring one forward.
+01. **Age is the creation stamp in the entry's NAME** (owner, 2026-12-23: "a timestamp into the scratch
+    filename as unix time"). `scratch new` names every entry `<unix seconds>-<name>`, so a seat never types
+    it. The sweep removes an entry when its stamp plus the folder's limit is before now. There is no record,
+    no state and no mtime. A `mv`, a `cp -p` or a `tar -x` keeps the name, so it keeps the true age. Answers
+    point 5.
+    - An entry with NO stamp (written directly, or moved in under another name) is refused at write time,
+      with the fix named. Any that still appear age from their ctime, which the kernel sets. The probe on
+      this machine (btrfs) showed ctime fresh after mv, cp -p, tar -x, a write, touch -d and chmod, while
+      mtime stayed months old after every one of them except the write. So the fallback can only delay a
+      removal, never bring one forward.
+    - ctime is never the main clock, because of #801: a container restart touches every inode and resets
+      every ctime, so a ctime-only sweep removes nothing on a container that restarts. The stamp does not
+      move.
+    - A stamp in the future (a clock that stepped back) is kept, never treated as old.
 02. **One session directory per UTC day.** It is `ttl-24h/s-<YYYYMMDD>-<session id>`. A session lasting
     days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
     long session never loses the directory it is writing in. Answers point 1.
