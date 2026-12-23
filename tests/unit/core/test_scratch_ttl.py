@@ -114,6 +114,7 @@ class TestTheStamp:
             "9999999999-x",  # ten digits, far ahead
             "1800000000x-y",  # no dash after the digits
             "1800000000",  # no dash, no name
+            "\uff11\uff18\uff10\uff10\uff10\uff10\uff10\uff10\uff10\uff10-x",  # full-width digits pass str.isdigit
         ],
     )
     def test_a_name_that_only_looks_like_a_stamp_ages_by_ctime(self, tmp_path: Path, name: str) -> None:
@@ -337,3 +338,4 @@ class TestTheRealRemover:
         assert report.removed == (entry,)
         assert not entry.exists()
         assert (outside / "inner" / "keep.txt").read_text(encoding="utf-8") == "k\n"
+        assert sorted(str(p.relative_to(outside)) for p in outside.rglob("*")) == ["inner", "inner/keep.txt"]
