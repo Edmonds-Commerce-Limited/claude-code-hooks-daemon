@@ -14,13 +14,7 @@ Three owner rulings shape the list:
 - **Decision 6** -- only the idempotent formatters (``format-markdown``,
   ``regenerate-docs``) act without confirmation. Every other mutating step is
   HELD: the pass reports what it would do and acts only when the step is
-  named on ``--apply``. Plan 00627 R13 amends this for one step:
-  ``scratch-sweep-apply`` acts without confirmation. Its removal is permanent
-  (scratch is never archived, Plan 00657); what it may remove is bounded by the
-  TTL, the .scratch-keep marker and the in-use checks instead.
-  The owner granted that for this step alone (Plan 00474 ledger): it runs
-  through ``housekeeping --run scratch-sweep-apply``, the sweep's own apply
-  core with no terminal question; the ``scratch-sweep --apply`` verb is gone.
+  named on ``--apply``.
 - **Decision 7** -- each step is delegated to a sub-agent that returns what
   it CHANGED, never what it read, so the coordinator's context does not
   accumulate every step's output.
@@ -34,13 +28,6 @@ from enum import Enum
 from typing import Final
 
 _DEFAULT_REPORTS_DIR: Final[str] = "untracked/reports"
-
-#: The ``housekeeping`` flag that runs one step in-process instead of printing the pass.
-RUN_FLAG: Final[str] = "--run"
-#: The one step ``--run`` executes: the unconfirmed scratch apply (Plan 00627 R13).
-SCRATCH_SWEEP_APPLY_STEP: Final[str] = "scratch-sweep-apply"
-#: The steps ``housekeeping --run`` can execute in-process.
-RUNNABLE_STEP_NAMES: Final[tuple[str, ...]] = (SCRATCH_SWEEP_APPLY_STEP,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,11 +121,6 @@ HOUSEKEEPING_STEPS: Final[tuple[HousekeepingStep, ...]] = (
         "Branches by state: contained nowhere, merged, dormant, live, parked (report only)",
         "branch-sweep",
     ),
-    _report(
-        "scratch-sweep",
-        "Scratch entries by verdict, what is due, and the caps (report only)",
-        "scratch-sweep",
-    ),
     _report("skill-scan", "Transcript mining for repeated workloads worth a skill", "skill-scan"),
     _mutating(
         "format-markdown",
@@ -151,18 +133,6 @@ HOUSEKEEPING_STEPS: Final[tuple[HousekeepingStep, ...]] = (
         "regenerate-docs",
         "Rewrite the generated HOOKS-DAEMON.md and CLAUDE.md block (idempotent; acts without confirmation)",
         "regenerate-docs",
-        confirm=False,
-    ),
-    _mutating(
-        SCRATCH_SWEEP_APPLY_STEP,
-        "Permanently delete the scratch entries the sweep finds due, without confirmation "
-        "(there is no copy and no undo: keep what you need with a .scratch-keep marker "
-        "first); never a .scratch-keep entry, one in its TTL, or one "
-        "in use (a process's working directory or a recorded background command; an old, "
-        "quiet session directory can go while its owner still runs elsewhere)",
-        "housekeeping",
-        RUN_FLAG,
-        SCRATCH_SWEEP_APPLY_STEP,
         confirm=False,
     ),
     _mutating(
