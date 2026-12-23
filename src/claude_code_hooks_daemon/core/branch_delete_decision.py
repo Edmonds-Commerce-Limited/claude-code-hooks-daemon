@@ -39,7 +39,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -736,6 +736,25 @@ class ProofSession:
     snapshots: dict[
         tuple[str, str, str], tuple[dict[str, str], dict[str, tuple[Path, bool, bool]]]
     ] = field(default_factory=dict)
+    #: The holder checks this RUN has recorded, keyed (branch tip, holder ref, holder tip,
+    #: scope): progress is counted against these, never against what the disk kept.
+    checked: set[tuple[str, str, str, str]] = field(default_factory=set)
+    #: Every (branch tip, holder ref) pair any slice of the run has met: the slice bound's size.
+    pairs: set[tuple[str, str]] = field(default_factory=set)
+    #: Set before the run's last slice, so a branch it cannot settle says why.
+    bound_hit: bool = False
+    #: The slices the run has started, counting the current one: the number its refusal names.
+    slices: int = 0
+
+
+def slice_bound(session: ProofSession) -> int:
+    """The most slices a run may take: twice its distinct branch-and-holder pairs, plus three.
+
+    It scales with the batch, so a large batch is never refused for its size, and it holds
+    whatever the progress accounting says. :data:`MAX_PROOF_SLICES` of the caller may be
+    smaller; the smaller of the two applies.
+    """
+    return 2 * len(session.pairs) + 3
 
 
 _RUN: ContextVar[ProofRun | None] = ContextVar("superseded_proof_run", default=None)
@@ -790,10 +809,22 @@ def _note_settled(name: str) -> None:
         run.unfinished.pop(name, None)
 
 
-def _note_recorded() -> None:
+def _note_recorded(key: tuple[str, str, str, str]) -> None:
+    """Count a holder check as progress only when this RUN has not recorded ``key`` before."""
     run = _RUN.get()
-    if run is not None:
-        run.recorded += 1
+    if run is None:
+        return
+    if run.session is not None:
+        if key in run.session.checked:
+            return
+        run.session.checked.add(key)
+    run.recorded += 1
+
+
+def _note_pairs(tip: str, refs: Iterable[str]) -> None:
+    run = _RUN.get()
+    if run is not None and run.session is not None:
+        run.session.pairs.update((tip, ref) for ref in refs)
 
 
 def _stale_default_note(
@@ -968,7 +999,14 @@ def _decide_one(
             plain_no = exc
             _note_settled(name)
         except SupersededOutOfTime as exc:
-            if not exc.shape and _ceiling_reached(proofs.total) is not None:
+            run_now = _RUN.get()
+            session_now = run_now.session if run_now is not None else None
+            bound_slices = (
+                session_now.slices if session_now is not None and session_now.bound_hit else None
+            )
+            if not exc.shape and (
+                _ceiling_reached(proofs.total) is not None or bound_slices is not None
+            ):
                 # A refusal at the ceiling names the branch's shape even when the slice's time
                 # was gone before the search counted it: counted here, outside the deadline.
                 holders = sum(
@@ -992,6 +1030,7 @@ def _decide_one(
                         total=proofs.total,
                         progress=exc,
                         ceiling=_ceiling_reached(proofs.total),
+                        bound_slices=bound_slices,
                     ),
                     unproven=True,
                 )
@@ -1431,8 +1470,14 @@ def _out_of_time_refusal(
     total: float,
     progress: SupersededOutOfTime | None = None,
     ceiling: float | None = None,
+    bound_slices: int | None = None,
 ) -> str:
     """The refusal for a branch the superseded proof's budget left unjudged (GitHub #1039).
+
+    ``bound_slices`` is set in the run's last slice, taken at the slice bound
+    (:func:`slice_bound`, or the caller's slice limit when that is smaller): the branch was
+    not settled within that many slices. It never says the run made no progress, because a
+    run whose holders keep moving progresses in every slice and can still reach the bound.
 
     When the search counted its holder checks (``progress``), the refusal says how many
     are recorded against the branch's tip and the branch's shape: a re-run continues from
@@ -1448,6 +1493,14 @@ def _out_of_time_refusal(
     slice up to it): a slice that long recorded nothing, so a single holder check exceeds
     it, and the refusal says so. It never blames a shared batch budget.
     """
+    if bound_slices is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
+            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
+            "is refused rather than looped on; run delete-branch again (it continues from its "
+            "records) or prove it another way"
+        )
     if ceiling is not None:
         shape = progress.shape if progress is not None and progress.shape else "shape not counted"
         return (
@@ -1844,6 +1897,7 @@ def _search_holders(
     branches: list[str] = []
     labels: list[str] = []
     held_ids = candidates[:MAX_SUPERSEDED_HOLDERS]
+    _note_pairs(tip, (ref for ref, _label, _branch in held_ids))
     universe = frozenset(unique | merges)
     records = _RECORDS.get()
     holder_tips = {ref: tracking.get(ref) or local_tags.get(ref) for ref, _l, _b in held_ids}
@@ -1895,7 +1949,9 @@ def _search_holders(
             # Only a check git answered in full is recorded: a git call the deadline cut
             # fails, which leaves ``verdict``, ``unheld`` or ``sound`` saying doubt.
             records.put(tip, ref, holder_tips[ref] or "", HolderRecord(universe, full))
-            _note_recorded()
+            # A hint is checked live again every slice, and a flush may fail: progress is
+            # a check this run has not recorded, whatever the disk kept.
+            _note_recorded((tip, ref, holder_tips[ref] or "", str(scope)))
         settled += 1
         covered = full & (remaining | loose_merges)
         if not covered:

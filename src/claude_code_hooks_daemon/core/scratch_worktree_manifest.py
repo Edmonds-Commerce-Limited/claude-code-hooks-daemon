@@ -178,8 +178,14 @@ def _judge(
     whole = str(Path(worktree))
     for line in result.lines:
         if line.entry == whole and not line.disposed:
-            # The worktree itself is refused: one row with the reason, not one per entry.
-            return [ManifestRow(number, worktree, "-", False, line.text)]
+            # The worktree itself is refused: one row with the reason, not one per entry. An
+            # entry deleted before the refusal (the credentials pass) still gets its row.
+            done = [
+                ManifestRow(number, worktree, each.entry, True, each.text)
+                for each in result.lines
+                if each.disposed
+            ]
+            return [*done, ManifestRow(number, worktree, "-", False, line.text)]
     rows = [
         ManifestRow(number, worktree, line.entry, line.disposed, line.text)
         for line in result.lines
