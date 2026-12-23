@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerB
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.scratch_ttl_runner import session_scratch_step
+from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.handlers.utils.branch_ladder_surface import BranchLadderSurface
 
 
@@ -54,7 +55,9 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
         """True when a ladder notice or a hygiene report is due now."""
         due = self.ladder_matches(hook_input)
         root = self._hygiene_root()
-        if root is None:
+        # A probe or harness prompt stands for no session: it is never sighted, makes no day
+        # directory and starts no run. A real prompt always takes the step below, due or not.
+        if root is None or is_synthetic_event(hook_input):
             return due
         session_id = hook_input.get(HookInputField.SESSION_ID)
         # Before and independent of the interval-gated run: a session whose prompts all fall inside

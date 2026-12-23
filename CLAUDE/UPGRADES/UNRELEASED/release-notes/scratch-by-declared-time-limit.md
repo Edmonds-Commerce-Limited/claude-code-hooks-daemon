@@ -10,4 +10,5 @@
 - **`scratch.sweep.auto_apply` is gone.** The sweep only removes what is past the limit its author declared, so there is nothing left to turn off. A config that still sets it loads, logs one warning per daemon start, and ignores it: delete the key.
 - **One scratch per repository.** A linked worktree's entries go in the main tree's scratch. `scratch new` puts them there from any checkout.
 - **A stray entry is refused by default.** A write that makes a new scratch entry outside the four folders, or without a valid stamp, is denied under R-SCRATCH-UNOWNED-ENTRY. `scratch.sweep.unowned_entry` now defaults to `block`. To get the old advisory back, set `scratch.sweep.unowned_entry: advise`.
+- **Done worktrees are cleaned with one explicit verb.** Run `bin/hooks-daemon worktree-reap --reap --whole`: a worktree whose work has landed has its `untracked/scratch` entries moved into `ttl-24h`, and is then removed whole. The prompt-time hygiene line names this verb whenever it sees any done worktree; it never removes one itself.
 - **`--purpose` and `--plan` are no longer recorded.** They are still accepted for one release, with a warning, and will be refused in the next.

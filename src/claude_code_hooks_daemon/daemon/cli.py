@@ -272,6 +272,7 @@ if TYPE_CHECKING:
         PlanSummary,
         SlateReport,
     )
+    from claude_code_hooks_daemon.core.whole_worktree_reap import OpenFilesFn
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
     from claude_code_hooks_daemon.daemon.branch_safety import BranchClassification, DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
@@ -12572,6 +12573,7 @@ def cmd_worktree_reap(
     device_of_fn: "Callable[[Path], int] | None" = None,
     own_worktree_fn: "Callable[[], Path | None] | None" = None,
     before_reread_fn: "Callable[[Path], None] | None" = None,
+    open_files_fn: "OpenFilesFn | None" = None,
 ) -> int:
     """Report stale agent worktrees, and remove them only when asked.
 
@@ -12672,6 +12674,7 @@ def cmd_worktree_reap(
         from claude_code_hooks_daemon.core.whole_worktree_reap import (
             DEFAULT_WALK_BUDGET_SECONDS,
             WholeReapSeams,
+            collect_open_files,
             current_worktree,
             real_device,
             run_whole_reap,
@@ -12691,6 +12694,7 @@ def cmd_worktree_reap(
                     process_cwds_fn if process_cwds_fn is not None else default_process_cwds
                 ),
                 before_reread_fn=before_reread_fn,
+                open_files_fn=open_files_fn if open_files_fn is not None else collect_open_files,
                 walk_budget_seconds=(
                     DEFAULT_WALK_BUDGET_SECONDS if budget is None else float(budget)
                 ),
@@ -16265,7 +16269,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "With --reap: reap a done worktree whole. Its untracked/scratch entries are "
             "renamed into the main checkout's untracked/scratch/ttl-24h and the rest of "
-            "its ignored files are removed with it, counted and never named"
+            "its ignored files are removed with it, counted and never named. Commits only "
+            "the worktree's reflog held are pinned under refs/reaped/<name>/<n>; a pin "
+            "expires 14 days after the reap and is cleared only at the start of a --whole run"
         ),
     )
     parser_worktree_reap.add_argument(

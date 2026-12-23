@@ -81,6 +81,10 @@ OwnerStep = Callable[[Path, BranchesConfig, str | None], HandoverRemoval]
 PruneStep = Callable[[Path], tuple[Path, ...]]
 #: ``repo`` -> records the open pull requests for the stop guard (Plan 00665 A3).
 RecordStep = Callable[[Path], None]
+#: ``(repo, config)`` -> how many done worktrees an explicit whole reap would remove now.
+ReapableStep = Callable[[Path, BranchesConfig], int]
+#: The explicit verb a seat runs to clean done worktrees; the prompt path never removes one.
+REAP_VERB: Final[str] = "bin/hooks-daemon worktree-reap --reap --whole"
 
 
 def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
@@ -209,8 +213,13 @@ def run_summary(
     pruned: tuple[Path, ...] = (),
     stuck: tuple[str, ...] = (),
     notice: str | None = None,
+    reapable: int = 0,
 ) -> str | None:
-    """The run's ONE line: branches, scratch, entries not removed, pruned registrations, the notice."""
+    """The run's ONE line: branches, scratch, entries not removed, pruned registrations, the notice.
+
+    ``reapable`` is the count of done worktrees; when there are any the line names the verb that
+    cleans them.
+    """
     parts: list[str] = []
     branches = removal.summary()
     if branches is not None:
@@ -232,9 +241,29 @@ def run_summary(
         names = ", ".join(str(path) for path in pruned)
         lead = "Pruned" if parts else "Worktree hygiene: pruned"
         parts.append(f"{lead} {len(pruned)} stale worktree {noun}: {names}.")
+    if reapable:
+        noun = "worktree" if reapable == 1 else "worktrees"
+        lead = "Worktree hygiene: " if not parts else ""
+        parts.append(f"{lead}{reapable} done {noun} can be reaped: run `{REAP_VERB}`.")
     if notice:
         parts.append(notice)
     return " ".join(parts) if parts else None
+
+
+def count_reapable_quietly(repo: Path, config: BranchesConfig) -> int:
+    """Done worktrees a whole reap would remove (a dry count); 0 when it cannot be judged."""
+    from claude_code_hooks_daemon.core.whole_worktree_reap import count_reapable
+
+    try:
+        return count_reapable(repo, config)
+    except (RuntimeError, OSError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch hygiene: reapable worktrees could not be counted; none is reported",
+            level=logging.INFO,
+        )
+        return 0
 
 
 def sweep_handed_over(
@@ -414,6 +443,7 @@ class HygieneRunner:
         scratch: ScratchStep = sweep_ttl_scratch_quietly,
         prune: PruneStep = prune_stale_registrations,
         record: RecordStep = record_open_prs_default,
+        reapable: ReapableStep = count_reapable_quietly,
         start: Starter = _background,
         clock: Callable[[], float] = time.monotonic,
         interval: float = HYGIENE_INTERVAL_SECONDS,
@@ -423,6 +453,7 @@ class HygieneRunner:
         self._scratch = scratch
         self._prune = prune
         self._record = record
+        self._reapable = reapable
         self._start = start
         self._clock = clock
         self._interval = interval
@@ -480,6 +511,16 @@ class HygieneRunner:
                     "guard keeps every finding",
                     level=logging.WARNING,
                 )
+            try:
+                reapable = self._reapable(repo, config)
+            except Exception as exc:  # a courtesy count must never stop the run
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="branch hygiene: reapable worktrees could not be counted",
+                    level=logging.WARNING,
+                )
+                reapable = 0
             scratch = _scratch_outcome(self._scratch, repo, session_id)
             stuck = tuple(path.name for path in scratch.failed)
             with self._lock:
@@ -496,6 +537,7 @@ class HygieneRunner:
                 _pruned_registrations(self._prune, repo),
                 news,
                 notice,
+                reapable,
             )
             with self._lock:
                 self._running.discard(key)

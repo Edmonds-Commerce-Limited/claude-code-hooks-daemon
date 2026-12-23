@@ -19,7 +19,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
     ProcessCwdsFn,
     RunGit,
+    default_process_cwds,
     live_pids_under,
 )
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -44,6 +45,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_listing,
 )
+from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -56,6 +58,8 @@ PIN_REF_PREFIX: Final[str] = "refs/reaped"
 PIN_DAYS: Final[int] = 14
 QUIET_MINUTES: Final[int] = 60
 DEFAULT_WALK_BUDGET_SECONDS: Final[float] = 60.0
+#: The walk budget of the prompt-time dry count: a walk past it is simply not counted.
+COUNT_WALK_BUDGET_SECONDS: Final[float] = 5.0
 _DAY: Final[float] = 86400.0
 _SHORT: Final[int] = 12
 _UNTRACKED_CODE: Final[str] = "??"
@@ -90,6 +94,67 @@ class _WalkBudgetSpent(Exception):
 
 
 @dataclass(frozen=True)
+class OpenFiles:
+    """The files processes hold open: paths and command names by pid, and fd tables unreadable."""
+
+    paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
+    names: Mapping[int, str] = field(default_factory=dict)
+    unreadable: int = 0
+
+
+OpenFilesFn = Callable[[], OpenFiles]
+_DELETED_SUFFIX: Final[str] = " (deleted)"
+
+
+def _process_name(entry: Path) -> str:
+    try:
+        return (entry / "comm").read_text(encoding="utf-8").strip() or "?"
+    except OSError:
+        return "?"
+
+
+def collect_open_files(proc_root: Path = Path("/proc")) -> OpenFiles:
+    """The path every open file descriptor of every process names (the default open-files seam).
+
+    A descriptor table the kernel refuses to show (another user's process: #617, #1102) is
+    counted, never read as inside a worktree, so one such process cannot hold every reap. A
+    process that exited between the listing and the read is simply not there. The reaper's own
+    process is left out.
+    """
+    try:
+        entries = sorted(p for p in proc_root.iterdir() if p.name.isascii() and p.name.isdigit())
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="no open files: the process table cannot be listed")
+        return OpenFiles()
+    own = os.getpid()
+    paths: dict[int, tuple[Path, ...]] = {}
+    names: dict[int, str] = {}
+    unreadable = 0
+    for entry in entries:
+        pid = int(entry.name)
+        if pid == own:
+            continue
+        found: list[Path] = []
+        try:
+            for descriptor in (entry / "fd").iterdir():
+                try:
+                    target = str(descriptor.readlink())
+                except OSError:
+                    continue
+                if target.startswith("/"):
+                    found.append(Path(target.removesuffix(_DELETED_SUFFIX)))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable += 1
+            continue
+        if found:
+            paths[pid] = tuple(found)
+            names[pid] = _process_name(entry)
+    return OpenFiles(paths=paths, names=names, unreadable=unreadable)
+
+
+@dataclass(frozen=True)
 class WholeReapSeams:
     """What a run reads from outside: the clock, the device, the caller and the process table."""
 
@@ -100,6 +165,7 @@ class WholeReapSeams:
     process_cwds_fn: ProcessCwdsFn
     before_reread_fn: Callable[[Path], None] | None = None
     walk_budget_seconds: float = DEFAULT_WALK_BUDGET_SECONDS
+    open_files_fn: OpenFilesFn = collect_open_files
 
 
 def real_device(path: Path) -> int:
@@ -125,6 +191,7 @@ class _Judged:
     tip: str
     scratch: tuple[Path, ...]
     ignored: int
+    unreadable_fds: int = 0
 
 
 class WholeReap:
@@ -147,6 +214,8 @@ class WholeReap:
         self._branches = branches
         self._only = only
         self._common = repo_root
+        self._proof_ref = f"{remote}/{base_branch}"
+        self._proof_sha = ""
 
     # ---- git ----------------------------------------------------------------------------
 
@@ -201,7 +270,9 @@ class WholeReap:
         for name in self._only:
             if not any(item.record.path.name == name for item in linked):
                 print(f"No agent worktree named {name!r}. Run without --only to list them.")
-        fetch_failure = self._fetch()
+        # The one fetch of the run, then the one read of the proof ref: every worktree is judged
+        # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
+        fetch_failure = self._fetch() or self._resolve_proof()
         kept = skipped = 0
         for item in linked:
             kind, line = self._verdict(item, every, fetch_failure)
@@ -211,6 +282,36 @@ class WholeReap:
         print(f"judged {len(linked) - skipped} of {len(linked)} listed; {skipped} skipped")
         return 1 if kept else 0
 
+    def count(self) -> int:
+        """How many worktrees a run would reap now: judged dry, nothing fetched, moved or removed.
+
+        The prompt-time hygiene count. It takes no lock and expires no pin; a worktree whose
+        judging cannot finish is not counted.
+        """
+        code, common_text = self._git(
+            self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        code_list, listing = self._git(self._repo, "worktree", "list", "--porcelain")
+        if code != 0 or code_list != 0 or not common_text.strip() or self._resolve_proof():
+            return 0
+        self._common = Path(common_text.strip())
+        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
+        every = [item for item in classified[1:] if not item.record.bare]
+        reapable = 0
+        for item in every:
+            try:
+                self._refuse_by_side(item, self._name_of(item))
+                self._judge(item, every)
+            except _Refusal:
+                continue
+            except OSError as exc:
+                log_and_continue(
+                    logger, exc, reason="a worktree that cannot be read is not counted"
+                )
+                continue
+            reapable += 1
+        return reapable
+
     def _fetch(self) -> str | None:
         """None when the remote was fetched; else why no remote ref may be trusted."""
         code, _ = self._git(
@@ -218,6 +319,16 @@ class WholeReap:
         )
         if code != 0:
             return f"the fetch of {self._remote} failed, so {self._remote}/{self._base} is stale"
+        return None
+
+    def _resolve_proof(self) -> str | None:
+        """Read the proof ref once; None when it was read, else why no tip can be placed."""
+        code, out = self._git(
+            self._repo, "rev-parse", "--verify", "--quiet", f"{self._proof_ref}^{{commit}}"
+        )
+        if code != 0 or not out.strip():
+            return f"{self._proof_ref} could not be read, so its tip cannot be placed"
+        self._proof_sha = out.strip()
         return None
 
     # ---- one worktree -------------------------------------------------------------------
@@ -293,6 +404,10 @@ class WholeReap:
             )
         noun = "file" if judged.ignored == 1 else "files"
         parts.append(f"{judged.ignored} ignored {noun} removed with the worktree")
+        if judged.unreadable_fds:
+            many = "tables" if judged.unreadable_fds != 1 else "table"
+            parts.append(f"{judged.unreadable_fds} process fd {many} could not be read")
+        parts.append(f"proved against {self._proof_ref} {self._proof_sha}")
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
@@ -332,9 +447,14 @@ class WholeReap:
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
         self._refuse_unlanded(path, tip)
         self._refuse_changes(path)
-        self._refuse_in_use(path)
+        unreadable = self._refuse_in_use(path)
         scratch = self._walk_and_list(path)
-        return _Judged(tip=tip, scratch=scratch, ignored=self._count_ignored(path))
+        return _Judged(
+            tip=tip,
+            scratch=scratch,
+            ignored=self._count_ignored(path),
+            unreadable_fds=unreadable,
+        )
 
     def _refuse_running_agent(self, branch: str | None, path: Path) -> None:
         holds = agent_ownership.read_running_holds(self._repo / "untracked", self._repo)
@@ -353,7 +473,10 @@ class WholeReap:
             raise _Refusal("it has a config.worktree")
         modules = gitdir / "modules"
         if modules.is_dir() and any(modules.iterdir()):
-            raise _Refusal("it has a submodule git dir")
+            raise _Refusal(
+                f"submodule {self._submodule_name(path, modules)} has its own git dir; "
+                "a per-commit check for submodules is not built, so it is kept"
+            )
         code, refs = self._git(
             path, "for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"
         )
@@ -363,9 +486,17 @@ class WholeReap:
         if sparse.strip() == "true":
             raise _Refusal("it is a sparse checkout")
 
+    def _submodule_name(self, path: Path, modules: Path) -> str:
+        """The first submodule's path in the index; its git dir's name when the index names none."""
+        _, staged = self._git(path, "ls-files", "--stage", "-z")
+        for entry in sorted(filter(None, staged.split("\0"))):
+            if entry.startswith("160000") and "\t" in entry:
+                return entry.split("\t", 1)[1]
+        return sorted(child.name for child in modules.iterdir())[0]
+
     def _refuse_unlanded(self, path: Path, tip: str) -> None:
-        target = f"{self._remote}/{self._base}"
-        code, _ = self._git(path, "merge-base", "--is-ancestor", tip, target)
+        target = self._proof_ref
+        code, _ = self._git(path, "merge-base", "--is-ancestor", tip, self._proof_sha)
         if code == 1:
             raise _Refusal(f"its tip {tip[:_SHORT]} is not an ancestor of {target}")
         if code != 0:
@@ -387,10 +518,18 @@ class WholeReap:
             if expected.strip() != actual.strip():
                 raise _Refusal(f"{kind} file differs from HEAD: {changed}")
 
-    def _refuse_in_use(self, path: Path) -> None:
+    def _refuse_in_use(self, path: Path) -> int:
+        """Refuse a worktree a process sits in or holds a file open in; the unreadable fd count."""
         pids = live_pids_under(path, self._seams.process_cwds_fn())
         if pids:
             raise _Refusal(f"in use: process {pids[0]} has its working directory inside")
+        held = self._seams.open_files_fn()
+        real = Path(os.path.realpath(path))
+        for pid, targets in sorted(held.paths.items()):
+            if any(path_is_relative_to(Path(os.path.realpath(each)), real) for each in targets):
+                name = held.names.get(pid, "?")
+                raise _Refusal(f"in use: process {pid} ({name}) has a file open inside")
+        return held.unreadable
 
     def _count_ignored(self, path: Path) -> int:
         listing = self._git_ok(
@@ -604,3 +743,28 @@ def run_whole_reap(
     return WholeReap(
         repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
     ).run()
+
+
+def count_reapable(
+    repo_root: Path, config: BranchesConfig, *, now_fn: Callable[[], float] = time.time
+) -> int:
+    """How many done worktrees ``worktree-reap --reap --whole`` would reap now (a dry judging).
+
+    Reads what the last fetch left (no network), moves and removes nothing, and counts the
+    repository's own checkout as the calling session's, so it is never counted. 0 when the default
+    branch is unknown.
+    """
+    base = git_sync.resolve_default_branch(config, repo_root)
+    if base is None:
+        return 0
+    seams = WholeReapSeams(
+        run_fn=run_git,
+        now_fn=now_fn,
+        device_of_fn=real_device,
+        own_worktree_fn=lambda: repo_root,
+        process_cwds_fn=default_process_cwds,
+        walk_budget_seconds=COUNT_WALK_BUDGET_SECONDS,
+    )
+    return WholeReap(
+        repo_root, seams, remote=config.remote, base_branch=base, branches=config
+    ).count()
