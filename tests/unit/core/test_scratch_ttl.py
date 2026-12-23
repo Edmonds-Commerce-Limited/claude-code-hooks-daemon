@@ -317,6 +317,57 @@ class TestAnyOtherOsError:
         assert report.removed == (other,)
         assert (locked / "sealed").is_dir()
 
+    def test_a_subdirectory_vanishing_mid_walk_never_reports_a_present_entry_as_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Its owner tidying, or a second runner: the child goes between being found and listed.
+        entry = _entry(tmp_path, "ttl-5m", "tidying")
+        (entry / "gone").mkdir()
+        (entry / "gone" / "g.txt").write_text("g\n", encoding="utf-8")
+        (entry / "stays").mkdir()
+        (entry / "stays" / "s.txt").write_text("s\n", encoding="utf-8")
+        real_scandir = os.scandir
+
+        def scandir(path: os.PathLike[str] | str) -> Any:
+            if Path(path) == entry / "gone":
+                (entry / "gone" / "g.txt").unlink()
+                (entry / "gone").rmdir()
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE)
+
+        assert (entry in report.removed) == (not os.path.lexists(entry))
+        monkeypatch.setattr(os, "scandir", real_scandir)
+        _report(tmp_path, _T0 + 10 * _MINUTE)
+        assert not os.path.lexists(entry)
+
+    def test_a_root_that_cannot_be_listed_is_reported_failed_never_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_iterdir = Path.iterdir
+
+        def iterdir(self: Path) -> Any:
+            if self == tmp_path:
+                raise OSError(errno.EACCES, "Permission denied", str(self))
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE)
+
+        assert report.failed == (tmp_path,)
+        assert report.events == ((tmp_path, "failed", 0.0),)
+
+    def test_a_folder_that_fails_has_its_event(self, tmp_path: Path) -> None:
+        (tmp_path / "ttl-5m").write_text("a file where a folder belongs\n", encoding="utf-8")
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE)
+
+        assert report.failed == (tmp_path / "ttl-5m",)
+        assert report.events == ((tmp_path / "ttl-5m", "failed", 0.0),)
+
     def test_a_removal_refused_by_the_filesystem_fails_only_that_entry(
         self, tmp_path: Path
     ) -> None:
@@ -402,6 +453,32 @@ class TestTheReport:
         assert big not in first.removed
         assert _report(tmp_path, _T0 + 10 * _MINUTE).removed == (big,)
         assert not big.exists()
+
+
+class TestTheBudgetInsideTheWalk:
+    def test_a_budget_that_ends_inside_the_walk_leaves_the_entry_whole_and_incomplete(
+        self, tmp_path: Path
+    ) -> None:
+        # The .git and device walk runs before anything is removed; a deep tree's walk alone
+        # can overrun the budget, so the walk checks it too, directory by directory.
+        deep = _entry(tmp_path, "ttl-5m", "deep")
+        level = deep
+        for n in range(40):
+            level = level / f"d{n}"
+        level.mkdir(parents=True)
+        ticks = iter(range(10_000))
+
+        def clock() -> float:
+            return float(next(ticks))
+
+        first = _report(tmp_path, _T0 + 10 * _MINUTE, clock=clock, budget_seconds=10.0)
+
+        assert first.incomplete
+        assert first.removed == ()
+        assert first.failed == ()
+        assert level.is_dir()
+        assert (deep / "f.txt").exists()
+        assert _report(tmp_path, _T0 + 10 * _MINUTE).removed == (deep,)
 
 
 class TestTheRealRemover:
