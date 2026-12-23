@@ -117,6 +117,20 @@ class TestTheEntry:
         printed = Path(capsys.readouterr().out.strip())
         assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
 
+    def test_from_outside_any_checkout_it_is_the_project_roots_scratch(
+        self, checkouts: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Never untracked/scratch under whatever directory the command was run from.
+        main, _linked = checkouts
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+
+        assert _run(main, elsewhere, ttl="5m") == 0
+
+        printed = Path(capsys.readouterr().out.strip())
+        assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
+        assert not (elsewhere / "untracked").exists()
+
 
 class TestTheParser:
     @pytest.mark.parametrize(

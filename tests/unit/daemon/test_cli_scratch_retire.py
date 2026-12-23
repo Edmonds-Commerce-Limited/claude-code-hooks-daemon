@@ -8,13 +8,14 @@ printed line per entry and the exit code.
 from __future__ import annotations
 
 import argparse
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from tests.support.scratch_tree import build_git_project
 
-from claude_code_hooks_daemon.core.scratch_session import find_session_dir
-from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_new, cmd_scratch_retire
+from claude_code_hooks_daemon.core.scratch_session import new_entry, resolve_session_dir
+from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_retire
 
 _SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _OTHER_SID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -28,13 +29,13 @@ def project(tmp_path: Path) -> Path:
 
 
 def _new(project: Path, name: str, sid: str = _SID) -> Path:
-    args = argparse.Namespace(
-        project_root=project, name=name, purpose=None, plan=None, ttl_hours=None
+    # A recorded entry in the session directory, made the old way: scratch new now makes TTL
+    # entries, and retire (to go with the old verdict machinery) still judges recorded ones.
+    scratch = project / "untracked" / "scratch"
+    session = resolve_session_dir(
+        scratch, scratch, sid, now=datetime.now(UTC), checkout=str(project), branch=None
     )
-    assert cmd_scratch_new(args, environ={"CLAUDE_CODE_SESSION_ID": sid}, cwd=project) == 0
-    session = find_session_dir(project / "untracked" / "scratch", sid)
-    assert session is not None
-    return session / name
+    return new_entry(session, name, now=datetime.now(UTC), purpose=None, plan=None, ttl_hours=None)
 
 
 def _retire(
