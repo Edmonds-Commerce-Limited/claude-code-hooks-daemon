@@ -1491,16 +1491,10 @@ def _out_of_time_refusal(
 
     ``ceiling`` is set when the slice ran at the slice ceiling (``delete-branch`` grows a
     slice up to it): a slice that long recorded nothing, so a single holder check exceeds
-    it, and the refusal says so. It never blames a shared batch budget.
+    it, and the refusal says so. It never blames a shared batch budget. It wins over
+    ``bound_slices``: when the bound and the ceiling end the run on the same slice, the
+    ceiling is the more specific true reason.
     """
-    if bound_slices is not None:
-        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
-        return (
-            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
-            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
-            "is refused rather than looped on; run delete-branch again (it continues from its "
-            "records) or prove it another way"
-        )
     if ceiling is not None:
         shape = progress.shape if progress is not None and progress.shape else "shape not counted"
         return (
@@ -1509,6 +1503,14 @@ def _out_of_time_refusal(
             "and a re-run would stop here again; raise branches.delete.slice_ceiling_seconds "
             "(a project decision, since it lets one delete-branch run take longer) or prove "
             "it another way"
+        )
+    if bound_slices is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
+            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
+            "is refused rather than looped on; run delete-branch again (it continues from its "
+            "records) or prove it another way"
         )
     if progress is not None and progress.total > 0:
         return (
