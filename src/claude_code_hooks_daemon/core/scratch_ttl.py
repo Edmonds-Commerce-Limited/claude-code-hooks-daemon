@@ -467,8 +467,14 @@ def _why_not_migrated(
             return "on another filesystem"
     except OSError as exc:
         return f"could not be read: {type(exc).__name__}"
-    if any(cwd == entry or entry in cwd.parents for cwd in process_cwds):
-        return "a process has its working directory inside"
+    # A process cwd is a real path (the kernel's /proc/<pid>/cwd) while the entry may be reached
+    # through a linked component of the configured root, so both sides are compared real. Only the
+    # entry's parent is resolved: a link entry moves as a link, so its target is never its inside.
+    real_entry = Path(os.path.realpath(entry.parent)) / entry.name
+    for cwd in process_cwds:
+        real_cwd = Path(os.path.realpath(cwd))
+        if real_cwd == real_entry or real_entry in real_cwd.parents:
+            return "a process has its working directory inside"
     return None
 
 
