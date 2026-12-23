@@ -94,18 +94,6 @@ class HandlerID:
         config_key="lock_file_edit_blocker",
         display_name="lock-file-edit-blocker",
     )
-    # Plan 00627: `.scratch-keep` pins a scratch entry for ever, so only a human sets it.
-    SCRATCH_KEEP_MARKER_GUARD = HandlerIDMeta(
-        class_name="ScratchKeepMarkerGuardHandler",
-        config_key="scratch_keep_marker_guard",
-        display_name="scratch-keep-marker-guard",
-    )
-    # Plan 00627 Task 5.4: no new directory trees in scratch at the block cap.
-    SCRATCH_CAP_GUARD = HandlerIDMeta(
-        class_name="ScratchCapGuardHandler",
-        config_key="scratch_cap_guard",
-        display_name="scratch-cap-guard",
-    )
     # Plan 00627 Task 4.5: a new entry made directly in a scratch root has no owner.
     SCRATCH_UNOWNED_ENTRY = HandlerIDMeta(
         class_name="ScratchUnownedEntryHandler",
@@ -833,13 +821,6 @@ class HandlerID:
         class_name="CiStateReadingHandler",
         config_key="ci_state_reading",
         display_name="ci-state-reading",
-    )
-    # Scratch inventory refresher (PostToolUse) -- Plan 00627 Task 5.1: refreshes
-    # the cached scratch inventory after a directory-creating command into scratch.
-    SCRATCH_INVENTORY_REFRESHER = HandlerIDMeta(
-        class_name="ScratchInventoryRefresherHandler",
-        config_key="scratch_inventory_refresher",
-        display_name="scratch-inventory-refresher",
     )
     # Branch touch recorder (PostToolUse) -- Plan 00558 Task 4.2: writes each
     # branch's creator record and the sessions and agents that touched it.
@@ -1636,6 +1617,22 @@ HandlerKey = Literal[
 #
 # Maps config key -> why it went, so a puzzled reader gets an answer here.
 RETIRED_HANDLERS: dict[str, str] = {
+    # Scratch is removed by its declared time limit (Plan 00665,
+    # DESIGN-scratch-ttl.md section 7), so the three handlers that policed the old
+    # judge, hold and cap machinery have nothing left to guard.
+    "scratch_cap_guard": (
+        "removed in Plan 00665 -- scratch is removed by its declared time limit, so "
+        "there is no scratch cap to guard and no creation is refused for size. Safe to "
+        "delete this key, and `scratch.caps`, from your config."
+    ),
+    "scratch_keep_marker_guard": (
+        "removed in Plan 00665 -- `.scratch-keep` is retired: nothing in scratch is "
+        "kept, so the marker means nothing. Safe to delete this key from your config."
+    ),
+    "scratch_inventory_refresher": (
+        "removed in Plan 00665 -- the scratch inventory it refreshed is gone with the "
+        "scratch judge. Safe to delete this key from your config."
+    ),
     # The hello_world canaries, one per event type (Plan 00240). They injected
     # "✅ <event> hook system active" to prove the pipeline was alive. Dormant in
     # every project since v3.40.0, when Plan 00162 wired the

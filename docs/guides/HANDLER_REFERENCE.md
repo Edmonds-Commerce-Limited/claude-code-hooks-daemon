@@ -1485,34 +1485,6 @@ handlers:
 
 ---
 
-#### scratch_keep_marker_guard
-
-| Property       | Value                       |
-| -------------- | --------------------------- |
-| **Config key** | `scratch_keep_marker_guard` |
-| **Priority**   | 18                          |
-| **Type**       | Blocking                    |
-| **Event**      | PreToolUse                  |
-| **Rule**       | `R-SCRATCH-KEEP-MARKER`     |
-
-**Description:** Denies an agent creating, changing or removing a `.scratch-keep` file. A scratch entry holding that marker is KEPT by `hooks-daemon scratch-sweep` for ever, so the marker is a human's decision. Judged on the file name across every write route: `Write`/`Edit`, and a Bash redirect, `tee`, `cp`/`mv`/`install`/`dd`, `ln`, `touch` or `rm`. A destination built from a variable, or command text the scanner cannot read, is denied when it names the marker. Not covered: a recursive copy of a directory that already holds a marker.
-
-**Example trigger:**
-
-```
-touch untracked/scratch/ttl-24h/<unix>-probe/.scratch-keep
-```
-
-**Config example:**
-
-```yaml
-handlers:
-  pre_tool_use:
-    scratch_keep_marker_guard:
-      enabled: true
-      priority: 18
-```
-
 #### scratch_unowned_entry
 
 | Property       | Value                     |
@@ -1539,36 +1511,6 @@ handlers:
     scratch_unowned_entry:
       enabled: true
       priority: 46
-```
-
----
-
-#### scratch_cap_guard
-
-| Property       | Value                   |
-| -------------- | ----------------------- |
-| **Config key** | `scratch_cap_guard`     |
-| **Priority**   | 19                      |
-| **Type**       | Blocking (configurable) |
-| **Event**      | PreToolUse              |
-| **Rule**       | `R-SCRATCH-CAP`         |
-
-**Description:** A Bash command that creates a directory under a scratch root (`untracked/scratch/` or the configured sweep root) is denied when the cached scratch inventory (`untracked/scratch-inventory.json`) is at the block cap. The deny names the over-cap measures, the five largest entries and `bin/hooks-daemon scratch-sweep --apply`. A file write never matches, and a missing or unreadable inventory allows. When only LIVE, KEPT, PROTECTED, UNCERTAIN or REFERENCED entries (the sweep deletes none of them) keep scratch over the block cap, the command is allowed with an advisory so nothing is stranded. `scratch.caps.mode: advise` turns the deny into an advisory.
-
-**Example trigger:**
-
-```
-mkdir -p untracked/scratch/ttl-60m/<unix>-run-42
-```
-
-**Config example:**
-
-```yaml
-handlers:
-  pre_tool_use:
-    scratch_cap_guard:
-      enabled: true
-      priority: 19
 ```
 
 ---
@@ -4491,19 +4433,6 @@ handlers:
 
 ---
 
-#### scratch_inventory_refresher
-
-| Property       | Value                         |
-| -------------- | ----------------------------- |
-| **Config key** | `scratch_inventory_refresher` |
-| **Priority**   | 42                            |
-| **Type**       | Sensor (silent)               |
-| **Event**      | PostToolUse                   |
-
-**Description:** After a Bash command that creates a directory tree under a scratch root (`mkdir`, `git clone`, `git init`, `git worktree add`, `cp -r`, `tar -x`, `mktemp -d`), starts a background refresh of the cached scratch inventory (`untracked/scratch-inventory.json`), one at a time. That inventory is what `scratch_cap_guard` reads, so a new tree is counted before the next command. It never blocks and adds no context; the inventory is also refreshed at SessionStart and after `scratch-sweep --apply`.
-
----
-
 #### dispatch_model_recorder
 
 | Property       | Value                     |
@@ -5883,9 +5812,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `curl_pipe_shell`               | PreToolUse        | 10       | curl/wget piped to bash/sh                                                      |
 | `lock_file_edit_blocker`        | PreToolUse        | 10       | Direct editing of lock files                                                    |
 | `write_protected_paths`         | PreToolUse        | 18       | Agent writes to a configured read-only path                                     |
-| `scratch_keep_marker_guard`     | PreToolUse        | 18       | An agent writing or removing a `.scratch-keep` marker                           |
 | `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry outside the session directory (only when set to `block`)    |
-| `scratch_cap_guard`             | PreToolUse        | 19       | A new directory under scratch while the scratch inventory is at the block cap   |
 | `pip_break_system`              | PreToolUse        | 10       | pip --break-system-packages                                                     |
 | `sudo_pip`                      | PreToolUse        | 10       | sudo pip install                                                                |
 | `host_command_guard`            | PreToolUse        | 10       | docker host-root mount, gh auth token, non-PyPI pip index, crontab -r           |

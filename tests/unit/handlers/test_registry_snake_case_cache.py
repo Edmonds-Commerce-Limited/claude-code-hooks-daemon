@@ -30,8 +30,8 @@ def test_every_discovered_handler_converts_as_before() -> None:
 
 def test_the_conversion_is_cached() -> None:
     handler_config_key.cache_clear()
-    handler_config_key("ScratchCapGuardHandler")
-    handler_config_key("ScratchCapGuardHandler")
+    handler_config_key("ScratchUnownedEntryHandler")
+    handler_config_key("ScratchUnownedEntryHandler")
     info = handler_config_key.cache_info()
     assert info.hits == 1 and info.misses == 1
 

@@ -67,10 +67,10 @@ class TestCheckBudget:
         assert "bash" in violations[0] and "request" in violations[0]
 
     def test_a_slow_handler_is_named(self, mod: ModuleType) -> None:
-        results = {"bash": _stats(mod, 10.0, {"scratch-cap-guard": 6.0})}
+        results = {"bash": _stats(mod, 10.0, {"scratch-unowned-entry": 6.0})}
         violations = mod.check_budget(results, _budget(mod))
         assert len(violations) == 1
-        assert "scratch-cap-guard" in violations[0]
+        assert "scratch-unowned-entry" in violations[0]
 
     def test_an_override_raises_only_its_own_handler(self, mod: ModuleType) -> None:
         results = {"bash": _stats(mod, 10.0, {"slow-handler": 13.0})}

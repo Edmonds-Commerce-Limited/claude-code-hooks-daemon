@@ -231,8 +231,6 @@ class ConfigTemplate:
             "    host_command_guard: {enabled: true, priority: 10}  # Block docker host-root mounts, gh auth token; human only: non-PyPI pip index, crontab -r\n"
             "    curl_pipe_shell: {enabled: true, priority: 10}   # Block curl | bash patterns\n"
             "    lock_file_edit_blocker: {enabled: true, priority: 10}  # Block direct editing of package manager lock files\n"
-            "    scratch_keep_marker_guard: {enabled: true, priority: 18}  # Only a human writes .scratch-keep (pins a scratch entry for ever)\n"
-            "    scratch_cap_guard: {enabled: true, priority: 19}  # Deny new directory trees in scratch at the block cap (scratch.caps)\n"
             "    scratch_unowned_entry: {enabled: true, priority: 46}  # Advise on a new entry made directly in a scratch root (scratch.sweep.unowned_entry)\n"
             # Plan 00499: opt-in; does nothing until `paths` lists repository-relative globs.
             "    write_protected_paths: {enabled: false, priority: 18, options: {paths: []}}  # Paths agents may read but never write, move onto or delete\n"
@@ -442,7 +440,6 @@ class ConfigTemplate:
             "    ci_state_reading: {enabled: true, priority: 44}  # On a coordinator seat, read gh run list / run view --json / pr checks output as queued, stuck, pending or unknown; advisory (Plan 00636)\n"
             "    evacuation_recorder: {enabled: true, priority: 41}  # Remember this turn's evacuated worktrees and branches so destroying them later in the turn is denied (Plan 00558)\n"
             "    branch_touch_recorder: {enabled: true, priority: 40}  # Record each branch's creator and the sessions/agents that touched it in git config (Plan 00558)\n"
-            "    scratch_inventory_refresher: {enabled: true, priority: 42}  # Refresh untracked/scratch-inventory.json in the background after a Bash command creates a directory under scratch (silent, Plan 00627)\n"
             "    cron_record_keeper: {enabled: true, priority: 36}  # Record each CronCreate/CronDelete so cron_stop_enforcer can refresh a job before the 7-day cron expiry (silent bookkeeping, opt-out)\n"
             "    plan_fact_check_feed: {enabled: false, priority: 37}  # Debounce plan edits; the next tool call asks the session to dispatch hooks-daemon-plan-fact-checker on the diff (opt-in, never blocks, Plan 00480)\n"
             "    operator_signal_notice: {enabled: true, priority: 38}  # Add a pending host reboot/shutdown warning as context at the next tool call, once per signal; never touches the signal file (opt-out, Plan 00508)\n"

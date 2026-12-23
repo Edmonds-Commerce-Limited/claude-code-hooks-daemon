@@ -108,7 +108,7 @@ class TestRemovedHandlerNames:
 
         loaded = HandlersConfig.model_validate({event: {name: {"enabled": True, "priority": 19}}})
 
-        assert getattr(loaded, event)[name]["enabled"] is True
+        assert getattr(loaded, event)[name].enabled is True
 
     @pytest.mark.parametrize("name", REMOVED_HANDLER_KEYS)
     def test_the_audit_names_it_retired(self, name: str) -> None:

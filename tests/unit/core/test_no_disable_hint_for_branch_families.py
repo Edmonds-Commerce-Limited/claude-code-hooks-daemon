@@ -32,12 +32,6 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.human_approval_check import 
 from claude_code_hooks_daemon.handlers.pre_tool_use.merge_to_main_approval import (
     MergeToMainApprovalHandler,
 )
-from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_cap_guard import (
-    ScratchCapGuardHandler,
-)
-from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_keep_marker_guard import (
-    ScratchKeepMarkerGuardHandler,
-)
 from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_unowned_entry import (
     ScratchUnownedEntryHandler,
 )
@@ -67,8 +61,6 @@ _FAMILIES: list[type[Handler]] = [
     GitStashHandler,
     HumanApprovalCheckHandler,
     MergeToMainApprovalHandler,
-    ScratchCapGuardHandler,
-    ScratchKeepMarkerGuardHandler,
     ScratchUnownedEntryHandler,
     SubagentWorktreeWriteGuardHandler,
     WorktreeCreateHandler,
