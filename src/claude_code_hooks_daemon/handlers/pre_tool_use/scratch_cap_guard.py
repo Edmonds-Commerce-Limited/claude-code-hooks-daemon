@@ -264,7 +264,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         return [
             AcceptanceTest(
                 title="scratch-cap-guard - mkdir under scratch at the block cap is denied",
-                command="mkdir -p untracked/scratch/acceptance-cap-probe",
+                command='mkdir -p "untracked/scratch/ttl-5m/$(date +%s)-acceptance-cap-probe"',
                 harness_cannot_produce=(
                     "The deny needs untracked/scratch-inventory.json at the block cap "
                     "(25,000 directories by default) under `scratch.caps.mode: block`; no "
@@ -283,7 +283,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             ),
             AcceptanceTest(
                 title="scratch-cap-guard - mkdir under scratch below the cap is allowed",
-                command="mkdir -p untracked/scratch/acceptance-cap-probe",
+                command='mkdir -p "untracked/scratch/ttl-5m/$(date +%s)-acceptance-cap-probe"',
                 harness_cannot_produce=(
                     "A deny needs untracked/scratch-inventory.json at the block cap "
                     "(25,000 directories by default), which no acceptance setup should "

@@ -50,14 +50,16 @@ From your **project root** (the directory containing `.claude/` and `.git/`):
 ```bash
 # Download the installer inside the repo — the daemon blocks writes outside it,
 # and untracked/ is gitignored and survives a container restart
-mkdir -p untracked/scratch
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o untracked/scratch/hooks-daemon-install.sh
+# (the daemon is not installed yet, so make its scratch entry by hand)
+dir="untracked/scratch/ttl-60m/$(date +%s)-install"
+mkdir -p "$dir"
+curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
 
 # Inspect it (good security practice)
-cat untracked/scratch/hooks-daemon-install.sh
+cat "$dir/hooks-daemon-install.sh"
 
 # Run it
-bash untracked/scratch/hooks-daemon-install.sh
+bash "$dir/hooks-daemon-install.sh"
 ```
 
 This installer will:
@@ -73,9 +75,10 @@ This installer will:
 ### Install a Specific Version
 
 ```bash
-mkdir -p untracked/scratch
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o untracked/scratch/hooks-daemon-install.sh
-DAEMON_BRANCH=v2.7.0 bash untracked/scratch/hooks-daemon-install.sh
+dir="untracked/scratch/ttl-60m/$(date +%s)-install"
+mkdir -p "$dir"
+curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
+DAEMON_BRANCH=v2.7.0 bash "$dir/hooks-daemon-install.sh"
 ```
 
 ### Create .gitignore (Required After Install)
@@ -138,14 +141,14 @@ Expected: `decision: allow`.
 
 ### Confirm a Handler Actually Fires (Optional)
 
-The check above proves the pipeline is connected, but an "allow" looks identical to a daemon that is doing nothing. To see a handler actually make a decision, send it something it is supposed to block. Save this payload as `untracked/scratch/probe-destructive-git.json`:
+The check above proves the pipeline is connected, but an "allow" looks identical to a daemon that is doing nothing. To see a handler actually make a decision, send it something it is supposed to block. Make an entry with `dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new probe --ttl 5m)` and save this payload as `"$dir/probe-destructive-git.json"`:
 
 ```json
 {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}}
 ```
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-destructive-git.json
+.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file "$dir/probe-destructive-git.json"
 ```
 
 Expected: `decision: deny`, with a reason from the `destructive_git` handler. Nothing is executed — the hook only inspects the command. The payload is in a file because the guards also judge an agent's own command: an `echo` that spells out `git reset --hard` is itself blocked when Claude Code runs it.

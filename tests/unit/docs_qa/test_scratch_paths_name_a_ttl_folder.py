@@ -34,8 +34,8 @@ _NOT_GUIDANCE = ("CLAUDE/Plan/", "CLAUDE/Routine/", "/tests/fixtures/", "CLAUDE/
 _STILL_GUIDANCE = ("CLAUDE/UPGRADES/upgrade-template/", "CLAUDE/UPGRADES/UNRELEASED/")
 
 _A_SCRATCH_PATH = re.compile(r"untracked/scratch/(?P<rest>[^\s`'\")\]]+)")
-#: A named folder, or the placeholder that stands for one of them.
-_A_TTL_FOLDER = re.compile(r"ttl-(?:1m|5m|60m|24h|<limit>)/")
+#: A named folder, or the placeholder that stands for one of them, alone or with a path below.
+_A_TTL_FOLDER = re.compile(r"ttl-(?:1m|5m|60m|24h|<limit>)(?:/|$)")
 #: The root itself followed by punctuation or a glob of everything under it: a name, not a path.
 _THE_BARE_ROOT = re.compile(r"(?:\*\*|[,;:.])")
 
@@ -113,6 +113,8 @@ def test_shipped_notes_are_history_and_the_template_and_holding_area_are_live(
     [
         ("ttl-<limit>/<unix>-<name>", True),
         ("ttl-60m/1800000000-x", True),
+        ("ttl-60m", True),
+        ("ttl-60mx", False),
         (",", True),
         ("**", True),
         ("notes.txt", False),

@@ -322,12 +322,12 @@ while `delete-branch` proves the branch against the live default, refusing by
 default and deleting only what it can prove is merged by ancestry, across these tiers,
 evaluated cheapest-first:
 
-| Tier              | Proof                                                                          |
-| ----------------- | ------------------------------------------------------------------------------ |
-| `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)          |
-| `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream           |
+| Tier              | Proof                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)                                                                                        |
+| `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream                                                                                         |
 | `remote-held`     | Another live remote branch holds the tip, or the branch's OWN remote copy is at EXACTLY the local tip in the live `ls-remote` listing (never a tracking ref) |
-| `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else |
+| `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else                                                                               |
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
 predicate** from the `merged` proof: *merged into its upstream if it has one*,
@@ -1500,7 +1500,7 @@ handlers:
 **Example trigger:**
 
 ```
-touch untracked/scratch/my-session/probe/.scratch-keep
+touch untracked/scratch/ttl-24h/<unix>-probe/.scratch-keep
 ```
 
 **Config example:**
@@ -1528,7 +1528,7 @@ handlers:
 **Example trigger:**
 
 ```
-echo notes > untracked/scratch/notes.txt
+echo notes > untracked/scratch/ttl-60m/notes.txt
 ```
 
 **Config example:**
@@ -1558,7 +1558,7 @@ handlers:
 **Example trigger:**
 
 ```
-mkdir -p untracked/scratch/s-abc/run-42
+mkdir -p untracked/scratch/ttl-60m/<unix>-run-42
 ```
 
 **Config example:**
@@ -4908,7 +4908,7 @@ handlers:
 | **Type**       | Advisory        |
 | **Event**      | SessionStart    |
 
-**Description:** Creates this session's scratch directory, `untracked/scratch/s-<UTC>-<first 8 of the session id>/`, in the checkout the session starts in, with a daemon-written `.scratch-session.json` manifest (session id, birth, checkout, branch, entries), and announces it as "your scratch directory" with the `bin/hooks-daemon scratch new` command. Idempotent per session id and runs on every source, since compaction drops the earlier announcement. A failure to create it is one advisory line; it never blocks.
+**Description:** Creates this session's scratch directory, `untracked/scratch/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>/`, in the checkout the session starts in, with a daemon-written `.scratch-session.json` manifest (session id, birth, checkout, branch, entries), and announces it as "your scratch directory" with the `bin/hooks-daemon scratch new` command. Idempotent per session id and runs on every source, since compaction drops the earlier announcement. A failure to create it is one advisory line; it never blocks.
 
 #### plan_qa_sweep
 

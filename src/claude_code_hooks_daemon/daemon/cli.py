@@ -7915,7 +7915,7 @@ def _scratch_retire_worktree(
         stream = sys.stderr if line.text.startswith("refused") else sys.stdout
         print(f"{line.entry}: {line.text}", file=stream)
     if result.remaining:
-        # Names stop at ``untracked/scratch/<session>/<entry>``: nothing deeper is ever printed.
+        # Names stop at ``untracked/scratch/ttl-24h/<session>/<entry>``: nothing deeper is printed.
         shown = sorted({"/".join(path.split("/")[:4]) for path in result.remaining})
         print(f"still blocking a plain worktree removal: {', '.join(shown)}")
     return 1 if result.refused else 0

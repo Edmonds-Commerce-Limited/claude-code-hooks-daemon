@@ -90,7 +90,7 @@ class ScratchInventoryRefresherHandler(PostToolUseHandlerBase):
         return [
             AcceptanceTest(
                 title="scratch-inventory-refresher - mkdir under scratch refreshes the inventory",
-                command="mkdir -p untracked/scratch/acceptance-refresh-probe",
+                command='mkdir -p "untracked/scratch/ttl-5m/$(date +%s)-acceptance-refresh-probe"',
                 harness_cannot_produce=(
                     "The refresh is a background thread writing "
                     "untracked/scratch-inventory.json; the harness observes only the hook "

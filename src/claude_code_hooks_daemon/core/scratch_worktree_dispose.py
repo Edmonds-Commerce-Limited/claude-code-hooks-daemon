@@ -608,7 +608,7 @@ def _process_name(pid: int, proc_root: Path) -> str:
 def _worktree_in_use(reading: Any, worktree: Path, root: Path, proc_root: Path = PROC_ROOT) -> str:
     """Why ``worktree`` is still being worked in, naming the process; "" when nothing is.
 
-    A process in ``untracked/scratch/<session>/...`` holds that session (and entry) only;
+    A process in ``untracked/scratch/ttl-24h/<session>/...`` holds that session (and entry) only;
     one anywhere else in the worktree, or in the scratch root itself, means the worktree is
     still being worked in. A process whose working directory could not be read
     (``reading.unreadable``) may be in the worktree too: the sweep's own convention is that

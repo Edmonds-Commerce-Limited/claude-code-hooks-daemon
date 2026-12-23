@@ -19,6 +19,7 @@ import logging
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.constants.paths import ProjectPath
 from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
 from claude_code_hooks_daemon.docs_qa.types import (
     CheckContext,
@@ -42,8 +43,9 @@ _MARKDOWN_SUFFIX: Final[str] = ".md"
 _UNTRACKED_PREFIX: Final[str] = "untracked/"
 
 _REFERENCE: Final[re.Pattern[str]] = re.compile(
-    r"(?<![A-Za-z0-9_])untracked/scratch/(?P<name>[A-Za-z0-9][A-Za-z0-9._+@~-]*)"
-    r"(?P<after>[^\s`'\")]*)"
+    r"(?<![A-Za-z0-9_])"
+    + re.escape(f"{ProjectPath.SCRATCH_DIR}/")
+    + r"(?P<name>[A-Za-z0-9][A-Za-z0-9._+@~-]*)(?P<after>[^\s`'\")]*)"
 )
 #: Whole first segments that only stand for "an entry".
 _PLACEHOLDER_NAMES: Final[frozenset[str]] = frozenset(

@@ -489,7 +489,7 @@ def _destination_is_main_code(
 
     An absolute destination is read relative to the main checkout root it sits
     under, and only its FIRST component there counts, so `<root>/src/x` is code and
-    `<root>/untracked/scratch/src` is not. One under no known root is outside the
+    `<root>/untracked/scratch/ttl-5m/<unix>-src` is not. One under no known root is outside the
     project and is not judged.
     """
     if _worktree_path(destination) is not None:

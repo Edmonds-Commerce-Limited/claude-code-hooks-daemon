@@ -350,7 +350,7 @@ class MarkdownOrganizationHandler(PreToolUseHandlerBase):
         # The EARLIEST marker in the path wins, not the first in this list.
         # Iterating the list and stopping at the first name found anywhere let
         # LIST ORDER decide the root: `.claude/` is listed before `untracked/`,
-        # so `untracked/scratch/fixture/.claude/NOTE.md` -- plainly inside the
+        # so `untracked/scratch/ttl-5m/<unix>-fixture/.claude/NOTE.md` -- plainly inside the
         # allowed `untracked/` tree -- was re-rooted to `.claude/NOTE.md` and
         # denied (Plan 00390 N1). Position is the only defensible tiebreak: a
         # marker at the start of the path IS the project-relative root, and

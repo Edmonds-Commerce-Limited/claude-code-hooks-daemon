@@ -643,7 +643,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
         back = meta.last_release_tag or "the latest release"
         lines.append(
             f"To return to {back} in one step: "
-            'bash untracked/scratch/upgrade.sh --project-root "$PWD" --release '
+            'bash .claude/hooks-daemon/scripts/upgrade.sh --project-root "$PWD" --release '
             "(Skill tool: skill=hooks-daemon, args=upgrade --release)."
         )
         return lines

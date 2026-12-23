@@ -167,7 +167,7 @@ coordinator found the result on disk). Run it in the foreground with the Bash
 backgrounded, redirect its output to a file and wait for it before stopping:
 
 ```bash
-timeout 900 bash -c 'until grep -q "^QA: " untracked/scratch/qa.txt; do sleep 10; done'
+timeout 900 bash -c 'until grep -q "^QA: " untracked/scratch/ttl-60m/<unix>-qa/qa.txt; do sleep 10; done'
 ```
 
 `llm_qa.py` prints the `QA: N/M PASSED` verdict after every tool's result, so
@@ -1220,13 +1220,14 @@ Acceptance testing is **agentic** - AI agents execute real-world test scenarios:
 
 ```bash
 # 1. Generate fresh playbook (ephemeral)
-./bin/hooks-daemon generate-playbook > untracked/scratch/playbook.md
+dir=$(./bin/hooks-daemon scratch new playbook --ttl 60m)
+./bin/hooks-daemon generate-playbook > "$dir/playbook.md"
 
 # 2. Execute tests manually following playbook
 # ... test each scenario ...
 
 # 3. Delete ephemeral playbook when done
-rm untracked/scratch/playbook.md
+rm "$dir/playbook.md"
 ```
 
 ### FAIL-FAST Cycle (CRITICAL)
