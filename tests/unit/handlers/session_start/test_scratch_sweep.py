@@ -1,4 +1,9 @@
-"""Tests for the scratch_sweep SessionStart handler (Plan 00627 Task 4.1)."""
+"""Tests for the scratch_sweep SessionStart handler (Plan 00627 Task 4.1; Plan 00665 TTL layout).
+
+The session directory is ``ttl-24h/<unix>-s-<YYYYMMDD>-<session id>`` in the scratch root the
+checkout resolves to (the main tree's when S1 proves it), and the start announces the migration
+date (DESIGN-scratch-ttl.md 8.02 and 8.07).
+"""
 
 from __future__ import annotations
 
@@ -8,11 +13,18 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
-from claude_code_hooks_daemon.core.scratch_session import find_session_dir, read_manifest
+from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME
 from claude_code_hooks_daemon.handlers.session_start import scratch_sweep as module
 from claude_code_hooks_daemon.handlers.session_start.scratch_sweep import ScratchSweepHandler
 
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+
+def find_session_dir(root: Path, session_id: str) -> Path | None:
+    """The one ``ttl-24h/<unix>-s-<day>-<session id>`` directory under ``root``, else None."""
+    found = sorted((root / "ttl-24h").glob(f"[0-9]*-s-[0-9]*-{session_id}"))
+    assert len(found) <= 1
+    return found[0] if found else None
 
 
 @pytest.fixture
@@ -52,9 +64,8 @@ class TestCreates:
         text = "\n".join(result.context)
         assert "your scratch directory" in text.lower()
         assert str(session) in text
-        assert "scratch new" in text
-        manifest = read_manifest(session)
-        assert manifest is not None and manifest.checkout == str(tmp_path)
+        assert "scratch new <name> --ttl <1m|5m|60m|24h>" in text
+        assert "--purpose" not in text
         assert (tmp_path / "untracked" / ".gitignore").is_file()
 
     def test_second_start_reuses_it(self, handler: ScratchSweepHandler, tmp_path: Path) -> None:
@@ -62,7 +73,41 @@ class TestCreates:
         first = find_session_dir(tmp_path / "untracked" / "scratch", SID)
         result = handler.handle(_input(tmp_path, source="compact"))
         assert str(first) in "\n".join(result.context)
-        assert len(list((tmp_path / "untracked" / "scratch").iterdir())) == 1
+        assert [p.name for p in (tmp_path / "untracked" / "scratch").iterdir()] == ["ttl-24h"]
+        assert len(list((tmp_path / "untracked" / "scratch" / "ttl-24h").iterdir())) == 1
+
+    def test_the_start_announces_the_migration_date_and_records_it(
+        self, handler: ScratchSweepHandler, tmp_path: Path
+    ) -> None:
+        result = handler.handle(_input(tmp_path))
+        assert "Scratch migration is set for" in "\n".join(result.context)
+        assert (tmp_path / "untracked" / RECORD_NAME).is_file()
+
+    def test_a_session_in_a_linked_worktree_gets_its_directory_in_the_main_scratch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import subprocess
+
+        main = tmp_path / "main"
+        git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q", str(main)], check=True)
+        subprocess.run(
+            [*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "r"], check=True
+        )
+        linked = tmp_path / "linked"
+        subprocess.run(
+            [*git, "-C", str(main), "worktree", "add", "-q", "-b", "side", str(linked)],
+            check=True,
+        )
+        instance = ScratchSweepHandler()
+        monkeypatch.setattr(instance, "_get_project_root", lambda: linked)
+
+        result = instance.handle(_input(linked))
+
+        session = find_session_dir(main / "untracked" / "scratch", SID)
+        assert session is not None
+        assert str(session) in "\n".join(result.context)
+        assert not (linked / "untracked" / "scratch").exists()
 
     @pytest.mark.parametrize("bad", [None, "", "../../x", 42])
     def test_unusable_session_id_is_silent(
@@ -108,7 +153,7 @@ class TestFailure:
         instance = ScratchSweepHandler()
         monkeypatch.setattr(instance, "_get_project_root", lambda: project)
         result = instance.handle(_input(project))
-        assert list(outside.rglob("s-*")) == []
+        assert list(outside.rglob("*s-*")) == []
         assert "not created" in "\n".join(result.context)
 
     @pytest.mark.parametrize(

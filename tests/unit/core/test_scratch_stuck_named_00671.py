@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     apply_expired_scratch,
 )
 from claude_code_hooks_daemon.core.scratch_sweep import render_table
+from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
 _DAY = 86400.0
@@ -87,11 +88,13 @@ class TestTheApplyResultNamesTheCappedEntry:
 
 
 class TestTheHygieneLineNamesIt:
-    def test_the_one_line_names_the_entry_and_the_cli_sweep(self, tmp_path: Path) -> None:
-        stuck = ScratchApplyResult(stuck=(("big", f"entry cap of 25% reached; run `{_ROUTE}`"),))
+    """Plan 00665 TTL: the runner has no STUCK verdict; an entry it could not remove is still named."""
+
+    def test_the_one_line_names_an_entry_the_sweep_could_not_remove(self, tmp_path: Path) -> None:
+        failed = TtlRunResult(failed=(tmp_path / "untracked" / "scratch" / "ttl-24h" / "big",))
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r, _s: stuck,
+            scratch=lambda _r, _s: failed,
             start=lambda job: job(),
             clock=lambda: 0.0,
         )
@@ -99,7 +102,7 @@ class TestTheHygieneLineNamesIt:
         line = runner.take_report(tmp_path)
         assert line is not None
         assert "big" in line
-        assert _ROUTE in line
+        assert "could not be removed" in line
         assert "\n" not in line
 
 
