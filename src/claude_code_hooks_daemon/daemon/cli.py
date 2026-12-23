@@ -15199,7 +15199,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help=(
-            "Act on this worktree alone (still subject to the same safety checks). "
+            "Act on this worktree alone (still subject to the same safety checks). With "
+            "--whole it may be the full path, which a directory name two worktrees share needs. "
             "May be given more than once to act on several; each gets its own result "
             "line, and a name matching no worktree is reported and makes the exit code "
             "non-zero"

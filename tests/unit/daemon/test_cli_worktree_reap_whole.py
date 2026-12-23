@@ -26,6 +26,7 @@ Names these tests assume (the implementation phase follows them):
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -51,6 +52,8 @@ from tests.support.done_worktree import (
     write,
 )
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.conceded_removals import conceded_removal
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.secret_file_matching import (
@@ -312,6 +315,39 @@ class TestScope:
         assert len(skipped) == 1
         assert "agent-gone" in skipped[0]
 
+    def test_only_a_name_two_worktrees_share_reaps_neither_and_prints_both_paths(
+        self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A name nobody can place must not take the worktree its author did not mean."""
+        inside = add_done_worktree(repo)
+        outside = add_done_worktree(
+            repo, "feature-out", path=tmp_path / "elsewhere" / NAME, tracked="out.txt"
+        )
+
+        rc = run_reap(repo, only=[NAME])
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert inside.is_dir()
+        assert outside.is_dir()
+        assert str(inside) in out
+        assert str(outside) in out
+
+    def test_only_a_path_picks_the_one_worktree_there(
+        self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        inside = add_done_worktree(repo)
+        outside = add_done_worktree(
+            repo, "feature-out", path=tmp_path / "elsewhere" / NAME, tracked="out.txt"
+        )
+
+        rc = run_reap(repo, only=[str(outside)])
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert inside.is_dir()
+        assert not outside.exists()
+
     def test_a_walk_that_cannot_finish_in_its_budget_is_skipped_never_quiet(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -554,6 +590,47 @@ class TestPins:
         expires = time.strftime("%Y-%m-%d", time.gmtime(_RUN_AT + 14 * 86400))
         assert f"pinned refs/reaped/{NAME}/1 until {expires}" in line
         assert self._pins(repo) == [(f"refs/reaped/{NAME}/1", commit)]
+
+    def test_every_reflog_only_commit_is_pinned_even_when_a_vote_covers_the_newest(
+        self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A vote on the newest commit says nothing about an older one on another line."""
+        older = self._reflog_only_commit(worktree)
+        git(worktree, "checkout", "--quiet", "--detach")
+        write(worktree / "y.txt", "judged no value\n")
+        git(worktree, "add", "y.txt")
+        git(worktree, "commit", "-m", "Voted away")
+        newer = git(worktree, "rev-parse", "HEAD").strip()
+        git(worktree, "checkout", "--quiet", NAME)
+        ledger = repo / BranchesConfig().reject.ledger_path
+        write(
+            ledger,
+            json.dumps(
+                {
+                    "schema": 1,
+                    "branch": NAME,
+                    "tip": newer,
+                    "default_sha": "0" * 40,
+                    "verdict_ids": ["v-1"],
+                    "reviewer_agent_ids": ["a1"],
+                    "reviewer_models": ["opus"],
+                    "reply_sha256s": ["0" * 64],
+                    "reasons": "superseded on main",
+                    "removed_at": 1.0,
+                }
+            )
+            + "\n",
+        )
+        covered = conceded_removal(repo, newer, NAME, ledger_paths=(ledger,))
+        assert covered is not None, "the vote must be one the daemon reads"
+        assert conceded_removal(repo, older, NAME, ledger_paths=(ledger,)) is None
+
+        run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert line_for(out).startswith("REAPED"), out
+        assert not worktree.exists()
+        assert {sha for _ref, sha in self._pins(repo)} == {older, newer}
 
     def test_a_pin_past_fourteen_days_is_removed_by_a_later_run_and_named(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]

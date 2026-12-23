@@ -73,7 +73,6 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.worktree_daemon_runtime import is_daemon_runtime
-from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.daemon.branch_safety import (
     MERGED_TIERS,
     TIER_MERGED,
@@ -94,7 +93,6 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_COMMAND_ERRORS,
     GIT_TIMED_OUT,
-    GitRepo,
     WorktreeRecord,
     branch_ref,
     git_seconds_allowed,
@@ -107,7 +105,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
-    path_relative_to,
 )
 from claude_code_hooks_daemon.utils.regenerable_paths import (
     clone_probe_globs,
@@ -893,22 +890,7 @@ def holds_scratch(worktree: Path) -> bool:
         return True
 
 
-def _reap_name(repo: Path, worktree: Path) -> str | None:
-    """The ``worktree-reap --only`` name for ``worktree``, or None when it cannot name it.
-
-    ``--only`` matches the directory name of a worktree directly under one of
-    the sanctioned roots of the MAIN checkout, so anything else gets no command.
-    """
-    main = GitRepo(repo).main_worktree_root()
-    if not path_is_relative_to(worktree, main):
-        return None
-    relative = path_relative_to(worktree, main).as_posix()
-    if any(relative == f"{pattern}{worktree.name}" for pattern in WORKTREE_DIR_PATTERNS):
-        return worktree.name
-    return None
-
-
-def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, list[str]]:
+def _held_worktree_advice(name: str, held_by: Path) -> tuple[str, list[str]]:
     """The skip line and commands for a merged branch checked out in ``held_by``.
 
     With scratch in the worktree the bare ``git worktree remove`` is not
@@ -918,18 +900,10 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
     where = f"{name}: checked out in the worktree {held_by}"
     if not holds_scratch(held_by):
         return where, [f"git worktree remove {shlex.quote(str(held_by))}"]
-    reap_name = _reap_name(repo, held_by)
-    if reap_name is None:
-        return (
-            f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-            "move the notes into a tracked file or a plan journal entry "
-            "(`CLAUDE/Plan/mkplan.bash --journal`), then remove the worktree",
-            [],
-        )
     return (
         f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
         f"`worktree-reap --reap --whole` {WHOLE_REAP_DOES}; run the command below",
-        [whole_reap_command(reap_name)],
+        [whole_reap_command(held_by.name)],
     )
 
 
@@ -1012,7 +986,7 @@ def cleanup_after_merge(
             continue
         if held_by is not None:
             park_cleared += _clear_parks(repo, [name])
-            line, removal = _held_worktree_advice(repo, name, held_by)
+            line, removal = _held_worktree_advice(name, held_by)
             skipped.append(line)
             commands += [*removal, delete_command(name)]
         elif mode == "advise":
@@ -1447,8 +1421,7 @@ def release_kept_branch(
             f"{branch}: HEAD was detached in {path} but the worktree changed after it, "
             f"so nothing was deleted{undo_detach_note(path, branch, decision.tip)}"
         )
-    held = _held_worktree_advice(repo, branch, path)[1]
-    remove = held[0] if held else f"git worktree remove {shlex.quote(str(path))}"
+    remove = _held_worktree_advice(branch, path)[1][0]
     before = _park_snapshot(repo, [branch])
     deleted = delete_decided(repo, config, default, [again])
     if branch in deleted.deleted:

@@ -289,10 +289,7 @@ class WholeReap:
             return 1
         classified = classify_listing(parse_worktree_porcelain(listing), self._common)
         every = [item for item in classified[1:] if not item.record.bare]
-        linked = [item for item in every if not self._only or item.record.path.name in self._only]
-        for name in self._only:
-            if not any(item.record.path.name == name for item in linked):
-                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+        linked, ambiguous = self._selected(every)
         # The one fetch of the run, then the one read of the proof ref: every worktree is judged
         # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
         fetch_failure = self._fetch() or self._resolve_proof()
@@ -303,7 +300,34 @@ class WholeReap:
             kept += kind == "KEEP"
             skipped += kind == "SKIPPED"
         print(f"judged {len(linked) - skipped} of {len(linked)} listed; {skipped} skipped")
-        return 1 if kept else 0
+        return 1 if kept or ambiguous else 0
+
+    def _selected(self, every: list[ClassifiedWorktree]) -> tuple[list[ClassifiedWorktree], int]:
+        """The worktrees ``--only`` picks (all of them without it), and how many names it refused.
+
+        A name is a directory name or a full path. A directory name two worktrees share picks
+        neither: reaping both would take one nobody named.
+        """
+        if not self._only:
+            return every, 0
+        picked: list[ClassifiedWorktree] = []
+        ambiguous = 0
+        for name in self._only:
+            found = [
+                item for item in every if name in (item.record.path.name, str(item.record.path))
+            ]
+            if not found:
+                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+            elif len(found) > 1:
+                ambiguous += 1
+                paths = ", ".join(str(item.record.path) for item in found)
+                print(
+                    f"KEEP    {name}: {len(found)} worktrees have this name, so none was reaped; "
+                    f"give --only the full path of one: {paths}"
+                )
+            else:
+                picked += [item for item in found if item not in picked]
+        return picked, ambiguous
 
     def count(self) -> int:
         """How many worktrees a run would reap now: judged dry, nothing fetched, moved or removed.
