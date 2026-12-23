@@ -10,6 +10,8 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS, SweepReport, sweep_scratch
 
 _T0 = 1_800_000_000
@@ -88,12 +90,37 @@ class TestTheStamp:
         assert kept.is_dir()
         assert _removed(tmp_path, _T0 + 61 * _MINUTE) == [f"ttl-60m/{_T0}-copied"]
 
-    def test_a_stamp_in_the_future_is_kept_never_read_as_old(self, tmp_path: Path) -> None:
-        ahead = _entry(tmp_path, "ttl-1m", "clock-stepped-back", stamp=_T0 + 10 * _HOUR)
-        _entry(tmp_path, "ttl-1m", "due")
+    def test_a_stamp_a_little_ahead_is_clock_skew_and_is_kept_as_stamped(self, tmp_path: Path) -> None:
+        ahead = _entry(tmp_path, "ttl-5m", "skewed", stamp=_T0 + _MINUTE)
+        _entry(tmp_path, "ttl-5m", "due")
 
-        assert _removed(tmp_path, _T0 + 2 * _MINUTE) == [f"ttl-1m/{_T0}-due"]
+        assert _removed(tmp_path, _T0 + 5 * _MINUTE + 30) == [f"ttl-5m/{_T0}-due"]
         assert ahead.is_dir()
+        assert _removed(tmp_path, _T0 + 6 * _MINUTE + 30) == [f"ttl-5m/{_T0 + _MINUTE}-skewed"]
+
+    def test_a_stamp_far_ahead_is_no_loophole_and_ages_by_ctime(self, tmp_path: Path) -> None:
+        _entry(tmp_path, "ttl-5m", "forever", stamp=_T0 + 24 * _HOUR)
+
+        assert _removed(tmp_path, _T0 + 4 * _MINUTE) == []
+        assert _removed(tmp_path, _T0 + 6 * _MINUTE) == [f"ttl-5m/{_T0 + 24 * _HOUR}-forever"]
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "2026-notes",  # a year: as a stamp it is 1970, deleted at once
+            "1734912345678-x",  # 13 digits of milliseconds: as a stamp, kept for ever
+            "20261223-report",  # a date
+            "0000000001-x",  # ten digits, but long before any real stamp
+            "9999999999-x",  # ten digits, far ahead
+            "1800000000x-y",  # no dash after the digits
+            "1800000000",  # no dash, no name
+        ],
+    )
+    def test_a_name_that_only_looks_like_a_stamp_ages_by_ctime(self, tmp_path: Path, name: str) -> None:
+        (tmp_path / "ttl-5m" / name).mkdir(parents=True)
+
+        assert _removed(tmp_path, _T0 + 1 * _MINUTE) == []
+        assert _removed(tmp_path, _T0 + 6 * _MINUTE) == [f"ttl-5m/{name}"]
 
     def test_the_sweep_keeps_no_state_of_its_own(self, tmp_path: Path) -> None:
         _entry(tmp_path, "ttl-5m", "a")
@@ -274,3 +301,39 @@ class TestTheReport:
         second = _report(tmp_path, _T0 + 10 * _MINUTE)
         assert len(second.removed) == 5 - len(first.removed)
         assert not second.incomplete
+
+    def test_a_budget_that_ends_inside_one_large_entry_is_incomplete_not_failed(self, tmp_path: Path) -> None:
+        # The real remover, on a real tree: it checks the budget as it goes, file by file.
+        big = _entry(tmp_path, "ttl-5m", "big")
+        for n in range(50):
+            (big / f"part-{n}.bin").write_bytes(b"x")
+        ticks = iter(range(10_000))
+
+        def clock() -> float:
+            return float(next(ticks))
+
+        first = _report(tmp_path, _T0 + 10 * _MINUTE, clock=clock, budget_seconds=10.0)
+
+        assert first.incomplete
+        assert first.failed == ()
+        assert big not in first.removed
+        assert _report(tmp_path, _T0 + 10 * _MINUTE).removed == (big,)
+        assert not big.exists()
+
+
+class TestTheRealRemover:
+    def test_it_removes_a_deep_real_tree_and_never_follows_a_link_anywhere_in_it(self, tmp_path: Path) -> None:
+        outside = tmp_path.parent / f"{tmp_path.name}-untouchable"
+        (outside / "inner").mkdir(parents=True)
+        (outside / "inner" / "keep.txt").write_text("k\n", encoding="utf-8")
+        entry = _entry(tmp_path, "ttl-5m", "deep")
+        (entry / "a" / "b" / "c").mkdir(parents=True)
+        (entry / "a" / "b" / "c" / "leaf.txt").write_text("l\n", encoding="utf-8")
+        (entry / "a" / "b" / "to-dir").symlink_to(outside)
+        (entry / "a" / "to-file").symlink_to(outside / "inner" / "keep.txt")
+
+        report = sweep_scratch(tmp_path, now=_T0 + 10 * _MINUTE)
+
+        assert report.removed == (entry,)
+        assert not entry.exists()
+        assert (outside / "inner" / "keep.txt").read_text(encoding="utf-8") == "k\n"

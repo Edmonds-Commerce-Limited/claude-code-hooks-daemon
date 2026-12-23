@@ -89,7 +89,15 @@ real temporary tree.
     - ctime is never the main clock, because of #801: a container restart touches every inode and resets
       every ctime, so a ctime-only sweep removes nothing on a container that restarts. The stamp does not
       move.
-    - A stamp in the future (a clock that stepped back) is kept, never treated as old.
+    - The parser decides what is deleted, so it is strict. A stamp is exactly 10 ASCII digits and then `-`,
+      with a value from 1,700,000,000 (2023-11) to `now + 300` seconds. Anything else is UNSTAMPED and ages
+      by ctime, never by a misread number. That covers `2026-notes`, a 13-digit millisecond prefix,
+      `20261223-report`, `0000000001-x` and `9999999999-x`. So no name can be read as long ago (deleted at
+      once) or far ahead (kept for ever).
+    - A stamp up to 300 seconds ahead (clock skew) is kept as stamped. One further ahead is unstamped, so a
+      hand-made far-future stamp is no keep-for-ever loophole.
+    - The migration STAMPS every existing entry once, so ctime is left only for strays made afterwards, and
+      those are refused at write time.
 02. **One session directory per UTC day.** It is `ttl-24h/s-<YYYYMMDD>-<session id>`. A session lasting
     days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
     long session never loses the directory it is writing in. Answers point 1.
