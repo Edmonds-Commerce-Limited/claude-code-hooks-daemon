@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.scratch_ttl import migrate_scratch
+from claude_code_hooks_daemon.core.scratch_ttl import migrate_scratch, migration_notice
 
 _NOW = 1_800_000_000
 
@@ -212,3 +212,21 @@ class TestWhatIsSkippedAndNamed:
 
         assert len(report.skipped) == 1
         assert _names(main / "ttl-24h") == [f"{_NOW}-plain"]
+
+
+class TestTheNotice:
+    """The line SessionStart and the upgrade notes carry: what happened, and when it all goes."""
+
+    def test_it_names_the_stamp_time_and_the_removal_time_in_utc(self) -> None:
+        # 1_800_000_000 is 2027-01-15T08:00:00Z.
+        notice = migration_notice(float(_NOW))
+
+        assert "2027-01-15T08:00:00Z" in notice
+        assert "2027-01-16T08:00:00Z" in notice
+        assert "declared time limit" in notice
+        assert "scratch new <name> --ttl" in notice
+
+    def test_it_says_there_is_no_keep(self) -> None:
+        notice = migration_notice(float(_NOW))
+
+        assert "file anything worth keeping where git carries it" in notice

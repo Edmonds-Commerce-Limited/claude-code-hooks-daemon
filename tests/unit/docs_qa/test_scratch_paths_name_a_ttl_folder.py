@@ -21,6 +21,9 @@ _SCANNED = (
     (".claude/skills", "*.md"),
     ("src/claude_code_hooks_daemon", "*.md"),
     ("src/claude_code_hooks_daemon", "*.py"),
+    ("src/claude_code_hooks_daemon/install/templates", "*"),
+    ("scripts", "*"),
+    ("bin", "*"),
 )
 _NOT_GUIDANCE = ("CLAUDE/Plan/", "CLAUDE/Routine/", "/tests/fixtures/")
 
@@ -37,7 +40,9 @@ def _guidance_files() -> list[Path]:
     return sorted(
         path
         for path in found
-        if not any(part in path.relative_to(_REPO).as_posix() for part in _NOT_GUIDANCE)
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and not any(part in path.relative_to(_REPO).as_posix() for part in _NOT_GUIDANCE)
     )
 
 

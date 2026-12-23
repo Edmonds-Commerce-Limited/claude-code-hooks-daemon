@@ -81,6 +81,12 @@ def migrate_scratch(
     return MigrationReport()
 
 
+def migration_notice(stamped_at: float) -> str:
+    """The one line naming when existing scratch was stamped and when it is removed (UTC)."""
+    del stamped_at
+    return ""
+
+
 def session_dir(root: Path, session_id: str, *, now: float) -> Path:
     """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``, made once a day."""
     del session_id, now

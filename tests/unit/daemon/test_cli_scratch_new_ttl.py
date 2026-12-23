@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.daemon.cli import cmd_scratch_new
+from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_new
 
 _T0 = 1_800_000_000
 _SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -104,3 +104,40 @@ class TestTheEntry:
         printed = Path(capsys.readouterr().out.strip())
         assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
         assert not (linked / "untracked" / "scratch").exists()
+
+    def test_from_a_subdirectory_of_a_linked_worktree_it_is_still_the_main_scratch(
+        self, checkouts: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main, linked = checkouts
+        deep = linked / "src" / "pkg"
+        deep.mkdir(parents=True)
+
+        assert _run(linked, deep, ttl="5m") == 0
+
+        printed = Path(capsys.readouterr().out.strip())
+        assert printed == main / "untracked" / "scratch" / "ttl-5m" / f"{_T0}-notes"
+
+
+class TestTheParser:
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["scratch", "new", "notes", "--ttl", "5m"],
+            ["scratch", "new", "notes", "--ttl=5m"],
+        ],
+    )
+    def test_both_spellings_of_the_limit_parse(self, argv: list[str]) -> None:
+        assert build_parser().parse_args(argv).ttl == "5m"
+
+    def test_a_repeated_limit_is_refused(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch", "new", "notes", "--ttl", "5m", "--ttl", "24h"])
+
+        # Refused for being given twice, not for being an unknown option.
+        err = capsys.readouterr().err
+        assert "unrecognized" not in err
+        assert "--ttl is given more than once" in err
+
+    def test_the_old_hours_option_is_gone(self) -> None:
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch", "new", "notes", "--ttl-hours", "48"])
