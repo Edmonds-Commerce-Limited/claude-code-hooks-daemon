@@ -4072,7 +4072,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, deletes the branch when it is proven merged and nothing is lost (`branches.cleanup_after_merge.mode: act`, the default), or names the merged branch's delete command (`advise`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, deletes the branch when it is proven merged and nothing is lost (`branches.cleanup_after_merge.mode: act`, the default), or names the merged branch's delete command (`advise`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --whole --only <name>` (`--only` may be repeated to name several worktrees), which moves the scratch into the main checkout's `untracked/scratch/ttl-24h/` and then removes the worktree whole. This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 

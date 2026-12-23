@@ -66,6 +66,9 @@ Otherwise it is done, and it is REMOVED whole:
   output, such as `__pycache__`. In v3.81.0 it keeps that worktree, and only
   `worktree-reap --reap --whole`, run by hand, removes it. So fewer done worktrees go away by
   themselves than today. A merged worktree with no leftovers at all is still removed automatically.
+- A plain `worktree-reap --reap` changes in the same way: it used to delete such caches, and now keeps
+  the worktree. The message that says a worktree was kept names the exact command that removes it.
+- Until the next release, teams run `worktree-reap --reap --whole` themselves.
 - The next release makes the automatic cleanup call the same whole-worktree removal, with all its checks.
 
 ## What the release needs from a human

@@ -85,7 +85,11 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
 )
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    WHOLE_REAP_DOES,
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_COMMAND_ERRORS,
@@ -592,6 +596,10 @@ def check_timed_out_blocker(read: str, path: Path, seconds: float) -> str:
     )
 
 
+#: Opens the blocker of a git read that failed outright.
+_FAILED_MARK: Final[str] = "<git "
+
+
 def split_check_failures(blockers: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(paths, failures)``: the real lost paths apart from timed-out checks."""
     failures = tuple(b for b in blockers if b.startswith(_TIMED_OUT_MARKS))
@@ -904,8 +912,8 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
     """The skip line and commands for a merged branch checked out in ``held_by``.
 
     With scratch in the worktree the bare ``git worktree remove`` is not
-    printed: it would lose the notes and the guard denies it. Evacuation lives
-    only in ``worktree-reap --reap``, which needs no typed phrase for a merged branch.
+    printed: it would lose the notes and the guard denies it. Only ``worktree-reap
+    --reap --whole`` moves the entries out and then removes the worktree.
     """
     where = f"{name}: checked out in the worktree {held_by}"
     if not holds_scratch(held_by):
@@ -920,9 +928,8 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
         )
     return (
         f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-        "`worktree-reap --reap` deletes it permanently and removes the worktree; run the "
-        "command below (it names any entry to file by hand first)",
-        [daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", shlex.quote(reap_name))],
+        f"`worktree-reap --reap --whole` {WHOLE_REAP_DOES}; run the command below",
+        [whole_reap_command(reap_name)],
     )
 
 
@@ -1259,7 +1266,11 @@ def _proof_words(tier: str | None, holder: str) -> str:
 
 
 def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
-    """Why a worktree is not removed: the paths a removal would lose."""
+    """Why a worktree is not removed: the paths a removal would lose, and the way out.
+
+    The way out is named only when every check could be read: the whole reap refuses an
+    unread tree too.
+    """
     paths, failures = split_check_failures(blockers)
     parts = []
     if paths:
@@ -1267,6 +1278,11 @@ def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
             f"would lose: {preview_paths(paths)}"
         )
+        if not failures and not any(path.startswith(_FAILED_MARK) for path in paths):
+            parts.append(
+                "if they are all ignored files (caches, build output, scratch) and the work "
+                f"is done, `{whole_reap_command(held_by.name)}` removes it whole"
+            )
     parts.extend(failures)
     return "; ".join(parts)
 
@@ -1861,7 +1877,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
             # An agent may have claimed it since the plan was made.
-            claimed = _owned_now(plan, name)
+            claimed = _owned_now(plan, name, held_by)
             if claimed is not None:
                 outcome.skipped.append(f"{name}: {claimed}")
                 continue
@@ -1978,10 +1994,12 @@ def _remote_tips_still_allowed(
     return kept
 
 
-def _owned_now(plan: _BulkPlan, name: str) -> str | None:
-    """Why a live agent owns ``name`` now (holds and locks read afresh), or None.
+def _owned_now(plan: _BulkPlan, name: str, held_by: Path) -> str | None:
+    """Why a live agent owns ``name`` or its worktree ``held_by`` now, or None.
 
-    An unreadable worktree list keeps the branch: a lock cannot then be ruled out.
+    Holds and locks are read afresh. An unreadable worktree list keeps the branch: a lock
+    cannot then be ruled out. So does a listing that no longer puts the branch in
+    ``held_by``: the lock is found by branch, so that worktree's own lock went unread.
     """
     untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
     try:
@@ -1995,12 +2013,9 @@ def _owned_now(plan: _BulkPlan, name: str) -> str | None:
     if holds is None:
         return "whether an agent is working in it cannot be determined (the work queue could not be read)"
     record = records.get(name)
-    return ownership_refusal(
-        name,
-        record.path if record is not None else None,
-        locked=record.locked if record is not None else False,
-        holds=holds,
-    )
+    if record is None or record.path != held_by:
+        return f"{held_by} no longer has the branch checked out, so it was kept"
+    return ownership_refusal(name, record.path, locked=record.locked, holds=holds)
 
 
 def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path]) -> str:

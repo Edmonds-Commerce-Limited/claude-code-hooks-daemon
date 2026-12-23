@@ -93,7 +93,7 @@ class TestIdentity:
         guidance = handler.get_claude_md()
         assert guidance is not None
         assert "cleanup_after_merge" in guidance
-        assert "worktree-reap --reap --only <name>" in guidance
+        assert "worktree-reap --reap --whole --only <name>" in guidance
         tests = handler.get_acceptance_tests()
         assert len(tests) == 1
         assert tests[0].harness_cannot_produce
@@ -281,7 +281,7 @@ class TestHeldWorktreeWithScratch:
         result = _handler(mode).handle(_input(f"git merge --no-ff {_HELD}", repo))
         assert result.decision == Decision.ALLOW
         text = "\n".join(result.context)
-        assert f"worktree-reap --reap --only {_HELD}" in text
+        assert f"worktree-reap --reap --whole --only {_HELD}" in text
         assert "git worktree remove" not in text
         assert _tree_snapshot(worktree) == before
         assert not (repo / "untracked" / "scratch-archive").exists()

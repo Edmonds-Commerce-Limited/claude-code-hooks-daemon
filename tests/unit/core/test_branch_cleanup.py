@@ -586,7 +586,17 @@ class TestCleanSweep:
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert report.removed_worktrees == ()
         assert (path / "__pycache__" / "x.pyc").exists()
-        assert any(line.startswith("feat") and "__pycache__" in line for line in report.skipped)
+        kept = next(line for line in report.skipped if line.startswith("feat"))
+        assert "__pycache__" in kept
+        assert f"worktree-reap --reap --whole --only {path.name}" in kept
+
+    def test_a_worktree_whose_status_cannot_be_read_names_no_removal_command(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed check is no leftover: the whole reap would refuse it as well."""
+        line = branch_cleanup.blockers_line(tmp_path / "wt-feat", ("<git status failed: x>",))
+        assert "git status failed" in line
+        assert "--whole" not in line
 
     def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
         self, repo: Path, tmp_path: Path

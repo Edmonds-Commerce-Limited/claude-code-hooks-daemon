@@ -43,7 +43,10 @@ from claude_code_hooks_daemon.core.branch_creation import (
     work_rank,
 )
 from claude_code_hooks_daemon.core.branch_inventory import Pool
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
@@ -341,8 +344,8 @@ def _exit_advice(pool: Pool) -> str:
         keep = daemon_cli_command_for_docs("branch-keep")
         return (
             "A merged branch leaves the pool by being deleted (the sweep above deletes only "
-            "what its proof shows loses nothing, and permanently deletes a merged worktree's "
-            "untracked/scratch/ with it when nothing in it is kept, protected or in use) "
+            "what its proof shows loses nothing; a merged branch whose worktree holds caches "
+            f"or scratch goes with `{whole_reap_command()}`) "
             f"or kept on purpose with `{keep} <name> --reason ...`."
         )
     if pool == Pool.PARKED:

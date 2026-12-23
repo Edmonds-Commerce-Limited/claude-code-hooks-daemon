@@ -384,6 +384,22 @@ def is_recovery_command(hook_input: object) -> bool:
     return is_install_recovery_command(hook_input, ProjectContext.project_root(), daemon_root())
 
 
+#: What the whole reap does with a worktree, for the lines that name its command.
+WHOLE_REAP_DOES: Final[str] = (
+    "moves its untracked/scratch/ entries into the main checkout's untracked/scratch/ttl-24h/ "
+    "(removed after 24 hours), then removes the worktree with its other ignored files"
+)
+
+
+def whole_reap_command(name: str | None = None) -> str:
+    """The command that reaps done worktrees whole, or only the one whose directory is ``name``.
+
+    ``name`` is quoted: the command is pasted into a shell.
+    """
+    only = () if name is None else ("--only", shlex.quote(name))
+    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--whole", *only)
+
+
 def daemon_cli_command_for_docs(*args: str) -> str:
     """Return a daemon-CLI invocation safe to write into a TRACKED file.
 

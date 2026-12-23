@@ -3,7 +3,8 @@
 The cleanup prints and nothing else: when the holding worktree's
 ``untracked/scratch`` has a child, the bare ``git worktree remove`` line (which
 the guard would deny, and which would lose the notes) is replaced by
-``worktree-reap --reap --only <name>``, which archives the scratch first. Real repositories.
+``worktree-reap --reap --whole --only <name>``, which moves the scratch into the main
+checkout's ``ttl-24h`` first. Real repositories.
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ def _scratch(worktree: Path) -> Path:
 
 
 def _reap_command(name: str) -> str:
-    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", name)
+    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--whole", "--only", name)
 
 
 def _clean(repo: Path) -> CleanupReport:
@@ -160,8 +161,10 @@ class TestCleanupAfterMergeWithScratch:
         assert _reap_command(_NAME) in report.commands
         assert not any(c.startswith("git worktree remove") for c in report.commands)
         assert any(
-            "holds scratch" in line and "worktree-reap --reap" in line for line in report.skipped
+            "holds scratch" in line and "worktree-reap --reap --whole" in line
+            for line in report.skipped
         )
+        assert not any("permanently" in line for line in report.skipped)
         assert (worktree / "untracked" / "scratch" / "notes.md").read_text() == "keep me\n"
 
     def test_the_branch_delete_line_is_kept(self, repo: Path) -> None:
@@ -208,8 +211,8 @@ class TestCleanupAfterMergeWithScratch:
 
         _line, commands = branch_cleanup._held_worktree_advice(repo, _NAME, worktree)
 
-        assert [shlex.split(command)[-4:] for command in commands] == [
-            ["worktree-reap", "--reap", "--only", dirname]
+        assert [shlex.split(command)[-5:] for command in commands] == [
+            ["worktree-reap", "--reap", "--whole", "--only", dirname]
         ]
 
     def test_unreadable_scratch_prints_the_human_line(

@@ -158,6 +158,20 @@ class TestDoneIsReapedWhole:
         assert NAME not in git(repo, "branch", "--list", NAME)
         assert _moved(repo) == []
 
+    def test_the_worktree_branch_cleanup_keeps_for_a_top_level_cache_goes_by_name(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The command the cleanup's skip line names does remove that worktree."""
+        path = add_done_worktree(repo)
+        write(path / "__pycache__" / "x.pyc", "x\n")
+
+        rc = run_reap(repo, only=[NAME])
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert line_for(out).startswith("REAPED"), out
+        assert not path.exists()
+
     def test_a_symlink_in_scratch_moves_as_a_link_and_its_target_survives_1062(
         self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

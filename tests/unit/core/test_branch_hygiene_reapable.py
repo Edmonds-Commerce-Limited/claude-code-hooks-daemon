@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.core.branch_hygiene_runner import (
 )
 from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 from claude_code_hooks_daemon.core.whole_worktree_reap import count_reapable
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from tests.support.done_worktree import (
     LATER,
     NAME,
@@ -47,6 +48,12 @@ class TestTheLineNamesTheVerb:
         assert line is not None
         assert "3 done worktrees" in line
         assert VERB in line
+
+    def test_the_verb_is_spelled_for_this_install(self) -> None:
+        """In a client the launcher is under ``.claude/hooks-daemon/``, not at the root."""
+        line = run_summary(HandoverRemoval(), 0, reapable=1)
+        assert line is not None
+        assert f"`{whole_reap_command()}`" in line
 
     def test_none_adds_nothing(self) -> None:
         assert run_summary(HandoverRemoval(), 0, reapable=0) is None

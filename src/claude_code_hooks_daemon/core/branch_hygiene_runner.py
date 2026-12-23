@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     prune_sparing_other_side,
 )
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -83,8 +84,6 @@ PruneStep = Callable[[Path], tuple[Path, ...]]
 RecordStep = Callable[[Path], None]
 #: ``(repo, config)`` -> how many done worktrees an explicit whole reap would remove now.
 ReapableStep = Callable[[Path, BranchesConfig], int]
-#: The explicit verb a seat runs to clean done worktrees; the prompt path never removes one.
-REAP_VERB: Final[str] = "bin/hooks-daemon worktree-reap --reap --whole"
 
 
 def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
@@ -244,7 +243,7 @@ def run_summary(
     if reapable:
         noun = "worktree" if reapable == 1 else "worktrees"
         lead = "Worktree hygiene: " if not parts else ""
-        parts.append(f"{lead}{reapable} done {noun} can be reaped: run `{REAP_VERB}`.")
+        parts.append(f"{lead}{reapable} done {noun} can be reaped: run `{whole_reap_command()}`.")
     if notice:
         parts.append(notice)
     return " ".join(parts) if parts else None

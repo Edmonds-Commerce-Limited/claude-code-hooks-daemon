@@ -11677,9 +11677,8 @@ def cmd_worktree_reap(
 
     A worktree whose removal would lose a path (``worktree_blockers``: ignored
     content such as scratch, which ``git status`` does not list and a plain
-    ``git worktree remove`` deletes) is kept, in the dry run too, unless the
-    branch is proven merged and nothing holds the worktree: then ``--reap``
-    deletes those leftovers with it (permanent, one event line).
+    ``git worktree remove`` deletes) is kept, in the dry run too: only
+    ``--reap --whole`` removes a done worktree with its ignored files.
     ``blockers_fn`` is the seam for that check.
 
     Returns:
