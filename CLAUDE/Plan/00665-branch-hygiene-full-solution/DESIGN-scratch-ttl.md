@@ -56,8 +56,9 @@ These are the worktree rule, not scratch:
 On the first run after the upgrade:
 
 1. Every existing top-level entry under the main checkout's `untracked/scratch/`, and under each
-   worktree's `untracked/scratch/`, is moved into the main checkout's `ttl-24h/`. Name clashes get a
-   suffix. Each entry's mtime is set to the migration time.
+   worktree's `untracked/scratch/`, is moved into the main checkout's `ttl-24h/` as
+   `<migration time>-<name>`. Name clashes get a suffix. The stamp in the name is the age; mtime is never
+   read.
 2. Everything migrated therefore has exactly 24 hours before the sweep removes it. The upgrade notes and
    the SessionStart line say so, with the date.
 3. After that, worktrees held only by their scratch are done, and section 5 removes them.
@@ -102,9 +103,10 @@ real temporary tree.
 02. **One session directory per UTC day.** It is `ttl-24h/<unix>-s-<YYYYMMDD>-<full session id>`: the full id, since two ids can share their first 8 characters, and the day is the UTC day. A write into a session directory other than today's (a path cached across midnight) is advised with today's path, and the prompt line announces the new path once at the boundary. A session lasting
     days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
     long session never loses the directory it is writing in. Answers point 1.
-03. **An entry that is, or holds at its top level, a `.git` is never removed or moved.** The sweep and the
-    migration name it and leave it to the worktree rule. No walk is needed: it is one lstat. S5 refuses
-    creating one. Answers point 2.
+03. **An entry that is, or holds anywhere inside it, a `.git` is never removed or moved.** The sweep and
+    the migration name it and leave it to the worktree rule. One walk (links never followed) finds it, the
+    same walk that checks the device; the sweep's walk is inside its budget. S5 refuses creating one.
+    Answers point 2.
 04. **The release gate clone moves to `<worktree_root>/gate-<version>`.** RELEASING.md's last step
     removes it. Answers point 3.
 05. **The upgrade notes say it plainly.** On a checkout shared by a container and a host, both sides'
