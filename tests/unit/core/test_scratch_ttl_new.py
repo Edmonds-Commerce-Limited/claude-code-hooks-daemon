@@ -60,6 +60,10 @@ class TestNewEntry:
             "a\x00b",
             "a\x07b",
             "x" * 250,
+            "\U0001f600" * 100,  # 100 characters but 400 bytes: the limit is in bytes
+            "a\u0085b",  # NEL, a C1 control
+            "a\u2028b",  # LINE SEPARATOR
+            "a\u2029b",  # PARAGRAPH SEPARATOR
         ],
     )
     def test_a_name_that_is_not_one_plain_segment_is_refused(
