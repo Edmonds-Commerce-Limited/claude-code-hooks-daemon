@@ -120,14 +120,10 @@ bin/hooks-daemon probe PreToolUse --as sub --json '{"tool_name":"CronDelete","to
 
 A fixture tree a probe or review harness generates goes in an entry made by
 `bin/hooks-daemon scratch new <name>` inside your scratch session directory,
-and the harness removes its own tree when it finishes (or you run
-`bin/hooks-daemon scratch retire <name>`: it removes only your own session's
-entries it can prove hold no value, now, and names the reason for each refusal;
-`--dry-run` only reports; `bin/hooks-daemon scratch retire --worktree <path>`
-disposes a finished linked worktree's own scratch, plus any plain entries
-named after the path, or many worktrees at once with `--worktree-manifest <file>`, so a plain
-`git worktree remove` and `delete-branch` can follow). Scratch is removed once
-its limit is up; anything worth keeping is filed where git carries it.
+and the harness removes its own tree when it finishes (or you remove it with
+`rm`). Scratch is removed once its declared time limit is up; anything worth
+keeping is filed where git carries it. A finished linked worktree is removed
+by `bin/hooks-daemon worktree-reap --reap --whole`.
 
 It sends the payload through the project's own entry point
 (`.claude/hooks/<event>`) and prints the decision, the reason and the raw

@@ -1,4 +1,4 @@
-"""A fake scratch tree for the scratch-sweep tests (Plan 00627 Task 1.1).
+"""A fake scratch tree for the scratch tests (Plan 00627 Task 1.1).
 
 ``root`` plays ``untracked/scratch/``; ``outside`` is a sibling directory that
 holds dummy files a link inside the root may point at, so a test can prove the

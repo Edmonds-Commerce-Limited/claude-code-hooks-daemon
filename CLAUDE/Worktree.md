@@ -114,7 +114,7 @@ deletes one by hand.
   deleted with it, never archived; an untracked file that is not ignored keeps it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
   A merged worktree it keeps names its reason: a live process, a git lock, a
-  `.scratch-keep` marker, a tracked change or an untracked file that is not ignored.
+  tracked change or an untracked file that is not ignored.
 - **This checkout is shared by a container and its host.** Worktree links are
   recorded under `/workspace/...`, so from the host every container worktree
   looks `prunable`. Such a record is `foreign-side`: it is judged and removed

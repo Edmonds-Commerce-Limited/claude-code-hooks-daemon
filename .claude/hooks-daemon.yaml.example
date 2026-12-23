@@ -991,7 +991,7 @@ handlers:
         stale_worktree_days: 7        # a worktree whose branch has no commit for this many days is stale
         # Plan 00470 Task 4.1 follow-ups: report-only, nothing is ever deleted. Each
         # finding prints the command a human may choose to run.
-        report_stale_scratch: true    # false drops the scratch-sweep due-entries section (read from its inventory)
+        report_stale_scratch: true    # false drops the scratch entry count
         report_gone_branch_refs: true # false drops the refs/integration/changed-green/* of deleted branches
 
     focus_mode_trigger:  # `hooks-daemon focus <task>` / `focus off` at the start of a prompt turns the session's focus mode on or off (Plan 00501)
@@ -1024,10 +1024,9 @@ handlers:
             enabled: false
           - id: commit-push-cadence
             enabled: false
-          # Unconfirmed expired-scratch cleanup: the deleting housekeeping step
-          # (`housekeeping --run scratch-sweep-apply`) runs without asking. The
-          # sweep is the safety net; seats still remove their own finished
-          # scratch directly with `rm`, never another seat's.
+          # Removing your own finished scratch with `rm` without asking. The
+          # daemon removes the rest by each entry's declared time limit; never
+          # another seat's.
           - id: scratch-expired-cleanup
             enabled: false
           # Automatic upgrades to the latest published release, via the

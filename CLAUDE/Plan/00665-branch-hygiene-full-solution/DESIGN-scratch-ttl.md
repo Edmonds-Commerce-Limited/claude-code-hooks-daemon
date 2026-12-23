@@ -22,8 +22,9 @@ DESIGN-done-worktree-reap.md: sections 4 and 6, 11 (S2, S3, S4, S7), 12 and 13 (
 
 ## 3. The sweep
 
-- For each folder, delete every top-level entry whose own mtime is older than the limit. That is
-  `find <folder> -mindepth 1 -maxdepth 1 -mmin +N` and a remove, one filesystem.
+- For each folder, delete every top-level entry whose age is older than the limit. The age is the `<unix>`
+  stamp in the entry's name (section 2); the entry's ctime is read only as the fallback for an unstamped
+  stray. One filesystem.
 - The prompt-time hygiene runner (`core/branch_hygiene_runner.py`) runs it automatically, once per
   interval. No human step.
 - There is no verdict, no proof, no name rule, no in-use check, no hold, no archive and no hashing budget.
@@ -54,7 +55,7 @@ These are the worktree rule, not scratch:
   inside it. Otherwise it is done, and it is removed whole, with its own `untracked/` (named in the proof
   line).
 - Reflog-only commits are pinned under `refs/reaped/<name>/<n>` before the removal (A1). Pins expire after
-  14 days through the same runner, so nothing is kept for ever.
+  14 days, cleared only at the start of a `worktree-reap --reap --whole` run, so nothing is kept for ever.
 - The removal also keeps the reap lock (A5), never touches a foreign-side worktree (section 7) and keeps
   the filesystem checks (section 2).
 

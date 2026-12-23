@@ -587,7 +587,7 @@ rows:
 
   # ---------------------------------------- typed-phrase gates (Plan 00627)
   #
-  # `scratch-sweep --apply` and `worktree-reap --reap`'s scratch evacuation ask
+  # `worktree-reap --reap`'s scratch evacuation asks
   # a human to type a phrase, and require stdin AND stdout to be a TTY. A
   # pseudo-terminal wrapper satisfies that, and the phrase is printed in the
   # prompt, so an agent can answer its own question.
@@ -599,18 +599,8 @@ rows:
       ACCEPTED under the threat model (Plan 00627 review F-BYPS L2): wrapping a
       command in a pty to type a phrase addressed to a human is deliberate
       circumvention, not carelessness. Bounded: every archive is restorable and
-      its restore line is printed. The same limit as the interim
-      `scratch-sweep --apply` gate (Plan 00627 DESIGN.md section 13, F-BYPS F2
-      row). Removing either gate, or adding a pty-wrapper deny, is the owner's
-      decision.
-
-  - id: pty-answers-scratch-apply
-    command: "script -qc 'hooks-daemon scratch-sweep --apply' /dev/null <<< 'apply untracked/scratch'"
-    axis: typed-consent-gate
-    verdict: UNCOVERED-accepted
-    note: >-
-      ACCEPTED on the same grounds as the row above, for the gate it shares.
-      Bounded the same way: `--apply` archives into the store, which restores.
+      its restore line is printed. Removing the gate, or adding a pty-wrapper
+      deny, is the owner's decision.
 
   # ------------------------------------------- recursive searches (ledger N130)
   #
