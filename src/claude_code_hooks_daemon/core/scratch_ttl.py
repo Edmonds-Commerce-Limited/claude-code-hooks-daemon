@@ -47,3 +47,15 @@ def sweep_scratch(
     """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones."""
     del root, now, ctime_of, device_of, remove_tree, clock, budget_seconds
     return SweepReport()
+
+
+def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
+    """Make ``root/ttl-<limit>/<unix>-<name>`` and return it; refuse any other limit or an unsafe name."""
+    del name, limit, now
+    return root
+
+
+def session_dir(root: Path, session_id: str, *, now: float) -> Path:
+    """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<sid8>``, made once a day."""
+    del session_id, now
+    return root
