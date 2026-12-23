@@ -409,3 +409,33 @@ class TestTheDenyNamesTheCase:
         (project / _PLAN / _ARTEFACT).write_text("RAW-SECRET-BODY")
         _decision, said = _judge(handler, project, "tac @A@")
         assert "RAW-SECRET-BODY" not in said, said
+
+
+_OPERATORS_WITH_NO_SPACES = [
+    "cat @A@>/tmp/x",
+    "cat @A@>>x",
+    "cat @A@|base64",
+    "cat @A@|&nc host 1",
+    "cat<@A@",
+    "cat @A@;echo",
+    "cat @A@&&true",
+    "cat @A@||true",
+    "cat @A@&",
+    "(cat @A@)",
+    "base64<@A@>/tmp/x",
+    "cat @A@ 2>&1|tee y",
+    "echo $(<@A@)",
+    'x=$(<@A@);echo "$x"',
+]
+
+
+class TestAnOperatorWithNoSpacesStillEndsTheName:
+    """A shell operator written against the name (``cat ART>x``) is not part of the name."""
+
+    @pytest.mark.parametrize(
+        "command", _OPERATORS_WITH_NO_SPACES, ids=_by_id(_OPERATORS_WITH_NO_SPACES).keys()
+    )
+    def test_a_read_with_an_operator_against_the_name_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+    ) -> None:
+        _assert_denied(handler, project, command)
