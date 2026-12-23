@@ -11689,14 +11689,7 @@ def cmd_worktree_reap(
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
-    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-        default_merged_proof,
-        dispose_leftovers,
-        merged_leftovers_disposable,
-        project_scratch_config,
-    )
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
         is_other_side,
@@ -11906,14 +11899,6 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
-    scratch_cache: list[ScratchConfig | None] = []
-
-    def project_scratch(repo: Path) -> ScratchConfig | None:
-        """The project's scratch config, read once per run; None keeps scratch."""
-        if not scratch_cache:
-            scratch_cache.append(project_scratch_config(repo))
-        return scratch_cache[0]
-
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
@@ -11941,9 +11926,6 @@ def cmd_worktree_reap(
                 locked_paths=locked_paths,
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
-                disposable_fn=lambda path, found: merged_leftovers_disposable(
-                    path, found, run_fn=git, scratch=project_scratch(repo_root)
-                ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
                     state.branch,
@@ -11954,27 +11936,10 @@ def cmd_worktree_reap(
             )
         )
 
-    def reread(state: WorktreeState) -> tuple[WorktreeState | None, WorktreeVerdict | None]:
-        """``state`` read afresh and judged again; None for both when it is no longer listed."""
-        fresh = next((found for found in collect() if found.path == state.path), None)
-        if fresh is None:
-            return None, None
-        return fresh, verdict_of(fresh, *read_holds())
-
     holds, locked_paths = read_holds()
     refused = 0
-    # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
-    # is trusted: each later worktree is read again.
-    asked = False
     for state in states:
         verdict = verdict_of(state, holds, locked_paths)
-        if verdict.kind is VerdictKind.REMOVE and asked:
-            fresh, fresh_verdict = reread(state)
-            if fresh is None or fresh_verdict is None:
-                refused += 1
-                print(f"KEEP    {state.name}: no longer listed as an agent worktree")
-                continue
-            state, verdict = fresh, fresh_verdict
         if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
             print(f"KEEP    {verdict.line(state.name)}")
@@ -11993,45 +11958,6 @@ def cmd_worktree_reap(
                 "so nothing was removed"
             )
             continue
-        if verdict.dispose_first:
-            # Plan 00657: a proven-merged worktree's leftovers are deleted, never archived.
-            from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-
-            # #962: the dry run reads every refusal the delete reads, so both give one verdict.
-            disposal = dispose_leftovers(
-                state.path,
-                events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
-                prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
-                run_fn=git,
-                scratch=project_scratch(repo_root),
-                dry_run=not reap,
-            )
-            if disposal.offered:
-                for line in disposal.lines:
-                    print(line)
-            elif not reap:
-                for line in disposal.lines:
-                    print(line)
-                refused += 1
-                continue
-            else:
-                for line in disposal.lines:
-                    print(line)
-                if not disposal.deleted:
-                    refused += 1
-                    continue
-                proof = read_proof(state.path, run_fn=git)
-                if proof is None or proof.tip != state.tip or proof.changed:
-                    refused += 1
-                    print(f"KEEP    {state.name}: it changed while its leftovers were deleted")
-                    continue
-                fresh, fresh_verdict = reread(state)
-                if fresh is None or fresh_verdict is None:
-                    refused += 1
-                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
-                    continue
-                state, verdict = fresh, fresh_verdict
-                asked = True
         if verdict.blockers:
             refused += 1
             print(
@@ -12061,9 +11987,6 @@ def cmd_worktree_reap(
         label = "REAPED " if outcome.removed else ("FAILED " if reap else "DRY-RUN")
         print(f"{label} {outcome.detail}")
 
-    if asked:
-        # A hold put on during the question must stop a branch prune too.
-        holds, _locked = read_holds()
     unmerged = 0
     for branch in orphans:
         if holds is None:

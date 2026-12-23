@@ -40,7 +40,6 @@ from claude_code_hooks_daemon.core.active_wip import (
     clear_orphaned_ledger_entries,
     read_active_wip,
 )
-from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     RELEASE_GLOB,
     DeleteDecision,
@@ -115,7 +114,6 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
 from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, MetaBranch
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeProof, WorktreeVerdict
 
@@ -526,17 +524,13 @@ def removal_blockers(path: Path) -> tuple[str, ...]:
     return worktree_blockers(path, removal_regenerable())
 
 
-def worktree_verdict_of(
-    path: Path, regenerable: Sequence[str], scratch: ScratchConfig | None = None
-) -> WorktreeVerdict:
+def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
     """The verdict on a worktree whose branch the sweep has already proven merged.
 
     The merge proof, ownership and keeps are the sweep's own; what is left to read is
     the worktree's content (:func:`worktree_blockers`), judged by the same
-    :func:`judge_worktree` the reaper uses. ``remove`` with ``dispose_first`` means
-    every blocker is a leftover the removal deletes outright (Plan 00657).
+    :func:`judge_worktree` the reaper uses.
     """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import merged_leftovers_disposable
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeFacts, judge_worktree
 
     return judge_worktree(
@@ -545,10 +539,9 @@ def worktree_verdict_of(
             problems=(),
             problems_text="",
             blockers=lambda: worktree_blockers(path, regenerable),
-            describe_blockers=lambda found: blockers_line(path, found, scratch),
+            describe_blockers=lambda found: blockers_line(path, found),
             unstarted=lambda: None,
             unpushed=lambda: False,
-            disposable=lambda found: merged_leftovers_disposable(path, found, scratch=scratch),
         )
     )
 
@@ -1264,30 +1257,14 @@ def _proof_words(tier: str | None, holder: str) -> str:
     return f"proven {tier} against {holder}"
 
 
-def blockers_line(
-    held_by: Path, blockers: Sequence[str], scratch: ScratchConfig | None = None
-) -> str:
-    """Why a worktree is not removed: the paths a removal would lose.
-
-    What keeps the worktree is named first: fresh scratch (when ``scratch`` is given) and
-    then the paths that are not regenerable output; the caches a removal would delete
-    come last, so a long list of them cannot hide the keeper.
-    """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-        builtin_regenerable,
-        scratch_keeper,
-    )
-
+def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
+    """Why a worktree is not removed: the paths a removal would lose."""
     paths, failures = split_check_failures(blockers)
     parts = []
-    keeper = scratch_keeper(held_by, scratch) if scratch is not None else None
-    if keeper is not None:
-        parts.append(keeper)
     if paths:
-        ordered = sorted(paths, key=lambda each: builtin_regenerable(held_by, each))
         parts.append(
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
-            f"would lose: {preview_paths(ordered)}"
+            f"would lose: {preview_paths(paths)}"
         )
     parts.extend(failures)
     return "; ".join(parts)
@@ -1322,7 +1299,7 @@ def _remove_worktree(
     return result.stderr.strip() or f"git worktree remove exited {result.returncode}"
 
 
-def dispose_proven_leftovers(
+def keep_for_leftovers(
     repo: Path,
     path: Path,
     blockers: Sequence[str],
@@ -1330,54 +1307,23 @@ def dispose_proven_leftovers(
     config: BranchesConfig,
     default: str,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-    untracked: Path | None = None,
 ) -> str | None:
-    """Delete the regenerable leftovers of a worktree whose work is proven held, or say why not.
+    """The reason a worktree with ``blockers`` is kept, or None when nothing holds it.
 
-    The caller has proved the worktree's commits are held elsewhere; the disposal proves
-    again, just before deleting, that its HEAD is merged into the remote ``default``.
-    None means no blocker is left; otherwise the reason the worktree is kept. Only
-    expired scratch and regenerable output go: any other ignored or untracked path, a
-    nested repository, a keep marker, a live process and a lock keep it (Plan 00665 O10).
+    No leftover is deleted here: a worktree held only by leftovers is left for
+    ``worktree-reap --reap --whole``. The merged branch is still released from it
+    (:func:`release_kept_branch`).
     """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-        default_merged_proof,
-        dispose_leftovers,
-        merged_leftovers_disposable,
-        project_scratch_config,
-    )
-    from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-
     if not blockers:
         return None
-    scratch = project_scratch_config(repo)
-    if not merged_leftovers_disposable(path, blockers, scratch=scratch):
-        return _kept_with_release(
-            repo,
-            path,
-            blockers_line(path, blockers, scratch),
-            config=config,
-            default=default,
-            process_cwds=process_cwds,
-        )
-    events = (untracked if untracked is not None else get_untracked_dir(repo)) / EVENTS_FILE_NAME
-    disposal = dispose_leftovers(
+    return _kept_with_release(
+        repo,
         path,
-        events_path=events,
-        prove_merged=default_merged_proof(config, default),
+        blockers_line(path, blockers),
+        config=config,
+        default=default,
         process_cwds=process_cwds,
-        scratch=scratch,
     )
-    if not disposal.deleted:
-        return _kept_with_release(
-            repo,
-            path,
-            "; ".join(line.strip() for line in disposal.lines),
-            config=config,
-            default=default,
-            process_cwds=process_cwds,
-        )
-    return None
 
 
 def _kept_with_release(
@@ -1441,7 +1387,7 @@ def release_kept_branch(
     any doubt delete nothing. No file is touched. The report names
     the one command that removes the kept worktree.
     """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+    from claude_code_hooks_daemon.core.merged_proof import live_refusal
 
     found = _worktree_record(repo, path)
     if found is None:
@@ -1615,9 +1561,6 @@ def clean_sweep(
     from claude_code_hooks_daemon.core.worktree_verdict import read_proof
 
     proofs: dict[str, WorktreeProof] = {}
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
-
-    scratch = project_scratch_config(repo)
     if not dry_run:
         # A ledgered branch is never a candidate: release the merged ones before judging.
         commands += clear_merged_ledger_entries(
@@ -1653,9 +1596,9 @@ def clean_sweep(
             continue
         held_by = worktrees.get(name)
         if held_by is not None:
-            worktree = worktree_verdict_of(held_by, removal_regenerable(), scratch)
-            if worktree.blockers and not worktree.dispose_first:
-                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers, scratch)}")
+            worktree = worktree_verdict_of(held_by, removal_regenerable())
+            if worktree.blockers:
+                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
             # What the removal rests on, read now and compared again at the removal.
             proof = read_proof(held_by)
@@ -1670,14 +1613,6 @@ def clean_sweep(
             skipped.append(_skip_line(name, decision.refusal or "the delete decision refused it"))
             continue
         if dry_run:
-            if (
-                held_by is not None
-                and worktree_verdict_of(held_by, removal_regenerable(), scratch).dispose_first
-            ):
-                commands.append(
-                    f"would delete the untracked leftovers of {held_by} (permanent, "
-                    "never archived; one event line)"
-                )
             if held_by is not None:
                 commands.append(f"would remove the worktree {held_by}")
             commands.append(
@@ -1850,42 +1785,6 @@ def _apply_in_batches(
     )
 
 
-def _dispose_merged_leftovers(
-    plan: _BulkPlan, name: str, held_by: Path
-) -> tuple[WorktreeProof | None, str | None]:
-    """Delete a proven-merged worktree's leftovers; ``(fresh proof, None)`` or ``(None, why not)``.
-
-    The fresh proof keeps the tip of the plan's proof and requires no tracked change:
-    only the untracked set moved, which is what the deletion is for.
-    """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-        default_merged_proof,
-        dispose_leftovers,
-    )
-    from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-    from claude_code_hooks_daemon.core.worktree_verdict import read_proof
-
-    claimed = _owned_now(plan, name)
-    if claimed is not None:
-        return None, claimed
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
-
-    untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
-    disposal = dispose_leftovers(
-        held_by,
-        events_path=untracked / EVENTS_FILE_NAME,
-        prove_merged=default_merged_proof(plan.config, plan.default),
-        scratch=project_scratch_config(plan.repo),
-    )
-    if not disposal.deleted:
-        return None, "; ".join(line.strip() for line in disposal.lines)
-    fresh = read_proof(held_by)
-    planned = plan.proofs.get(name)
-    if fresh is None or planned is None or fresh.tip != planned.tip or fresh.changed:
-        return None, f"{held_by} changed while its leftovers were deleted; it was kept"
-    return fresh, None
-
-
 def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None:
     """One batch: worktrees, local deletes, then one push for the remote copies.
 
@@ -1946,9 +1845,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 continue
             # Removing a worktree needs the default itself to hold the tip, read now:
             # being merged into an integration line only keeps the worktree.
-            from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-                default_merged_proof,
-            )
+            from claude_code_hooks_daemon.core.merged_proof import default_merged_proof
 
             unproven = default_merged_proof(config, plan.default)(held_by)
             if unproven is not None:
@@ -1958,24 +1855,11 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 )
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
-            regenerable = removal_regenerable()
-            refreshed: WorktreeProof | None = None
-            from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-                project_scratch_config,
-            )
-
-            scratch = project_scratch_config(repo)
-            if worktree_verdict_of(held_by, regenerable, scratch).dispose_first:
-                refreshed, why = _dispose_merged_leftovers(plan, name, held_by)
-                if why is not None:
-                    outcome.skipped.append(f"{name}: {why}")
-                    continue
-                outcome.commands.append(f"deleted the untracked leftovers of {held_by} (permanent)")
-            remaining = worktree_verdict_of(held_by, regenerable, scratch).blockers
+            remaining = worktree_verdict_of(held_by, removal_regenerable()).blockers
             if remaining:
-                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining, scratch)}")
+                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
-            proof = refreshed or plan.proofs.get(name)
+            proof = plan.proofs.get(name)
             if proof is None:
                 # Fail closed: a removal with nothing to compare against is not proven.
                 outcome.skipped.append(
@@ -2086,31 +1970,6 @@ def _remote_tips_still_allowed(
             why = (decision.refusal if decision else None) or "the delete decision refused it"
             outcome.skipped.append(_skip_line(name, f"remote copy kept: {why}"))
     return kept
-
-
-def _owned_now(plan: _BulkPlan, name: str) -> str | None:
-    """Why a live agent owns ``name`` now (holds and locks read afresh), or None.
-
-    An unreadable worktree list keeps the branch: a lock cannot then be ruled out.
-    """
-    untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
-    try:
-        records = linked_worktree_records(plan.repo)
-    except RuntimeError as exc:
-        log_and_continue(
-            logger, exc, reason="branch cleanup: worktree list unreadable before an archive"
-        )
-        return "the worktree list could not be re-read, so a git lock cannot be ruled out"
-    holds = read_running_holds(untracked, plan.repo)
-    if holds is None:
-        return "whether an agent is working in it cannot be determined (the work queue could not be read)"
-    record = records.get(name)
-    return ownership_refusal(
-        name,
-        record.path if record is not None else None,
-        locked=record.locked if record is not None else False,
-        holds=holds,
-    )
 
 
 def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path]) -> str:

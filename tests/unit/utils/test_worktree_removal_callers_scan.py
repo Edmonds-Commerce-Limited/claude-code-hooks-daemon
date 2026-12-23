@@ -70,10 +70,6 @@ FORCE_EXEMPT: dict[str, str] = {
 }
 EXEMPT.update(
     {
-        "core/merged_worktree_disposal.py::_delete_planned": (
-            "deletes exactly the scratch inodes the TTL verdict listed, each read again just "
-            "before its delete; called only after the caller's gate and the merge proof"
-        ),
         "core/scratch_deletion.py::run_scratch_deletion": (
             "the scratch sweep deletes expired scratch entries by its own verdict; it never "
             "removes a worktree"

@@ -20,7 +20,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import (
-    dispose_proven_leftovers,
+    keep_for_leftovers,
     release_kept_branch,
     removal_blockers,
 )
@@ -126,7 +126,7 @@ class TestAKeptMergedWorktreeIsDetached:
         (s.worktree / ".tox" / "t").write_text("t\n", encoding="utf-8")
         blockers = removal_blockers(s.worktree)
         assert blockers
-        held = dispose_proven_leftovers(
+        held = keep_for_leftovers(
             s.repo,
             s.worktree,
             blockers,

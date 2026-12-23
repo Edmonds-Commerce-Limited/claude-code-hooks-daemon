@@ -27,7 +27,7 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 )
 from claude_code_hooks_daemon.core.branch_cleanup import (
     _remove_worktree,
-    dispose_proven_leftovers,
+    keep_for_leftovers,
     removal_blockers,
     removal_regenerable,
 )
@@ -96,7 +96,7 @@ def _keep_reason(
         for ref in (f"{HEADS_PREFIX}{name}", f"{_REMOTES_PREFIX}{config.remote}/{name}"):
             if _tip(repo, ref) == head:
                 return f"its HEAD is the tip of {name}, a branch of an open pull request"
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+    from claude_code_hooks_daemon.core.merged_proof import live_refusal
 
     live = live_refusal(path, process_cwds)
     if live is not None:
@@ -183,14 +183,13 @@ def reap_idle_agent_worktrees(
             kept.append(f"{path}: its HEAD is not held by the default on the live remote")
             continue
         blockers = removal_blockers(path)
-        held = dispose_proven_leftovers(
+        held = keep_for_leftovers(
             repo,
             path,
             blockers,
             config=config,
             default=default,
             process_cwds=process_cwds,
-            untracked=untracked,
         )
         if held is not None:
             kept.append(f"{path}: {held}")

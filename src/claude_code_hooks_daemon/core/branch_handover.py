@@ -28,7 +28,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     _never_work,
     _remove_worktree,
     delete_remote_branches,
-    dispose_proven_leftovers,
+    keep_for_leftovers,
     linked_worktrees,
     policy_refusal,
     removal_regenerable,
@@ -570,7 +570,7 @@ def remove_handed_over(
                 grace_kept.append(name)
                 continue
             blockers = worktree_blockers(tree, regenerable)
-            held = dispose_proven_leftovers(repo, tree, blockers, config=config, default=default)
+            held = keep_for_leftovers(repo, tree, blockers, config=config, default=default)
             if held is not None:
                 kept.append(f"{name}: its worktree {tree} is kept: {held}")
                 continue
