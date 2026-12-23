@@ -457,6 +457,22 @@ class TestSessionDirectoriesAndRecords:
         assert (session / record).exists()
 
 
+    def test_a_named_dir_holding_a_session_record_under_another_name_is_kept(
+        self, gp: GitProject, worktree: Path
+    ) -> None:
+        # The bare-name session refusal goes by name pattern; a directory that holds a real
+        # session record under a name the pattern does not match must still never go whole.
+        manifest = (_session(worktree) / ".scratch-session.json").read_text()
+        odd = _scratch(worktree) / "notes-dir"
+        odd.mkdir()
+        (odd / ".scratch-session.json").write_text(manifest)
+        (odd / "old.md").write_text("x\n")
+        result = _named(gp, worktree, "notes-dir", allow_young=True)
+        assert (odd / ".scratch-session.json").exists()
+        assert (odd / "old.md").exists()
+        assert not any(line.disposed and "notes-dir" in line.entry for line in result.lines)
+
+
 class TestTheVerbAndItsHelp:
     def test_the_help_says_plain_content_is_kept_unless_named(
         self, capsys: pytest.CaptureFixture[str]
@@ -466,6 +482,16 @@ class TestTheVerbAndItsHelp:
         text = " ".join(capsys.readouterr().out.split())
         assert "kept unless you name it" in text
         assert 'overrides "covered by no proof" and nothing else' in text
+
+    def test_the_help_says_only_an_entry_that_is_itself_a_link_refuses(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch", "retire", "--help"])
+        text = " ".join(capsys.readouterr().out.split())
+        assert "an entry that is itself a link" in text
+        assert "links inside a named entry are removed as links, never followed" in text
+        assert "a repository, a link and content" not in text
 
     def test_the_cli_takes_names_with_worktree_and_passes_now_through(
         self, gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
