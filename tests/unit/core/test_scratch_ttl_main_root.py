@@ -12,12 +12,16 @@ Any failure falls back to the current checkout's own ``untracked/scratch``, and 
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.core import scratch_ttl
 from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
+from claude_code_hooks_daemon.utils import git_repo
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -66,6 +70,65 @@ def test_a_linked_worktree_uses_the_main_trees_scratch(tmp_path: Path) -> None:
 
     assert root == main / "untracked" / "scratch"
     assert reason is None
+
+
+def test_a_main_tree_reached_through_a_symlinked_parent_is_still_proven(tmp_path: Path) -> None:
+    # --git-common-dir need not be canonical while --show-toplevel is: the same tree, two strings.
+    real = tmp_path / "real"
+    _repo(real / "main")
+    (tmp_path / "via").symlink_to(real)
+    main = tmp_path / "via" / "main"
+    linked = tmp_path / "via" / "linked"
+    _git(main, "worktree", "add", "-q", "-b", "wt", str(linked))
+
+    root, reason = scratch_root_for(linked)
+
+    assert reason is None
+    assert os.path.realpath(root) == os.path.realpath(main / "untracked" / "scratch")
+
+
+class TestTheCache:
+    """Every Write, Edit and Bash may ask, so git is spawned once per checkout, not per call."""
+
+    @staticmethod
+    def _counting(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+        calls: list[tuple[str, ...]] = []
+        real = git_repo.run_git
+
+        def run_git(cwd: Path, *args: str) -> Any:
+            calls.append(args)
+            return real(cwd, *args)
+
+        monkeypatch.setattr(scratch_ttl, "run_git", run_git)
+        return calls
+
+    def test_a_hundred_calls_from_one_worktree_spawn_git_at_most_four_times(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        main = _repo(tmp_path / "main")
+        linked = tmp_path / "linked"
+        _git(main, "worktree", "add", "-q", "-b", "wt", str(linked))
+        calls = self._counting(monkeypatch)
+
+        answers = {scratch_root_for(linked) for _ in range(100)}
+
+        assert answers == {(main / "untracked" / "scratch", None)}
+        assert len(calls) <= 4
+
+    def test_a_changed_git_link_is_judged_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        main = _repo(tmp_path / "main")
+        linked = tmp_path / "linked"
+        _git(main, "worktree", "add", "-q", "-b", "wt", str(linked))
+        scratch_root_for(linked)
+        calls = self._counting(monkeypatch)
+        later = os.lstat(linked / ".git").st_mtime + 10
+        os.utime(linked / ".git", (later, later))
+
+        scratch_root_for(linked)
+
+        assert calls != []
 
 
 def test_a_worktree_of_a_bare_repository_falls_back_to_its_own(tmp_path: Path) -> None:
