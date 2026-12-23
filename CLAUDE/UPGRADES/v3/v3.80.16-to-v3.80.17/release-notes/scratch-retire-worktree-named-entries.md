@@ -1,6 +1,6 @@
 # Callout: scratch retire --worktree removes plain content only when you name it
 
-**Issue**: #1091
+**Plan**: none (GitHub #1091)
 **Audience**: operators
 
 Plain content in a worktree's scratch is kept unless the caller names the entry; a named entry that is uncertain and all plain is removed like the session route removes the caller's named plain entries; naming never overrides referenced, live, protected, stuck, non-plain, pinned, masked (credentials-looking) or keep-marked entries.

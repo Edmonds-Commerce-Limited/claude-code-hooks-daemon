@@ -1,0 +1,20 @@
+# Added at the v3.80.17 release documentation review (Step 7): issue #1091
+# gave `scratch retire --worktree` a named-entry route and a manifest form.
+version: "3.80.17"
+
+truth_changes:
+  - topic: scratch-sweep
+    id: scratch-retire-worktree-disposable-only
+    was: >
+      `scratch retire --worktree <path>` deletes only the entries of that
+      worktree's scratch the sweep judges DISPOSABLE, and `--worktree` cannot be
+      combined with entry names.
+    now: >
+      `scratch retire --worktree <path> [entry ...]` still deletes the
+      DISPOSABLE entries, and also removes each named entry that is uncertain
+      and holds only plain content. Naming never overrides a referenced, live,
+      protected, stuck, non-plain, pinned, masked or keep-marked entry, a
+      session directory, or an entry that is itself a link.
+      `scratch retire --worktree-manifest <file>` does the same for many
+      worktrees in one run: one TAB-separated line per worktree, with an
+      absolute path.
