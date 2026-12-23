@@ -6,12 +6,15 @@ ctime. Every test uses an injected clock and a real temporary tree.
 
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.core import scratch_ttl
 from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS, SweepReport, sweep_scratch
 
 _T0 = 1_800_000_000
@@ -128,12 +131,14 @@ class TestTheStamp:
         assert _removed(tmp_path, _T0 + 6 * _MINUTE) == [f"ttl-5m/{name}"]
 
     def test_the_sweep_keeps_no_state_of_its_own(self, tmp_path: Path) -> None:
+        # b is made 8 minutes after a, so at +10 minutes it is 2 minutes old and not yet due. (A
+        # stamp further ahead than the skew allowance is no stamp at all; see the far-ahead test.)
         _entry(tmp_path, "ttl-5m", "a")
-        _entry(tmp_path, "ttl-5m", "b", stamp=_T0 + _HOUR)
+        _entry(tmp_path, "ttl-5m", "b", stamp=_T0 + 8 * _MINUTE)
 
         _report(tmp_path, _T0 + 10 * _MINUTE)
 
-        assert sorted(p.name for p in (tmp_path / "ttl-5m").iterdir()) == [f"{_T0 + _HOUR}-b"]
+        assert sorted(p.name for p in (tmp_path / "ttl-5m").iterdir()) == [f"{_T0 + 8 * _MINUTE}-b"]
 
 
 class TestAnUnstampedStray:
@@ -287,6 +292,66 @@ class TestLinksMountsAndRaces:
 
         assert report.failed == (refused,)
         assert report.removed == (other,)
+
+
+class TestAnyOtherOsError:
+    """Any OSError but ENOENT fails that one entry or folder; the rest of the run still goes."""
+
+    def test_an_unreadable_directory_inside_an_entry_fails_only_that_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        locked = _entry(tmp_path, "ttl-5m", "locked")
+        (locked / "sealed").mkdir()
+        other = _entry(tmp_path, "ttl-5m", "other")
+        real_scandir = os.scandir
+
+        def scandir(path: os.PathLike[str] | str) -> Any:
+            if Path(path) == locked / "sealed":
+                raise OSError(errno.EACCES, "Permission denied", str(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(scratch_ttl.os, "scandir", scandir)
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE)
+
+        assert report.failed == (locked,)
+        assert report.removed == (other,)
+        assert (locked / "sealed").is_dir()
+
+    def test_a_removal_refused_by_the_filesystem_fails_only_that_entry(
+        self, tmp_path: Path
+    ) -> None:
+        busy = _entry(tmp_path, "ttl-5m", "busy")
+        other = _entry(tmp_path, "ttl-5m", "other")
+
+        def remove_tree(path: Path) -> None:
+            if path == busy:
+                raise OSError(errno.EBUSY, "Device or resource busy", str(path))
+            _plain_remove(path)
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE, remove_tree=remove_tree)
+
+        assert report.failed == (busy,)
+        assert report.removed == (other,)
+
+    def test_a_folder_that_cannot_be_listed_fails_and_the_other_folders_still_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _entry(tmp_path, "ttl-1m", "hidden")
+        kept_going = _entry(tmp_path, "ttl-5m", "visible")
+        real_iterdir = Path.iterdir
+
+        def iterdir(self: Path) -> Any:
+            if self == tmp_path / "ttl-1m":
+                raise OSError(errno.EACCES, "Permission denied", str(self))
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+
+        report = _report(tmp_path, _T0 + 10 * _MINUTE)
+
+        assert report.failed == (tmp_path / "ttl-1m",)
+        assert report.removed == (kept_going,)
 
 
 class TestTheReport:
