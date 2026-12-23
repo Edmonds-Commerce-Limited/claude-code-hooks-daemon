@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
 )
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
+    ProcessCwds,
     ProcessCwdsFn,
     RunGit,
     default_process_cwds,
@@ -71,9 +72,10 @@ _IN_PROGRESS: Final[tuple[str, ...]] = (
     "rebase-merge",
     "rebase-apply",
 )
+# What already keeps a reflog commit, so it needs no pin. A remote-tracking ref is left out: the
+# forge can delete that branch, and the reap removes the only other holder, the reflog.
 _REACHABLE_FROM: Final[tuple[str, ...]] = (
     "refs/heads",
-    "refs/remotes",
     "refs/tags",
     PIN_REF_PREFIX,
 )
@@ -216,6 +218,7 @@ class WholeReap:
         self._common = repo_root
         self._proof_ref = f"{remote}/{base_branch}"
         self._proof_sha = ""
+        self._table: tuple[ProcessCwds, OpenFiles] | None = None
 
     # ---- git ----------------------------------------------------------------------------
 
@@ -518,12 +521,25 @@ class WholeReap:
             if expected.strip() != actual.strip():
                 raise _Refusal(f"{kind} file differs from HEAD: {changed}")
 
-    def _refuse_in_use(self, path: Path) -> int:
+    def _process_table(self, *, fresh: bool) -> tuple[ProcessCwds, OpenFiles]:
+        """The process cwds and open files: one read for the run's judging, a new one when fresh.
+
+        The re-read after a worktree's scratch moved asks for a fresh read, since what it must
+        see is a process that arrived in that window.
+        """
+        if fresh or self._table is None:
+            table = (self._seams.process_cwds_fn(), self._seams.open_files_fn())
+            if fresh:
+                return table
+            self._table = table
+        return self._table
+
+    def _refuse_in_use(self, path: Path, *, fresh: bool = False) -> int:
         """Refuse a worktree a process sits in or holds a file open in; the unreadable fd count."""
-        pids = live_pids_under(path, self._seams.process_cwds_fn())
+        cwds, held = self._process_table(fresh=fresh)
+        pids = live_pids_under(path, cwds)
         if pids:
             raise _Refusal(f"in use: process {pids[0]} has its working directory inside")
-        held = self._seams.open_files_fn()
         real = Path(os.path.realpath(path))
         for pid, targets in sorted(held.paths.items()):
             if any(path_is_relative_to(Path(os.path.realpath(each)), real) for each in targets):
@@ -634,7 +650,7 @@ class WholeReap:
             if now_tip != tip:
                 raise _Refusal(f"tip moved from {tip[:_SHORT]} to {now_tip[:_SHORT]}")
             self._refuse_changes(path)
-            self._refuse_in_use(path)
+            self._refuse_in_use(path, fresh=True)
         except _Refusal as refusal:
             raise _Refusal(f"changed after its scratch was moved: {refusal.reason}") from refusal
 
@@ -745,6 +761,15 @@ def run_whole_reap(
     ).run()
 
 
+def _no_open_files() -> OpenFiles:
+    """No open files: the count only names the verb, and the explicit run judges them itself.
+
+    Walking every process's descriptor table each interval is the expensive part on a loaded
+    host, and a count that is one too high costs one run of the verb that finds it kept.
+    """
+    return OpenFiles()
+
+
 def count_reapable(
     repo_root: Path, config: BranchesConfig, *, now_fn: Callable[[], float] = time.time
 ) -> int:
@@ -764,6 +789,7 @@ def count_reapable(
         own_worktree_fn=lambda: repo_root,
         process_cwds_fn=default_process_cwds,
         walk_budget_seconds=COUNT_WALK_BUDGET_SECONDS,
+        open_files_fn=_no_open_files,
     )
     return WholeReap(
         repo_root, seams, remote=config.remote, base_branch=base, branches=config
