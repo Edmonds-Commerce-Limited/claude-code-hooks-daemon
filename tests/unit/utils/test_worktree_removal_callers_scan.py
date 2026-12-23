@@ -44,6 +44,21 @@ EXEMPT: dict[str, str] = {
     "core/worktree_reaping.py::reap_worktree": (
         "the removal helper itself; every caller must call the gate (checked by this scan)"
     ),
+    "core/whole_worktree_reap.py::_reap": (
+        "the whole reap of a done worktree removes its ignored output by design, so the O10 "
+        "gate would refuse every reap; it covers that gate's reason itself: WholeReap._walk "
+        "reads the whole tree once, ignored directories included, never following a link, "
+        "and refuses a .git directory or file, a bare repository, a second filesystem or an "
+        "unfinished walk; untracked files not ignored keep it, and the tree is re-read after "
+        "the scratch moves. Pinned by TestANestedRepositoryInIgnoredOutputKeepsIt in "
+        "tests/unit/daemon/test_cli_worktree_reap_whole_review3.py, which "
+        "test_the_whole_reap_exemption_rests_on_its_walk_pins requires"
+    ),
+    "core/whole_worktree_reap.py::_reap_gone": (
+        "removes the registration of a worktree whose directory is already gone, so there is "
+        "no content for the gate to read; its HEAD passed the landed check and its reflog "
+        "was pinned first"
+    ),
     "utils/git_repo.py::worktree_remove_argv": (
         "builds the argv of an automatic removal and runs nothing; each caller is a site"
     ),
@@ -445,3 +460,26 @@ class TestEveryRemovalRouteIsGated:
         modules = _modules()
         stale = [name for name in ADVICE_READS if not advice_reads(modules.get(name, ""))]
         assert not stale, f"allow-listed files that no longer read the lists: {stale}"
+
+    def test_the_whole_reap_exemption_rests_on_its_walk_pins(self) -> None:
+        """The whole reap is exempt from the gate only while the tests of its walk exist.
+
+        Its walk is what covers the gate's reason (a repository hidden in ignored output); if
+        a pin is renamed or removed, the exemption goes with it until the pin is back.
+        """
+        pins = (
+            Path(__file__).resolve().parents[2]
+            / "unit"
+            / "daemon"
+            / "test_cli_worktree_reap_whole_review3.py"
+        ).read_text(encoding="utf-8")
+        required = (
+            "class TestANestedRepositoryInIgnoredOutputKeepsIt",
+            "def test_a_git_dir_inside_an_ignored_cache_keeps_the_worktree_and_is_named",
+            "def test_a_git_file_inside_an_ignored_cache_keeps_the_worktree_and_is_named",
+            "def test_a_bare_repository_inside_an_ignored_cache_keeps_the_worktree_and_is_named",
+            "def test_an_ignored_symlink_is_never_descended_and_its_target_survives",
+        )
+        missing = [name for name in required if name not in pins]
+        assert not missing, f"the whole reap's gate exemption has lost its walk pins: {missing}"
+        assert "WholeReap._walk" in EXEMPT["core/whole_worktree_reap.py::_reap"]

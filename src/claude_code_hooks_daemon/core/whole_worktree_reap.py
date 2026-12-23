@@ -183,6 +183,24 @@ def current_worktree() -> Path | None:
     return Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
 
 
+def _is_bare_repository(directory: Path) -> bool:
+    """True when ``directory`` has a bare repository's shape: a HEAD file, objects/ and refs/.
+
+    Links are not followed, so only what lies inside the worktree is read.
+    """
+    head = directory / "HEAD"
+    objects = directory / "objects"
+    refs = directory / "refs"
+    return (
+        head.is_file()
+        and not head.is_symlink()
+        and objects.is_dir()
+        and not objects.is_symlink()
+        and refs.is_dir()
+        and not refs.is_symlink()
+    )
+
+
 @dataclass
 class _Walk:
     newest: float = 0.0
@@ -653,7 +671,8 @@ class WholeReap:
                 if self._seams.device_of_fn(child) != root_device:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
                     raise _Refusal(f"{where} on another filesystem ({relative})")
-                if entry.name == ".git" and directory != root:
+                nested = entry.name == ".git" and directory != root
+                if nested or (entry.is_dir(follow_symlinks=False) and _is_bare_repository(child)):
                     if in_scratch:
                         top = child.relative_to(scratch).parts[0]
                         raise _Refusal(f"scratch entry holds a .git: {top}")
