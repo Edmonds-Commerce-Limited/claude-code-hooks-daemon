@@ -37,7 +37,14 @@ DESIGN-done-worktree-reap.md: sections 4 and 6, 11 (S2, S3, S4, S7), 12 and 13 (
 - A new entry written directly under `untracked/scratch/` is refused at write time, with the fix named:
   `scratch new <name> --ttl <limit>`. That is `scratch_unowned_entry` in block mode.
 - Anything already there is moved by the migration in section 6.
-- After the migration, the sweep deletes anything it finds outside the four folders, treating it as 24h.
+- After the migration, anything found outside the four folders is stamped on sight: moved into `ttl-24h/`
+  with the time it was found, the same move the migration makes, so it gets its full 24 hours. The sweep
+  never judges the root itself.
+  - This deviates from the first text, which had the sweep delete such an entry as 24h by ctime. A ctime
+    sweep would delete a live session's old directory that the migration had skipped. Reviewed and
+    approved on that ground.
+  - The move skips what the migration skips: an entry holding a `.git`, one with a process cwd inside,
+    and the old directory of any session seen in the last 24 hours. Each skip is named.
 
 ## 5. What is kept, and why that is not scratch judging
 
