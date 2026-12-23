@@ -108,6 +108,82 @@ class TestTheCountNeverWalksTheOpenFileTable:
         assert seen[0].open_files_fn() == OpenFiles()
 
 
+class TestANestedRepositoryInIgnoredOutputKeepsIt:
+    """The O10 gate's reason: an ignored cache can hold a repository with unpushed commits.
+
+    The whole reap removes ignored output by design, so it does not call that gate; its one
+    walk of the whole tree, ignored directories included, refuses any nested ``.git``.
+    """
+
+    def test_a_git_dir_inside_an_ignored_cache_keeps_the_worktree_and_is_named(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = add_done_worktree(repo)
+        nested = path / ".ansible" / "collections" / "pkg"
+        (nested / ".git").mkdir(parents=True)
+        (nested / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert line_for(out).startswith("KEEP"), out
+        assert "nested repository" in line_for(out)
+        assert (nested / ".git" / "HEAD").is_file()
+
+    def test_a_git_file_inside_an_ignored_cache_keeps_the_worktree_and_is_named(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = add_done_worktree(repo)
+        nested = path / ".ansible" / "collections" / "linked"
+        nested.mkdir(parents=True)
+        (nested / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n", encoding="utf-8")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert line_for(out).startswith("KEEP"), out
+        assert "nested repository" in line_for(out)
+        assert (nested / ".git").is_file()
+
+    def test_a_bare_repository_inside_an_ignored_cache_keeps_the_worktree_and_is_named(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = add_done_worktree(repo)
+        bare = path / ".ansible" / "mirror.git"
+        (bare / "objects").mkdir(parents=True)
+        (bare / "refs").mkdir()
+        (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert line_for(out).startswith("KEEP"), out
+        assert "nested repository" in line_for(out)
+        assert ".ansible/mirror.git" in line_for(out)
+        assert (bare / "HEAD").is_file()
+
+    def test_an_ignored_symlink_is_never_descended_and_its_target_survives(
+        self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = add_done_worktree(repo)
+        outside = tmp_path / "outside"
+        (outside / ".git").mkdir(parents=True)
+        (outside / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (path / ".ansible").mkdir()
+        (path / ".ansible" / "link").symlink_to(outside)
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert line_for(out).startswith("REAPED"), out
+        assert not path.exists()
+        assert (outside / ".git" / "HEAD").is_file()
+
+
 class TestPinExpiryDeletesOnlyPins:
     def test_a_ledger_entry_naming_a_branch_is_never_deleted_and_is_named(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
