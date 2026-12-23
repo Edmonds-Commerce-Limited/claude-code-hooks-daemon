@@ -62,7 +62,8 @@ _MODE_BLOCK: Final[str] = "block"
 _ROOT_PARTS: Final[tuple[str, ...]] = PurePosixPath(ProjectPath.SCRATCH_DIR).parts
 _EXEMPT_NAMES: Final[frozenset[str]] = frozenset({".gitignore"})
 _SESSION_DIR: Final[re.Pattern[str]] = re.compile(r"[0-9]{10}-s-([0-9]{8})-(.+)", re.ASCII)
-_ONE_DAY: Final[float] = TTL_FOLDERS["ttl-24h"]
+#: ``eval`` in command position: at the start, or after a separator.
+_EVAL: Final[re.Pattern[str]] = re.compile(r"(?:^|[;&|(\n]|\$\()\s*eval\s")
 
 _RULE = Rule(
     rule_id=RuleID.SCRATCH_UNOWNED_ENTRY,
@@ -216,12 +217,10 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         cwd = hook_input.get(HookInputField.CWD)
         if isinstance(cwd, str) and cwd:
             paths.extend(str(t) for t in directory_creating_targets(command, Path(cwd)))
-        placed = any(
-            (normal := _normalised(raw, cwd)) is not None and _split(normal) is not None
-            for raw in paths
-        )
+        # Advice only for a write the scans could not place: a mere mention (a message body,
+        # grep, echo) writes nothing. Code built at run time by eval is never placed at all.
         unplaced = ProjectPath.SCRATCH_DIR in command and (
-            bool(targets.unreadable or targets.unresolved) or not placed
+            bool(targets.unreadable or targets.unresolved) or _EVAL.search(command) is not None
         )
         return paths, unplaced
 
