@@ -47,6 +47,7 @@ def _run_with_holders(
     flush_fails: bool = False,
     refs_none: bool = False,
     always_progress: bool = False,
+    progress_at_ceiling: bool = False,
 ) -> tuple[DeletionReport, list[float | None]]:
     """``wip`` holds one file per name in ``covering`` plus ``slow.txt``.
 
@@ -115,6 +116,22 @@ def _run_with_holders(
 
         monkeypatch.setattr(branch_delete_decision, "_note_recorded", always)
         monkeypatch.setattr(branch_safety, "MAX_PROOF_SLICES", 40)
+    if progress_at_ceiling:
+        # Holders that keep moving: every check in a slice at the ceiling is new to the run,
+        # so the slice records progress for the branch although it still never settles.
+        real_note = branch_delete_decision._note_recorded
+        counter = {"n": 0}
+
+        def moving(key: tuple[str, str, str, str]) -> None:
+            run = branch_delete_decision._RUN.get()
+            assert run is not None
+            if run.budget is not None and run.budget >= CEILING:
+                counter["n"] += 1
+                key = (key[0], key[1], f"{key[2]}-moved-{counter['n']}", key[3])
+            real_note(key)
+
+        monkeypatch.setattr(branch_delete_decision, "_note_recorded", moving)
+        monkeypatch.setattr(branch_safety, "MAX_PROOF_SLICES", 40)
     report = delete_branches(
         world.work,
         ["wip"],
@@ -172,6 +189,19 @@ def test_the_slice_bound_ends_a_run_whatever_the_progress_accounting_says(
     assert "made no progress" not in detail, detail
     assert "2 unique commit(s), 0 merge(s), 3 holder(s)" in detail, detail
     assert "time" not in detail and "ceiling" not in detail, detail
+
+
+def test_a_branch_that_kept_recording_at_the_ceiling_gets_the_bound_wording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ceiling wording says nothing was recorded; a run that progressed there is not that."""
+    report, budgets = _run_with_holders(tmp_path, monkeypatch, ["a.txt"], progress_at_ceiling=True)
+    assert CEILING in budgets, budgets
+    detail = next(c.detail for c in report.classifications if c.name == "wip")
+    assert (
+        f"was not settled within this run's slice bound ({len(budgets)} slices)" in detail
+    ), detail
+    assert "ceiling" not in detail and "recorded nothing" not in detail, detail
 
 
 def test_a_large_batch_is_never_refused_for_its_size(tmp_path: Path) -> None:

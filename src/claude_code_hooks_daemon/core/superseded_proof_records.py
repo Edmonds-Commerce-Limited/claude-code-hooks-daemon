@@ -21,13 +21,13 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +140,7 @@ class ProofRecords:
             return
         live = set(live_tips)
         lock_path = self._path.with_name(self._path.name + ".lock")
-        scratch = self._path.with_name(self._path.name + f".{os.getpid()}.tmp")
+        scratch = unique_temp_path(self._path)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with lock_path.open("a", encoding="utf-8") as lock:

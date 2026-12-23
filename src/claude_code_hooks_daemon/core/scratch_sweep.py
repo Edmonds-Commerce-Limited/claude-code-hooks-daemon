@@ -103,6 +103,7 @@ from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASO
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
@@ -938,7 +939,8 @@ def _with_dependencies(
         deferred = (
             f"{unwalked[0]}{more} was not walked to the end and may point into an entry "
             "holding git data, so such entries are held this run; the CLI sweep "
-            "(`bin/hooks-daemon scratch-sweep`) handles them, so do not wait on the daemon pass"
+            f"(`{daemon_cli_command_for_docs('scratch-sweep')}`) handles them, so do not wait "
+            "on the daemon pass"
         )
     exposed = frozenset(
         row.name for row, pointers in judged if deferred and pointers.holds_git_data

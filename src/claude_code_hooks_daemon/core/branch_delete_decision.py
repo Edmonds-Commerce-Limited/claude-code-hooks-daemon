@@ -711,6 +711,9 @@ class ProofRun:
 
     unfinished: dict[str, SupersededOutOfTime] = field(default_factory=dict)
     recorded: int = 0
+    #: The branch tips (as judged) this slice recorded a check new to the run for: a branch
+    #: in it made progress, so a slice at the ceiling did not record nothing for it.
+    recorded_tips: set[str] = field(default_factory=set)
     #: How many times a branch's proof ran out of time at all, even when a later decision
     #: of the same run finished it: an earlier decision's verdict is then stale.
     cut: int = 0
@@ -819,6 +822,7 @@ def _note_recorded(key: tuple[str, str, str, str]) -> None:
             return
         run.session.checked.add(key)
     run.recorded += 1
+    run.recorded_tips.add(key[0])
 
 
 def _note_pairs(tip: str, refs: Iterable[str]) -> None:
@@ -1017,6 +1021,13 @@ def _decide_one(
                 )
                 exc.shape = _branch_shape(repo, judged, default_ref, holders)
             _note_unfinished(name, exc)
+            # The ceiling wording says the slice recorded nothing: it is true only of a branch
+            # this slice recorded no new check for (the run's own progress accounting).
+            ceiling_stop = (
+                None
+                if run_now is not None and judged in run_now.recorded_tips
+                else _ceiling_reached(proofs.total)
+            )
             return finish(
                 DeleteDecision(
                     name=name,
@@ -1029,7 +1040,7 @@ def _decide_one(
                         left=max(deadline - started, 0.0),
                         total=proofs.total,
                         progress=exc,
-                        ceiling=_ceiling_reached(proofs.total),
+                        ceiling=ceiling_stop,
                         bound_slices=bound_slices,
                     ),
                     unproven=True,
@@ -1491,16 +1502,10 @@ def _out_of_time_refusal(
 
     ``ceiling`` is set when the slice ran at the slice ceiling (``delete-branch`` grows a
     slice up to it): a slice that long recorded nothing, so a single holder check exceeds
-    it, and the refusal says so. It never blames a shared batch budget.
+    it, and the refusal says so. It never blames a shared batch budget. It wins over
+    ``bound_slices``: when the bound and the ceiling end the run on the same slice, the
+    ceiling is the more specific true reason.
     """
-    if bound_slices is not None:
-        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
-        return (
-            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
-            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
-            "is refused rather than looped on; run delete-branch again (it continues from its "
-            "records) or prove it another way"
-        )
     if ceiling is not None:
         shape = progress.shape if progress is not None and progress.shape else "shape not counted"
         return (
@@ -1509,6 +1514,14 @@ def _out_of_time_refusal(
             "and a re-run would stop here again; raise branches.delete.slice_ceiling_seconds "
             "(a project decision, since it lets one delete-branch run take longer) or prove "
             "it another way"
+        )
+    if bound_slices is not None:
+        shape = progress.shape if progress is not None and progress.shape else "shape not counted"
+        return (
+            f"{name} was not settled within this run's slice bound ({bound_slices} slices): "
+            f"its holder checks ({shape}) did not settle across the slices of this run, so it "
+            "is refused rather than looped on; run delete-branch again (it continues from its "
+            "records) or prove it another way"
         )
     if progress is not None and progress.total > 0:
         return (

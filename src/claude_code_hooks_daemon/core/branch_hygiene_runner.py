@@ -49,7 +49,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     apply_expired_scratch,
     project_config,
 )
-from claude_code_hooks_daemon.core.scratch_walk import CLI_SWEEP_ROUTE
+from claude_code_hooks_daemon.core.scratch_walk import cli_sweep_route
 from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_worktrees,
@@ -218,7 +218,7 @@ def run_summary(
         lead = "Scratch hygiene: " if not parts else ""
         parts.append(
             f"{lead}{len(stuck)} scratch {'entry' if len(stuck) == 1 else 'entries'} not judged "
-            f"this run and never removed ({capped_names(stuck, STUCK_NAME_CAP)}); {CLI_SWEEP_ROUTE}."
+            f"this run and never removed ({capped_names(stuck, STUCK_NAME_CAP)}); {cli_sweep_route()}."
         )
     if pruned:
         noun = "registration" if len(pruned) == 1 else "registrations"
