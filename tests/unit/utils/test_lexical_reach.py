@@ -171,3 +171,20 @@ def test_an_unsplittable_segment_is_skipped_not_raised(
     project: tuple[Path, ProtectedFileIndex],
 ) -> None:
     assert _reach(project, "grep -r 'unclosed CLAUDE") is None
+
+
+def test_the_body_of_a_shell_c_is_read_as_commands(
+    project: tuple[Path, ProtectedFileIndex],
+) -> None:
+    root, _index = project
+    assert _reach(project, "bash -c 'grep -r raw CLAUDE'") == _PATTERNS[0]
+    assert _reach(project, f'sh -c "cd {root}/CLAUDE && grep -R raw Plan"') == _PATTERNS[0]
+    assert _reach(project, "bash -c \"bash -c 'grep -r raw CLAUDE'\"") == _PATTERNS[0]
+    assert _reach(project, "bash -c 'grep -r raw sub'") is None
+
+
+def test_a_cd_inside_a_shell_c_body_moves_only_that_shell(
+    project: tuple[Path, ProtectedFileIndex],
+) -> None:
+    assert _reach(project, "bash -c 'cd sub' && grep -r raw sub") is None
+    assert _reach(project, "bash -c 'cd sub' && grep -r raw ../CLAUDE") is None

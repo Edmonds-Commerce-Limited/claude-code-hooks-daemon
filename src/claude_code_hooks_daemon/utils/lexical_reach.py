@@ -42,6 +42,11 @@ from claude_code_hooks_daemon.utils.protected_file_index import ExemptHook, Prot
 from claude_code_hooks_daemon.utils.recursive_search import runs_a_program
 from claude_code_hooks_daemon.utils.resolution_failure import ResolutionFailedError
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.simple_commands import (
+    SHELL_INTERPRETERS,
+    nested_command_strings,
+    simple_commands,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +63,8 @@ _ARCHIVE_FLAG: Final[re.Pattern[str]] = re.compile(r"^(?:-[A-Za-z]*a[A-Za-z]*|--
 _OPTION_PREFIX: Final[str] = "-"
 _PATH_SEPARATOR: Final[str] = "/"
 _CHANGE_DIRECTORY: Final[str] = "cd"
+#: Deepest chain of shells handing code to shells whose bodies are read as commands.
+_MAX_NESTED_SHELLS: Final[int] = 8
 
 #: Read each file named; a directory yields nothing.
 _FILE_READERS: Final[frozenset[str]] = frozenset(
@@ -355,11 +362,36 @@ def lexical_reach_from(
     a file found under a directory that the caller confirmed safe (encrypted at rest).
     A glob matching such a file by name is still reported.
     """
+    return _reach_within(command, cwd, index, is_exempt, program_operands, 0)
+
+
+def _reach_within(
+    command: str,
+    cwd: str | None,
+    index: ProtectedFileIndex,
+    is_exempt: ExemptHook | None,
+    program_operands: bool,
+    depth: int,
+) -> Reach | None:
+    """:func:`lexical_reach_from`, with the code a shell is handed read as commands too.
+
+    The body of a ``bash -c '...'`` starts where the shell that runs it is, and what it
+    moves is the child's own, so it never changes the directory the later segments see.
+    """
     current = cwd
     for segment in _segments(command):
-        found, current = _segment_reach(segment, current, index, is_exempt, program_operands)
+        found, after = _segment_reach(segment, current, index, is_exempt, program_operands)
         if found is not None:
             return found
+        if depth < _MAX_NESTED_SHELLS:
+            for simple in simple_commands(segment, known_verbs=SHELL_INTERPRETERS):
+                for body in nested_command_strings(simple):
+                    found = _reach_within(
+                        body, current, index, is_exempt, program_operands, depth + 1
+                    )
+                    if found is not None:
+                        return found
+        current = after
     return None
 
 

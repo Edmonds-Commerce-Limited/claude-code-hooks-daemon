@@ -401,7 +401,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             # Plan 00614 round 6: a placement or scan that could not finish is a
             # finding, as in the secret guard; it never reaches the advisory route.
             logger.exception("quarantine_artefact_read_guard: placing the command's words failed")
-            return _give_up(
+            # A literal artefact path is judged on its own, whatever else in the command
+            # could not be placed, so its own deny wins in either order.
+            return self._literal_finding(hook_input) or _give_up(
                 self._effective_globs(), _UNPLACED_DETAIL, DenyCause.WORD_PLACEMENT_UNRESOLVED
             )
         except shell_expansion.SpanNestingTooDeepError:
@@ -431,6 +433,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
 
     def _literal_finding_or_advisory(self, hook_input: dict[str, Any], reason: str) -> _Matched:
         """The literal artefact path in a Bash command whose full scan gave up, else an advisory."""
+        return self._literal_finding(hook_input) or _Matched(_NOT_JUDGED_PATTERN, reason)
+
+    def _literal_finding(self, hook_input: dict[str, Any]) -> _Matched | None:
+        """What a Bash command's literal artefact paths reach, judged apart from any word that
+        could not be placed, else None."""
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
@@ -458,7 +465,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             reached = self._indexed_reach(command, hook_input)
             if reached is not None:
                 return _Matched(reached, reached)
-        return _Matched(_NOT_JUDGED_PATTERN, reason)
+        return None
 
     def _indexed_reach(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """An artefact the index places under an operand, with no walk (GitHub #994 review).
