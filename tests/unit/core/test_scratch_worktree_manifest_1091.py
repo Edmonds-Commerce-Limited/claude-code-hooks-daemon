@@ -176,6 +176,23 @@ class TestPathsAndLines:
         assert "tab" in out
         assert "line 1" in out
 
+    def test_a_relative_worktree_path_is_refused_and_not_judged(
+        self, gp: GitProject, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        one, two = _add(gp, "wt-one"), _add(gp, "wt-two")
+        a = _file(one, "a.md")
+        b = _file(two, "b.md")
+        # From the worktrees' parent the relative name WOULD resolve to wt-one: it is still refused.
+        monkeypatch.chdir(gp.tree.base)
+        manifest = _manifest(gp, "wt-one\ta.md", f"{two}\tb.md")
+        code = _run(_args(gp, manifest))
+        out = capsys.readouterr().out
+        assert code == 1
+        assert a.exists()
+        assert not b.exists()
+        assert "refused: line 1: worktree path must be absolute" in out
+        assert len(_events(gp)) == 1
+
     def test_the_same_worktree_twice_refuses_the_second_and_names_the_first(
         self, gp: GitProject, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -213,6 +230,24 @@ class TestBudget:
         assert str(remaining) in out
         assert f"re-run the rest: scratch retire --worktree-manifest {remaining}" in out
         assert remaining.read_text().splitlines() == [f"{two}\tb.md", f"{three}\tc.md"]
+
+    def test_an_existing_remaining_file_is_never_overwritten(
+        self, gp: GitProject, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        one, two = _add(gp, "wt-one"), _add(gp, "wt-two")
+        _file(one, "a.md")
+        b = _file(two, "b.md")
+        manifest = _manifest(gp, f"{one}\ta.md", f"{two}\tb.md")
+        remaining = Path(f"{manifest}.remaining")
+        earlier = b"an earlier run's rest\tkeep.md\n"
+        remaining.write_bytes(earlier)
+        code = _run(_args(gp, manifest), budget_clock=_Clock(calm=2))
+        captured = capsys.readouterr()
+        assert code == 1
+        assert b.exists()
+        assert remaining.read_bytes() == earlier
+        assert "re-run the manifest from line 2" in captured.err
+        assert "re-run the rest:" not in captured.out
 
 
 class TestDryRun:
