@@ -70,3 +70,37 @@ On the first run after the upgrade:
   the hold's time limits.
 - `.scratch-keep`.
 - The ctime clock.
+
+## 8. The reviewer's round, answered
+
+Every answer below is mechanical; none judges an entry. Each has one test, with an injected clock and a
+real temporary tree.
+
+01. **Age is the time the sweep first saw the entry, not its mtime.** A small first-seen record per entry
+    path catches a `mv`, a `cp -p` or a `tar -x` that keeps an old mtime. The sweep removes an entry when
+    its first-seen time is past its folder's limit. Answers point 5.
+02. **One session directory per UTC day.** It is `ttl-24h/s-<YYYYMMDD>-<session id>`. A session lasting
+    days gets a fresh directory each day, and the SessionStart and prompt lines print today's path. So a
+    long session never loses the directory it is writing in. Answers point 1.
+03. **An entry that is, or holds at its top level, a `.git` is never removed or moved.** The sweep and the
+    migration name it and leave it to the worktree rule. No walk is needed: it is one lstat. S5 refuses
+    creating one. Answers point 2.
+04. **The release gate clone moves to `<worktree_root>/gate-<version>`.** RELEASING.md's last step
+    removes it. Answers point 3.
+05. **The upgrade notes say it plainly.** On a checkout shared by a container and a host, both sides'
+    runners sweep one scratch, and work there is kept only as long as its declared limit. Answers point 4.
+06. **`ttl-1m` is shorter than one agent turn.** This is flagged to the owner, not decided here. The
+    recommendation is a floor of `ttl-5m`. Answers point 6.
+07. **The migration runs on an announced date.** The SessionStart line names it at least one session ahead.
+    As a one-off, the migration skips an entry with a process cwd inside and names it. Answers point 7.
+08. **Concurrency and links:** an entry already gone (ENOENT) counts as success. A symlink entry is
+    removed as a link, never followed. The removal stays on one filesystem and never descends a mount.
+    Answers point 8.
+09. **`scratch.sweep.auto_apply` is obsolete.** The time-limit sweep ignores it, and SessionStart and
+    `config-validate` say the key is obsolete and may be removed. `scratch.sweep_root` set to anything but
+    the default is refused, with the fix named. Answers point 9.
+10. **Every text that names a scratch path moves in the same release.** That covers the CLAUDE.md block,
+    agent briefs and docs, the SessionStart frame and the issue-report path rule. A docs test fails on any
+    `untracked/scratch/<name>` path without a time-limit folder. Answers point 10.
+11. **The `R-SCRATCH-CAP` block is retired.** A cap that refuses creation is the old fault again. The
+    count line stays in the SessionStart report as information only. Answers point 11.
