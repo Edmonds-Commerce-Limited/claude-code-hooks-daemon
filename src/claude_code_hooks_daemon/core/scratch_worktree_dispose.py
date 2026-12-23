@@ -56,7 +56,7 @@ from claude_code_hooks_daemon.core.scratch_retire import (
     held_description,
     judge_scratch_root,
 )
-from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME, is_session_dir_name
 from claude_code_hooks_daemon.core.scratch_sweep import (
     EntryRow,
     SweepReport,
@@ -739,9 +739,26 @@ def _on_disk_problem(root: Path, session: str, entry: str) -> str:
             return f"the {kind} is a link: never followed or removed"
         if kind == "session directory" and not stat.S_ISDIR(info.st_mode):
             return "not a session directory"
+        if kind == "entry" and stat.S_ISDIR(info.st_mode) and _holds_record(place):
+            # A session record makes it a session directory, whatever its name: never whole.
+            return "a session directory, see #1073"
     if not path_is_relative_to((directory / entry).resolve(), root.resolve()):
         return "resolves outside this worktree's scratch"
     return ""
+
+
+def _holds_record(directory: Path) -> bool:
+    """True when ``directory`` holds a session record (any kind of entry by that name)."""
+    try:
+        os.lstat(directory / MANIFEST_NAME)
+    except FileNotFoundError as exc:
+        log_and_continue(logger, exc, reason="no session record", level=logging.DEBUG)
+        return False
+    except OSError as exc:
+        # Unreadable is not proof of absence: treat it as holding one, so it is kept.
+        log_and_continue(logger, exc, reason="session record unreadable, kept")
+        return True
+    return True
 
 
 def _named_targets(

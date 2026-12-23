@@ -16849,9 +16849,10 @@ def build_parser() -> argparse.ArgumentParser:
         "named on the command line is removed, once nothing in it has changed for five "
         "minutes (--now waives that); the TTL sweep never removes it. Naming is your value "
         'call: it overrides "covered by no proof" and nothing else, so a tracked reference, '
-        "a live, protected or stuck entry, a keep marker, a repository, a link and content "
-        "that looks like credentials still refuse. With --worktree an entry is a top-level "
-        "name or <session>/<entry>. Removal is final: there "
+        "a live, protected or stuck entry, a keep marker, a repository, an entry that is "
+        "itself a link, a session directory and content that looks like credentials still "
+        "refuse; links inside a named entry are removed as links, never followed. With "
+        "--worktree an entry is a top-level name or <session>/<entry>. Removal is final: there "
         "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(

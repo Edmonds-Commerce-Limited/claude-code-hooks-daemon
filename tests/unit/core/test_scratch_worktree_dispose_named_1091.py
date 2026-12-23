@@ -2,8 +2,9 @@
 
 Plain content in a worktree's scratch is kept unless it is named. Naming is the caller's value
 call: it overrides "covered by no proof" and nothing else, so a tracked reference, a live,
-protected or stuck entry, a keep marker, a repository, a link and content that looks like
-credentials still refuse.
+protected or stuck entry, a keep marker, a repository, an entry that is itself a link, a
+session directory and content that looks like credentials still refuse. Links inside a named
+entry are removed as links, never followed.
 """
 
 from __future__ import annotations
