@@ -126,9 +126,16 @@ def is_racy(checks: Iterable[tuple[str, int, int, int]], walk_time: float) -> bo
     )
 
 
-def _decode(raw: object) -> PointerRecord | None:
+@dataclass(frozen=True)
+class Damaged:
+    """The outcome of reading data that cannot be trusted: nothing is proven, walk live."""
+
+    reason: str
+
+
+def _decode(raw: object) -> PointerRecord | Damaged:
     if not isinstance(raw, dict):
-        return None
+        return Damaged("a pointer record is not an object")
     try:
         return PointerRecord(
             checks=tuple(
@@ -146,9 +153,29 @@ def _decode(raw: object) -> PointerRecord | None:
         )
     except (KeyError, TypeError, ValueError, IndexError) as exc:
         log_and_continue(
-            logger, exc, reason="a pointer record is damaged: ignored", level=logging.DEBUG
+            logger,
+            exc,
+            reason="a pointer record is damaged: it proves nothing, the entry is walked live",
+            level=logging.WARNING,
         )
-        return None
+        return Damaged(f"a pointer record is damaged: {type(exc).__name__}")
+
+
+def _read_file(path: Path) -> object | Damaged:
+    """The decoded JSON of ``path``; ``{}`` when there is no file, :class:`Damaged` when unreadable."""
+    try:
+        decoded: object = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{path} unreadable: every entry is walked live",
+            level=logging.WARNING,
+        )
+        return Damaged(f"{path} unreadable: {type(exc).__name__}")
+    return decoded
 
 
 class PointerRecords:
@@ -157,33 +184,36 @@ class PointerRecords:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._records: dict[str, dict[str, PointerRecord]] = {}
+        self._damaged: list[str] = []
         self._loaded = False
+
+    @property
+    def damaged(self) -> tuple[str, ...]:
+        """What was read as damaged (the file, or ``root: name`` of a record): never a proof."""
+        self._load()
+        return tuple(self._damaged)
 
     def _load(self) -> None:
         if self._loaded:
             return
         self._loaded = True
-        try:
-            loaded = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason=f"{self.path} unreadable: every entry is walked live",
-                level=logging.INFO,
-            )
+        loaded = _read_file(self.path)
+        if isinstance(loaded, Damaged):
+            self._damaged.append(str(self.path))
             return
         if not isinstance(loaded, dict):
             return
         for root, entries in loaded.items():
             if not isinstance(entries, dict):
                 continue
-            decoded = {str(name): _decode(raw) for name, raw in entries.items()}
-            self._records[str(root)] = {
-                name: record for name, record in decoded.items() if record is not None
-            }
+            kept: dict[str, PointerRecord] = {}
+            for name, raw in entries.items():
+                decoded = _decode(raw)
+                if isinstance(decoded, Damaged):
+                    self._damaged.append(f"{root}: {name}")
+                else:
+                    kept[str(name)] = decoded
+            self._records[str(root)] = kept
 
     def lookup(
         self, root: str, name: str, now: float, lstat: LstatFn = os.lstat
