@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.core import scratch_retire
+from claude_code_hooks_daemon.core.scratch_own_plain import remove_inventory
 from claude_code_hooks_daemon.core.scratch_worktree_dispose import (
     DisposeResult,
     dispose_worktree_scratch,
@@ -129,7 +130,8 @@ class TestNamedPlainEntriesGo:
         keep.write_text("y\n")
         name = f"{session.name}/note.md"
         result = _named(gp, worktree, name, own_session=_SESSION_ID)
-        assert not result.refused
+        # The session directory itself is still reported as kept (it is the caller's own).
+        assert any(line.entry == name and line.disposed for line in result.lines)
         assert not note.exists()
         assert keep.exists()
         assert session.exists()
@@ -166,12 +168,16 @@ class TestNamingNeverOverrides:
         run = _scratch(worktree) / "run"
         (run / "repo").mkdir(parents=True)
         git(run / "repo", "init", "-q", "-b", "main")
+        commit_file(run / "repo", "notes.txt", "mine only\n")
         (run / "note.md").write_text("x\n")
         result = _named(gp, worktree, "run")
         assert result.refused
         assert (run / "note.md").exists()
 
-    def test_a_link_inside_the_entry_is_kept(self, gp: GitProject, worktree: Path) -> None:
+    def test_a_link_inside_the_entry_is_unlinked_and_never_followed(
+        self, gp: GitProject, worktree: Path
+    ) -> None:
+        # As on the session route (#1050), a link is plain content: it goes, its target stays.
         outside = gp.tree.outside_dummy("precious.txt", b"mine")
         run = _scratch(worktree) / "run"
         run.mkdir(parents=True)
@@ -179,7 +185,7 @@ class TestNamingNeverOverrides:
         (run / "door").symlink_to(outside)
         _named(gp, worktree, "run")
         assert outside.read_bytes() == b"mine"
-        assert (run / "note.md").exists()
+        assert not run.exists()
 
     def test_a_keep_marker_keeps_the_entry(self, gp: GitProject, worktree: Path) -> None:
         run = _scratch(worktree) / "run"
@@ -388,11 +394,9 @@ class TestR5OnlyTheJudgedNodesGo:
         run = _scratch(worktree) / "run"
         run.mkdir(parents=True)
         (run / "old.md").write_text("x\n")
-        real = scratch_retire.remove_inventory
-
         def add_then_remove(base: Path, nodes: Sequence[Any]) -> Any:
             (base / "run" / "late.md").write_text("added late\n")
-            return real(base, nodes)
+            return remove_inventory(base, nodes)
 
         monkeypatch.setattr(scratch_retire, "remove_inventory", add_then_remove)
         result = _named(gp, worktree, "run")
@@ -443,7 +447,7 @@ class TestSessionDirectoriesAndRecords:
     ) -> None:
         session = _session(worktree)
         (_scratch(worktree) / record).write_text("x")
-        top = _named(gp, worktree, record)
+        top = _named(gp, worktree, record, own_session=_SESSION_ID)
         assert "refused: session record" in _line(top, record)
         assert (_scratch(worktree) / record).exists()
         inner = f"{session.name}/{record}"
