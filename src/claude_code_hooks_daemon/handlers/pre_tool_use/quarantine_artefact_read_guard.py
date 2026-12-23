@@ -214,6 +214,7 @@ _GLOB_CHARACTERS: Final[str] = "*?["
 _MAX_NESTED_SHELLS: Final[int] = 8
 _AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
 _REDIRECT_MARKER: Final[str] = ">"
+_CAT_VERBS: Final[frozenset[str]] = frozenset({_AMBIGUOUS_WRITE_VERB})
 
 
 class _UnplacedOperandsError(Exception):
@@ -632,8 +633,13 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
                 if not verb_pattern.search(segment):
                     continue
-                if verb == _AMBIGUOUS_WRITE_VERB and _REDIRECT_MARKER in segment:
-                    # `cat > file <<EOF ...` AUTHORS the file; not a reveal.
+                if (
+                    verb == _AMBIGUOUS_WRITE_VERB
+                    and _REDIRECT_MARKER in segment
+                    and not _cat_names_a_file(segment)
+                ):
+                    # `cat > file <<EOF ...` AUTHORS the file: only stdin or a
+                    # heredoc feeds it. A cat that names a file operand reads it.
                     continue
                 # `find_protected_mention_strict`, not the plain heuristic
                 # variant: an ordinary glob like `docs/*.md` must not deny a
@@ -886,6 +892,24 @@ def _unknown_directory_globs(form: str) -> list[str]:
         for match in _VARIABLE_DIRECTORY_GLOB.finditer(form)
         if unquoted[match.end() - 1] in _GLOB_CHARACTERS
     ]
+
+
+def _cat_names_a_file(segment: str) -> bool:
+    """Whether a ``cat`` in ``segment`` has a file operand, so that it reads rather than authors.
+
+    Option words, a lone ``-`` (stdin) and redirections with their targets are not file
+    operands; after ``--`` every word is one.
+    """
+    for command in simple_commands(segment, known_verbs=_CAT_VERBS):
+        if command.verb != _AMBIGUOUS_WRITE_VERB:
+            continue
+        options_ended = False
+        for operand in command.file_operands:
+            if not options_ended and operand == "--":
+                options_ended = True
+            elif options_ended or not (operand.startswith("-")):
+                return True
+    return False
 
 
 def _segments(command: str, depth: int = 0) -> list[str]:
