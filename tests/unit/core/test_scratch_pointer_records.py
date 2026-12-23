@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 
@@ -138,6 +140,64 @@ def test_a_damaged_file_means_no_records(tmp_path: Path, content: str) -> None:
     path.write_text(content)
 
     assert PointerRecords(path).lookup("r", "e", 1.0) is None
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_damaged_record_is_reported_and_walked_live_while_a_sound_one_still_holds(
+    tmp_path: Path, entry: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "records.json"
+    _store(tmp_path, entry).save(1000.0)
+    saved = json.loads(path.read_text())
+    saved[str(tmp_path)]["broken"] = {"ino": 1}
+    path.write_text(json.dumps(saved))
+
+    records = PointerRecords(path)
+    with caplog.at_level(logging.DEBUG):
+        proven = records.lookup(str(tmp_path), "broken", 1001.0)
+        sound = records.lookup(str(tmp_path), "entry", 1001.0)
+
+    assert proven is None, "no proof is taken from a damaged record"
+    assert sound is not None
+    assert records.damaged == (f"{tmp_path}: broken",)
+    assert any("damaged" in message for message in _warnings(caplog))
+
+
+@pytest.mark.parametrize("content", ["not json", None], ids=["bad-json", "not-a-file"])
+def test_an_unreadable_file_is_reported_and_no_entry_is_proven(
+    tmp_path: Path, entry: Path, caplog: pytest.LogCaptureFixture, content: str | None
+) -> None:
+    path = tmp_path / "records.json"
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_text(content)
+
+    records = PointerRecords(path)
+    with caplog.at_level(logging.DEBUG):
+        proven = records.lookup(str(tmp_path), "entry", 1001.0)
+
+    assert proven is None
+    assert records.damaged == (str(path),)
+    assert any("unreadable" in message for message in _warnings(caplog))
+
+
+def test_a_new_record_is_kept_after_a_damaged_file_and_replaces_it(
+    tmp_path: Path, entry: Path
+) -> None:
+    path = tmp_path / "records.json"
+    path.write_text("not json")
+    records = PointerRecords(path)
+    records.store(str(tmp_path), "entry", _record(tmp_path, entry, entry / "deep", at=1000.0))
+    records.save(1000.0)
+
+    again = PointerRecords(path)
+
+    assert again.lookup(str(tmp_path), "entry", 1001.0) is not None
+    assert again.damaged == ()
 
 
 def test_an_unwritable_file_is_logged_and_not_raised(tmp_path: Path, entry: Path) -> None:
