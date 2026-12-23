@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     worktree_blocker_groups,
 )
 from claude_code_hooks_daemon.core.branch_rescue import landing_targets
+from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
     EvacuationMatch,
@@ -84,7 +85,11 @@ from claude_code_hooks_daemon.core.scratch_worktree_release import (
 )
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
-from claude_code_hooks_daemon.core.worktree_side import stale_tracking_refs
+from claude_code_hooks_daemon.core.worktree_side import (
+    gone_unique_commit_reason,
+    stale_tracking_refs,
+    unique_commit_reason,
+)
 from claude_code_hooks_daemon.core.worktree_side_guard import (
     SAFE_PRUNE_COMMAND,
     missing_registered_record,
@@ -94,7 +99,10 @@ from claude_code_hooks_daemon.core.worktree_side_guard import (
 )
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     SUBCOMMAND_SEPARATOR_CHARS,
@@ -537,7 +545,7 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     (
         rf"{_GIT_INVOCATION}worktree[ \t]+remove\b",
         "git worktree remove deletes the worktree's ignored files, and with --force its "
-        "modified and untracked files and any commit only its HEAD holds",
+        "modified and untracked files and any commit only its HEAD or its reflog holds",
     ),
     # An alias defined on the command line names a subcommand no rule here knows:
     # `git -c alias.co=checkout co f.txt` is `git checkout f.txt`, under a name of its own.
@@ -615,16 +623,22 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`git worktree remove` deletes the worktree directory. Even without `--force` git "
     "deletes its IGNORED files (scratch notes, reports, patches), and `--force` also "
     "deletes modified and untracked files. Forced or not, a clean worktree on a detached "
-    "HEAD is removed too, and any commit that only that HEAD holds is orphaned.\n\n"
+    "HEAD is removed too, and any commit that only that HEAD holds is orphaned. The "
+    "worktree's reflog goes with it, so a commit made there and then left (a detached HEAD, "
+    "an amend, a rebase) is lost the same way.\n\n"
     "It is ALLOWED when nothing would be lost: `git status --porcelain` is empty (forced "
     "form), every ignored entry matches a `branches.cleanup_after_merge.regenerable` glob "
     "(`untracked/scratch/` never does) or is a `worktree_create` copy-mode seeded file "
     "byte-identical to its source in the main checkout (a copy that differs, or whose "
     "source is gone, blocks and is named as differing from its source), and the HEAD is held by a branch, tag "
-    "or remote-tracking ref the same command does not delete.\n\n"
+    "or remote-tracking ref the same command does not delete, and so is every commit its "
+    "reflog names, unless that commit's change has landed or a recorded no-value vote covers "
+    "it.\n\n"
     "To proceed: commit or push the work on the lane's branch, move each listed path to a "
     "tracked home, or delete it deliberately, then retry with a plain "
-    "`git worktree remove <path>`.\n\n"
+    "`git worktree remove <path>`. For a commit only the reflog holds, tag it, or, when the "
+    f"worktree's own work has landed, run `{whole_reap_command('<name>')}`, which removes the "
+    "worktree and keeps such commits for 14 days.\n\n"
     "A recursive `rm` (`rm -rf`, `rm -fr`, `rm -r`, `rm --recursive`) of a registered "
     "worktree, or of a directory holding one, is the same removal and is judged the same "
     "way, each affected worktree named, also behind `sudo`, `env`, `command`, `timeout`, "
@@ -950,6 +964,19 @@ def _rm_covers(command: str, cwd: Path, target: Path) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _RemovedRecord:
+    """A registration a removal deletes, whose HEAD reflog and per-worktree refs go with it."""
+
+    #: The worktree, or the repository when ``gone``: where git is asked.
+    directory: Path
+    path: Path
+    branch: str | None
+    #: The label its HEAD is held under, so a HEAD already refused is not reported twice.
+    head_label: str
+    gone: bool = False
+
+
 class _ForceRemovalJudge:
     """Judges every forced branch delete and worktree removal in one command as a whole."""
 
@@ -960,6 +987,10 @@ class _ForceRemovalJudge:
         self._namespaces = ALL_HOLDERS if self._judge_worktrees else REMOTE_HOLDERS
         self._held: dict[str, list[_HeldTip]] = {}
         self._unheld: list[_HeldTip] = []
+        self._records: list[_RemovedRecord] = []
+        self._live: dict[Path, LiveReads] = {}
+        #: Per worktree, the commits the HEAD proof found saved: never compared a second time.
+        self._saved: dict[Path, frozenset[str]] = {}
         self._worktree_losses: list[str] = []
         self._command = ""
         self._deletable: list[str] = []
@@ -977,7 +1008,7 @@ class _ForceRemovalJudge:
             _Unverifiable: When the tracking refs cannot be listed.
         """
         if directory not in self._stale:
-            stale = stale_tracking_refs(directory, Timeout.GIT_CONTEXT, LiveReads(directory))
+            stale = stale_tracking_refs(directory, Timeout.GIT_CONTEXT, self._live_reads(directory))
             if isinstance(stale, str):
                 raise _Unverifiable(f"what holds commits in {directory} could not be read: {stale}")
             self._stale[directory] = frozenset(stale)
@@ -1066,6 +1097,15 @@ class _ForceRemovalJudge:
                     f"{missing.record.head}`, then push the tag",
                 )
             )
+            self._records.append(
+                _RemovedRecord(
+                    directory=directory,
+                    path=missing.record.path,
+                    branch=missing.record.branch,
+                    head_label=f"worktree `{missing.record.path}` HEAD",
+                    gone=True,
+                )
+            )
             return
         # Runs inside judge()'s deadline: the status and its retry get what remains of it.
         regenerable = self._branches.cleanup_after_merge.regenerable
@@ -1097,6 +1137,53 @@ class _ForceRemovalJudge:
                 advice=f"hold it with a tag: `git -C {path} tag <name>`, then push the tag",
             )
         )
+        self._records.append(
+            _RemovedRecord(
+                directory=path,
+                path=path,
+                branch=_git_line(path, "symbolic-ref", "-q", "--short", "HEAD"),
+                head_label=f"worktree `{path}` HEAD",
+            )
+        )
+
+    def _prove_records(self) -> None:
+        """Refuse a removal whose record is the only holder of a commit its HEAD does not reach.
+
+        A commit made on a detached HEAD and then left is named by the HEAD reflog alone, and
+        the removal deletes that reflog. The check every other removal route makes, inside the
+        same deadline; what it cannot read counts as a loss.
+        """
+        refused = {held.label for held in self._unheld}
+        for record in self._records:
+            if record.head_label in refused:
+                continue
+            reason = self._record_reason(record)
+            if reason is not None:
+                self._worktree_losses.append(
+                    f"worktree `{record.path}`: {reason}. Keep such a commit with "
+                    f"`git -C {record.directory} tag <name> <commit>`, then push the tag; or, "
+                    f"when the worktree's own work has landed, remove it with "
+                    f"`{whole_reap_command(record.path.name)}`, which keeps these commits for "
+                    "14 days"
+                )
+
+    def _record_reason(self, record: _RemovedRecord) -> str | None:
+        """Why deleting ``record`` could lose a commit, or None when it cannot."""
+        conceded = conceded_removal_fn(record.directory, self._branches)
+        saved = self._saved.get(record.directory, frozenset())
+        check = gone_unique_commit_reason if record.gone else unique_commit_reason
+        return check(
+            record.directory,
+            record.path,
+            timeout=Timeout.GIT_CONTEXT,
+            live_heads_fn=self._live_reads(record.directory),
+            covered_fn=lambda sha: sha in saved or conceded(sha, record.branch) is not None,
+            landed_on=landing_targets(record.directory, self._branches) or (),
+        )
+
+    def _live_reads(self, directory: Path) -> LiveReads:
+        """The remote's heads as read from ``directory``, asked once for the whole judgement."""
+        return self._live.setdefault(directory, LiveReads(directory))
 
     def _prove(self) -> None:
         """Move every held tip no surviving ref contains onto ``_unheld``."""
@@ -1150,6 +1237,8 @@ class _ForceRemovalJudge:
             chain,
             targets,
         )
+        if unlanded == []:
+            self._saved[held.directory] = frozenset(chain)
         return unlanded == []
 
     def _describe(self, held: _HeldTip) -> str:
@@ -1202,6 +1291,7 @@ class _ForceRemovalJudge:
     def _verdict(self, typed_note: str | None) -> tuple[str, str] | None:
         """The verdict on everything added so far: None when nothing would be lost."""
         self._prove()
+        self._prove_records()
         losses = [
             *self._worktree_losses,
             *(self._describe(h) for h in self._unheld),
@@ -4275,8 +4365,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "| `git worktree remove [--force]` "
             "| ALLOWED when nothing would be lost: every ignored entry matches a "
             "`branches.cleanup_after_merge.regenerable` glob or is a copy-mode seeded file "
-            "identical to its source in the main checkout, the HEAD is held by a surviving "
-            "ref, and when forced the status is clean. Otherwise denied "
+            "identical to its source in the main checkout, the HEAD and every commit its "
+            "reflog names are held by a surviving ref (or landed), and when forced the status "
+            "is clean. Otherwise denied "
             "(R-GIT-WORKTREE-REMOVE-FORCE), listing each path to commit, push or delete |\n"
             "| `rm -rf` / `rm -r` of a registered worktree or of a directory holding one "
             "| Judged exactly like `git worktree remove` of each worktree it reaches "

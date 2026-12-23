@@ -747,7 +747,8 @@ _CLEAR_ROUTE_ADVICE = (
     "branch, push, and merge. Remove leftovers that are only agent logs, caches or "
     f"generated output with `rm` in a separate command (at most {RM_PATH_LIMIT} paths per "
     "`rm`), then run a plain `git worktree remove <path>`: it is allowed only when nothing "
-    "would be lost, and R-GIT-WORKTREE-REMOVE-FORCE names any path that still blocks it."
+    "would be lost, and R-GIT-WORKTREE-REMOVE-FORCE names any path, or any commit only the "
+    "worktree's reflog holds, that still blocks it."
 )
 
 #: The agent action for each KEEP reason the clear route does not cover, in print order.

@@ -1013,13 +1013,62 @@ def unique_commit_reason(
     admin = found.stdout.strip()
     if found.returncode != 0 or not admin:
         return "its git directory could not be read"
+    return _unique_admin_commit(
+        repo,
+        Path(admin),
+        timeout=timeout,
+        live_heads_fn=live_heads_fn,
+        covered_fn=covered_fn,
+        landed_on=landed_on,
+    )
+
+
+def gone_unique_commit_reason(
+    repo: Path,
+    recorded: Path,
+    *,
+    timeout: float,
+    live_heads_fn: LiveHeadsFn,
+    covered_fn: Callable[[str], bool] | None = None,
+    landed_on: Sequence[str] = (),
+) -> str | None:
+    """:func:`unique_commit_reason` for a registration whose directory ``recorded`` is gone.
+
+    Its admin entry is all that is left to read, found by the path git recorded.
+    """
+    common = read_common_git_dir(repo, lambda cwd, *argv: run_git(cwd, *argv, timeout=timeout))
+    if common is None:
+        return "the git common dir could not be read"
+    names = _admin_names_for(recorded, common)
+    if len(names) != 1:
+        return f"no single worktree admin entry names {recorded}"
+    return _unique_admin_commit(
+        repo,
+        common / _WORKTREES_DIR / names[0],
+        timeout=timeout,
+        live_heads_fn=live_heads_fn,
+        covered_fn=covered_fn,
+        landed_on=landed_on,
+    )
+
+
+def _unique_admin_commit(
+    repo: Path,
+    admin: Path,
+    *,
+    timeout: float,
+    live_heads_fn: LiveHeadsFn,
+    covered_fn: Callable[[str], bool] | None,
+    landed_on: Sequence[str],
+) -> str | None:
+    """The one judgement behind both callers above, on the admin entry ``admin``."""
     try:
-        commits = _admin_commits(repo, Path(admin), timeout, lambda _calls: timeout)
+        commits = _admin_commits(repo, admin, timeout, lambda _calls: timeout)
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"worktree_side: the record of {worktree} could not be read, so it is kept",
+            reason=f"worktree_side: the record {admin} could not be read, so it is kept",
         )
         return f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
     if not commits:
