@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
+
+from claude_code_hooks_daemon.core.scratch_ttl import sweep_scratch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ECHD_CAPTURE = (
@@ -62,6 +65,83 @@ def test_a_linked_worktree_captures_into_the_main_checkout(tmp_path: Path) -> No
 
     assert capture.parent == main / "untracked" / "scratch" / "ttl-60m"
     assert not (linked / "untracked").exists()
+
+
+def test_a_capture_still_being_written_after_an_hour_outlives_a_sweep(tmp_path: Path) -> None:
+    """The stamp of an open capture is when the command STARTED: a long gate must not lose it."""
+    scratch = tmp_path / "untracked" / "scratch"
+    with subprocess.Popen(
+        [str(ECHD_CAPTURE), "2"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "CLAUDE_PROJECT_DIR": str(tmp_path)},
+    ) as helper:
+        assert helper.stdin is not None and helper.stdout is not None
+        helper.stdin.write("early\n")
+        helper.stdin.flush()
+        deadline = time.monotonic() + 20
+        while not list(scratch.glob("ttl-*/*command-output-*")):
+            assert time.monotonic() < deadline, "no capture file appeared"
+            time.sleep(0.02)
+
+        report = sweep_scratch(scratch, now=time.time() + 70 * 60)
+
+        assert report.removed == ()
+        helper.stdin.write("late\n")
+        helper.stdin.close()
+        shown = helper.stdout.read()
+        assert helper.wait(timeout=20) == 0
+
+    (capture,) = scratch.glob("ttl-60m/*")
+    assert _STAMPED.match(capture.name), capture.name
+    assert capture.read_text(encoding="utf-8") == "early\nlate\n"
+    assert str(capture) in shown
+    assert list(scratch.glob("ttl-24h/*")) == []
+
+
+def test_a_main_checkout_that_cannot_take_the_capture_leaves_it_in_this_one(
+    tmp_path: Path,
+) -> None:
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    (main / ".git" / "worktrees" / "linked").mkdir(parents=True)
+    (main / "untracked").write_text("a file, not a folder\n", encoding="utf-8")
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {main}/.git/worktrees/linked\n", encoding="utf-8")
+
+    capture, _out = _capture_in(linked)
+
+    assert capture.parent == linked / "untracked" / "scratch" / "ttl-60m"
+
+
+def test_another_repository_at_the_main_path_is_not_written_to(tmp_path: Path) -> None:
+    """On the other side of a shared checkout the same path can be a different project."""
+    other = tmp_path / "main"
+    linked = tmp_path / "linked"
+    (other / ".git").mkdir(parents=True)
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {other}/.git/worktrees/linked\n", encoding="utf-8")
+
+    capture, _out = _capture_in(linked)
+
+    assert capture.parent == linked / "untracked" / "scratch" / "ttl-60m"
+    assert not (other / "untracked").exists()
+
+
+def test_without_a_clock_the_name_carries_no_stamp(tmp_path: Path) -> None:
+    """A stamp of 0 is already expired; an unstamped entry is aged by its last write."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "date").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (tools / "date").chmod(0o755)
+    project = tmp_path / "project"
+    project.mkdir()
+
+    capture, _out = _capture_in(project, {"PATH": f"{tools}:/usr/bin:/bin"})
+
+    assert capture.parent == project / "untracked" / "scratch" / "ttl-60m"
+    assert capture.name.startswith("command-output-")
 
 
 def test_a_worktree_whose_main_checkout_is_not_here_captures_locally(tmp_path: Path) -> None:

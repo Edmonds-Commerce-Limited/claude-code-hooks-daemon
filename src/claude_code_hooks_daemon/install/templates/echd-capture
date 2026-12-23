@@ -30,7 +30,8 @@
 # Capture directory precedence:
 #   1. $ECHD_CAPTURE_DIR                      (explicit override)
 #   2. untracked/scratch/ttl-60m of the MAIN checkout of $CLAUDE_PROJECT_DIR
-#      (inside a daemon project; the scratch sweep removes a capture after an hour)
+#      (inside a daemon project; the scratch sweep removes a capture an hour after
+#      its command ended)
 #   3. a fresh private dir under ${TMPDIR:-/tmp} (last resort, via mktemp -d)
 
 set -uo pipefail
@@ -38,6 +39,7 @@ set -uo pipefail
 _PREVIEW_LINES=20
 _MODE="tail"
 _LABEL=""
+_finished=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -70,22 +72,30 @@ done
 if [ -n "${ECHD_CAPTURE_DIR:-}" ]; then
     _dir="$ECHD_CAPTURE_DIR"
 elif [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-    _root="$CLAUDE_PROJECT_DIR"
+    _scratch="$CLAUDE_PROJECT_DIR/untracked/scratch"
     # A linked worktree's .git is a FILE naming <main>/.git/worktrees/<name>. The sweep
-    # owns one scratch per repository, the main checkout's. A main checkout that is not
-    # here (the other side of a shared checkout) leaves the capture in this one.
-    if [ -f "$_root/.git" ] && IFS= read -r _gitdir < "$_root/.git"; then
+    # owns one scratch per repository, the main checkout's. That folder existing here is
+    # what proves <main> is this repository: on the other side of a shared checkout the
+    # same path can be another project's.
+    if [ -f "$CLAUDE_PROJECT_DIR/.git" ] && IFS= read -r _gitdir < "$CLAUDE_PROJECT_DIR/.git"; then
         _gitdir="${_gitdir#gitdir: }"
         case "$_gitdir" in
             /*) ;;
-            *) _gitdir="$_root/$_gitdir" ;;
+            *) _gitdir="$CLAUDE_PROJECT_DIR/$_gitdir" ;;
         esac
         _main="${_gitdir%/.git/worktrees/*}"
-        if [ "$_main" != "$_gitdir" ] && [ -d "$_main/.git" ]; then
-            _root="$_main"
+        if [ "$_main" != "$_gitdir" ] && [ -d "$_gitdir" ]; then
+            if mkdir -p "$_main/untracked/scratch/ttl-24h" && [ -w "$_main/untracked/scratch/ttl-24h" ]; then
+                _scratch="$_main/untracked/scratch"
+            else
+                echo "echd-capture: the main checkout $_main cannot take the capture — keeping it in this one" >&2
+            fi
         fi
     fi
-    _dir="$_root/untracked/scratch/ttl-60m"
+    # Written in ttl-24h, moved to ttl-60m when the stream ends: a command that runs past
+    # an hour would otherwise have its open capture swept from under it.
+    _dir="$_scratch/ttl-24h"
+    _finished="$_scratch/ttl-60m"
 else
     # Last resort, and the only rung in a world-writable directory. A FIXED
     # name there is a redirect target: `mkdir -p` follows a pre-existing
@@ -115,10 +125,17 @@ if [ -n "$_LABEL" ]; then
 fi
 
 # Unique capture filename. `date +%s` + PID keep it collision-free without any
-# randomness source. The leading time is the stamp the scratch sweep reads; the
+# randomness source. The leading time is the stamp the scratch sweep reads; without a
+# clock it is left out, and the sweep ages the file by its last write instead. The
 # `command-output-` stem is what the preview footer and tooling look for.
-_stamp="$(date +%s 2>/dev/null || echo 0)"
-_capture="$_dir/${_stamp}-command-output-${_safe_label}$$.txt"
+_capture_name() {
+    local now
+    if now="$(date +%s)"; then
+        printf '%s-' "$now"
+    fi
+    printf 'command-output-%s%s.txt' "$_safe_label" "$$"
+}
+_capture="$_dir/$(_capture_name)"
 
 # Write the FULL stream to the capture file, counting nothing here (we count
 # from the file afterwards, so the preview and totals are always consistent).
@@ -127,6 +144,14 @@ _capture="$_dir/${_stamp}-command-output-${_safe_label}$$.txt"
 if ! cat > "$_capture"; then
     echo "echd-capture: failed to write capture file $_capture — output not captured" >&2
     exit 1
+fi
+if [ -n "$_finished" ]; then
+    _moved="$_finished/$(_capture_name)"
+    if mkdir -p "$_finished" && mv "$_capture" "$_moved"; then
+        _capture="$_moved"
+    else
+        echo "echd-capture: the capture stays in $_dir for 24 hours" >&2
+    fi
 fi
 
 _total_lines="$(wc -l < "$_capture" | tr -d '[:space:]')"
