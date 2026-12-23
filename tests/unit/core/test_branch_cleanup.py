@@ -574,18 +574,19 @@ class TestCleanSweep:
         assert not path.exists()
         assert report.deleted == ("feat",)
 
-    def test_removes_a_worktree_holding_top_level_cache_output(
+    def test_keeps_a_worktree_holding_top_level_cache_output(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """A known regenerable top-level directory goes with a default-proven worktree."""
+        """Branch cleanup deletes no leftovers: `worktree-reap --reap --whole` removes this one."""
         _merged(repo, "feat")
         _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "__pycache__").mkdir()
         (path / "__pycache__" / "x.pyc").write_bytes(b"x")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.removed_worktrees == (path,)
-        assert not path.exists()
+        assert report.removed_worktrees == ()
+        assert (path / "__pycache__" / "x.pyc").exists()
+        assert any(line.startswith("feat") and "__pycache__" in line for line in report.skipped)
 
     def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
         self, repo: Path, tmp_path: Path
