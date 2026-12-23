@@ -109,7 +109,24 @@ Design note v2: a done worktree is reaped whole (owner Q50, 2026-12-23). v1 was 
     - S8, an abnormal exit is covered. A session that ends without WorktreeRemove (measured: an aborted headless
       session left its hook-made worktree registered) is caught by section 8's sweep. After the release, one
       observed session must show WorktreeRemove firing on a clean exit: an acceptance check, not a blocker.
-12. REVIEW OF SECTION 11 (reviewer's attack, binding for the red round) \[T<n>\]:
+12. THE DRAIN IS AUTOMATIC (owner, 2026-12-23: "who cleans up the archive?"). This section overrides sections 4,
+    6 and 11's S2 wherever they differ. Nothing in the hold waits for a person.
+    - D1, expiry runs on its own. The prompt-time hygiene runner (`core/branch_hygiene_runner.py`, once per
+      interval) deletes every held entry past `hold_ttl_days` (default 14), along with its refs/reaped pins, on every
+      run. It runs whatever `scratch.sweep.auto_apply` says, because it deletes only what has already served its
+      hold. Each run is bounded by count and time and resumes on the next one. `purge-held` stays only as a way to
+      clear the hold sooner.
+    - D2, the sealed hold expires too. It uses `sealed_ttl_days` (default 30). The coordinator's pool line names it
+      7 days before. Then it is deleted automatically, with only names logged. The owner can restore or purge sooner.
+    - D3, a full hold never blocks the cleanup. When full, the oldest held entries are deleted first (each with a
+      `scratch-hold-evicted` event) until the new batch fits. Only a single batch larger than the whole hold refuses,
+      and that is named.
+    - D4, the end state of every class: an entry is deleted (by its proof now, or by the hold's expiry later),
+      restored by someone, or kept because it is real work (unmerged commits, uncommitted changes, a live process, a
+      `.scratch-keep` marker). No entry is kept for ever merely because nothing judged it.
+    - D5, required tests: expiry deletes with auto_apply false; the sealed hold expires; a full hold evicts the
+      oldest and holds the new batch; the expiry run's budget resumes.
+13. REVIEW OF SECTION 11 (reviewer's attack, binding for the red round) \[T<n>\]:
     - T1, S1 meets the path guards. Every guard that judges a path by the session's own project root must accept the
       main checkout's scratch root explicitly, with a red test per guard: project_containment
       (R-WRITE-OUTSIDE-PROJECT-ROOT), subagent_worktree_write_guard (R-SUBAGENT-CROSS-WORKTREE-WRITE), and every rule
