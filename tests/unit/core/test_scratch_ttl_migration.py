@@ -67,6 +67,31 @@ class TestWhatMoves:
         assert _names(main / "ttl-24h" / f"{_NOW}-notes") == ["from-main.txt"]
         assert _names(main / "ttl-24h" / f"{_NOW}-notes-2") == ["from-worktree.txt"]
 
+    def test_an_empty_directory_already_at_the_target_name_is_never_replaced(
+        self, tmp_path: Path
+    ) -> None:
+        # A plain rename onto an EMPTY directory replaces it silently; the claim must not.
+        main = tmp_path / "main-scratch"
+        _write(main / "x" / "mine.txt")
+        (main / "ttl-24h" / f"{_NOW}-x").mkdir(parents=True)
+        inode = os.lstat(main / "ttl-24h" / f"{_NOW}-x").st_ino
+
+        migrate_scratch(main, (), now=float(_NOW), process_cwds=())
+
+        assert os.lstat(main / "ttl-24h" / f"{_NOW}-x").st_ino == inode
+        assert _names(main / "ttl-24h" / f"{_NOW}-x") == []
+        assert _names(main / "ttl-24h" / f"{_NOW}-x-2") == ["mine.txt"]
+
+    def test_a_file_already_at_the_target_name_is_never_replaced(self, tmp_path: Path) -> None:
+        main = tmp_path / "main-scratch"
+        _write(main / "x", "new\n")
+        _write(main / "ttl-24h" / f"{_NOW}-x", "already here\n")
+
+        migrate_scratch(main, (), now=float(_NOW), process_cwds=())
+
+        assert (main / "ttl-24h" / f"{_NOW}-x").read_text(encoding="utf-8") == "already here\n"
+        assert (main / "ttl-24h" / f"{_NOW}-x-2").read_text(encoding="utf-8") == "new\n"
+
     def test_an_entry_already_in_a_ttl_folder_is_left_exactly_as_it_is(
         self, tmp_path: Path
     ) -> None:
@@ -202,6 +227,23 @@ class TestWhatIsSkippedAndNamed:
         assert not live.exists()
         assert later.skipped == ()
         assert f"{_NOW + 3600}-{live.name}" in _names(main / "ttl-24h")
+
+    def test_a_cwd_given_as_the_real_path_is_found_through_a_symlinked_root(
+        self, tmp_path: Path
+    ) -> None:
+        # /proc/<pid>/cwd is a REAL path; the configured root may run through a link.
+        real = tmp_path / "real-workspace"
+        _write(real / "scratch" / "busy" / "f.txt")
+        linked = tmp_path / "workspace"
+        linked.symlink_to(real)
+        main = linked / "scratch"
+
+        report = migrate_scratch(
+            main, (), now=float(_NOW), process_cwds=(real / "scratch" / "busy",)
+        )
+
+        assert (real / "scratch" / "busy").is_dir()
+        assert report.skipped == ((main / "busy", "a process has its working directory inside"),)
 
     def test_skips_never_stop_the_rest(self, tmp_path: Path) -> None:
         main = tmp_path / "main-scratch"
