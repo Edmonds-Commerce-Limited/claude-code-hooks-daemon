@@ -11,6 +11,8 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 
+from claude_code_hooks_daemon.core.scratch_walk import Node
+
 #: A node of this name, of any kind, at the top of an entry or session directory
 #: pins it for ever (R15; ``scratch_verdict.marker_keeps``).
 KEEP_MARKER = ".scratch-keep"
@@ -68,3 +70,9 @@ class Judgement:
     ttl_hold_proofs: tuple[Proof, ...] = ()
     #: The reasons of the ladder behind :attr:`ttl_hold`: why the entry would be that, if due.
     ttl_hold_reasons: tuple[str, ...] = ()
+    #: For UNCERTAIN (or a TTL-held UNCERTAIN): every node of an entry that is plain content
+    #: (only files, links and directories, no repository, one filesystem), as judged. Only
+    #: ``scratch retire`` acts on it, for the caller's own session (GitHub #1050).
+    plain_nodes: tuple[Node, ...] = ()
+    #: For UNCERTAIN: why the entry is NOT plain content, or "" when it is.
+    plain_why: str = ""

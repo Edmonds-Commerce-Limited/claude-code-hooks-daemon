@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/permission-modes.md
-fetched_at: '2026-12-22T07:46:55.763815+00:00'
+fetched_at: '2026-12-22T21:58:30.099169+00:00'
 fidelity: converted
-source_sha256: 3f0126be1b49a29fdaaad60328b4678660bff355110ada39a91f845bc7c87dbf
+source_sha256: dd6ba78066cd9bb9ca14683400f95b7a14fc1e6bab04239f946bdd8e16f18632
 licence: unreviewed
 stale_after: '2027-03-22'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -599,6 +599,10 @@ Pushing to any branch of the repository you're working in and creating a pull re
 ### Reads outside the working directories
 
 In auto mode, Claude reads files outside your [working directories](https://code.claude.com/docs/en/permissions.md#working-directories) without a prompt by default, apart from files on [network paths](https://code.claude.com/docs/en/permissions.md#network-paths). To make Claude's file tools refuse reads outside your working directories, set [`permissions.blockReadsOutsideWorkingDirectories`](https://code.claude.com/docs/en/settings-reference#permissions-blockreadsoutsideworkingdirectories) to `true`.
+
+### Have Claude ask before using a connector tool
+
+In auto mode, Claude can use a [connector](https://code.claude.com/docs/en/mcp.md#use-mcp-servers-from-claude-ai) tool without asking, even if you set it to **Needs approval**. To have Claude ask first in [cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web.md) you start, set the tool to **Always ask** in your [connector settings](https://claude.ai/customize/connectors), if available.
 
 ### Boundaries you state in conversation
 

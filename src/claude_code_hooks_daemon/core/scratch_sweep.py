@@ -127,11 +127,14 @@ def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     if not inputs.cwds:
         return NO_CWDS_NOTE
     if inputs.unreadable_pids:
-        count = len(inputs.unreadable_pids)
-        return (
-            f"{count} process(es) whose working directory could not be read, "
-            f"first pid {inputs.unreadable_pids[0]}"
+        pids = inputs.unreadable_pids
+        named = ", ".join(
+            f"pid {pid} ({inputs.process_names.get(pid, '?')})"
+            for pid in pids[:MAX_NAMED_UNREADABLE_PIDS]
         )
+        hidden = len(pids) - MAX_NAMED_UNREADABLE_PIDS
+        more = f" and {hidden} more" if hidden > 0 else ""
+        return f"{len(pids)} process(es) whose working directory could not be read: {named}{more}"
     return ""
 
 
@@ -218,7 +221,11 @@ P3_BUDGET_NOTE = "the P3 hashing budget ran out: later files were not hashed and
 
 @dataclass(frozen=True)
 class EntryRow:
-    """One entry's line of the report. Holds no node list."""
+    """One entry's line of the report.
+
+    The only per-node data it carries is :attr:`plain_nodes`, set on an UNCERTAIN entry of
+    plain content and empty on every other row.
+    """
 
     name: str
     kind: NodeKind
@@ -263,6 +270,15 @@ class EntryRow:
     #: True when the row is due by its maximum lifetime alone (:attr:`EntryAge.lifetime_only`):
     #: the apply step re-checks such an entry against unreadable processes of our own.
     lifetime_only: bool = False
+    #: :attr:`Judgement.plain_nodes` / :attr:`Judgement.plain_why`: the inventory of an
+    #: UNCERTAIN entry of plain content, and why one is not. Read only by ``scratch retire``
+    #: (GitHub #1050); the sweep holds such an entry whatever they say.
+    plain_nodes: tuple[Node, ...] = ()
+    plain_why: str = ""
+    #: False for an entry a scoped run (GitHub #1051) only walked for git pointers. Its
+    #: verdict is a placeholder: :func:`pending_verdict` reads it as STUCK whatever it says,
+    #: so a caller that forgets the scope still acts on nothing.
+    judged: bool = True
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -270,7 +286,12 @@ class EntryRow:
 
 
 def pending_verdict(row: EntryRow) -> Verdict:
-    """The verdict an action would act on: a TTL-held row's ``ttl_hold``, else its verdict."""
+    """The verdict an action would act on: a TTL-held row's ``ttl_hold``, else its verdict.
+
+    An unjudged row (:attr:`EntryRow.judged` False) is STUCK, whatever its fields say.
+    """
+    if not row.judged:
+        return Verdict.STUCK
     return row.ttl_hold if row.ttl_hold is not None else row.verdict
 
 
@@ -374,6 +395,7 @@ def run_sweep(
     ignore_pids: frozenset[int] = frozenset(),
     priority_session: str | None = None,
     priority_budget: Callable[[], WalkBudget] | None = None,
+    scoped_entries: frozenset[str] | None = None,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -419,11 +441,25 @@ def run_sweep(
     three times one budget) and walks the session twice. Only ``scratch retire``
     sets it.
 
+    ``scoped_entries`` (with ``priority_session``) names the children of that session
+    directory to judge; nothing else is judged (GitHub #1051). Every other entry, and
+    every other session directory, is still walked, but only for the git pointers that
+    could lead into a judged entry: it gets a STUCK placeholder row, no liveness, no
+    git classification and no sub-report. The root-wide inputs (tracked files,
+    references, the session directory's own holds, pointers, an unread pointer or
+    an unwalked entry) are computed as for the whole root, so no protection is dropped.
+
     Raises:
-        ValueError: only one of ``priority_session`` and ``priority_budget`` is given.
+        ValueError: only one of ``priority_session`` and ``priority_budget`` is given, or
+            ``scoped_entries`` is given without ``priority_session`` or with ``resume_from``
+            (a scoped run never reads or moves the sweep's walk cursor).
     """
     if (priority_session is None) != (priority_budget is None):
         raise ValueError("priority_session and priority_budget are given together or not at all")
+    if scoped_entries is not None and priority_session is None:
+        raise ValueError("scoped_entries needs the priority_session that holds them")
+    if scoped_entries is not None and resume_from is not None:
+        raise ValueError("a scoped run never takes the sweep's walk cursor (resume_from)")
     return _run(
         sweep_root,
         _Context(
@@ -441,6 +477,7 @@ def run_sweep(
             ignore_pids,
             priority_session,
             priority_budget,
+            scoped_entries,
         ),
         hash_budget or HashBudget(),
         None,
@@ -467,6 +504,14 @@ class _Context:
     #: The top-level entry walked first and on budgets of its own (see run_sweep).
     priority: str | None = None
     priority_budget: Callable[[], WalkBudget] | None = None
+    #: The priority session's children judged; None: every entry is (see run_sweep).
+    scope: frozenset[str] | None = None
+
+    def judges(self, name: str, container: _Container | None) -> bool:
+        """True when entry ``name`` of this root is judged, False when only walked for pointers."""
+        if self.scope is None:
+            return True
+        return container is not None and name in self.scope
 
     def own_budgets(
         self, name: str, container: _Container | None
@@ -534,7 +579,7 @@ def _run(
         for name in listing.value
         if name not in sweep_root.skip and not (container and container_file(name))
     ]
-    births = _entry_births(root, names, notes)
+    births = _entry_births(root, [name for name in names if ctx.judges(name, container)], notes)
     # Only the top-level root reports progress: a line per session directory is noise.
     progress = ctx.progress if container is None else None
     start = resume_from
@@ -549,24 +594,29 @@ def _run(
         already_spent = bool(budget.spent_reason)
         own = ctx.own_budgets(name, container)
         entry_budget, entry_hashing = own if own is not None else (budget, hashing)
-        judged_by_name[name] = _judge_entry(
-            root,
-            resolved_root,
-            relative_root,
-            name,
-            _clock(name, ttl_hours, config.max_lifetime_hours, now, container, births[name]),
-            entry_budget,
-            inputs,
-            scandir,
-            _EntryGit(
-                project_git,
-                None if tracked is None else tracked.get(name, ()),
-                entry_hashing,
-                references.for_entry(name),
-                ctx.classify_young_repos,
-            ),
-            filing,
-        )
+        if ctx.judges(name, container):
+            judged_by_name[name] = _judge_entry(
+                root,
+                resolved_root,
+                relative_root,
+                name,
+                _clock(name, ttl_hours, config.max_lifetime_hours, now, container, births[name]),
+                entry_budget,
+                inputs,
+                scandir,
+                _EntryGit(
+                    project_git,
+                    None if tracked is None else tracked.get(name, ()),
+                    entry_hashing,
+                    references.for_entry(name),
+                    ctx.classify_young_repos,
+                ),
+                filing,
+            )
+        else:
+            judged_by_name[name] = _walked_for_pointers(
+                root, resolved_root, name, now, entry_budget, scandir
+            )
         if own is None and not already_spent and budget.spent_reason and index + 1 < len(order):
             # The entry that spent the budget is retried only once the walk wraps
             # round, so one entry too large for a run cannot stall the cursor.
@@ -585,7 +635,7 @@ def _run(
         for row in rows:
             inherit = dependencies.deferred if row.name in unwalked else ""
             identity = _splits(root, row)
-            if identity is not None:
+            if identity is not None and (ctx.scope is None or row.name == ctx.priority):
                 held = _container_holds(
                     root,
                     row.name,
@@ -1273,6 +1323,49 @@ def _judge_entry(
         idle_seconds=age.age_seconds,
         released_by_finished=released,
         releasable_worktrees=releasable,
+        plain_nodes=judgement.plain_nodes,
+        plain_why=judgement.plain_why,
+    )
+    return row, _entry_pointers(root, resolved_root, name, walk)
+
+
+#: What an entry a scoped sweep only walked reads as: held, and never acted on.
+UNJUDGED_REASON = "not judged: outside the entries this run judges (walked for git pointers only)"
+
+
+def _walked_for_pointers(
+    root: Path,
+    resolved_root: Path,
+    name: str,
+    now: float,
+    budget: WalkBudget,
+    scandir: ScandirFn,
+) -> tuple[EntryRow, _Pointers]:
+    """Walk entry ``name`` for its git pointers alone (a scoped sweep, GitHub #1051).
+
+    No liveness, age, git or reference reading: the entry is a STUCK placeholder, so nothing
+    acts on it, and its pointers still protect (or, unread or unwalked, hold) the entries
+    that are judged. The walk and its budget are the ones a judged entry gets.
+    """
+    walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
+    stats = walk.value
+    row = EntryRow(
+        name=name,
+        kind=stats.kind,
+        verdict=Verdict.STUCK,
+        reasons=(UNJUDGED_REASON,),
+        proofs=(),
+        repository=RepositoryMarker.UNKNOWN,
+        git_markers=stats.git_markers,
+        walk_complete=walk.complete,
+        directories=stats.directories,
+        files=stats.files,
+        bytes=stats.bytes,
+        age_hours=0.0,
+        due=False,
+        uncovered=(),
+        uncovered_count=0,
+        judged=False,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
 
@@ -1423,7 +1516,9 @@ def _render_filing(ordered: list[EntryRow], *, max_listed: int) -> list[str]:
 def _row_json(row: EntryRow) -> dict[str, Any]:
     document: dict[str, Any] = {}
     for key, value in vars(row).items():
-        if isinstance(value, enum.Enum):
+        if key == "plain_nodes":
+            document["plain_node_count"] = len(value)
+        elif isinstance(value, enum.Enum):
             document[key] = value.value
         elif isinstance(value, tuple):
             document[key] = [item.value if isinstance(item, enum.Enum) else item for item in value]

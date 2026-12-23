@@ -25,8 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, open_dir
+from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_fs_ops import ClaimRefused
 from claude_code_hooks_daemon.core.scratch_session import (
     is_session_dir_name,
     is_session_dir_of,
@@ -147,7 +148,7 @@ def run_scratch_deletion(
         except OSError as exc:
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
-        held = _held_reason(path, info.st_mode, name, in_use, root)
+        held = held_reason(path, info.st_mode, name, in_use, root)
         if held:
             skipped.append((name, held))
             continue
@@ -201,9 +202,7 @@ def run_scratch_deletion(
     return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
 
 
-def _held_reason(
-    path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path
-) -> str:
+def held_reason(path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path) -> str:
     """Why ``path`` must not be deleted now; "" when nothing holds it.
 
     A keep marker counts only from ``path`` itself up to ``root``, the root being swept.

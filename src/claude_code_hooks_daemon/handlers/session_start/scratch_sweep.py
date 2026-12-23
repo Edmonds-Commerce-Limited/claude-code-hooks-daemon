@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig
+from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig, ScratchConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.utils.git_sync import current_branch
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_hold_store import HoldListing
     from claude_code_hooks_daemon.core.scratch_inventory import InventoryReading
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,21 @@ def _caps_config(project_root: Path) -> ScratchCapsConfig:
     return config.scratch.caps
 
 
+def _held_share(project_root: Path) -> HoldListing | None:
+    """The hold store's share, read-only, from the main checkout; ``None`` without a store."""
+    # The hold store loads when a session starts, not when the daemon does.
+    from claude_code_hooks_daemon.core.scratch_hold_store import hold_limits_of, project_held_share
+
+    try:
+        scratch = Config.load_or_default(Config.project_config_path(project_root)).scratch
+    except (OSError, ValueError) as exc:
+        logger.info("hold limits: config unreadable (%s); using defaults", type(exc).__name__)
+        scratch = ScratchConfig()
+    project = GitRepo.resolve_for(project_root)
+    main = project.main_worktree_root() if project is not None else project_root
+    return project_held_share(main, hold_limits_of(scratch))
+
+
 def _problem_lines(reading: InventoryReading, now: float) -> list[str]:
     inventory = reading.inventory
     if inventory is None:
@@ -115,15 +131,24 @@ def _problem_lines(reading: InventoryReading, now: float) -> list[str]:
 
 
 def render_inventory_report(
-    reading: InventoryReading, caps: ScratchCapsConfig, *, now: float
+    reading: InventoryReading,
+    caps: ScratchCapsConfig,
+    *,
+    now: float,
+    held: HoldListing | None = None,
 ) -> list[str]:
     """The SessionStart scratch report, from the cached inventory only.
 
     Silent when the inventory is complete, fresh, has nothing due to file, no
     archive about to expire and every cap below warn; never silent when the
-    inventory is missing, unreadable, incomplete or stale.
+    inventory is missing, unreadable, incomplete or stale. ``held`` is the hold
+    store's share: shown next to the cap lines when the report speaks, and on its own
+    when the store is full; it never counts in a cap.
     """
+    from claude_code_hooks_daemon.core.scratch_hold_store import hold_status_lines
+
     lines = _problem_lines(reading, now)
+    held_lines = [] if held is None else [f"   {line}" for line in hold_status_lines(held)]
     inventory = reading.inventory
     if inventory is None:
         return lines
@@ -140,7 +165,7 @@ def render_inventory_report(
     cap_report = inventory_caps(inventory, caps)
     over = cap_report.at_or_above(CapLevel.WARN)
     if not (lines or overdue or expiring or over):
-        return []
+        return held_lines if held is not None and held.full else []
     verdicts = Counter(entry.verdict for entry in inventory.entries)
     counts = ", ".join(f"{verdict} {count}" for verdict, count in sorted(verdicts.items()))
     lines.append(f"{_ICON} Scratch entries by verdict: {counts or 'none'}")
@@ -160,7 +185,7 @@ def render_inventory_report(
             f"(warn {check.warn}, block {check.block}){enforced}; run "
             f"`{daemon_cli_command_for_docs('housekeeping', '--run', 'scratch-sweep-apply')}`."
         )
-    return lines
+    return [*lines, *held_lines]
 
 
 def sweep_action_required(reading: InventoryReading, caps: ScratchCapsConfig) -> bool:
@@ -258,7 +283,12 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
         command = daemon_cli_command_for_docs("scratch", "new")
         project_root = self._get_project_root()
         reading = read_inventory(inventory_path(project_root))
-        report = render_inventory_report(reading, _caps_config(project_root), now=time.time())
+        report = render_inventory_report(
+            reading,
+            _caps_config(project_root),
+            now=time.time(),
+            held=_held_share(project_root),
+        )
         _start_refresh(project_root)
         return AdvisoryResult(
             decision=Decision.ALLOW,

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -30,6 +30,9 @@ from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.spend_ledger import read_agent_meta
 from claude_code_hooks_daemon.utils.transcript_tail import resolve_agent_transcript
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_reject import RejectStore
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +77,15 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
         """Hand the stop to the recorder core; always allow."""
         from claude_code_hooks_daemon.core.branch_block import default_lookups
         from claude_code_hooks_daemon.core.branch_reject import (
-            RejectStore,
+            RejectRefusedError,
             ReviewStop,
-            main_checkout,
             read_review_transcript,
             record_review_stop,
+        )
+        from claude_code_hooks_daemon.core.branch_reject_store import (
+            resolve_store_path,
+            session_store,
+            store_repository,
         )
 
         session_id = _text(hook_input, HookInputField.SESSION_ID)
@@ -101,11 +108,27 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
                 reply=_text(hook_input, _REPLY_FIELD),
             )
             facts = read_review_transcript(transcript)
-            store = RejectStore(
-                main_checkout(self._project_root()) / self._branches.reject.state_dir
-            )
-            # Only a vote-3 complete consults these: its cited work must resolve.
-            lookups = default_lookups(self._project_root(), None)
+            # The requesting store comes from the pointer the binder filed in the
+            # session's own store, never from the transcript, which the reviewer can
+            # rewrite; the transcript's first turn must then hash to that store's request.
+            root = self._project_root()
+            session = session_store(root, self._branches)
+            pointer = session.read_pointer(agent_id)
+            if pointer is None:
+                self._warn_if_stranded(facts.first_user_text, session, "no pointer was filed")
+                store = session
+                repo = root
+            else:
+                try:
+                    store = resolve_store_path(pointer.store, root, self._branches)
+                    repo = store_repository(store)
+                except RejectRefusedError:
+                    self._warn_if_stranded(facts.first_user_text, session, "its pointer is refused")
+                    raise
+            logger.info("branch-reject verdict recorder: recording in store %s", store.root)
+            # Only a vote-3 complete consults these: its cited work must resolve, in the
+            # repository that holds the request.
+            lookups = default_lookups(repo, None)
             outcome = record_review_stop(store, stop, facts, now=time.time(), lookups=lookups)
             logger.info("branch-reject reviewer stop: %s", outcome)
         # A recorder must never block a stop: strict mode turns a crash into a deny,
@@ -118,6 +141,28 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
                 level=logging.WARNING,
             )
         return BlockingResult(decision=Decision.ALLOW)
+
+    @staticmethod
+    def _warn_if_stranded(first_user_text: str | None, session: RejectStore, why: str) -> None:
+        """Log a vote whose prompt names another store the recorder cannot reach.
+
+        Nothing is recorded either way; the warning only makes the stranded vote visible.
+        """
+        from claude_code_hooks_daemon.core.branch_reject_markers import prompt_nonce
+        from claude_code_hooks_daemon.core.branch_reject_store import named_store
+
+        if first_user_text is None:
+            return
+        named = named_store(first_user_text)
+        if named is None or Path(named) == session.root:
+            return
+        logger.warning(
+            "branch-reject reviewer stop: vote for nonce %s is stranded (%s); its prompt "
+            "names store %s, so nothing is recorded",
+            prompt_nonce(first_user_text),
+            why,
+            named,
+        )
 
     def get_claude_md(self) -> str | None:
         """Silent sensor: nothing an agent acts on."""

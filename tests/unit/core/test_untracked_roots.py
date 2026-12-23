@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core.scratch_hold_store import HOLD_DIR_NAME
 from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
 
@@ -93,6 +94,14 @@ class TestNeverSwept:
             config=config,
             reference_roots=(),
         )
+        assert root.ttl_hours is None
+        assert "never swept" in root.refusal
+
+    def test_the_hold_store_is_refused_even_with_a_finite_ttl(self, project: Path) -> None:
+        held = project / "untracked" / HOLD_DIR_NAME
+        held.mkdir()
+        config = ScratchConfig.model_validate({"untracked_ttl": {HOLD_DIR_NAME: "1h"}})
+        root = resolve_sweep_root(held, project_root=project, config=config, reference_roots=())
         assert root.ttl_hours is None
         assert "never swept" in root.refusal
 

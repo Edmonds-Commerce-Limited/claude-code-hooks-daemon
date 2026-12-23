@@ -18,7 +18,11 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
 from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import DispatchRecord, RejectStore, new_id
-from claude_code_hooks_daemon.core.branch_reject_markers import PROMPT_MARKER, REVIEWER_AGENT_TYPE
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    PROMPT_MARKER,
+    REVIEWER_AGENT_TYPE,
+    STORE_MARKER,
+)
 from claude_code_hooks_daemon.handlers.post_tool_use_failure.branch_reject_dispatch_releaser import (
     BranchRejectDispatchReleaserHandler,
 )
@@ -158,6 +162,52 @@ class TestReleases:
     ) -> None:
         assert handler.handle(_event(new_id())).decision == Decision.ALLOW
         assert not (root / BranchesConfig().reject.state_dir).exists()
+
+
+class TestAVoteRequestedInAnotherRepository:
+    """#895: the failed dispatch is released in the requesting store, not the session's."""
+
+    @pytest.fixture
+    def other_repo(self, tmp_path: Path) -> Path:
+        project = tmp_path / "other"
+        (project / ".claude").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        config = project / ".claude" / "hooks-daemon.yaml"
+        config.write_text('version: "2.0"\n', encoding="utf-8")
+        env = {
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "PATH": "/usr/bin:/bin",
+        }
+        subprocess.run(["git", "-C", str(project), "add", str(config)], check=True, env=env)
+        subprocess.run(["git", "-C", str(project), "commit", "-q", "-m", "c"], check=True, env=env)
+        return project.resolve()
+
+    def test_it_releases_in_the_requesting_store(
+        self,
+        handler: BranchRejectDispatchReleaserHandler,
+        root: Path,
+        other_repo: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        nonce = _dispatched(other_repo)
+        mine = _dispatched(root)
+        prompt = f"{PROMPT_MARKER}{nonce}\n{STORE_MARKER}{_store(other_repo).root}\nReview."
+        with caplog.at_level("INFO"):
+            assert handler.handle(_event(nonce, prompt=prompt)).decision == Decision.ALLOW
+        assert _store(other_repo).read_dispatch(nonce) is None
+        assert _store(root).read_dispatch(mine) is not None
+        assert str(_store(other_repo).root) in caplog.text
+
+    def test_an_unvetted_store_releases_nothing(
+        self, handler: BranchRejectDispatchReleaserHandler, root: Path, other_repo: Path
+    ) -> None:
+        nonce = _dispatched(other_repo)
+        prompt = f"{PROMPT_MARKER}{nonce}\n{STORE_MARKER}{other_repo / 'elsewhere'}\nReview."
+        assert handler.handle(_event(nonce, prompt=prompt)).decision == Decision.ALLOW
+        assert _store(other_repo).read_dispatch(nonce) is not None
 
 
 class TestFailsQuietly:

@@ -673,10 +673,24 @@ _COMMAND_POSITION = (
     r"|(?<!\S)!(?=\s))\s*(?:[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=[^\s;&|()<>`]*\s+)*"
     r"(?:(?:builtin|command|time)\s+(?:-\S+\s+)*)*"
 )
+#: The declaration builtins whose operands are ONLY ``NAME=value`` words (after
+#: the flags that change nothing about the value): they set the name as a plain
+#: assignment does, so they are no name writer. ``export`` and ``readonly`` are
+#: never writers; ``declare``, ``typeset`` and ``local`` are, unless used so.
+_DECLARATION_BUILTINS: Final[frozenset[str]] = frozenset(
+    {"export", "declare", "typeset", "local", "readonly"}
+)
+_DECLARATION_FLAGS = re.compile(r"-[xrg]+\Z")
+_PLAIN_DECLARATION_OPERANDS = (
+    r"(?!\s+(?:-[xrg]+\s+)*(?:[A-Za-z_]\w*=[^\s;&|()<>`]*\s*)+(?:[;&|\n)]|$))"
+)
 _NAME_WRITER_PATTERN = re.compile(
     _COMMAND_POSITION
     + "(?:"
-    + "|".join(re.escape(word) for word in sorted(_NAME_WRITERS))
+    + "|".join(
+        re.escape(word) + (_PLAIN_DECLARATION_OPERANDS if word in _DECLARATION_BUILTINS else "")
+        for word in sorted(_NAME_WRITERS)
+    )
     + r")(?=[\s;&|()]|$)"
 )
 _PRINTF_TARGET_PATTERN = re.compile(_COMMAND_POSITION + r"printf\s[^;&|\n]*?(?<=\s)-v")
@@ -2725,37 +2739,140 @@ def known_variables(command: str) -> dict[str, str]:
     ``for`` loop, arithmetic, ``${NAME:=…}``, ``IFS``, or a command word it
     computes. A value may still hold blanks: a caller using it unquoted must
     refuse it.
+
+    A value is known only where it holds in every way the call can run, which
+    is what a single value means. :func:`variable_states` reads the two ways
+    apart.
+    """
+    scanned = _scan_assignments(command)
+    if scanned is None:
+        return {}
+    known = {
+        name: assignment.value
+        for name, assignment in scanned.assignments.items()
+        # A name read where its assignment may not have run is not known at all.
+        if scanned.last_reference.get(name, assignment.start) < assignment.holds_until
+    }
+    return known if _no_command_word_writes_names(known, scanned.unquoted) else {}
+
+
+class VariableStates(NamedTuple):
+    """The variables of a command in the two ways it can run (GitHub #1033).
+
+    ``succeeded`` is the state where every ``&&`` step ran and no ``||``
+    fallback was taken: it holds the value of each variable the command sets
+    by a standalone assignment, including one after a command in an ``&&``
+    chain, which persists past a ``;``. ``failed`` is the state where some
+    conditional step did not run: a variable set only behind such a step is
+    absent from it, and so unknown. ``guards`` gives, for each name in
+    ``succeeded`` and not in ``failed``, the text of the steps it depends on
+    (``cd sub``).
+    """
+
+    succeeded: dict[str, str]
+    failed: dict[str, str]
+    guards: dict[str, str]
+
+
+def _copy_states(states: VariableStates) -> VariableStates:
+    return VariableStates(dict(states.succeeded), dict(states.failed), dict(states.guards))
+
+
+@request_memoised(_copy_states)
+def variable_states(command: str) -> VariableStates:
+    """The variables of ``command`` in each of its two states.
+
+    The assignment rule: a standalone assignment (``NAME=v`` as a whole simple
+    command, also one after ``&&``), and ``export``, ``declare``, ``typeset``,
+    ``local`` or ``readonly`` of ``NAME=v``, persist for the rest of the shell,
+    across ``;``, ``&&`` and ``||``. A prefix assignment (``NAME=v cmd``) is
+    scoped to its one command. An assignment inside ``( ... )``, a pipeline
+    stage or ``$( ... )`` is scoped to that subshell. Every other way a name
+    gets set (a non-literal value, ``NAME+=v``, ``read``, ``for``, ``printf
+    -v``, ``mapfile``, ``getopts``, ``unset``, a function body) makes it
+    unknown, in both states: it is in neither.
+
+    A ``cd`` to a literal that does not exist at hook time is still read as
+    succeeding. It is not judged as failed, because ``mkdir -p d && cd d``
+    makes it at run time.
+    """
+    scanned = _scan_assignments(command)
+    if scanned is None:
+        return VariableStates({}, {}, {})
+    succeeded = {name: assignment.value for name, assignment in scanned.assignments.items()}
+    if not _no_command_word_writes_names(succeeded, scanned.unquoted):
+        return VariableStates({}, {}, {})
+    failed = {
+        name: assignment.value
+        for name, assignment in scanned.assignments.items()
+        if not assignment.guard
+    }
+    if not _no_command_word_writes_names(failed, scanned.unquoted):
+        failed = {}
+    guards = {
+        name: assignment.guard
+        for name, assignment in scanned.assignments.items()
+        if assignment.guard
+    }
+    return VariableStates(succeeded, failed, guards)
+
+
+class _Assignment(NamedTuple):
+    """A literal assignment: where its statement starts, its value, the offset
+    past which a read is unknown for a caller wanting one value, and the text of
+    the steps in front of it in its ``&&`` chain (empty when it leads)."""
+
+    start: int
+    value: str
+    holds_until: int
+    guard: str
+
+
+class _ScannedAssignments(NamedTuple):
+    assignments: dict[str, _Assignment]
+    last_reference: dict[str, int]
+    unquoted: str
+
+
+def _scan_assignments(command: str) -> _ScannedAssignments | None:
+    """The assignments of ``command`` that stand, or None when no name is known.
+
+    None where the call may write a name it does not spell. A name assigned
+    more than once, read before its assignment, or special to the shell does
+    not stand.
     """
     scan = scan_heredocs(command)
     if scan.stopped_at is not None:
-        return {}
+        return None
     text = _blank_quoted_bodies(command, scan)
     if _COMPUTED_WRITE_PATTERN.search(text):
-        return {}
+        return None
     unquoted = _collapse_blank_runs(_QUOTING_CHARACTERS.sub("", text))
     if _NAME_WRITER_PATTERN.search(unquoted) or _PRINTF_TARGET_PATTERN.search(unquoted):
-        return {}
+        return None
     assignments = Counter(match.group(1) for match in _ASSIGNED_NAME.finditer(text))
     first_reference: dict[str, int] = {}
     last_reference: dict[str, int] = {}
     for match in _REFERENCED_NAME.finditer(text):
         first_reference.setdefault(match.group(1), match.start())
         last_reference[match.group(1)] = match.start()
-    known: dict[str, str] = {}
-    for name, (start, value, holds_until) in _leading_assignments(text).items():
+    standing: dict[str, _Assignment] = {}
+    for name, assignment in _leading_assignments(text).items():
         if _is_special_variable(name) or assignments[name] != 1:
             continue
-        if first_reference.get(name, len(text)) < start:
+        if first_reference.get(name, len(text)) < assignment.start:
             continue
-        # A name read where its assignment may not have run is not known at all.
-        if last_reference.get(name, start) >= holds_until:
-            continue
-        known[name] = value
+        standing[name] = assignment
+    return _ScannedAssignments(standing, last_reference, unquoted)
+
+
+def _no_command_word_writes_names(known: dict[str, str], unquoted: str) -> bool:
+    """False when a command word is a variable ``known`` pins to a name writer."""
     for match in _COMPUTED_COMMAND_PATTERN.finditer(unquoted):
         command_value = known.get(match.group("name") or "")
         if command_value is None or command_value.rsplit("/", 1)[-1] in _NAME_WRITERS:
-            return {}
-    return known
+            return False
+    return True
 
 
 def _collapse_blank_runs(text: str) -> str:
@@ -2769,12 +2886,13 @@ def _collapse_blank_runs(text: str) -> str:
 _BLANK_RUN = re.compile(r"\s+")
 
 
-def _leading_assignments(text: str) -> dict[str, tuple[int, str, int]]:
+def _leading_assignments(text: str) -> dict[str, _Assignment]:
     """The literal assignments of the statements before the first one that
-    opens a group, a substitution or a compound command: the name, the
-    statement's offset, the value after quote removal, and the offset its
-    value holds until (the end of ``text``, or of its ``&&`` chain)."""
-    found: dict[str, tuple[int, str, int]] = {}
+    opens a group, a substitution or a compound command: the statement's
+    offset, the value after quote removal, the offset it holds until for a
+    caller wanting one value (the end of ``text``, or of its ``&&`` chain), and
+    the steps in front of it in its chain."""
+    found: dict[str, _Assignment] = {}
     for start, end in split_unquoted_spans(text, (";", _NEWLINE)):
         statement = text[start:end]
         if not statement.strip():
@@ -2802,7 +2920,7 @@ def _leading_assignments(text: str) -> dict[str, tuple[int, str, int]]:
             blanked = _blank_harmless_redirects(part)
             if len(split_unquoted(blanked, _REACH_ENDING_SEPARATORS)) > 1:
                 for name in chain_scoped:
-                    found[name] = (*found[name][:2], start + part_start)
+                    found[name] = found[name]._replace(holds_until=start + part_start)
                 break
             if not reading:
                 continue
@@ -2810,21 +2928,40 @@ def _leading_assignments(text: str) -> dict[str, tuple[int, str, int]]:
                 reading = False
                 continue
             matches = [
-                _ASSIGNMENT_WORD.match(word) for word in iter_shell_words(part) if word is not None
+                _ASSIGNMENT_WORD.match(word)
+                for word in _assignment_words(
+                    [word for word in iter_shell_words(part) if word is not None]
+                )
             ]
             if not matches or not all(matches):
                 command_seen = True
                 continue
+            guard = statement[:part_start].strip().removesuffix("&&").strip()
             for match in matches:
                 assert match is not None  # all() above
                 value = resolve_shell_word(match.group("value"))
                 name = match.group("name")
                 if value is None or name in found:
                     continue
-                found[name] = (start + part_start, value, end if command_seen else len(text))
+                found[name] = _Assignment(
+                    start + part_start, value, end if command_seen else len(text), guard
+                )
                 if command_seen:
                     chain_scoped.append(name)
     return found
+
+
+def _assignment_words(words: list[str]) -> list[str]:
+    """The words of a simple command that set variables: all of them for a plain
+    assignment, the operands of ``export``, ``declare``, ``typeset``, ``local`` or
+    ``readonly`` (after the flags that do not change the value), and none for
+    anything else."""
+    if not words or words[0] not in _DECLARATION_BUILTINS:
+        return words
+    operands = words[1:]
+    while operands and _DECLARATION_FLAGS.match(operands[0]):
+        operands = operands[1:]
+    return operands
 
 
 def substitute_known_variables(token: str, known: dict[str, str]) -> str | None:
@@ -2843,6 +2980,35 @@ def substitute_known_variables(token: str, known: dict[str, str]) -> str | None:
     if any("$" in literal or _BACKTICK in literal for literal in parts[0::2]):
         return None
     return "".join(parts)
+
+
+#: A value :func:`expand_known_variables` leaves where it is: written into text
+#: it would change how that text splits or quotes.
+_UNSPLICEABLE_VALUE_CHARACTERS = frozenset(" \t\n'\"\\$`")
+
+
+def expand_known_variables(text: str, known: dict[str, str]) -> str:
+    """``text`` with each ``$NAME`` or ``${NAME}`` that ``known`` pins spelled out.
+
+    A reference to a name ``known`` does not pin, or pins to a value that would
+    split or quote differently once written in, stays as written. A glob
+    character in a value is kept: bash globs an unquoted expansion.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        value = known.get(match.group("braced") or match.group("bare"))
+        if value is None or any(char in _UNSPLICEABLE_VALUE_CHARACTERS for char in value):
+            return match.group()
+        # A reference that was the whole of a quoted word is written unquoted.
+        return value
+
+    return _QUOTED_OR_BARE_REFERENCE.sub(replace, text)
+
+
+#: ``$NAME`` or ``${NAME}``, with the double quotes that wrap it alone, if any.
+_QUOTED_OR_BARE_REFERENCE = re.compile(
+    r'(?P<quote>")?\$(?:\{(?P<braced>[A-Za-z_]\w*)\}|(?P<bare>[A-Za-z_]\w*))(?(quote)")'
+)
 
 
 def _is_special_variable(name: str) -> bool:

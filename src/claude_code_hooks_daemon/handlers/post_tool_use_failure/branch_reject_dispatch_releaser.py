@@ -90,19 +90,17 @@ class BranchRejectDispatchReleaserHandler(PostToolUseFailureHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Release the unbound dispatch record of the failed call; always allow."""
-        from claude_code_hooks_daemon.core.branch_reject import (
-            RejectStore,
-            main_checkout,
-            release_dispatch,
-        )
+        from claude_code_hooks_daemon.core.branch_reject import release_dispatch
+        from claude_code_hooks_daemon.core.branch_reject_store import resolve_store
 
         nonce = _nonce(hook_input)
         if nonce is None:
             return BlockingResult(decision=Decision.ALLOW)
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        prompt = _text(tool_input, _PROMPT_FIELD) if isinstance(tool_input, dict) else ""
         try:
-            store = RejectStore(
-                main_checkout(self._project_root()) / self._branches.reject.state_dir
-            )
+            store = resolve_store(prompt, self._project_root(), self._branches)
+            logger.info("branch-reject dispatch releaser: releasing in store %s", store.root)
             release_dispatch(
                 store,
                 nonce,

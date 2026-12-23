@@ -7215,6 +7215,12 @@ def cmd_scratch_sweep(
     import dataclasses
 
     from claude_code_hooks_daemon.core import scratch_sweep
+    from claude_code_hooks_daemon.core.scratch_hold_store import (
+        hold_limits_of,
+        hold_status_lines,
+        listing_json,
+        project_held_share,
+    )
     from claude_code_hooks_daemon.core.untracked_roots import (
         loose_restore_root,
         resolve_sweep_root,
@@ -7225,6 +7231,11 @@ def cmd_scratch_sweep(
     action: str | None = getattr(args, "scratch_action", None)
     if action == "references":
         return _scratch_references(repo)
+    if action in ("held", "restore-held"):
+        main = _scratch_checkout(repo, repo)[1]
+        if action == "held":
+            return _scratch_held(main, config.scratch, as_json=bool(args.held_json))
+        return _scratch_restore_held(main, config.scratch, args.hold_id, args.restore_to)
     if action == "purge-archives":
         return _scratch_purge_archives(repo, apply=bool(getattr(args, "purge_apply", False)))
     root = Path(args.root) if args.root is not None else repo / "untracked" / "scratch"
@@ -7261,9 +7272,12 @@ def cmd_scratch_sweep(
         cache = ScanCache()
         report = sources.classify(sweep_root, cache)
         others = _scratch_worktree_reports(sources, cache) if args.root is None else []
+        held = project_held_share(_scratch_checkout(repo, repo)[1], hold_limits_of(config.scratch))
         if args.json:
             document = scratch_sweep.report_json(report)
             document["worktrees"] = [scratch_sweep.report_json(other) for other in others]
+            if held is not None:
+                document["held"] = listing_json(held)
             print(json.dumps(document, indent=2))
             return 0
         max_listed = config.scratch.sweep.max_listed
@@ -7272,6 +7286,10 @@ def cmd_scratch_sweep(
         for other in others:
             print(f"\nRegistered worktree scratch root: {other.root}")
             for line in scratch_sweep.render_table(other, max_listed=max_listed):
+                print(line)
+        if held is not None:
+            print()
+            for line in hold_status_lines(held):
                 print(line)
         return 0
     refusal = _scratch_store_refusal(repo, sweep_root, action=action)
@@ -7282,6 +7300,77 @@ def cmd_scratch_sweep(
     if action == "restore":
         return _scratch_restore(args, sources, sweep_root)
     return _scratch_keep(args, sources)
+
+
+def _scratch_held(main: Path, scratch: Any, *, as_json: bool) -> int:
+    """``scratch-sweep held [--json]``: the hold store's share and every held entry.
+
+    Read-only: an absent store is reported and never created. Nothing here deletes.
+    """
+    from claude_code_hooks_daemon.core.scratch_hold_store import (
+        HoldStore,
+        hold_limits_of,
+        hold_status_lines,
+        hold_store_path,
+        listing_json,
+    )
+
+    path = hold_store_path(main)
+    if not path.is_dir() or path.is_symlink():
+        print(f"scratch-sweep held: no hold store at {path}")
+        return 0
+    listing = HoldStore(path, hold_limits_of(scratch)).list()
+    if as_json:
+        print(json.dumps(listing_json(listing), indent=2))
+        return 0
+    for line in hold_status_lines(listing):
+        print(line)
+    for each in listing.records:
+        held_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(each.held_at))
+        print(
+            f"  {each.hold_id}  {each.state}  {each.entry_name}  {each.origin_dir}  "
+            f"{each.bytes} bytes  held {held_at}"
+        )
+    contents = {content.parent.name: content for content in listing.torn_content}
+    for hold_id in listing.torn:
+        where = contents.get(hold_id)
+        detail = f"content {where}; restore with --to PATH" if where else "no content left"
+        print(f"  {hold_id}  torn  record unreadable; {detail}")
+    return 0
+
+
+def _scratch_restore_held(main: Path, scratch: Any, hold_id: str, restore_to: str | None) -> int:
+    """``scratch-sweep restore-held <id> [--to PATH]``: move a held entry back; never replaces.
+
+    ``--to`` is the full destination path: its parent must exist and its name must be free.
+    """
+    from claude_code_hooks_daemon.core.scratch_hold_store import (
+        HoldRefused,
+        HoldStore,
+        hold_limits_of,
+        hold_store_path,
+    )
+
+    path = hold_store_path(main)
+    if not path.is_dir() or path.is_symlink():
+        print(f"scratch-sweep restore-held: refused: no hold store at {path}", file=sys.stderr)
+        return 1
+    store = HoldStore(path, hold_limits_of(scratch))
+    target = Path(restore_to) if restore_to is not None else None
+    try:
+        restored = store.restore(
+            hold_id,
+            to=target.parent if target is not None else None,
+            name=target.name if target is not None else None,
+        )
+    except HoldRefused as exc:
+        hint = "; give the full destination with --to PATH" if restore_to is None else ""
+        torn = restore_to is None and hold_id in store.list().torn
+        print(f"scratch-sweep restore-held: refused: {exc}{hint if torn else ''}", file=sys.stderr)
+        return 1
+    note = "; its tree changed while held" if restored.changed else ""
+    print(f"scratch-sweep restore-held: restored {hold_id} to {restored.path}{note}")
+    return 0
 
 
 def _scratch_references(repo: Path) -> int:
@@ -7426,6 +7515,11 @@ def run_scratch_sweep_apply_step(
     """
     from claude_code_hooks_daemon.core.scratch_apply import apply_expired_scratch
     from claude_code_hooks_daemon.core.scratch_deletion import BYTES_PER_MB
+    from claude_code_hooks_daemon.core.scratch_hold_store import (
+        hold_limits_of,
+        hold_status_lines,
+        project_held_share,
+    )
     from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
 
     result = apply_expired_scratch(
@@ -7450,6 +7544,11 @@ def run_scratch_sweep_apply_step(
         f"{result.freed_bytes / BYTES_PER_MB:.1f} MB freed "
         "(permanent: scratch is never archived)"
     )
+    scratch_config = Config.load_or_default(Config.project_config_path(repo)).scratch
+    held = project_held_share(_scratch_checkout(repo, repo)[1], hold_limits_of(scratch_config))
+    if held is not None:
+        for line in hold_status_lines(held):
+            print(f"scratch-sweep-apply: {line}")
     for name in result.empty_sessions:
         print(f"scratch-sweep-apply: removed empty session directory {name}")
     if result.roots:
@@ -7695,8 +7794,10 @@ def cmd_scratch_retire(
     """``scratch retire <entry> [...] | --worktree <path> [--dry-run]`` (GitHub #858, #596).
 
     With entries: removes the named entries of THIS session's own scratch directory, now,
-    when the sweep's verdict for each is DISPOSABLE; every other entry is refused with its
-    reason. With ``--worktree``: disposes of a finished linked worktree's scratch the same
+    when the sweep's verdict for each is DISPOSABLE, or when it is UNCERTAIN and all plain
+    content (files, links, directories; no repository; one filesystem) that has not changed
+    for five minutes (``--now`` waives that); every other entry is refused with its reason.
+    The removal is final: nothing is archived (GitHub #1050). With ``--worktree``: disposes of a finished linked worktree's scratch the same
     way (:func:`_scratch_retire_worktree`). One line per entry goes to stdout. The keyword
     parameters exist for tests.
 
@@ -7745,6 +7846,7 @@ def cmd_scratch_retire(
         session_dir,
         args.entries,
         dry_run=args.dry_run,
+        allow_young=bool(getattr(args, "now", False)),
         store_checkout=main,
         process_cwds=process_cwds,
         cwd=here,
@@ -16651,6 +16753,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_keep.add_argument(
         "--entry", default=None, metavar="PATH", help="The original path, for a batch archive"
     )
+    parser_scratch_held = scratch_actions.add_parser(
+        "held",
+        help="List the entries moved aside into the hold store, and its share (read-only)",
+    )
+    parser_scratch_held.add_argument(
+        "--json", dest="held_json", action="store_true", help="Print the listing as JSON"
+    )
+    parser_scratch_restore_held = scratch_actions.add_parser(
+        "restore-held", help="Move a held entry back; never replaces what is there"
+    )
+    parser_scratch_restore_held.add_argument("hold_id", help="The hold id `held` printed")
+    parser_scratch_restore_held.add_argument(
+        "--to",
+        dest="restore_to",
+        default=None,
+        metavar="PATH",
+        help="The full destination path (default: where it was held from)",
+    )
     scratch_actions.add_parser(
         "references",
         help="List tracked files that name a concrete untracked/scratch/ entry (read-only)",
@@ -16718,7 +16838,10 @@ def build_parser() -> argparse.ArgumentParser:
         "worktree remove (no force) and delete-branch can follow: credentials-looking entries "
         "are deleted unread and named only by their top-level entry, and nested fixture "
         "repositories go only when every commit in them is already in the project's history. "
-        "Exit 0 when every entry was retired, 1 when any was refused.",
+        "Plain content you wrote yourself (files, links, directories; no repository of any "
+        "shape; one filesystem) is removed too, once nothing in it has changed for five "
+        "minutes (--now waives that); the TTL sweep never removes it. Removal is final: there "
+        "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
     )
     parser_scratch_retire.add_argument(
         "entries",
@@ -16734,6 +16857,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_retire.add_argument(
         "--dry-run", action="store_true", help="Judge and report; delete nothing"
+    )
+    parser_scratch_retire.add_argument(
+        "--now",
+        action="store_true",
+        help="Also remove plain content changed in the last five minutes (a sub-agent may "
+        "still be writing it); removal is final",
     )
     parser_scratch_retire.set_defaults(func=cmd_scratch_retire)
 

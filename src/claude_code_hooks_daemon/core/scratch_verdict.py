@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_clock import EntryAge
+from claude_code_hooks_daemon.core.scratch_own_plain import plain_refusal
 from claude_code_hooks_daemon.core.scratch_references import References
 from claude_code_hooks_daemon.core.scratch_repos import RepoFindings
 from claude_code_hooks_daemon.core.scratch_verdict_types import (
@@ -469,6 +470,8 @@ def judge(
             ttl_hold=underlying.verdict,
             ttl_hold_proofs=underlying.proofs,
             ttl_hold_reasons=underlying.reasons,
+            plain_nodes=underlying.plain_nodes,
+            plain_why=underlying.plain_why,
         )
     if liveness_unknown:
         return result(Verdict.STUCK, f"liveness unknown: {liveness_unknown}")
@@ -501,6 +504,7 @@ def judge(
     proofs, uncovered = _coverage(stats.nodes, repos, p3)
     if not uncovered:
         return result(Verdict.DISPOSABLE, "every file is covered by a proof", proofs=proofs)
+    plain_why = plain_refusal(stats.nodes, markers)
     return Judgement(
         Verdict.UNCERTAIN,
         (f"{len(uncovered)} path(s) covered by no proof",),
@@ -509,6 +513,8 @@ def judge(
         markers,
         uncovered=tuple(uncovered[:MAX_UNCOVERED]),
         uncovered_count=len(uncovered),
+        plain_nodes=() if plain_why else tuple(stats.nodes),
+        plain_why=plain_why,
     )
 
 

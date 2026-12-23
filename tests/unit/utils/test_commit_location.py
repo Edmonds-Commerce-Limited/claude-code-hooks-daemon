@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreign_repo
+from claude_code_hooks_daemon.utils.commit_location import (
+    alternate_git_location,
+    commit_runs_in_foreign_repo,
+)
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading, read_commit_form
 
 
@@ -19,6 +22,38 @@ def _init(path: Path) -> Path:
 
 def _reading(command: str) -> CommitReading:
     return read_commit_form(command)
+
+
+class TestAlternateGitLocation:
+    """The tokens that move what a commit records are named; others are not."""
+
+    @pytest.mark.parametrize(
+        ("command", "named"),
+        [
+            ("GIT_INDEX_FILE=x git commit", "GIT_INDEX_FILE"),
+            ("git --git-dir=x commit", "--git-dir"),
+            ("git --work-tree x commit", "--work-tree"),
+            ("git -c core.worktree=x commit", "core.worktree"),
+            ("git --config-env=core.worktree=V commit", "--config-env"),
+            ("git --config-env core.worktree=V commit", "--config-env"),
+            ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree git commit", "GIT_CONFIG_KEY_0"),
+            ("GIT_CONFIG_PARAMETERS=\"'core.worktree=x'\" git commit", "GIT_CONFIG_PARAMETERS"),
+        ],
+    )
+    def test_a_location_token_is_named(self, command: str, named: str) -> None:
+        assert alternate_git_location(command) == named
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit -m x",
+            "git -c user.name=x commit",
+            "git --config-env=user.name=V commit",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name git commit",
+        ],
+    )
+    def test_an_unrelated_token_is_not(self, command: str) -> None:
+        assert alternate_git_location(command) is None
 
 
 class TestCommitRunsInForeignRepo:

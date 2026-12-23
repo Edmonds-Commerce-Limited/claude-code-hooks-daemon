@@ -72,7 +72,13 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     UnscannedOnBudgetError,
     fail_closed_finding,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    VariableStates,
+    expand_known_variables,
+    mask_quoted,
+    split_unquoted,
+    variable_states,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +200,11 @@ _REVEALING_VERB_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple
 # `cat` is the one verb that is ALSO a common authoring idiom
 # (`cat > file <<EOF`). When a redirect marker is present anywhere in the
 # segment, treat the whole segment as authoring rather than revealing.
+#: A glob under a directory a variable names: ``$P/*``, ``"$P"/*``, ``${P}/*.md``.
+_VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
+    r"""\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)["']?[^\s;&|<>]*[*?\[]"""
+)
+_GLOB_CHARACTERS: Final[str] = "*?["
 _AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
 _REDIRECT_MARKER: Final[str] = ">"
 
@@ -211,6 +222,22 @@ class _UnplacedOperandsError(Exception):
         self.reason = (
             f"a script or program was handed {named}, which only the running shell can "
             "place, so whether it reaches a quarantined artefact is not known"
+        )
+
+
+class _UnknownDirectoryError(Exception):
+    """A glob under a directory a variable names that nothing in the command pins.
+
+    Raised once every placed read is judged and none reaches a protected file; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, globs: list[str]) -> None:
+        named = ", ".join(f"`{glob}`" for glob in dict.fromkeys(globs))
+        super().__init__(named)
+        self.reason = (
+            f"a glob under a directory a variable names ({named}); that directory could "
+            "not be placed, so the read was not judged"
         )
 
 
@@ -345,7 +372,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
-        except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
+        except (_UnplacedOperandsError, _ScanStoppedError, _UnknownDirectoryError) as doubt:
             return _Matched(_NOT_JUDGED_PATTERN, doubt.reason)
         except _LinkWalkFailedClosedError as closed:
             return _give_up(self._effective_globs(), closed.reason, closed.cause)
@@ -585,6 +612,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if not command:
             return None
         glob_unjudged = False
+        unknown_directories: list[str] = []
+        states = variable_states(command)
         for segment in _segments(command):
             for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
                 if not verb_pattern.search(segment):
@@ -601,9 +630,20 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 # deliberately, since a false positive there is far cheaper
                 # than the false negative it guards against.
                 index = self._index(patterns)
-                mention = sfm.find_protected_mention_strict(segment, patterns, cwd=cwd, index=index)
-                if mention is not None:
-                    return mention
+                # A variable the command sets is read as its value, in each
+                # state of the command, and any form that matches denies.
+                for form in _segment_forms(segment, states):
+                    mention = sfm.find_protected_mention_strict(
+                        form, patterns, cwd=cwd, index=index
+                    )
+                    if mention is not None:
+                        return mention
+                # Where such a glob lands is not known, so it cannot be judged: it is
+                # allowed with an advisory once nothing else denies the command.
+                for known in (states.succeeded, states.failed):
+                    unknown_directories.extend(
+                        _unknown_directory_globs(expand_known_variables(segment, known))
+                    )
                 # With no index the glob was never expanded: say so.
                 glob_unjudged = glob_unjudged or (
                     index is None and sfm.has_name_agnostic_glob(segment)
@@ -618,6 +658,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if not reads:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
+            if unknown_directories:
+                raise _UnknownDirectoryError(unknown_directories)
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
         index = self._index(patterns)
         if index is None:
@@ -638,6 +680,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if unplaced:
             # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
             raise _UnplacedOperandsError(unplaced)
+        if unknown_directories:
+            raise _UnknownDirectoryError(unknown_directories)
         return None
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -803,6 +847,31 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 requires_main_thread=True,
             ),
         ]
+
+
+def _segment_forms(segment: str, states: VariableStates) -> list[str]:
+    """``segment`` as written, then with the variables of each state of the command
+    spelled out, where that differs. A variable a state does not pin stays as written."""
+    forms = [segment]
+    for known in (states.succeeded, states.failed):
+        form = expand_known_variables(segment, known)
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+
+def _unknown_directory_globs(form: str) -> list[str]:
+    """The words of ``form`` that glob under a directory a variable names that nothing pins.
+
+    ``cat $UNSET/*`` reads whatever that directory holds, wherever it is: no index can
+    say what it is, so the read cannot be judged. Each word is returned up to its glob.
+    """
+    unquoted = mask_quoted(form, keep_double=False)
+    return [
+        match.group()
+        for match in _VARIABLE_DIRECTORY_GLOB.finditer(form)
+        if unquoted[match.end() - 1] in _GLOB_CHARACTERS
+    ]
 
 
 def _segments(command: str) -> list[str]:

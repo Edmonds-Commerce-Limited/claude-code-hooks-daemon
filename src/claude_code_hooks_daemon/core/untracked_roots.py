@@ -4,7 +4,7 @@ Every sweep root goes through :func:`resolve_sweep_root`. It refuses, before
 anything is listed:
 
 - ``untracked/repos``, every reference-repository root and the archive store
-  (``untracked/scratch-archive``), whatever ``scratch.untracked_ttl`` says,
+  (``untracked/scratch-archive``) and the hold store (``untracked/scratch-held``), whatever ``scratch.untracked_ttl`` says,
   and any path inside one of them;
 - the project root, ``untracked/`` itself, and any path that holds the project;
 - a directory whose TTL is ``"*"`` (never cleared), which is what an unlisted
@@ -34,13 +34,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core.scratch_hold_store import HOLD_DIR_NAME
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
 )
 
 #: ``untracked/`` directories never swept, whatever the config says.
-NEVER_SWEPT: tuple[str, ...] = ("repos", "scratch-archive")
+NEVER_SWEPT: tuple[str, ...] = ("repos", "scratch-archive", HOLD_DIR_NAME)
 
 #: The default sweep root's TTL key.
 SCRATCH_KEY = "scratch"

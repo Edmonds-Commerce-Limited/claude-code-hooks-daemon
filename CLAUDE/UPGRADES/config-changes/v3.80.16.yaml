@@ -1,0 +1,40 @@
+# Drafted for GitHub #1060 slice S1 (the scratch sweep holds finished entries).
+version: "3.80.16"
+date: "2026-12-22"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: scratch.hold_max_ids
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (GitHub #1060). Most entries the hold store keeps; at the limit a
+        hold is refused and the sweep names restore as the route out. Default
+        2000, minimum 1. Held entries are not counted in the scratch cap.
+      example_yaml: |
+        scratch:
+          hold_max_ids: 2000
+    - key: scratch.hold_max_bytes
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (GitHub #1060). Most bytes the hold store keeps; at the limit a hold
+        is refused. Default 2147483648 (2 GiB), minimum 1.
+      example_yaml: |
+        scratch:
+          hold_max_bytes: 2147483648
+    - key: scratch.hold_pass_max_bytes
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (GitHub #1060). Most bytes one sweep pass moves into the hold store;
+        past it further holds are skipped and reported, never deleted. Default
+        536870912 (512 MiB), minimum 1.
+      example_yaml: |
+        scratch:
+          hold_pass_max_bytes: 536870912
+  renamed: []
+  removed: []
+  changed: []

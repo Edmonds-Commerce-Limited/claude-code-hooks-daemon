@@ -19,7 +19,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -38,10 +40,16 @@ SIMULATED_RELEASE_DATE: Final[str] = "2000-01-01"
 _PLACEHOLDER_DATE: Final[re.Pattern[str]] = re.compile(r'^date:\s*"?UNRELEASED"?\s*$', re.MULTILINE)
 SCAFFOLDING_NAME: Final[str] = "README.md"
 FIXTURE_DIRNAME: Final[str] = "cyber-flag"
-#: Idle-host budget for EACH nested run (one per reader group, all at once). It
-#: only stops a hang, so it is multiplied by the host load when used (N344);
-#: the single nested run took 25 minutes at a load average of 17.
-RUN_TIMEOUT_SECONDS: Final[int] = 900
+#: Idle-host budget per reader FILE in a nested run, so a run's cap grows with the
+#: readers it is given instead of staying at a fixed figure the suite outgrows. Release
+#: CI measured a group of about nine files at 558 to 901 s (about 100 s a file, the
+#: worst at the old 900 s cap); this is twice that. It only stops a hang, so it is
+#: multiplied by the host load when used (N344).
+READER_FILE_SECONDS: Final[int] = 200
+#: The most a nested run may take once scaled by load. test-shards' job limit is 120
+#: minutes and the leg's longest measured run was 48 minutes, so a nested run stops at
+#: an hour and reports its own time-out before CI kills the whole job silently.
+RUN_TIMEOUT_CEILING_SECONDS: Final[float] = 60.0 * 60.0
 FAILURE_TAIL_CHARS: Final[int] = 40000
 #: The readers run as at most this many concurrent nested pytest runs over the
 #: one copy, and never more than the host has cores.
@@ -258,6 +266,85 @@ class TestTheReadersAreSplitAcrossRuns:
             partition_readers([], 0, root=tmp_path)
 
 
+_EXPIRED_CAP_SECONDS: Final[float] = 123.0
+
+
+class TestATimeoutIsReportedAsATimeout:
+    @staticmethod
+    def _timed_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ReaderRunFailure:
+        def expire(tree: Path, readers: list[Path]) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(cmd="pytest", timeout=_EXPIRED_CAP_SECONDS)
+
+        monkeypatch.setattr(sys.modules[__name__], "_run_nested_pytest", expire)
+        failure = _run_readers(tmp_path, [Path("tests/test_a.py")])
+        assert failure is not None
+        return failure
+
+    def test_the_report_names_the_timeout_and_its_cap(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        report = failure_report([self._timed_out(monkeypatch, tmp_path)])
+        assert "timed out" in report
+        assert "123s" in report
+        assert "tests/test_a.py" in report
+
+    def test_the_report_does_not_blame_staged_content(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        report = failure_report([self._timed_out(monkeypatch, tmp_path)])
+        assert "needs content staged" not in report
+        assert "UNRELEASED" not in report
+
+    def test_a_real_failure_keeps_the_staged_content_headline(self) -> None:
+        report = failure_report([ReaderRunFailure(timed_out=False, detail="E assert 1 == 2")])
+        assert "needs content staged" in report
+        assert "E assert 1 == 2" in report
+
+    def test_a_timeout_beside_a_failure_reports_both_causes(self) -> None:
+        report = failure_report(
+            [
+                ReaderRunFailure(timed_out=True, detail="timed out after 9s (cap 9s)"),
+                ReaderRunFailure(timed_out=False, detail="E boom"),
+            ]
+        )
+        assert "needs content staged" in report
+        assert "timed out after 9s" in report
+
+
+class TestTheBudgetFollowsTheReaders:
+    def test_a_group_gets_a_share_per_file(self) -> None:
+        assert run_budget_seconds(10) == 10 * READER_FILE_SECONDS
+
+    def test_a_larger_group_gets_a_larger_budget(self) -> None:
+        assert run_budget_seconds(11) > run_budget_seconds(10)
+
+    def test_the_slowest_ci_group_measured_fits_with_headroom(self) -> None:
+        # 901 s was the worst of five release CI runs, for a group of about nine files.
+        assert run_budget_seconds(9) >= 2 * 901 * 0.9
+
+    def test_no_files_gets_no_budget(self) -> None:
+        with pytest.raises(ValueError, match="at least 1"):
+            run_budget_seconds(0)
+
+
+class TestTheTimeoutStaysUnderTheJobLimit:
+    def test_an_idle_host_gets_the_per_file_budget(self) -> None:
+        assert run_timeout_seconds(3, load_averages=(0.0, 0.0, 0.0), cpu_count=4) == (
+            run_budget_seconds(3)
+        )
+
+    def test_a_large_group_on_a_loaded_host_gets_the_ceiling(self) -> None:
+        assert (
+            run_timeout_seconds(40, load_averages=(64.0, 64.0, 64.0), cpu_count=4)
+            == RUN_TIMEOUT_CEILING_SECONDS
+        )
+
+    def test_the_ceiling_leaves_the_ci_leg_room_for_its_other_work(self) -> None:
+        # test-shards' job limit is 120 minutes and the longest leg measured 48 minutes
+        # with this test inside it, so a nested run must stop well before the job does.
+        assert RUN_TIMEOUT_CEILING_SECONDS <= 60 * 60
+
+
 _INDEXED = (
     "intro\n\n"
     "<!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->\n\n"
@@ -319,19 +406,80 @@ def partition_readers(readers: list[Path], groups: int, *, root: Path) -> list[l
     return buckets
 
 
-def _run_readers(released_tree: Path, readers: list[Path]) -> str | None:
+@dataclass(frozen=True)
+class ReaderRunFailure:
+    """What one nested run reports when it did not pass."""
+
+    timed_out: bool
+    detail: str
+
+
+def run_budget_seconds(reader_count: int) -> float:
+    """Idle-host cap for a nested run over ``reader_count`` files."""
+    if reader_count < 1:
+        raise ValueError(f"reader_count must be at least 1, got {reader_count}")
+    return float(reader_count * READER_FILE_SECONDS)
+
+
+def run_timeout_seconds(
+    reader_count: int,
+    *,
+    load_averages: tuple[float, float, float] | None = None,
+    cpu_count: int | None = None,
+) -> float:
+    """The load-scaled cap for a nested run, never above ``RUN_TIMEOUT_CEILING_SECONDS``."""
+    scaled = scaled_seconds(
+        run_budget_seconds(reader_count), load_averages=load_averages, cpu_count=cpu_count
+    )
+    return min(scaled, RUN_TIMEOUT_CEILING_SECONDS)
+
+
+def failure_report(failures: list[ReaderRunFailure]) -> str:
+    """The assertion message: each cause under the headline that names it.
+
+    Only a test that ran and failed is blamed on staged content; a time-out says
+    it timed out, so the two are never mistaken for one another.
+    """
+    parts: list[str] = []
+    if any(not failure.timed_out for failure in failures):
+        parts.append(
+            "A test needs content staged in CLAUDE/UPGRADES/UNRELEASED/ and would fail at "
+            "release prep, when that directory is emptied. Give it its own fixture."
+        )
+    if any(failure.timed_out for failure in failures):
+        parts.append(
+            "A nested run timed out. It did not fail a test, so this says nothing about "
+            "the holding area: the run outgrew its cap (READER_FILE_SECONDS) or the host "
+            "was overloaded."
+        )
+    parts.extend(failure.detail for failure in failures)
+    return "\n".join(parts)
+
+
+def _run_readers(released_tree: Path, readers: list[Path]) -> ReaderRunFailure | None:
     """One nested pytest run over ``readers`` in the released-state copy.
 
     Returns what to report when it failed or timed out, else ``None``, so one
     group's timeout cannot hide another group's failure.
     """
+    started = time.monotonic()
     try:
         result = _run_nested_pytest(released_tree, readers)
     except subprocess.TimeoutExpired as expired:
-        return f"timed out after {expired.timeout:.0f}s running: {' '.join(map(str, readers))}"
+        elapsed = time.monotonic() - started
+        return ReaderRunFailure(
+            timed_out=True,
+            detail=(
+                f"timed out after {elapsed:.0f}s elapsed (cap {expired.timeout:.0f}s) "
+                f"running: {' '.join(map(str, readers))}"
+            ),
+        )
     if result.returncode == 0:
         return None
-    return f"{result.stdout[-FAILURE_TAIL_CHARS:]}\n{result.stderr[-FAILURE_TAIL_CHARS:]}"
+    return ReaderRunFailure(
+        timed_out=False,
+        detail=f"{result.stdout[-FAILURE_TAIL_CHARS:]}\n{result.stderr[-FAILURE_TAIL_CHARS:]}",
+    )
 
 
 def _run_nested_pytest(
@@ -353,7 +501,7 @@ def _run_nested_pytest(
         env={name: value for name, value in os.environ.items() if name != "PYTHONPATH"},
         capture_output=True,
         text=True,
-        timeout=scaled_seconds(RUN_TIMEOUT_SECONDS),
+        timeout=run_timeout_seconds(len(readers)),
         check=False,
     )
 
@@ -377,8 +525,4 @@ def test_the_holding_area_readers_pass_with_nothing_staged(released_tree: Path) 
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         results = list(pool.map(lambda group: _run_readers(released_tree, group), groups))
     failures = [result for result in results if result is not None]
-    assert not failures, (
-        "A test needs content staged in CLAUDE/UPGRADES/UNRELEASED/ and would fail at "
-        "release prep, when that directory is emptied. Give it its own fixture.\n"
-        + "\n".join(failures)
-    )
+    assert not failures, failure_report(failures)
