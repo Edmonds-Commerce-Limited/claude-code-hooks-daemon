@@ -163,7 +163,13 @@ def test_the_slice_bound_ends_a_run_whatever_the_progress_accounting_says(
     pairs = 3  # wip against main, h-0 and h-1
     assert len(budgets) <= 2 * pairs + 3, budgets
     detail = next(c.detail for c in report.classifications if c.name == "wip")
-    assert "wip" in detail and "no progress within the slice bound" in detail, detail
+    # A run that progressed in every slice can still reach the bound, so the refusal says
+    # the branch was not settled and how many slices the bound allowed, never "no progress".
+    assert "wip" in detail, detail
+    assert (
+        f"was not settled within this run's slice bound ({len(budgets)} slices)" in detail
+    ), detail
+    assert "made no progress" not in detail, detail
     assert "2 unique commit(s), 0 merge(s), 3 holder(s)" in detail, detail
     assert "time" not in detail and "ceiling" not in detail, detail
 
