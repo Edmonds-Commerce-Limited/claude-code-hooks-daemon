@@ -131,7 +131,7 @@ class TestDoneIsReapedWhole:
         due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(_RUN_AT + 86400))
         assert re.match(
             rf"REAPED {NAME}: tip {tip[:7]}\w* merged; 1 scratch entry moved to "
-            rf"untracked/scratch/ttl-24h, removed after {re.escape(due)}; "
+            rf"untracked/scratch/ttl-24h/, removed after {re.escape(due)}; "
             r"1 ignored file removed with the worktree",
             line,
         ), line

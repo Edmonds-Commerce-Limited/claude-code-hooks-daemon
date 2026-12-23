@@ -471,7 +471,7 @@ class WholeReap:
             due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + _DAY))
             noun = "entry" if moved == 1 else "entries"
             parts.append(
-                f"{moved} scratch {noun} moved to untracked/scratch/ttl-24h, removed after {due}"
+                f"{moved} scratch {noun} moved to untracked/scratch/ttl-24h/, removed after {due}"
             )
         noun = "file" if judged.ignored == 1 else "files"
         parts.append(f"{judged.ignored} ignored {noun} removed with the worktree")
