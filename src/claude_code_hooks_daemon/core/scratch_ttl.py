@@ -7,6 +7,9 @@ are fixed here so the tests fail on their own assertions. The sweep is built aga
 
 from __future__ import annotations
 
+import os
+import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +37,217 @@ class SweepReport:
     incomplete: bool = False
 
 
+#: The limit a stray outside the four folders is given (design section 4).
+STRAY_LIMIT_SECONDS: Final[float] = TTL_FOLDERS["ttl-24h"]
+#: The earliest value a real stamp can have (2023-11): anything lower is not a stamp.
+EARLIEST_STAMP: Final[int] = 1_700_000_000
+#: How far ahead of the clock a stamp may be and still be clock skew (design 8.01).
+SKEW_SECONDS: Final[int] = 300
+#: Names in the root that are not entries.
+_NOT_ENTRIES: Final[frozenset[str]] = frozenset({".gitignore"})
+#: Exactly ten ASCII digits, a dash, then a name: the only shape read as a stamp.
+_STAMPED: Final[re.Pattern[str]] = re.compile(r"([0-9]{10})-(.+)", re.ASCII | re.DOTALL)
+
+OUTCOME_REMOVED: Final[str] = "removed"
+OUTCOME_LEFT: Final[str] = "left-for-worktree-rule"
+OUTCOME_FAILED: Final[str] = "failed"
+
+
+class _BudgetSpent(Exception):
+    """The run's budget ran out part-way; the next run resumes."""
+
+
+def stamp_of(name: str, *, now: float) -> int | None:
+    """The creation stamp in ``name``, or None when the name carries no valid one.
+
+    Strict on purpose, since the stamp decides what is deleted: exactly ten ASCII digits and a
+    dash, with a value from :data:`EARLIEST_STAMP` to ``now`` plus :data:`SKEW_SECONDS`.
+    """
+    match = _STAMPED.fullmatch(name)
+    if match is None:
+        return None
+    value = int(match.group(1))
+    if value < EARLIEST_STAMP or value > now + SKEW_SECONDS:
+        return None
+    return value
+
+
+def _real_ctime(path: Path) -> float:
+    return os.lstat(path).st_ctime
+
+
+def _real_device(path: Path) -> int:
+    return os.lstat(path).st_dev
+
+
+def _walk_bottom_up(entry: Path) -> list[tuple[Path, bool]]:
+    """Every path under a directory ``entry``, children before parents; links are never followed."""
+    found: list[tuple[Path, bool]] = []
+    pending = [entry]
+    ordered_dirs: list[Path] = []
+    while pending:
+        current = pending.pop()
+        ordered_dirs.append(current)
+        with os.scandir(current) as listing:
+            for child in listing:
+                path = Path(child.path)
+                if child.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                else:
+                    found.append((path, False))
+    found.extend((directory, True) for directory in reversed(ordered_dirs))
+    return found
+
+
+def _holds_a_git(paths: list[tuple[Path, bool]]) -> bool:
+    return any(path.name == ".git" for path, _is_dir in paths)
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+
+
+class _Sweep:
+    """One run: the clock, the budget and the seams, and what it has done so far."""
+
+    def __init__(
+        self,
+        root: Path,
+        now: float,
+        ctime_of: Callable[[Path], float],
+        device_of: Callable[[Path], int],
+        remove_tree: Callable[[Path], None] | None,
+        clock: Callable[[], float],
+        budget_seconds: float | None,
+    ) -> None:
+        self.root = root
+        self.now = now
+        self.ctime_of = ctime_of
+        self.device_of = device_of
+        self.remove_tree = remove_tree
+        self.clock = clock
+        self.deadline = None if budget_seconds is None else clock() + budget_seconds
+        self.root_device = device_of(root)
+        self.removed: list[Path] = []
+        self.left: list[Path] = []
+        self.failed: list[Path] = []
+        self.events: list[tuple[Path, str, float]] = []
+
+    def check_budget(self) -> None:
+        if self.deadline is not None and self.clock() > self.deadline:
+            raise _BudgetSpent
+
+    def age_of(self, entry: Path) -> float:
+        stamp = stamp_of(entry.name, now=self.now)
+        if stamp is not None:
+            return self.now - stamp
+        return self.now - self.ctime_of(entry)
+
+    def judge(self, entry: Path, limit: float) -> None:
+        """Remove ``entry`` when it is past ``limit``; leave a ``.git`` holder; record the outcome."""
+        try:
+            is_link = entry.is_symlink()
+            is_dir = not is_link and entry.is_dir()
+            age = self.age_of(entry)
+        except FileNotFoundError:
+            return
+        if age <= limit:
+            return
+        self.check_budget()
+        try:
+            if is_dir:
+                self._remove_directory(entry, age)
+                return
+            _unlink(entry)
+        except OSError:
+            # Not ENOENT (that is success, handled below this level): the filesystem refused.
+            self._fail(entry, age)
+            return
+        self._removed(entry, age)
+
+    def _remove_directory(self, entry: Path, age: float) -> None:
+        try:
+            paths = _walk_bottom_up(entry)
+        except FileNotFoundError:
+            self._removed(entry, age)
+            return
+        if _holds_a_git(paths):
+            self.left.append(entry)
+            self.events.append((entry, OUTCOME_LEFT, age))
+            return
+        if any(self.device_of(path) != self.root_device for path, _is_dir in paths):
+            self._fail(entry, age)
+            return
+        try:
+            if self.remove_tree is not None:
+                self.remove_tree(entry)
+            else:
+                self._remove_paths(paths)
+        except FileNotFoundError:
+            self._removed(entry, age)
+            return
+        except OSError:
+            self._fail(entry, age)
+            return
+        self._removed(entry, age)
+
+    def _remove_paths(self, paths: list[tuple[Path, bool]]) -> None:
+        for path, is_dir in paths:
+            if is_dir:
+                try:
+                    path.rmdir()
+                except FileNotFoundError:
+                    continue
+            else:
+                self.check_budget()
+                _unlink(path)
+
+    def _removed(self, entry: Path, age: float) -> None:
+        self.removed.append(entry)
+        self.events.append((entry, OUTCOME_REMOVED, age))
+
+    def _fail(self, entry: Path, age: float) -> None:
+        self.failed.append(entry)
+        self.events.append((entry, OUTCOME_FAILED, age))
+
+    def run(self) -> bool:
+        """Judge every entry; True when the budget stopped the run before the end."""
+        try:
+            for child in sorted(self.root.iterdir()):
+                if child.name in _NOT_ENTRIES:
+                    continue
+                limit = TTL_FOLDERS.get(child.name)
+                if limit is None:
+                    self.judge(child, STRAY_LIMIT_SECONDS)
+                    continue
+                if child.is_symlink() or not child.is_dir():
+                    self.failed.append(child)
+                    continue
+                try:
+                    entries = sorted(child.iterdir())
+                except OSError:
+                    # A folder that cannot be listed fails alone; the other folders still run.
+                    self.failed.append(child)
+                    continue
+                for entry in entries:
+                    self.judge(entry, limit)
+        except _BudgetSpent:
+            return True
+        return False
+
+    def report(self, incomplete: bool) -> SweepReport:
+        return SweepReport(
+            removed=tuple(self.removed),
+            events=tuple(self.events),
+            left_for_the_worktree_rule=tuple(self.left),
+            failed=tuple(self.failed),
+            incomplete=incomplete,
+        )
+
+
 def sweep_scratch(
     root: Path,
     *,
@@ -44,9 +258,27 @@ def sweep_scratch(
     clock: Callable[[], float] | None = None,
     budget_seconds: float | None = None,
 ) -> SweepReport:
-    """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones."""
-    del root, now, ctime_of, device_of, remove_tree, clock, budget_seconds
-    return SweepReport()
+    """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones.
+
+    No verdicts and no state: an entry goes when its stamp (or, unstamped, its ctime) plus its
+    folder's limit is before ``now``. An entry holding a ``.git`` anywhere is left for the worktree
+    rule; one with a mount below it fails with nothing removed; a link is removed as a link. A
+    symlinked root or folder is refused. A run past ``budget_seconds`` stops and the next resumes.
+    """
+    if root.is_symlink():
+        return SweepReport(failed=(root,))
+    if not root.is_dir():
+        return SweepReport()
+    sweep = _Sweep(
+        root,
+        now,
+        ctime_of if ctime_of is not None else _real_ctime,
+        device_of if device_of is not None else _real_device,
+        remove_tree,
+        clock if clock is not None else time.monotonic,
+        budget_seconds,
+    )
+    return sweep.report(sweep.run())
 
 
 def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
