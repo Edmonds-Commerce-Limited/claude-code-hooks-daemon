@@ -84,6 +84,7 @@ def test_a_worktree_of_a_bare_repository_falls_back_to_its_own(tmp_path: Path) -
 def test_a_separate_git_dir_clone_falls_back_to_its_own(tmp_path: Path) -> None:
     source = _repo(tmp_path / "source")
     clone = tmp_path / "clone"
+    (tmp_path / "store").mkdir()  # git makes the git dir, never its parent
     _git(
         tmp_path,
         "clone",
