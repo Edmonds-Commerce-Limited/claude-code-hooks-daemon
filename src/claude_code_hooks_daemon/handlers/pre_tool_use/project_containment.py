@@ -133,16 +133,26 @@ def _proven_main_scratch(root: Path) -> Path | None:
     Plan 00665 S1: a worktree session's scratch is the main tree's, so writes there are inside
     what the session owns. Only a root ``scratch_root_for`` proves is returned; a fallback or a
     failure returns None, and containment stays as strict as it was.
+
+    The allowance is the main checkout's own scratch, never where a link points: a scratch
+    whose real path leaves the real main checkout grants nothing, or a link to ``/`` would
+    open the whole tree. Every failure is caught here because the caller's catch-all would
+    turn it into an advisory allow of the whole call, waving through a real out-of-root
+    write; a failed proof must mean only "no allowance".
     """
     try:
         scratch, reason = scratch_root_for(root)
-    except (OSError, ValueError) as exc:
+        if reason is not None:
+            return None
+        main_checkout = Path(realpath(scratch.parent.parent))
+        resolved = Path(realpath(scratch))
+    except Exception as exc:
         log_and_continue(logger, exc, reason="no main-scratch allowance without a proven root")
         return None
-    if reason is not None:
+    if not resolved.is_relative_to(main_checkout):
         return None
-    resolved = Path(realpath(scratch))
-    return None if resolved.is_relative_to(root) else resolved
+    return None if resolved.is_relative_to(Path(realpath(root))) else resolved
+
 
 #: Commands whose ``-o``-style flag genuinely names an OUTPUT FILE, keyed by
 #: command. Command-keyed rather than a bare flag list because ``-o`` does not
