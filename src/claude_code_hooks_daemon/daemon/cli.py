@@ -2596,6 +2596,25 @@ def _send_session_mode_ipc(
     return result
 
 
+class _OnceOnly(argparse.Action):
+    """An argparse action that stores one value and refuses the option given twice, by name.
+
+    A repeated ``--ttl 5m --ttl 24h`` would otherwise keep the last silently, so the entry
+    would live by a limit its author may not have meant.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string or self.dest} is given more than once")
+        setattr(namespace, self.dest, values)
+
+
 def _positive_int(text: str) -> int:
     """An argparse type: a whole number of at least 1."""
     try:
@@ -7721,60 +7740,46 @@ def cmd_scratch_new(
     cwd: Path | None = None,
     now: Callable[[], datetime.datetime] | None = None,
 ) -> int:
-    """``scratch new <name> [--purpose P] [--plan NNNNN] [--ttl-hours N]`` (Plan 00627 Task 4.2).
+    """``scratch new <name> --ttl <1m|5m|60m|24h>`` (Plan 00665 DESIGN-scratch-ttl.md section 2).
 
-    Makes ``<name>`` in this session's scratch directory (found by the
-    ``CLAUDE_CODE_SESSION_ID`` every Bash call carries; a linked worktree reuses
-    the main checkout's directory name), records its birth, purpose, plan and a
-    TTL bounded by ``max(scratch.max_ttl_hours, the root's TTL)``, and prints
-    only the path. A never-cleared root bounds the TTL by ``max_ttl_hours``.
-    The keyword parameters exist for tests.
+    Makes ``untracked/scratch/ttl-<limit>/<unix time>-<name>`` in the scratch root
+    :func:`scratch_root_for` proves (the main checkout's, from any of its worktrees) and
+    prints only the absolute path. The limit is required and has no default. When the root
+    falls back to this checkout's own, the reason goes to stderr. ``--purpose`` and
+    ``--plan`` are accepted and not recorded: nothing about an entry is recorded but its
+    name. ``environ`` is kept for the callers' signature; the keyword parameters exist for
+    tests.
 
     Returns:
         0 when the entry was made; 1 for a refusal, said on stderr.
     """
-    from claude_code_hooks_daemon.core.scratch_session import (
-        SessionError,
-        bounded_ttl_hours,
-        check_session_id,
+    from claude_code_hooks_daemon.core.scratch_ttl import (
+        LIMITS,
+        NOT_A_CHECKOUT,
         new_entry,
-        resolve_session_dir,
+        scratch_root_for,
     )
-    from claude_code_hooks_daemon.utils.git_sync import current_branch
-    from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 
-    env = os.environ if environ is None else environ
-    session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(Config.project_config_path(repo))
+    del environ
+    limit = getattr(args, "ttl", None)
+    if limit is None:
+        print(
+            f"scratch new: refused: --ttl <limit> is required, one of {', '.join(LIMITS)}",
+            file=sys.stderr,
+        )
+        return 1
     moment = (now or (lambda: datetime.datetime.now(datetime.UTC)))()
     try:
-        check_session_id(session_id)
-        root_ttl = config.scratch.ttl_hours_for("scratch")
-        ttl = bounded_ttl_hours(
-            args.ttl_hours,
-            max_ttl_hours=config.scratch.max_ttl_hours,
-            root_ttl_hours=root_ttl if root_ttl is not None else config.scratch.max_ttl_hours,
-        )
-        checkout, main = _scratch_checkout(repo, Path.cwd() if cwd is None else cwd)
-        ensure_scratch_dir(checkout)
-        session_dir = resolve_session_dir(
-            checkout / "untracked" / "scratch",
-            main / "untracked" / "scratch",
-            session_id,
-            now=moment,
-            checkout=str(checkout),
-            branch=current_branch(checkout),
-        )
-        path = new_entry(
-            session_dir,
-            args.name,
-            now=moment,
-            purpose=args.purpose,
-            plan=args.plan,
-            ttl_hours=ttl,
-        )
-    except (SessionError, ValueError) as exc:
+        root, reason = scratch_root_for(Path.cwd() if cwd is None else cwd)
+        if reason == NOT_A_CHECKOUT:
+            # Run from outside any checkout: the project's scratch, never one under the cwd.
+            given = getattr(args, "project_root", None)
+            project = Path(given) if given is not None else get_project_path(None)
+            root, reason = scratch_root_for(project)
+        if reason is not None:
+            print(f"scratch new: this checkout's own scratch is used: {reason}", file=sys.stderr)
+        path = new_entry(root, args.name, limit, now=moment.timestamp())
+    except ValueError as exc:
         print(f"scratch new: refused: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
@@ -16925,25 +16930,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_new = scratch_verbs.add_parser(
         "new",
         help=(
-            "Make a recorded entry in this session's scratch directory and print its path. "
-            "The entry is always a DIRECTORY, whatever its name: write files inside it"
+            "Make a scratch entry removed after its declared time limit and print its path: "
+            "untracked/scratch/ttl-<limit>/<unix time>-<name> in the main checkout. The entry "
+            "is always a DIRECTORY, whatever its name: write files inside it"
         ),
     )
     parser_scratch_new.add_argument(
-        "name", help="One path segment: [A-Za-z0-9._+@~-]; names the directory made"
+        "name",
+        help="One path segment of at most 200 bytes, not starting with '.' or '-'",
     )
     parser_scratch_new.add_argument(
-        "--purpose", default=None, help="What the entry is for (feeds the filing proposal)"
-    )
-    parser_scratch_new.add_argument(
-        "--plan", default=None, metavar="NNNNN", help="The plan the work belongs to"
-    )
-    parser_scratch_new.add_argument(
-        "--ttl-hours",
-        type=_positive_int,
+        "--ttl",
+        action=_OnceOnly,
         default=None,
-        metavar="N",
-        help="A longer TTL, bounded by scratch.max_ttl_hours or the root's TTL",
+        metavar="LIMIT",
+        help="Required: how long the entry lives, one of 1m, 5m, 60m, 24h",
+    )
+    parser_scratch_new.add_argument(
+        "--purpose", default=None, help="What the entry is for (accepted, not recorded)"
+    )
+    parser_scratch_new.add_argument(
+        "--plan",
+        default=None,
+        metavar="NNNNN",
+        help="The plan it belongs to (accepted, not recorded)",
     )
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
     parser_scratch_retire = scratch_verbs.add_parser(

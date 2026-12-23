@@ -574,7 +574,7 @@ def _judge_root(cwd: Path, can_write: Callable[[Path], bool]) -> tuple[Path, str
     toplevel = _git_line(cwd, "rev-parse", "--show-toplevel")
     own = (Path(toplevel) if toplevel else cwd) / _SCRATCH
     if toplevel is None:
-        return own, "not inside a git checkout"
+        return own, NOT_A_CHECKOUT
     common = _git_line(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if common is None:
         return own, "the git common dir could not be read"
@@ -601,6 +601,9 @@ def _judge_root(cwd: Path, can_write: Callable[[Path], bool]) -> tuple[Path, str
 
 
 _SCRATCH: Final[Path] = Path("untracked") / "scratch"
+
+NOT_A_CHECKOUT: Final[str] = "not inside a git checkout"
+"""The reason for a cwd in no checkout: a caller with a project root asks again from there."""
 
 
 def _git_line(cwd: Path, *args: str) -> str | None:
