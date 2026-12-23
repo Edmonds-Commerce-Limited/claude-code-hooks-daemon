@@ -64,7 +64,7 @@ class TestTheA1Pins:
     ) -> None:
         first = _reflog_only_commit(add_done_worktree(repo), "first\n")
         run_reap(repo)
-        git(repo, "branch", "-D", NAME)
+        assert NAME not in git(repo, "branch", "--list", NAME)
         second = _reflog_only_commit(add_done_worktree(repo, tracked="again.txt"), "second\n")
         capsys.readouterr()
 
