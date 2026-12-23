@@ -13,13 +13,13 @@ from typing import ClassVar
 
 import pytest
 
-from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, entry_in_use
 from claude_code_hooks_daemon.core.scratch_liveness import (
     ENVIRON_SEPARATOR,
     BackgroundRecords,
     ProcessCwdReading,
     command_names_path,
 )
+from tests.support.entry_holders import entry_in_use
 
 SESSION = "s-20261125T122917Z-897a829a"
 MAIN = Path("/main")
@@ -37,16 +37,6 @@ def reading(text: str, cwd: Path, pwd: str | None = SAME) -> ProcessCwdReading:
     """A process whose environment holds ``PWD`` (the cwd by default; None: no ``PWD`` at all)."""
     environ = "" if pwd is None else f"PWD={cwd if pwd == SAME else pwd} HOME=/root"
     return ProcessCwdReading({7: cwd}, (), {}, {7: f"{text}\n{environ}"})
-
-
-def container(text: str, cwd: Path) -> bool:
-    return container_in_use(
-        SESSION,
-        root=ROOT,
-        relative_root="untracked/scratch",
-        reading=reading(text, cwd),
-        background=NO_BACKGROUND,
-    )
 
 
 def entry(text: str, cwd: Path, pwd: str | None = SAME) -> bool:
@@ -102,11 +92,9 @@ class TestOnlyAProvenBaseReleases:
 class TestRelativePathResolvesAgainstProcessCwd:
     def test_a_process_in_the_main_checkout_does_not_hold_the_worktree_session(self) -> None:
         assert entry(WATCH, MAIN) is False
-        assert container(f"ls {RELATIVE}", MAIN) is False
 
     def test_a_process_in_the_worktree_holds_it(self) -> None:
         assert entry(WATCH, WORKTREE) is True
-        assert container(f"ls {RELATIVE}", WORKTREE) is True
 
     def test_a_wrapper_cd_to_its_own_directory_changes_nothing(self) -> None:
         wrapped = claude_wrapped(f"cd {MAIN} && {WATCH}")

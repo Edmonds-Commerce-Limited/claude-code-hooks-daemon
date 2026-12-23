@@ -85,10 +85,6 @@ FORCE_EXEMPT: dict[str, str] = {
 }
 EXEMPT.update(
     {
-        "core/scratch_deletion.py::run_scratch_deletion": (
-            "the scratch sweep deletes expired scratch entries by its own verdict; it never "
-            "removes a worktree"
-        ),
         "core/worktree_side.py::_place_lock": (
             "unlinks a stale spare-lock file of its own, not a worktree's content"
         ),

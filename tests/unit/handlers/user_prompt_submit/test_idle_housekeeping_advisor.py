@@ -17,13 +17,6 @@ import pytest
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision
-from claude_code_hooks_daemon.core.scratch_caps import CapLevel
-from claude_code_hooks_daemon.core.scratch_inventory import (
-    INVENTORY_FILE,
-    Inventory,
-    InventoryEntry,
-    write_inventory,
-)
 from claude_code_hooks_daemon.core.transcript_reader import ContentBlock, TranscriptMessage
 from claude_code_hooks_daemon.daemon.housekeeping import report_only_steps
 from claude_code_hooks_daemon.handlers.registry import apply_handler_options
@@ -526,90 +519,47 @@ class TestLitterReports:
         assert IdleHousekeepingAdvisoryHandler.validate_options({"stale_scratch_days": 0}) == {}
         assert not hasattr(IdleHousekeepingAdvisoryHandler, "_stale_scratch_days")
 
-    def test_claude_md_names_the_sweep_and_no_age_delete(self) -> None:
+    def test_claude_md_names_the_options_and_no_age_delete(self) -> None:
         md = IdleHousekeepingAdvisoryHandler().get_claude_md()
         assert md is not None
-        for option in ("report_stale_scratch", "report_gone_branch_refs", "scratch-sweep"):
+        for option in ("report_stale_scratch", "report_gone_branch_refs"):
             assert option in md
         assert "stale_scratch_days" not in md
         assert "find ... -delete" not in md
 
 
-def _entry(name: str, verdict: str, *, due: bool) -> InventoryEntry:
-    return InventoryEntry(
-        name=name,
-        verdict=verdict,
-        directories=1,
-        files=1,
-        bytes=10,
-        newest_mtime=0.0,
-        due=due,
-        filing_command="",
-    )
-
-
-def _inventory(
-    root: Path, *entries: InventoryEntry, incomplete_reasons: tuple[str, ...] = ()
-) -> None:
-    write_inventory(
-        root / "untracked" / INVENTORY_FILE,
-        Inventory(
-            generated_at=0.0,
-            incomplete=bool(incomplete_reasons),
-            incomplete_reasons=incomplete_reasons,
-            entries=entries,
-            archives=(),
-            cap_level=CapLevel.OK,
-        ),
-    )
-
-
 class TestScratchSweepReport:
-    """Plan 00627 Task 7.2: the idle pass reads the sweep's cached inventory, never walks scratch."""
+    """The idle pass counts the entries in the time-limit folders and removes nothing."""
 
-    def test_no_scratch_and_no_inventory_is_quiet(self, tmp_path: Path) -> None:
+    def test_no_scratch_is_quiet(self, tmp_path: Path) -> None:
         assert scratch_sweep_report(tmp_path) is None
 
-    def test_scratch_without_an_inventory_names_the_dry_run(self, tmp_path: Path) -> None:
-        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
-
-        report = scratch_sweep_report(tmp_path)
-
-        assert report is not None
-        assert "missing" in report
-        assert "scratch-sweep" in report
-
-    def test_nothing_due_is_quiet(self, tmp_path: Path) -> None:
-        _inventory(tmp_path, _entry("a", "LIVE", due=False))
+    def test_empty_time_limit_folders_are_quiet(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked" / "scratch" / "ttl-1m").mkdir(parents=True)
 
         assert scratch_sweep_report(tmp_path) is None
 
-    def test_due_entries_are_counted_by_verdict_and_the_sweep_is_named(
+    def test_entries_are_counted_across_the_folders_and_nothing_is_suggested(
         self, tmp_path: Path
     ) -> None:
-        _inventory(
-            tmp_path,
-            _entry("a", "DISPOSABLE", due=True),
-            _entry("b", "DISPOSABLE", due=True),
-            _entry("c", "UNCERTAIN", due=True),
-            _entry("d", "LIVE", due=False),
-        )
+        root = tmp_path / "untracked" / "scratch"
+        (root / "ttl-1m" / "a").mkdir(parents=True)
+        (root / "ttl-24h" / "b").mkdir(parents=True)
+        (root / "ttl-24h" / "c.txt").write_text("x")
+        (root / "elsewhere").mkdir()
 
         report = scratch_sweep_report(tmp_path)
 
         assert report is not None
-        assert "3 entries due" in report
-        assert "DISPOSABLE 2" in report
-        assert "UNCERTAIN 1" in report
-        assert "LIVE" not in report
-        assert "scratch-sweep" in report
+        assert "3 entries" in report
+        assert "information only" in report
+        assert "scratch-sweep" not in report
         assert "-delete" not in report
-        assert "find " not in report
 
-    def test_an_incomplete_inventory_is_never_quiet(self, tmp_path: Path) -> None:
-        _inventory(tmp_path, incomplete_reasons=("budget ran out",))
+    def test_one_entry_is_singular(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked" / "scratch" / "ttl-5m" / "a").mkdir(parents=True)
 
         report = scratch_sweep_report(tmp_path)
 
         assert report is not None
-        assert "budget ran out" in report
+        assert "1 entry" in report

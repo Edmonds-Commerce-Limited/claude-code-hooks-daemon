@@ -19,12 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core.scratch_hold_store import (
-    HeldRecord,
-    HoldLimits,
-    HoldStore,
-    hold_store_path,
-)
 from claude_code_hooks_daemon.core.whole_worktree_reap import OpenFiles
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
@@ -96,18 +90,6 @@ def write(path: Path, text: str = "content\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
-
-
-def hold_store(repo: Path, *, max_ids: int = 2000) -> HoldStore:
-    """The project's hold store, as the reap opens it."""
-    return HoldStore(hold_store_path(repo), HoldLimits(max_ids, 2 * 1024**3))
-
-
-def held(repo: Path) -> tuple[HeldRecord, ...]:
-    """Every record in the project's hold store; empty when there is no store."""
-    if not hold_store_path(repo).is_dir():
-        return ()
-    return hold_store(repo).list().records
 
 
 def write_config(repo: Path, text: str) -> None:

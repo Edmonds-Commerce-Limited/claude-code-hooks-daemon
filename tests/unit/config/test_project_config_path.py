@@ -112,22 +112,6 @@ class TestCallSitesHonourYml:
 
 
 class TestHandlerCallSitesHonourYml:
-    def test_scratch_sweep_caps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from claude_code_hooks_daemon.config import models
-        from claude_code_hooks_daemon.handlers.session_start import scratch_sweep
-
-        _write(tmp_path, "hooks-daemon.yml")
-        seen: list[Path] = []
-        real = models.Config.load_or_default
-
-        def spy(path: str | Path | None = None) -> Config:
-            seen.append(Path(str(path)))
-            return real(path)
-
-        monkeypatch.setattr(models.Config, "load_or_default", staticmethod(spy))
-        scratch_sweep._caps_config(tmp_path)
-        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
-
     def test_owner_wait_stop_guard_config(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

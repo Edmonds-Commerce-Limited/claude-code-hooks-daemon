@@ -25,10 +25,8 @@ import re
 import stat
 import tempfile
 import time
-from bisect import bisect_left
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -54,83 +52,6 @@ class BackgroundRecords:
     #: when the reader was asked to release them (Plan 00474 N838, N846); they hold an
     #: entry only until it has been quiet (``finished_quiet_seconds``).
     finished: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class LivenessInputs:
-    """The signals one sweep reads once and applies to every entry."""
-
-    #: pid -> resolved working directory (``default_process_cwds``).
-    cwds: Mapping[int, Path]
-    background: BackgroundRecords
-    min_age_minutes: int
-    #: Wall clock, seconds.
-    now: float
-    #: pids whose working directory exists but could not be read: liveness is unknown.
-    unreadable_pids: tuple[int, ...] = ()
-    #: Our own unprivileged pids that could not be read: named in a note, not unknown.
-    unreadable_own_pids: tuple[int, ...] = ()
-    #: pid -> command name of an unreadable pid, for the reason naming them.
-    process_names: Mapping[int, str] = field(default_factory=dict)
-    #: pid -> every path it holds open by a descriptor or a memory map.
-    open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
-    #: pid -> its command line and environment (``ProcessCwdReading.texts``).
-    process_texts: Mapping[int, str] = field(default_factory=dict)
-    #: How long an entry must be unchanged for a ``background.finished`` command to stop
-    #: holding it; None means a finished command holds as any other record does.
-    finished_quiet_seconds: float | None = None
-    #: Unreadable processes of other users, skipped (``ProcessCwdReading.skipped_other_users``).
-    skipped_other_users: int = 0
-    #: ``scratch retire`` only: the processes waiting on it (its ancestors), whose command
-    #: line and environment naming an entry do not hold it (#1017). Their working
-    #: directories and open files still do.
-    own_tree: frozenset[int] = frozenset()
-    #: ``scratch retire`` only: a background command's own ``scratch retire`` statements
-    #: are not a use of the entry they retire (#1017); the rest of the command still is.
-    retiring: bool = False
-
-    @cached_property
-    def cwd_index(self) -> PathIndex:
-        """``cwds`` indexed once per sweep, so each entry's check is a lookup."""
-        return PathIndex({pid: (cwd,) for pid, cwd in self.cwds.items()})
-
-    @cached_property
-    def open_index(self) -> PathIndex:
-        """``open_paths`` indexed once per sweep, so each entry's check is a lookup."""
-        return PathIndex(self.open_paths)
-
-
-class PathIndex:
-    """Which pids hold a path at or under a directory, answered by bisection.
-
-    Checking every held path of every process against every entry costs
-    processes times paths times entries: about 150 ms an entry with 300
-    processes, so 20 minutes for 3,450 entries (issue #617). The paths are
-    sorted once as strings instead; those at or under ``/a/b`` are ``/a/b``
-    itself and the contiguous run starting ``/a/b/``. A ``Path``'s string is
-    already normalised, so this is the same lexical answer as
-    :func:`path_is_relative_to` for the absolute paths ``/proc`` gives.
-    """
-
-    def __init__(self, held: Mapping[int, Iterable[Path]]) -> None:
-        pairs = sorted((str(path), pid) for pid, paths in held.items() for path in paths)
-        self._keys = [key for key, _pid in pairs]
-        self._pids = [pid for _key, pid in pairs]
-
-    def lowest_pid_inside(self, directory: Path) -> int | None:
-        """The lowest pid holding ``directory`` or a path under it; None when none does."""
-        base = str(directory)
-        found: list[int] = []
-        at = bisect_left(self._keys, base)
-        while at < len(self._keys) and self._keys[at] == base:
-            found.append(self._pids[at])
-            at += 1
-        prefix = base if base.endswith("/") else base + "/"
-        at = bisect_left(self._keys, prefix)
-        while at < len(self._keys) and self._keys[at].startswith(prefix):
-            found.append(self._pids[at])
-            at += 1
-        return min(found) if found else None
 
 
 @dataclass(frozen=True)
@@ -306,35 +227,6 @@ _UID_LINE = "Uid:"
 
 #: The superuser: it can read every process, so it never skips one.
 _ROOT_UID = 0
-
-
-def ancestor_pids(pid: int, *, proc_root: Path = PROC_ROOT) -> frozenset[int]:
-    """The parents of ``pid`` up the chain, ``pid`` itself excluded.
-
-    The walk goes up to init, so it skips every process above ``pid``, the Claude Code
-    process itself included. The shells in between wait on their child in the foreground,
-    so they cannot be writing; skipping Claude Code only matters for a hold on the session
-    directory itself. The chain ends at the top, at a ``stat`` that cannot be read or parsed (fewer
-    processes excluded, never more) and at a cycle.
-    """
-    found: set[int] = set()
-    current = pid
-    while True:
-        try:
-            text = (proc_root / str(current) / "stat").read_text(encoding="utf-8")
-            parent = int(text[text.rindex(")") + 1 :].split()[1])
-        except (OSError, ValueError, IndexError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason=f"process {current} has no readable parent: the chain ends there",
-                level=logging.DEBUG,
-            )
-            return frozenset(found)
-        if parent <= 0 or parent == pid or parent in found:
-            return frozenset(found)
-        found.add(parent)
-        current = parent
 
 
 def _runs_as_another_user(
@@ -881,24 +773,6 @@ def read_background_records(
     return BackgroundRecords(tuple(commands), finished=tuple(finished))
 
 
-def finished_commands_name(finished: tuple[str, ...], entry: Path, relative: str | None) -> bool:
-    """Whether a finished command names ``entry`` (its path, or ``relative`` from the project root)."""
-    needles = [str(entry)] + ([relative] if relative else [])
-    root = checkout_root(str(entry), relative)
-    return any(
-        command_names_path(command, needle, root=root) for command in finished for needle in needles
-    )
-
-
-def finished_released(inputs: LivenessInputs, idle_seconds: float | None) -> bool:
-    """Whether an entry unchanged for ``idle_seconds`` is quiet enough to release finished records.
-
-    False when the caller asked for no release, or the idle time is unknown.
-    """
-    quiet = inputs.finished_quiet_seconds
-    return quiet is not None and idle_seconds is not None and idle_seconds >= quiet
-
-
 #: Characters that continue a file name: after the needle, only these make it another
 #: entry (``rv-p625b``, ``rv-p625.bak``). Anything else ends the path (Plan 00646).
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
@@ -1257,201 +1131,6 @@ def _inside(path: Path, entry: Path) -> bool:
 #: A path component that climbs out of the directory it is written under.
 PARENT_DIR = ".."
 
-#: What ends a path token in a command line or environment text.
-_TOKEN_BREAKS = re.compile(r"""[\s'"`=:,;()\[\]{}<>|&]+""")
-
-
-def _climbs_through(text: str, needle: str) -> bool:
-    """Whether a ``..`` path component in ``text`` may resolve through ``needle``.
-
-    A ``..`` counts when it is a component of a path token that names the
-    needle and comes after it (``<needle>/../x``, ``<needle>/work/..``), or of
-    a RELATIVE token (``../cache/x``, ``x/..``), which resolves against a
-    directory the text does not give and may be inside the needle. An
-    absolute token that does not run through the needle (``/usr/lib/../share``)
-    cannot reach it.
-    """
-    for token in _TOKEN_BREAKS.split(text):
-        if PARENT_DIR not in token.split("/"):
-            continue
-        at = token.find(needle)
-        if at != -1 and PARENT_DIR in token[at + len(needle) :].split("/"):
-            return True
-        if not token.startswith("/"):
-            return True
-    return False
-
-
-def text_names_session(
-    text: str, needles: list[str], *, root: str | None = None, cwd: Path | None = None
-) -> bool:
-    """Whether ``text`` reaches every child of the session directory ``needles`` name.
-
-    Only text naming the directory itself does (Plan 00646): one naming
-    ``<session>/<child>`` is judged against that child alone. Except when it
-    also climbs with a ``..`` that may resolve through the session
-    (``cd <session>/work && cat ../cache/x``): then it holds every sibling.
-    ``cwd`` is the working directory of the process the text belongs to, if any.
-    """
-    for needle in needles:
-        if command_names_path(text, needle, itself=True, root=root, cwd=cwd):
-            return True
-        if command_names_path(text, needle, root=root, cwd=cwd) and _climbs_through(text, needle):
-            return True
-    return False
-
-
-def session_hold_reasons(
-    *,
-    resolved: Path,
-    relative: str | None,
-    cwds: Mapping[int, Path],
-    commands: tuple[str, ...],
-    process_texts: Mapping[int, str],
-) -> tuple[str, ...]:
-    """Why session directory ``resolved`` is LIVE for every child it holds; empty when it is not.
-
-    The one judgement the sweep report and ``--apply`` share for the siblings
-    of an entry something names: a process working directory AT the session, a
-    tracked background command or a live process that names the session
-    (:func:`text_names_session`). Work inside one child holds that child only,
-    which each child's own :func:`entry_liveness` judges.
-    """
-    reasons: list[str] = []
-    for pid, cwd in sorted(cwds.items()):
-        if Path(cwd) == resolved:
-            reasons.append(f"process {pid} has its working directory at the session directory")
-            break
-    needles = [str(resolved)] + ([relative] if relative else [])
-    root = checkout_root(str(resolved), relative)
-    if any(text_names_session(command, needles, root=root) for command in commands):
-        reasons.append("a tracked background command names the session directory")
-    for pid, text in sorted(process_texts.items()):
-        if text_names_session(text, needles, root=root, cwd=cwds.get(pid)):
-            reasons.append(f"process {pid} names the session directory")
-            break
-    return tuple(reasons)
-
-
-#: Where one shell statement ends: ``;``, ``&&``, ``||``, a newline, a pipe, or a single
-#: ``&``. A ``&`` or ``|`` that is part of a redirection (``2>&1``, ``&>f``, ``>|f``) is not.
-_STATEMENT_BREAK = re.compile(r"&&|\|\||;|\n|(?<![>&<])\|(?!\|)|(?<![>&<|])&(?![>&])")
-
-#: A statement that runs the daemon's ``scratch retire``: an optional subshell or brace-group
-#: opener, ``NAME=value`` words (the value may be quoted) and command wrappers, then a
-#: ``hooks-daemon`` wrapper (any path, bare or quoted) or the CLI module, its global options,
-#: and ``scratch retire``. A statement that only MENTIONS it (``echo scratch retire x``)
-#: does not match. Everything after the verb is dropped, which is safe only while every
-#: retire word there is a retire target or carries no path (entry names, ``--worktree
-#: <path>``, ``--dry-run``): a retire option taking another path must be kept here.
-_RETIRE_STATEMENT = re.compile(
-    r"^\s*(?:[({]\s*)*"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+)*"
-    r"(?:(?:timeout|nice|nohup|env|command|exec|time|stdbuf|ionice)(?:\s+-{1,2}\S+)*(?:\s+\d+\S*)?\s+)*"
-    r"(?:\"(?:[^\"]*/)?hooks-daemon\"|'(?:[^']*/)?hooks-daemon'|(?:\S*/)?hooks-daemon"
-    r"|python3?\s+-m\s+claude_code_hooks_daemon\.daemon\.cli)"
-    r"(?:\s+--?[A-Za-z][\w-]*(?:=\S+|\s+(?!-)(?!scratch\b)\S+)?)*"
-    r"(?P<verb>\s+scratch\s+retire\b)"
-)
-
-#: A command or process substitution: whatever it runs is a use, so a statement holding
-#: one is never read as a retire alone.
-_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
-
-
-#: A file redirection's target: ``>f``, ``>>f``, ``2>f``, ``&>f``, ``>|f``, ``<f``. A
-#: descriptor duplication (``2>&1``) names no file and is not matched.
-_REDIRECT_TARGET = re.compile(r"(?:\d*|&)(?:>>?\|?|<)\s*(?!&)([^\s;&|<>]+)")
-
-
-def without_retire_statements(command: str) -> str:
-    """``command`` with every statement that runs ``scratch retire`` removed (#1017).
-
-    A retire's own background record names the entry it retires; that is not a use
-    of the entry. Every other statement of the command is kept, so a command that
-    also tails, writes or tests inside the entry still holds it. Of a retire
-    statement only the names it retires are dropped: everything before
-    ``scratch retire`` (assignments, wrapper and global options and their values) and
-    its redirection targets are kept, so a retire never hides a path it logs to,
-    runs in or writes into. A statement holding a substitution is never a retire alone.
-    """
-    kept: list[str] = []
-    for part in _STATEMENT_BREAK.split(command):
-        found = _RETIRE_STATEMENT.match(part)
-        if found is None or _SUBSTITUTION.search(part):
-            kept.append(part)
-            continue
-        kept.append(part[: found.start("verb")])
-        kept.extend(f"> {target}" for target in _REDIRECT_TARGET.findall(part))
-    return " ; ".join(kept)
-
-
-def entry_liveness(
-    entry: Path,
-    *,
-    relative: str | None,
-    root_ctime_ns: int,
-    birth: float | None,
-    inputs: LivenessInputs,
-    idle_seconds: float | None = None,
-) -> tuple[str, ...]:
-    """Why entry ``entry`` is LIVE; empty when nothing shows it in use.
-
-    ``idle_seconds`` is how long the entry has been unchanged. A command in
-    ``background.finished`` (no running process recorded for it) holds the entry until
-    ``inputs.finished_quiet_seconds`` of that; with either unknown it holds.
-
-    ``entry`` is the resolved scratch root joined with the entry's name (the
-    entry itself is never resolved: it may be a link). ``relative`` is the
-    entry's path from the project root, also searched for in background
-    commands, which are often typed with relative paths.
-    """
-    reasons: list[str] = []
-    in_cwd = inputs.cwd_index.lowest_pid_inside(entry)
-    if in_cwd is not None:
-        reasons.append(f"process {in_cwd} has its working directory inside the entry")
-    holding = inputs.open_index.lowest_pid_inside(entry)
-    if holding is not None:
-        reasons.append(f"process {holding} holds a file inside the entry open")
-    needles = [str(entry)] + ([relative] if relative else [])
-    root = checkout_root(str(entry), relative)
-    for pid, text in sorted(inputs.process_texts.items()):
-        if pid in inputs.own_tree:
-            continue
-        process_cwd = inputs.cwds.get(pid)
-        if any(command_names_path(text, needle, root=root, cwd=process_cwd) for needle in needles):
-            reasons.append(f"process {pid} names the entry in its command line or environment")
-            break
-    if inputs.background.error:
-        reasons.append(f"background-process records could not be read ({inputs.background.error})")
-    else:
-        commands = inputs.background.commands
-        finished = inputs.background.finished
-        if inputs.retiring:
-            commands = tuple(without_retire_statements(command) for command in commands)
-            finished = tuple(without_retire_statements(command) for command in finished)
-        if any(
-            command_names_path(command, needle, root=root)
-            for command in commands
-            for needle in needles
-        ):
-            reasons.append("a tracked background command names the entry")
-        if (
-            finished_commands_name(finished, entry, relative)
-            and not finished_released(inputs, idle_seconds)
-            and "a tracked background command names the entry" not in reasons
-        ):
-            reasons.append(
-                "a tracked background command names the entry (no running process is "
-                "recorded for it; the entry changed inside the quiet window)"
-            )
-    activity = root_ctime_ns / _NANOSECONDS
-    if birth is not None:
-        activity = max(activity, birth)
-    if inputs.now - activity < inputs.min_age_minutes * _SECONDS_PER_MINUTE:
-        reasons.append(f"younger than the minimum age of {inputs.min_age_minutes} minutes")
-    return tuple(reasons)
-
 
 __all__ = [
     "COMMAND_KEY",
@@ -1464,18 +1143,10 @@ __all__ = [
     "PROC_ROOT",
     "RECORDED_AT_KEY",
     "BackgroundRecords",
-    "LivenessInputs",
-    "PathIndex",
     "ProcessCwdReading",
     "checkout_root",
     "command_names_path",
-    "entry_liveness",
-    "finished_commands_name",
-    "finished_released",
     "process_start_ticks",
     "read_background_records",
     "read_process_cwds",
-    "session_hold_reasons",
-    "text_names_session",
-    "without_retire_statements",
 ]
