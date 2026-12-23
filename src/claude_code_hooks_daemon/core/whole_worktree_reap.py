@@ -737,6 +737,11 @@ class WholeReap:
         for ref, pinned_at in sorted(ledger.items()):
             if now < pinned_at + PIN_DAYS * _DAY:
                 continue
+            if not ref.startswith(f"{PIN_REF_PREFIX}/"):
+                # The ledger is a file on disk; only refs this reap pins may ever be deleted from it.
+                print(f"left {ref}: the pins ledger names it, but it is not a pin")
+                del ledger[ref]
+                continue
             code, _ = self._git(self._repo, "update-ref", "-d", ref)
             exists, _ = self._git(self._repo, "show-ref", "--verify", "--quiet", ref)
             if code != 0 and exists == 0:
