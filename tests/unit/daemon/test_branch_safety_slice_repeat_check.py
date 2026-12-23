@@ -7,6 +7,7 @@ too slow for any slice never doubles its slice and never reaches the ceiling.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 from tests.unit.core.test_branch_delete_decision import World, git
 
 from claude_code_hooks_daemon.core import branch_delete_decision
+from claude_code_hooks_daemon.core.superseded_proof_records import ProofRecords
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport, delete_branches
 
@@ -38,7 +40,13 @@ class _Clock:
 
 
 def _run_with_holders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covering: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    covering: list[str],
+    *,
+    flush_fails: bool = False,
+    refs_none: bool = False,
+    always_progress: bool = False,
 ) -> tuple[DeletionReport, list[float | None]]:
     """``wip`` holds one file per name in ``covering`` plus ``slow.txt``.
 
@@ -82,6 +90,31 @@ def _run_with_holders(
         return real_run(*args, **kwargs)
 
     monkeypatch.setattr(branch_safety, "proof_run", spy)
+    if flush_fails:
+        # The OSError path of ``flush`` logs and returns: nothing reaches the disk, so no
+        # slice ever reads a record. A bound that rests on the file would never trip.
+        monkeypatch.setattr(ProofRecords, "flush", lambda self, *, live_tips: None)
+        monkeypatch.setattr(branch_safety, "MAX_PROOF_SLICES", 12)
+    if refs_none:
+        real_refs = branch_delete_decision._refs
+
+        def refs(*args: Any, **kwargs: Any) -> Any:
+            # None only for the flush's read of the live refs: the flush then skips.
+            if sys._getframe(1).f_code.co_name == "_flush_records":
+                return None
+            return real_refs(*args, **kwargs)
+
+        monkeypatch.setattr(branch_delete_decision, "_refs", refs)
+        monkeypatch.setattr(branch_safety, "MAX_PROOF_SLICES", 40)
+    if always_progress:
+        # A progress accounting that is wrong in the worst way: every slice "moved".
+        def always(_key: Any) -> None:
+            run = branch_delete_decision._RUN.get()
+            assert run is not None
+            run.recorded += 1
+
+        monkeypatch.setattr(branch_delete_decision, "_note_recorded", always)
+        monkeypatch.setattr(branch_safety, "MAX_PROOF_SLICES", 40)
     report = delete_branches(
         world.work,
         ["wip"],
@@ -96,12 +129,16 @@ def _run_with_holders(
     return report, budgets
 
 
-@pytest.mark.parametrize("covering", [["a.txt"], ["a.txt", "b.txt"]], ids=["one", "two"])
+@pytest.mark.parametrize(
+    ("covering", "flush_fails"),
+    [(["a.txt"], False), (["a.txt", "b.txt"], False), (["a.txt"], True)],
+    ids=["one", "two", "one-and-the-records-never-reach-disk"],
+)
 def test_a_repeated_hint_check_is_not_progress_so_the_ceiling_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covering: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covering: list[str], flush_fails: bool
 ) -> None:
     """Covering holders re-checked each slice do not stop the slice growing to the ceiling."""
-    report, budgets = _run_with_holders(tmp_path, monkeypatch, covering)
+    report, budgets = _run_with_holders(tmp_path, monkeypatch, covering, flush_fails=flush_fails)
     assert budgets == [BUDGET, BUDGET, CEILING, CEILING], budgets
     assert len(budgets) <= MOST_SLICES, budgets
     detail = next(c.detail for c in report.classifications if c.name == "wip")
@@ -109,3 +146,49 @@ def test_a_repeated_hint_check_is_not_progress_so_the_ceiling_refuses(
     assert f"{len(covering) + 1} unique commit(s), 0 merge(s), {len(covering) + 2} holder(s)" in (
         detail
     ), detail
+
+
+@pytest.mark.parametrize(
+    "injection",
+    [{"flush_fails": True}, {"refs_none": True}],
+    ids=["flush-fails", "refs-none"],
+)
+def test_the_slice_bound_ends_a_run_whatever_the_progress_accounting_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, injection: dict[str, bool]
+) -> None:
+    """Every slice counts as progress, yet the run ends within 2 x pairs + 3 slices."""
+    report, budgets = _run_with_holders(
+        tmp_path, monkeypatch, ["a.txt"], always_progress=True, **injection
+    )
+    pairs = 3  # wip against main, h-0 and h-1
+    assert len(budgets) <= 2 * pairs + 3, budgets
+    detail = next(c.detail for c in report.classifications if c.name == "wip")
+    assert "wip" in detail and "no progress within the slice bound" in detail, detail
+    assert "2 unique commit(s), 0 merge(s), 3 holder(s)" in detail, detail
+    assert "time" not in detail and "ceiling" not in detail, detail
+
+
+def test_a_large_batch_is_never_refused_for_its_size(tmp_path: Path) -> None:
+    """Twelve branches one holder carries: judged normally, no slice-bound refusal."""
+    world = World(tmp_path)
+    names = [f"w-{i}" for i in range(12)]
+    git(world.work, "checkout", "-b", "holder", "main")
+    for name in names:
+        world.commit(f"{name}.txt")
+    git(world.work, "push", "-u", "origin", "holder")
+    git(world.work, "checkout", "main")
+    for name in names:
+        world.branch(name, "main", f"{name}.txt")
+    git(world.work, "fetch", "origin", "--prune")
+    report = delete_branches(
+        world.work,
+        names,
+        protected_ref="origin/main",
+        dry_run=True,
+        remote="origin",
+        skip_refused=True,
+        until_judged=True,
+    )
+    text = " | ".join(c.detail for c in report.classifications)
+    assert "slice bound" not in text, text
+    assert "not yet judged" not in text, text
