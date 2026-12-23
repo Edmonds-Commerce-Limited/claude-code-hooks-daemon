@@ -69,7 +69,7 @@ On the first run after the upgrade:
 - `scratch retire` and its manifests, the hold store, `restore-held` and `purge-held`, the sealed hold and
   the hold's time limits.
 - `.scratch-keep`.
-- The ctime clock.
+- ctime as the main clock. It stays only as the fallback for an unstamped stray (8.01).
 
 ## 8. The reviewer's round, answered
 
@@ -86,9 +86,10 @@ real temporary tree.
       this machine (btrfs) showed ctime fresh after mv, cp -p, tar -x, a write, touch -d and chmod, while
       mtime stayed months old after every one of them except the write. So the fallback can only delay a
       removal, never bring one forward.
-    - ctime is never the main clock, because of #801: a container restart touches every inode and resets
-      every ctime, so a ctime-only sweep removes nothing on a container that restarts. The stamp does not
-      move.
+    - ctime is never the main clock, because of #801: one downstream report says a container restart
+      reset every ctime there, so a ctime-only sweep would remove nothing on such a container. That does
+      NOT reproduce here (this container restarted at 06:56Z and old files kept their old ctimes), and the
+      reporter's storage and mechanism are unknown. The stamp does not move either way.
     - The parser decides what is deleted, so it is strict. A stamp is exactly 10 ASCII digits and then `-`,
       with a value from 1,700,000,000 (2023-11) to `now + 300` seconds. Anything else is UNSTAMPED and ages
       by ctime, never by a misread number. That covers `2026-notes`, a 13-digit millisecond prefix,
@@ -123,3 +124,20 @@ real temporary tree.
     `untracked/scratch/<name>` path without a time-limit folder. Answers point 10.
 11. **The `R-SCRATCH-CAP` block is retired.** A cap that refuses creation is the old fault again. The
     count line stays in the SessionStart report as information only. Answers point 11.
+
+## 9. The old S9 to S13, resolved by this design rather than by fixes
+
+DESIGN-done-worktree-reap.md T11 joined five issues to section 11 as S9 to S13. None needs its own fix
+now:
+
+- **#617** (another user's cwd that cannot be read), **#652** (host processes invisible from a
+  container) and **#1102** (a setuid helper): each was a wrong LIVE or STUCK verdict. No liveness
+  verdict exists any more; an entry goes at its declared limit. They vanish.
+- **#801** (ctime reset on restart): it shrinks to the ctime fallback for unstamped strays, which the
+  migration's stamping and the write-time refusal make rare. The fallback can delay a removal, never
+  bring one forward.
+- **#1060**'s expiry half: the expiry is the 24-hour sweep of `ttl-24h`.
+
+Each of these issues gets a closing comment only after the release, on the reporter's re-run.
+
+The table stays open until the four client reports arrive: one could name a case this design misses.
