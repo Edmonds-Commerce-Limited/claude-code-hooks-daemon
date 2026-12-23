@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
 from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     RECORD_NAME,
+    SIGHTINGS_NAME,
     TtlRunResult,
     run_ttl_scratch,
 )
@@ -164,6 +165,7 @@ def sweep_ttl_scratch_quietly(repo: Path, session_id: str | None) -> TtlRunResul
         session_id=session_id,
         record=root.parent / RECORD_NAME,
         events=root.parent / EVENTS_FILE_NAME,
+        sightings=root.parent / SIGHTINGS_NAME,
         budget_seconds=TTL_SWEEP_BUDGET_SECONDS,
     )
 

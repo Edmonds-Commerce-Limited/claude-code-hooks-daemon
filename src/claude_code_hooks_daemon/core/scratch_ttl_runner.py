@@ -12,6 +12,7 @@ Each entry the sweep acted on is one line in the disposal events file (section 3
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -38,6 +39,10 @@ MIGRATION_NOTICE_SECONDS: Final[float] = TTL_FOLDERS["ttl-24h"]
 EVENT_NAME: Final[str] = "ttl-sweep"
 #: The schedule record's file name, beside the scratch root (never inside it: it is not an entry).
 RECORD_NAME: Final[str] = "scratch-migration.json"
+#: The sessions-seen record's file name, beside the scratch root.
+SIGHTINGS_NAME: Final[str] = "scratch-sessions.json"
+#: A session seen by a run within this window is live: its old-shape directory is never renamed.
+LIVE_SESSION_SECONDS: Final[float] = TTL_FOLDERS["ttl-24h"]
 
 
 @dataclass(frozen=True)
@@ -153,6 +158,49 @@ def read_or_announce(record: Path, now: float) -> MigrationSchedule:
     return schedule
 
 
+def _read_sightings(path: Path) -> dict[str, float]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log_and_continue(logger, exc, reason="the sessions-seen record is started again")
+        return {}
+    if not isinstance(data, dict):
+        logger.info("the sessions-seen record is not an object; it is started again")
+        return {}
+    seen: dict[str, float] = {}
+    for session, at in data.items():
+        if isinstance(session, str) and isinstance(at, int | float):
+            seen[session] = float(at)
+    return seen
+
+
+def record_sighting(path: Path, session_id: str, *, now: float) -> tuple[str, ...]:
+    """Record ``session_id`` as seen at ``now``; return every session seen within the live window.
+
+    A stamp is a rename, and a rename breaks every path a live session holds (review of call (i)),
+    so the migration spares the old-shape directory of every session returned here, not only the
+    prompting one's. Sessions quiet for longer than the window are forgotten. The read, update and
+    replace hold an exclusive lock, so two sessions recording at once cannot drop each other. A
+    failure is logged and the session still counts, so it only spares more, never fewer.
+    """
+    fresh = {session_id: now}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_name(f".{path.name}.lock").open("a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            seen = _read_sightings(path)
+            seen[session_id] = now
+            fresh = {s: at for s, at in seen.items() if now - at <= LIVE_SESSION_SECONDS}
+            partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            partial.write_text(json.dumps(fresh, sort_keys=True) + "\n", encoding="utf-8")
+            partial.replace(path)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="the sessions-seen record was not updated")
+    return tuple(sorted(fresh))
+
+
 def _utc(stamp: float) -> str:
     return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -179,14 +227,20 @@ def run_ttl_scratch(
     session_id: str | None,
     record: Path,
     events: Path,
+    sightings: Path | None = None,
     process_cwds: Callable[[], CwdCollection] = collect_process_cwds,
     ctime_of: Callable[[Path], float] | None = None,
     budget_seconds: float | None = None,
 ) -> TtlRunResult:
     """Migrate once the date is due, then sweep the four folders and log each entry acted on.
 
-    ``session_id`` is the prompting session: its own old-shape directory waits until it ends.
+    ``session_id`` is the prompting session. With ``sightings`` it is recorded as seen, and the
+    old-shape directory of every session seen within :data:`LIVE_SESSION_SECONDS` waits; without
+    it, only the prompting session's does.
     """
+    live: tuple[str, ...] = (session_id,) if session_id else ()
+    if sightings is not None and session_id:
+        live = record_sighting(sightings, session_id, now=now)
     schedule = read_or_announce(record, now)
     migrated = 0
     skipped: tuple[tuple[Path, str], ...] = ()
@@ -196,7 +250,7 @@ def run_ttl_scratch(
             worktree_scratches,
             now=now,
             process_cwds=process_cwds().cwds,
-            live_session_ids=(session_id,) if session_id else (),
+            live_session_ids=live,
         )
         migrated = len(report.moved)
         skipped = report.skipped
