@@ -233,6 +233,29 @@ class TestAMoveIsNeverSilentWhereItMayLeadElsewhere:
         self, project: Path, monkeypatch: pytest.MonkeyPatch, bound: str
     ) -> None:
         monkeypatch.setattr(moved_tree, bound, 0)
-        decision, said = _said("mv new deep/er/ && cat deep/er/new/log.txt", project)
+        for move, moved in (("mv new deep/er/", "deep/er/new"), ("mv new other/", "other/new")):
+            for read in (f"cat {moved}/log.txt", f"grep -R x {moved}"):
+                decision, said = _said(f"{move} && {read}", project)
+                assert decision == Decision.ALLOW, said
+                assert f"`{move}`" in said, said
+
+    @pytest.mark.parametrize("bound", ["MAX_ENTRIES", "WALK_SECONDS"])
+    def test_a_plain_file_needs_no_walk(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, bound: str
+    ) -> None:
+        monkeypatch.setattr(moved_tree, bound, 0)
+        (project / "plain.txt").write_text("x\n")
+        decision, said = _said("mv plain.txt other/ && cat other/plain.txt", project)
+        assert (decision, said) == (Decision.ALLOW, ""), said
+
+    @pytest.mark.parametrize("read", ["grep -r y x/", "grep -R y x", "cat x/*", "cat x/{K}"])
+    def test_a_link_that_waits_for_what_the_move_puts_there(self, project: Path, read: str) -> None:
+        (project / "d").mkdir()
+        (project / "x").symlink_to("d/keys")
+        decision, said = _said(f"mv keys d/ && {read}", project)
+        assert decision == Decision.DENY or "could NOT fully judge" in said, said
+
+    def test_a_project_script_named_like_a_known_command(self, project: Path) -> None:
+        decision, said = _said("./test; mv new deep/er/ && grep -R x deep/er/new", project)
         assert decision == Decision.ALLOW, said
         assert "`mv new deep/er/`" in said, said

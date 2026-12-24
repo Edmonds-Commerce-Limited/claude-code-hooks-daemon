@@ -256,6 +256,23 @@ class TestAValueBuiltFromAnother:
         assert all(any(text in view for view in views) for text in named) or views == [], views
         assert not any(text in view for view in views for text in never_named), views
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            """s="a'b"; grep -r x "$s\"""",
+            """s='a"b'; grep -r x "$s\"""",
+            """s=ab; w="'$s'"; grep -r x "$w\"""",
+            """for s in "a'b"; do grep -r x "$s"; done""",
+        ],
+    )
+    def test_a_quote_character_the_value_holds_is_never_dropped(self, command: str) -> None:
+        for view in literal_value_views(command):
+            assert 'x "ab"' not in view, view
+
+    def test_two_words_in_one_value_are_not_written_out_as_one(self) -> None:
+        for view in literal_value_views('s="a b"; w=$s/x; cat $w'):
+            assert "cat a" not in view, view
+
     def test_a_value_doubled_past_the_bounds_is_left_as_a_variable(self) -> None:
         command = "s=a; w=$s; " + "w=$w/$w; " * 6 + "cat $w/k"
         views = literal_value_views(command)

@@ -120,6 +120,10 @@ class TestWhereAStatementWrites:
             ("cp -a x y", ["x", "y"]),
             ("cp -a x y 2>err", ["x", "y", "2>err"]),
             ("git worktree add wt -b topic", ["wt", "topic"]),
+            ("/bin/ls x", []),
+            ("/usr/bin/cp x y", ["x", "y"]),
+            ("rg x --sort path", []),
+            ("sort -c a", []),
         ],
     )
     def test_a_known_statement(self, segment: str, expected: list[str]) -> None:
@@ -148,6 +152,18 @@ class TestWhereAStatementWrites:
             "function mkdir { sh x",
             "sh x & mkdir y",
             "PATH=./bin mkdir y",
+            # A project's own program that has the name of a known one.
+            "./test",
+            "scripts/date",
+            "bin/diff a b",
+            "/opt/bin/ls",
+            "./cp a b",
+            # An option that starts a program.
+            "rg --pre ./x y",
+            "rg --pre=./x y",
+            "rg --hostname-bin ./x y",
+            "sort --compress-program=./x a",
+            "sort --comp ./x a",
         ],
     )
     def test_a_statement_that_may_write_anywhere(self, segment: str) -> None:
