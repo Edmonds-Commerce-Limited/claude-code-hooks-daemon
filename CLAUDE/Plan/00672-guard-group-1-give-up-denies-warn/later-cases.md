@@ -14,15 +14,23 @@ in the same command must still refuse.
   matched every name, so it was refused as soon as the top level of the working directory held a link to a protected
   file. The other shapes of #842 (`case` arms, `[[ == ]]`, quoted assignments, `awk` text) are not part of this group.
   Rows: `test_secret_file_guard_bracket_beside_backslash_842.py`.
+- Places the guard stood in for with the whole project (#1075): a `git -C` or `--git-dir` only the shell knows, `~-`,
+  a `..` after a wildcard, a link to an unknown target, a `cd` to a glob without a match. Rows:
+  `test_secret_file_guard_unknown_places_1075.py`.
+- Every warning is logged with its text, without a term of the secret word list. Rows:
+  `test_not_judged_warnings_are_logged_1075.py`.
 - `v='grep ...'; bash -c "$v"` and `eval "$v"` only warn. The release note says so.
+- A folder in a literal variable (#1033): `G=<literal> && cd $G/<dir> && ...; grep ... $G/<file>` in the quarantine guard
+  runs in silence, also with `;`. With `export G=...` it warns. Rows:
+  `test_quarantine_artefact_read_guard_literal_variable_1033.py`.
+- Scratch entry guard: a brace group with valid stamps, a `touch`, and `mkdir $D` with a value the command sets. Rows:
+  `test_scratch_unowned_entry_spellings.py`.
 
-## Open
+## Left for a later release
 
-- #1033: `G=<literal> && cd $G/<dir> && ...; grep ... $G/<file>` in the quarantine guard, with its `;` and `export`
-  variants.
-- Scratch entry guard: `echo x > untracked/scratch/ttl-60m/{<valid>-a,<valid>-b}/f` is refused as "no valid stamp",
-  because the braces are read as part of the name. Wanted: advice. `touch untracked/scratch/f` and `mkdir $D` are not
-  seen as writes. Both wait for the merge of `main`, which holds the present version of that guard.
+- A root made by `$(pwd)` or `$(git rev-parse --show-toplevel)` warns: `grep -R x "$(pwd)/docs"`. Working both out
+  would bring back the refusal for the likeliest accident.
+- An unknown `cd` inside a subshell also makes the reads after it a doubt: `(cd "$X" && make); grep -r x .`.
 
 ## Left to the branch-hygiene unit
 

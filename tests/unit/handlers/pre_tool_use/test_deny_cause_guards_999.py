@@ -22,7 +22,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.flaggable_content_channel_gu
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
-from claude_code_hooks_daemon.utils import recursive_search, shell_expansion
+from claude_code_hooks_daemon.utils import shell_expansion
 from claude_code_hooks_daemon.utils.resolution_failure import ResolutionFailedError
 
 
@@ -79,27 +79,6 @@ class TestEveryQuarantineGiveUpNamesItsRoute:
         monkeypatch.setattr(
             QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _closed
         )
-        result = QuarantineArtefactReadGuardHandler().handle(_bash("grep -r x ."))
-        assert result.decision == Decision.DENY
-        assert result.cause == "link-walk-failed-closed"
-
-    def test_a_link_walk_failed_closed_after_a_budget_stop(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def _stopped(*_args: Any, **_kwargs: Any) -> Any:
-            raise recursive_search.BudgetStoppedSearchError(
-                "d", "the walk cap", [recursive_search.Read(root="/p")]
-            )
-
-        def _reached(_reads: Any, _index: Any, *, on_stopped: Any, on_fail_closed: Any) -> Any:
-            on_fail_closed("a link loop")
-            return ("*-opus-security-DETAIL*",)
-
-        monkeypatch.setattr(
-            QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _stopped
-        )
-        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_index", lambda self, p: object())
-        monkeypatch.setattr(recursive_search, "protected_reached", _reached)
         result = QuarantineArtefactReadGuardHandler().handle(_bash("grep -r x ."))
         assert result.decision == Decision.DENY
         assert result.cause == "link-walk-failed-closed"

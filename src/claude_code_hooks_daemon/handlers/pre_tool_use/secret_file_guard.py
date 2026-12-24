@@ -2591,15 +2591,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         started = time.monotonic()
         unplaced: list[tuple[str, str]] = []
-        try:
-            reads = recursive_search.search_reads(command, cwd, unplaced_reads=unplaced)
-        except recursive_search.BudgetStoppedSearchError as budget_stop:
-            # GitHub #958 review: the stopped scan leaves a relative root unplaced, not an
-            # absolute one. A read that still reaches a protected file denies; else warn.
-            budget_hit = self._budget_stopped_reach(budget_stop.reads, patterns)
-            if budget_hit is not None:
-                return budget_hit
-            raise
+        reads = recursive_search.search_reads(command, cwd, unplaced_reads=unplaced)
         searched = time.monotonic() - started
         if not reads:
             if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
@@ -2633,24 +2625,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             return _unplaced_read_advisory(unplaced)
         return _reach_finding(reached)
-
-    def _budget_stopped_reach(
-        self, reads: list[recursive_search.Read], patterns: tuple[str, ...]
-    ) -> tuple[str, str, str] | None:
-        """The protected file one of ``reads`` reaches although a link scan stopped, or None.
-
-        None also when there is nothing to judge them against: the caller then
-        gives the budget stop's advisory, which already says what went unjudged.
-        """
-        index = self._index(patterns) if reads else None
-        if index is None:
-            return None
-        # A link walk that stops here is part of the same advisory, not a deny (#952).
-        walk_stops: list[str] = []
-        reached = recursive_search.protected_reach(
-            reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
-        )
-        return None if reached is None else _reach_finding(reached)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""
@@ -2960,6 +2934,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.ALLOW)
         pattern, token, route = matched
         if route == _ADVISORY_ROUTE:
+            logger.info("secret_file_guard: not judged: %s", token)
             return GatingResult(
                 decision=Decision.ALLOW,
                 context=[f"{_ADVISORY_HEADLINE} Not judged: {token}."],

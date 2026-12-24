@@ -261,7 +261,6 @@ class TestBashRecursiveSearch:
             # Plan 00618 S-1: a git search moved by `-C` reads the tree it is moved to.
             "git -C reports grep --no-index -e x",
             "git -C other -C ../reports grep --no-index -e x",
-            "git -C $D grep --no-index -e x",
         ],
     )
     def test_search_over_a_tree_holding_an_artefact_matches(
@@ -280,6 +279,14 @@ class TestBashRecursiveSearch:
     ) -> None:
         payload = _hook_input("Bash", {"command": command}, cwd=holding_dir)
         assert handler.matches(payload) is False
+
+    def test_a_git_search_moved_to_an_unknown_folder_warns(
+        self, handler: QuarantineArtefactReadGuardHandler, holding_dir: Path
+    ) -> None:
+        payload = _hook_input("Bash", {"command": "git -C $D grep --no-index x"}, cwd=holding_dir)
+        result = handler.handle(payload)
+        assert result.decision == Decision.ALLOW
+        assert "which work tree git searches" in result.context[0]
 
     def test_an_error_while_judging_a_search_is_denied(
         self,

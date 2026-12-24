@@ -578,9 +578,12 @@ class TestAWideGlobbedDirectoryChange:
 
         # A cap the whole tree fits under, so the computed move's scan completes.
         monkeypatch.setattr(sfm, "LINK_SCAN_DIRECTORY_CAP", 20_000)
-        reads = recursive_search.search_reads("cd t/*/*/*; grep -r x .", str(wide.worktree))
-        assert len(reads) <= 2 * sfm.LINK_DIRECTORY_CAP
-        assert not any("/t/" in read.root for read in reads)
+        doubts: list[tuple[str, str]] = []
+        reads = recursive_search.search_reads(
+            "cd t/*/*/*; grep -r x .", str(wide.worktree), unplaced_reads=doubts
+        )
+        assert reads == []
+        assert [word for word, _why in doubts] == ["t/*/*/*"]
 
     def test_a_wide_cd_costs_a_bounded_walk(self, wide: Tree) -> None:
         """The work is counted, not timed: listings and cwds stay within the caps."""
@@ -598,10 +601,12 @@ class TestAWideGlobbedDirectoryChange:
         assert not sfm.expand_directory_glob(str(tree.worktree), "t/*").complete
         from claude_code_hooks_daemon.utils import recursive_search
 
-        reads = recursive_search.search_reads("cd t/*; grep -r x .", str(tree.worktree))
-        assert not any("/t/" in read.root for read in reads)
-        # Bash refuses the cd, so the search runs where the command already was.
-        assert str(tree.worktree) in {read.root for read in reads}
+        doubts: list[tuple[str, str]] = []
+        reads = recursive_search.search_reads(
+            "cd t/*; grep -r x .", str(tree.worktree), unplaced_reads=doubts
+        )
+        assert reads == []
+        assert [word for word, _why in doubts] == ["t/*"]
 
     def test_a_narrow_globbed_cd_is_still_followed(self, tree: Tree) -> None:
         _grow(tree.worktree / "t", 3, 1)
@@ -1050,50 +1055,11 @@ class TestManyFailedDirectoryChangesBesideASearch:
 
     _CDS = 18
 
-    def test_the_search_is_judged_quickly_and_denied(self, tree: Tree) -> None:
+    def test_the_search_is_judged_quickly_and_warned_about(self, tree: Tree) -> None:
         moves = " && ".join(f"cd r{number}" for number in range(self._CDS))
         start = time.monotonic()
-        decision = _decision(tree, f"{moves} && grep -r DUMMY own")
+        _warning(tree, f"{moves} && grep -r DUMMY own")
         assert time.monotonic() - start < scaled_seconds(3.0)
-        assert decision is Decision.DENY
-
-    def test_a_search_past_the_cap_still_sees_a_link_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Past the cap every indexed file is read, and so is every link a move could reach.
-
-        The project holds no protected file, so only the links out can make the deny.
-        """
-        base = tmp_path.resolve()
-        outside = base / "outside"
-        outside.mkdir()
-        (outside / _PROTECTED).write_bytes(_DUMMY)
-        project = base / "project"
-        project.mkdir()
-        _git("init", "-q", "-b", "main", cwd=project)
-        for number in range(300):
-            holder = project / f"h{number:03d}"
-            holder.mkdir()
-            (holder / "out").symlink_to(os.path.relpath(outside, holder))
-        monkeypatch.chdir("/")
-        protected_file_index.reset_index_cache()
-        root = str(project)
-        moves = " && ".join(f"cd r{number}" for number in range(self._CDS))
-        hook_input: dict[str, Any] = {
-            "tool_name": "Bash",
-            "tool_input": {"command": f"{moves} && grep -r DUMMY ."},
-            "cwd": root,
-        }
-        with (
-            patch.object(guard_module, "resolve_project_root", return_value=root),
-            patch.object(sfm, "resolve_project_root", return_value=root),
-            patch.object(path_exclusion, "resolve_project_root", return_value=root),
-        ):
-            index_project(project, SecretFileGuardHandler()._patterns())
-            handler = SecretFileGuardHandler()
-            assert handler.matches(hook_input)
-            assert handler.handle(hook_input).decision is Decision.DENY
-        protected_file_index.reset_index_cache()
 
     def test_many_moves_beside_no_reader_stay_allowed(self, tree: Tree) -> None:
         moves = " && ".join(f"cd r{number}" for number in range(self._CDS))
@@ -1124,11 +1090,13 @@ class TestOtherWaysBashChangesDirectory:
             "cd deep && cd @(idlink) && cat *",
             "eval cd plink && cat .e*",
             'f() { cd "$1"; }; f plink && cat .e*',
-            "shopt -s extglob\ncd @(plink) && grep -r DUMMY .",
         ],
     )
     def test_denied(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.DENY
+
+    def test_a_search_after_a_cd_to_an_extended_glob_warns(self, tree: Tree) -> None:
+        _warning(tree, "shopt -s extglob\ncd @(plink) && grep -r DUMMY .")
 
     def test_a_search_after_a_cd_under_cdpath_warns(self, tree: Tree) -> None:
         _warning(tree, "CDPATH=deep cd idlink && grep -r DUMMY .")

@@ -50,6 +50,7 @@ MATCHED_AGAINST_A_STRING = {
     "test-equal": '[[ "$b" == *"f"* ]] && echo y\n',
     "test-single-equal": '[[ "$b" = *"f"* ]] && echo y\n',
     "test-not-equal": '[[ "$b" != *"f"* ]] && echo y\n',
+    "test-plain-words": '[[ "$err" == *"find: a warning"* ]] && echo y\n',
     "test-grouped": '[[ $a -ne 0 && ($b == *"f"* || $b == *"g ("*) ]] && echo y\n',
     "test-after-or": '[[ $a || $b == *y* || "$c" == *z* ]] && echo y\n',
     "test-regex": "[[ $b =~ ^(a|b)*$ ]] && echo y\n",

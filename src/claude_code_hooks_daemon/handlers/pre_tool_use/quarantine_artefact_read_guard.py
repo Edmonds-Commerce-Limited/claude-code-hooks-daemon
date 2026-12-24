@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.utils import (
     link_index,
     protected_file_index,
     recursive_search,
+    secret_redaction,
     shell_expansion,
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
@@ -261,14 +262,6 @@ def _stop_why(stop: ResolutionFailedError) -> str:
     return str(stop)
 
 
-def _ignore_stop(_why: str) -> None:
-    """A second stop while re-judging the placed reads, deliberately ignored.
-
-    The call is already on the advisory route, whose reason names the first stop; a
-    second adds nothing to it, and a reach found despite it still denies.
-    """
-
-
 class _LinkWalkFailedClosedError(Exception):
     """A link walk stopped for a reason other than time or size, so it fails closed (#998).
 
@@ -389,9 +382,6 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 stop,
                 reason="the placement stopped on its time or size limit; judged on what it did place and on literal paths",
             )
-            placed = self._budget_stopped_reach(stop)
-            if placed is not None:
-                return placed
             return self._literal_finding_or_advisory(
                 hook_input, _BUDGET_STOP_REASON.format(why=_stop_why(stop))
             )
@@ -487,30 +477,6 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 level=logging.ERROR,
             )
             return None
-
-    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> _Matched | None:
-        """The match when a read the stop left placed reaches an artefact, else None.
-
-        A placed read whose own link walk failed closed is a give-up deny that says why
-        (GitHub #998), never a bare glob.
-        """
-        if not isinstance(stop, recursive_search.BudgetStoppedSearchError) or not stop.reads:
-            return None
-        index = self._index(self._effective_globs())
-        if index is None:
-            return None
-        failed: list[str] = []
-        reached = recursive_search.protected_reached(
-            stop.reads, index, on_stopped=_ignore_stop, on_fail_closed=failed.append
-        )
-        if reached is None:
-            return None
-        if failed:
-            closed = _LinkWalkFailedClosedError(failed[0])
-            finding = _give_up(self._effective_globs(), closed.reason, closed.cause)
-            if finding is not None:
-                return finding
-        return _Matched(reached[0], reached[0])
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
@@ -736,6 +702,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.ALLOW)
         pattern, detail, cause = matched
         if pattern == _NOT_JUDGED_PATTERN:
+            # It quotes the caller's word, so a secret-list term is taken out first.
+            detail = str(secret_redaction.redact_structure_active(detail))
+            logger.info("quarantine_artefact_read_guard: not judged: %s", detail)
             return GatingResult(
                 decision=Decision.ALLOW,
                 context=[f"{_ADVISORY_HEADLINE} Not judged: {detail}."],
