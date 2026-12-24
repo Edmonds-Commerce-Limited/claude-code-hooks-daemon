@@ -15,7 +15,7 @@ SPELLED = {
         ['for d in a b; do ls "./a"/*; done', 'for d in a b; do ls "./b"/*; done'],
     ),
     "assignment": ("d=a; ls ./$d/*", ["d=a; ls ./a/*"]),
-    "one value given on": ("d=a; e=$d; ls ./$e/*", ["d=a; e=a; ls ./$e/*"]),
+    "one value given on": ("d=a; e=$d; ls ./$e/*", ["d=a; e=a; ls ./a/*"]),
     "given on in the same pass only": (
         "for d in a b; do for n in $d/*; do ls $n $d; done; done",
         [
@@ -214,10 +214,28 @@ class TestLiteralValueViews:
 
     def test_too_many_values_give_none(self) -> None:
         items = " ".join(f"a{number}" for number in range(MAX_VIEWS + 1))
+        half = " ".join(f"a{number}" for number in range(MAX_VIEWS))
+        first = literal_value_views(f"for d in {half}; do for e in x y; do ls $d/$e; done; done")
+        assert len(first) <= MAX_VIEWS
         assert literal_value_views(f"for d in {items}; do ls ./$d/*; done") == []
 
     def test_a_long_command_costs_little(self) -> None:
         started = time.monotonic()
         literal_value_views("d=a; " + "ls ./$d/*; " * 50_000)
+        literal_value_views("a0=x; " + "".join(f"a{n + 1}=$a{n}; " for n in range(5_000)))
         literal_value_views("".join(f"d{number}=a; ls $d{number}; " for number in range(20_000)))
         assert time.monotonic() - started < 10
+
+
+class TestAValueBuiltFromAnother:
+    def test_it_is_written_out_too(self) -> None:
+        assert literal_value_views("s=/a/top; w=$s/x; mv $w/p $w/q") == [
+            "s=/a/top; w=/a/top/x; mv /a/top/x/p /a/top/x/q"
+        ]
+
+    def test_a_quoted_name_in_a_value_stays_text(self) -> None:
+        for view in literal_value_views("x=a; d='$x'; ls ./$d/f"):
+            assert "ls ./a/f" not in view
+
+    def test_one_built_from_an_unknown_value_is_left(self) -> None:
+        assert literal_value_views("w=$s/x; ls $w/q") == []
