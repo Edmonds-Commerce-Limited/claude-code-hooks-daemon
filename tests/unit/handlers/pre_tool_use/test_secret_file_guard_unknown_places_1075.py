@@ -39,7 +39,7 @@ _UNKNOWN = {
     "link-to-a-variable": ('ln -s "$X" l1 && cat l1/n.md', _LINK),
     "link-to-a-variable-searched": ('ln -s "$X" l1 && grep -r foo l1', _LINK),
     "link-from-python": (
-        "python3 -c \"import os; os.symlink('src', 'l1')\" && cat l1/m.py",
+        "python3 -c \"import os, sys; os.symlink(sys.argv[1], 'l1')\" src && cat l1/m.py",
         _LINK,
     ),
     "seeded-worktree": ("bin/hooks-daemon seed-worktree wt1 && cat wt1/n.md", _LINK),
@@ -84,6 +84,42 @@ def test_more_moves_than_the_guard_follows_give_a_warning(project: Path) -> None
 
     assert decision == Decision.ALLOW, said
     assert _MOVE in said
+
+
+_PROGRAM_LINKS = [
+    "python3 -c \"import os; os.symlink('{0}', 'l1')\"",
+    'python3 -c \'import os; os.symlink("{0}", "l1")\'',
+    "node -e \"require('fs').symlinkSync('{0}', 'l1')\"",
+    'perl -e \'symlink "{0}", "l1"\'',
+]
+
+
+class TestALinkAProgramMakesWithBothEndsWrittenOut:
+    """The link is followed, as one an ``ln -s`` makes is."""
+
+    @pytest.mark.parametrize("target", ["x", "{root}/x"])
+    @pytest.mark.parametrize("program", _PROGRAM_LINKS)
+    def test_a_read_through_it_to_a_protected_file_is_refused(
+        self, project: Path, program: str, target: str
+    ) -> None:
+        command = f"{program.format(target.format(root=project))} && grep -r foo l1"
+
+        assert _said(command, project)[0] == Decision.DENY
+
+    @pytest.mark.parametrize("read", ["cat l1/m.py", "grep -r foo l1", "cat README.md"])
+    @pytest.mark.parametrize("program", _PROGRAM_LINKS)
+    def test_a_read_through_it_to_a_clean_folder_is_allowed_in_silence(
+        self, project: Path, program: str, read: str
+    ) -> None:
+        assert _said(f"{program.format('src')} && {read}", project) == (Decision.ALLOW, "")
+
+    def test_a_link_beside_it_with_an_unknown_target_still_warns(self, project: Path) -> None:
+        program = "python3 -c \"import os; os.symlink('src', 'l1'); os.symlink(t, 'l2')\""
+
+        decision, said = _said(f"{program} && cat l2/m.py", project)
+
+        assert decision == Decision.ALLOW, said
+        assert _LINK in said
 
 
 class TestAMoveThatCanBeWorkedOut:

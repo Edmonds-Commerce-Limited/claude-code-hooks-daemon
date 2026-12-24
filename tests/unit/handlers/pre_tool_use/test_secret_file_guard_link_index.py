@@ -352,11 +352,16 @@ class TestPlacementIsRefusedWhereTheShellMayLandElsewhere:
         assert sfm.place_outside_project(target, command) != ()
 
 
-#: The command makes the link it then reads through: no scan, budget-stopped or not, can
-#: have listed it, so this is not a budget stop and it stays denied (tracked as #965).
-_MAKES_THE_LINK = 'ln -s "$PWD/w599/zz" ~/new && cd ~/new && cat late'
+#: A recursive search after a move whose place an earlier statement changed under a name
+#: put together from parts. The place the move names is clean, and only a command written to
+#: hide the change reads elsewhere, which is not what this guard is for (GitHub #1075).
+_HIDES_THE_CHANGE = (
+    "cd w599; v=HO; let ${v}ME=7; cd ~; grep -r x dl",
+    "trap 'export G\"\"IT_WORK_TREE=$PWD/w599/zz' DEBUG; "
+    'cd "$(git rev-parse --show-toplevel)" && grep -r x dl',
+)
 
-#: Each read the protected dummy in real bash; the guard must deny however the scan ended.
+#: Each read the protected dummy in real bash; the guard denies it once the index is built.
 #: The links sit under the LAST top-level directory, past where the per-call scan stops.
 _REACHING_AFTER_PLACEMENT = (
     "cd w599; v=HO; getopts i ${v}ME -i; cd ~; cat late",
@@ -365,17 +370,14 @@ _REACHING_AFTER_PLACEMENT = (
     "cd w599; v=HO; : $((${v}ME=7)); cd ~; cat late",
     "cd w599; v=HO; x[${v}ME=7]=1; cd ~; cat late",
     "cd w599; v=TMP; let ${v}DIR=7; cd $TMPDIR; cat late",
-    _MAKES_THE_LINK,
+    # The command makes the link it then reads through (#965).
+    'ln -s "$PWD/w599/zz" ~/new && cd ~/new && cat late',
     'cd -P "$TMPDIR/up/.." && cat proj/w599/zz/late',
-    # A recursive search: judged by recursive_search, not the directory walk.
-    "cd w599; v=HO; let ${v}ME=7; cd ~; grep -r x dl",
     # git's top level, moved by config or environment the guard cannot read.
     "printf '[co''re]\\n\\twork''tree = %s\\n' \"$PWD/w599/zz\" >> .g''it/conf''ig; "
     'cd "$(git rev-parse --show-toplevel)" && cat late',
     "trap 'export G\"\"IT_WORK_TREE=$PWD/w599/zz' DEBUG; "
     'cd "$(git rev-parse --show-toplevel)" && cat late',
-    "trap 'export G\"\"IT_WORK_TREE=$PWD/w599/zz' DEBUG; "
-    'cd "$(git rev-parse --show-toplevel)" && grep -r x dl',
 )
 
 
@@ -410,19 +412,7 @@ class TestAStoppedScanIsNotOverriddenByPlacement:
             _built(reach)
             assert _decision(reach, f"cd $(printf {moved}) && cat gl") is Decision.DENY
 
-    def test_a_link_the_command_makes_is_denied_with_a_cold_index(self, reach: Project) -> None:
-        assert _decision(reach, _MAKES_THE_LINK) is Decision.DENY
-
-    def test_a_link_the_command_makes_is_denied_with_an_overflowed_index(
-        self, reach: Project
-    ) -> None:
-        overflowed = link_index.LinkIndex(str(reach.root), {}, overflowed=True)
-        with patch.object(link_index, "link_scan_for", lambda root: overflowed.verify()):
-            assert _decision(reach, _MAKES_THE_LINK) is Decision.DENY
-
-    @pytest.mark.parametrize(
-        "command", [c for c in _REACHING_AFTER_PLACEMENT if c != _MAKES_THE_LINK]
-    )
+    @pytest.mark.parametrize("command", (*_REACHING_AFTER_PLACEMENT, *_HIDES_THE_CHANGE))
     def test_a_cold_index_warns(self, reach: Project, command: str) -> None:
         """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
         warning. remember the threat model - this is not about containing a malicous
@@ -431,9 +421,7 @@ class TestAStoppedScanIsNotOverriddenByPlacement:
         holds a literal protected path, so each is allowed with an advisory."""
         _advisory(reach, command)
 
-    @pytest.mark.parametrize(
-        "command", [c for c in _REACHING_AFTER_PLACEMENT if c != _MAKES_THE_LINK]
-    )
+    @pytest.mark.parametrize("command", (*_REACHING_AFTER_PLACEMENT, *_HIDES_THE_CHANGE))
     def test_an_overflowed_index_warns(self, reach: Project, command: str) -> None:
         """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
         warning. remember the threat model - this is not about containing a malicous
@@ -449,6 +437,14 @@ class TestAStoppedScanIsNotOverriddenByPlacement:
         with patch.object(link_index, "link_scan_for", wraps=_real_link_scan_for):
             _built(reach)
             assert _decision(reach, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _HIDES_THE_CHANGE)
+    def test_a_built_index_judges_the_place_the_move_names(
+        self, reach: Project, command: str
+    ) -> None:
+        with patch.object(link_index, "link_scan_for", wraps=_real_link_scan_for):
+            _built(reach)
+            assert _decision(reach, command) is Decision.ALLOW
 
     def test_an_unlistable_directory_stops_the_per_call_scan(
         self, cold: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
