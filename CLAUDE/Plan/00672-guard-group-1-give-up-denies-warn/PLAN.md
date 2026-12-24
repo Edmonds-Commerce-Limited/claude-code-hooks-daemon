@@ -83,7 +83,7 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 2.1**: The shared not-judged warning: a case name, with the literal substituted.
 - [ ] ⬜ **Task 2.2**: Each give-up deny becomes allow plus a warning, one commit per deny site.
 - [ ] ⬜ **Task 2.3**: The case 4, 5, 6 and 8 misjudgments.
-- [ ] ⬜ **Task 2.3a**: The case 7 fix (#1073) must revise `tests/unit/daemon/test_cli_scratch_retire_worktree.py::test_the_callers_own_session_directory_in_the_worktree_is_kept`, which pins the opposite (the caller's own session name inside a worktree path is kept). Restrict "own session" to the caller's own checkout, and give the reason in the commit message.
+- [x] ✅ **Task 2.3a**: The case 7 fix (#1073) is not needed: Plan 00665 removed the `scratch retire` command (`1b7513da3`), so its red tests are removed too. `tests/unit/daemon/test_scratch_verbs_removed.py` pins the removal.
 - [ ] ⬜ **Task 2.4**: The redirected-script scan deadline.
 
 ### Phase 3: Review and land
