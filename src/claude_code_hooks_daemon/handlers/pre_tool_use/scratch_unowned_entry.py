@@ -175,7 +175,8 @@ def _read_steps(command: str, steps: list[SimpleCommand], start: Path) -> _Readi
     """Each write of ``command`` in every directory its ``cd`` chain may leave it in.
 
     A write no step accounts for, or one after a ``cd`` nobody can place, is reported as
-    unplaced: it never disappears, and is never refused. So is a command the shell cannot read.
+    unplaced: it never disappears, and is never refused. A command with a part nobody can read
+    is unplaced as a whole, its readable part too: the steps of such a text are guesses.
     """
     whole, whole_folders = _scan(command, start)
     if whole.unreadable:
