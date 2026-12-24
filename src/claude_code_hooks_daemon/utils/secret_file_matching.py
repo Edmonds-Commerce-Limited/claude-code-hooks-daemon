@@ -74,6 +74,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
@@ -2126,7 +2127,12 @@ def _awk_hands_text_on(command: str) -> bool:
 
 
 def _text_operand_spans(
-    text: str, offset: int, depth: int, *, never_reread: bool = False
+    text: str,
+    offset: int,
+    depth: int,
+    *,
+    never_reread: bool = False,
+    handed_on: bool = False,
 ) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
     at ``offset`` in the whole command.
@@ -2137,11 +2143,18 @@ def _text_operand_spans(
     (``-v`` assigns); and an operand of an outer command never reaches into a
     substitution, whose own commands are read on their own.
 
+    ``echo`` and ``printf`` operands never count where the text comes back as a word: what
+    their group, loop or function prints is handed on (:class:`PrintedOutput`, GitHub #1129),
+    or the whole program's output is (``handed_on``). Nor does any operand where ``$_`` may
+    hold it.
+
     Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
     there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
+    if names_earlier_text(mask_quoted(text, keep_double=True)):
+        return set()
     try:
         inner_regions = substitution_inner_spans(text)
     except UnplaceableSubstitutionError as exc:
@@ -2154,8 +2167,9 @@ def _text_operand_spans(
         )
         inner_regions = []
     operands: dict[tuple[int, int], str] = {}
-    programs: list[tuple[int, int]] = []
-    rereads = OperandRereads(text, inner_regions) if never_reread else None
+    programs: list[tuple[int, int, bool]] = []
+    rereads = OperandRereads(text, inner_regions)
+    output: PrintedOutput | None = None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
@@ -2166,16 +2180,15 @@ def _text_operand_spans(
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
-            if rereads is not None:
-                prints = head in _ECHO_HEADS or head in _AWK_HEADS
-                spans = [
-                    span
-                    for span in spans
-                    if head != _PRINTF_HEAD
-                    and rereads.never_reread(
-                        span[0] - offset, (region_start, region_end), prints=prints
-                    )
-                ]
+            prints = never_reread and (head in _ECHO_HEADS or head in _AWK_HEADS)
+            spans = [
+                span
+                for span in spans
+                if not (never_reread and head == _PRINTF_HEAD)
+                and rereads.never_reread(
+                    span[0] - offset, (region_start, region_end), prints=prints
+                )
+            ]
             if never_reread and head in _AWK_HEADS and _awk_hands_text_on(segment):
                 spans = []
             if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
@@ -2183,12 +2196,23 @@ def _text_operand_spans(
                 or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
-            operands.update(dict.fromkeys(spans, head))
             program = _shell_dash_c_program_span(segment, head)
-            if program is not None:
-                programs.append(
-                    (region_start + start + program[0], region_start + start + program[1])
+            if (spans and head in _ECHO_HEADS) or program is not None:
+                output = output or PrintedOutput(text, inner_regions, _SENT_TEXT_FILTERS)
+                # A segment begins before the `{` or `(` that opens its group.
+                at = region_start + start + program[0] if program else spans[0][0] - offset
+                goes_on = (
+                    handed_on
+                    or region_start > 0
+                    or output.is_reused(at)
+                    or not _only_sent_text_filters_follow(region, segments, position)
                 )
+                if goes_on and head in _ECHO_HEADS:
+                    spans = []
+                if program is not None:
+                    first, last = (region_start + start + edge for edge in program)
+                    programs.append((first, last, goes_on))
+            operands.update(dict.fromkeys(spans, head))
     found: set[tuple[int, int]] = set()
     for (operand_start, operand_end), head in operands.items():
         # By start offset: an outer-pass word can run on past the closing delimiter.
@@ -2199,12 +2223,13 @@ def _text_operand_spans(
             continue
         found.add((operand_start, operand_end))
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
-        for program_start, program_end in programs:
+        for program_start, program_end, program_handed_on in programs:
             found |= _text_operand_spans(
                 text[program_start:program_end],
                 offset + program_start,
                 depth + 1,
                 never_reread=never_reread,
+                handed_on=program_handed_on,
             )
     return found
 
