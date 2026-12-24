@@ -138,6 +138,10 @@ class TestRootRecursionGuardMatchesNegative:
     def test_does_not_match_safe(self, handler, command):
         assert handler.matches(_bash(command)) is False
 
+    @pytest.mark.parametrize("command", ["find", "find | wc -l", "cd src && find"])
+    def test_a_find_with_no_arguments_is_judged(self, handler, command):
+        assert handler.matches(_bash(command)) is False
+
     @pytest.mark.parametrize("reason", ["because", "n/a", "needed"])
     def test_generic_escape_reason_still_blocked(self, handler, reason):
         command = f'MUST_SCAN_ROOT_BECAUSE="{reason}" grep -rl x /'

@@ -102,3 +102,10 @@ def test_never_run_keeps_a_body_a_respelt_word_may_run(runner: str) -> None:
 def test_never_run_ignores_the_quotes_of_the_heredoc_delimiter(command: str) -> None:
     """The delimiter's own quotes respell no file name, so they keep nothing."""
     assert _BODY not in strip_never_run_heredoc_bodies(command)
+
+
+@pytest.mark.parametrize("subcommand", ["commit", "tag"])
+def test_a_git_command_with_no_options_keeps_the_body(subcommand: str) -> None:
+    """With no option there is no message read from the heredoc, so its body stays judged."""
+    command = f"git {subcommand} <<'EOT'\ncat x\nEOT\n"
+    assert strip_unrun_heredoc_bodies(command) == command
