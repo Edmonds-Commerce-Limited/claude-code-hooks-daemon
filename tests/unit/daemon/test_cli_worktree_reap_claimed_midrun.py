@@ -13,6 +13,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.support.done_worktree import (
@@ -126,7 +127,7 @@ class TestThePlainReap:
         second = add_done_worktree(repo, SECOND, tracked="b.txt")
 
         def locks_the_second(
-            cwd: Path, *args: str, **kwargs: float
+            cwd: Path, *args: str, **kwargs: Any
         ) -> subprocess.CompletedProcess[str]:
             if {"worktree", "remove", str(first)} <= set(args):
                 git(repo, "worktree", "lock", str(second))
@@ -204,7 +205,10 @@ class TestTheWholeReap:
     ) -> None:
         path = add_done_worktree(repo)
 
-        run_reap(repo, before_reread=lambda p: git(repo, "worktree", "lock", str(p)) and None)
+        def lock_it(judged: Path) -> None:
+            git(repo, "worktree", "lock", str(judged))
+
+        run_reap(repo, before_reread=lock_it)
 
         out = capsys.readouterr().out
         assert path.is_dir(), out

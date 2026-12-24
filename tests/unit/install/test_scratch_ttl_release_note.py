@@ -45,7 +45,7 @@ def test_it_says_what_the_migration_spares() -> None:
 def test_it_names_the_verb_that_cleans_done_worktrees() -> None:
     text = _callout()
     assert "bin/hooks-daemon worktree-reap --reap --whole" in text
-    assert "names this verb" in text
+    assert "a done worktree the automatic cleanup does not cover" in text
 
 
 def test_it_says_auto_apply_is_gone() -> None:

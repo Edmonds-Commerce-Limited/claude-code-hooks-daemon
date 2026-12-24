@@ -22,6 +22,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 logger = logging.getLogger(__name__)
 
@@ -527,7 +528,7 @@ def _why_not_migrated(
     real_entry = Path(os.path.realpath(entry.parent)) / entry.name
     for cwd in process_cwds:
         real_cwd = Path(os.path.realpath(cwd))
-        if real_cwd == real_entry or real_entry in real_cwd.parents:
+        if path_is_relative_to(real_cwd, real_entry):
             return "a process has its working directory inside"
     return None
 

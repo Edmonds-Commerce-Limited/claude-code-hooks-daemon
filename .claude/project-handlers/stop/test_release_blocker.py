@@ -635,11 +635,11 @@ class TestBeforeTheVersionBumpTheGuardOnlyAdvises:
         assert "RELEASING.md" in advisory
 
     def test_standard_at_step_one_advises_without_blocking(self, tmp_path: Path) -> None:
-        result = _handled(tmp_path, version="3.81.0", last_completed_step=1)
+        result = _handled(tmp_path, version="9.9.0", last_completed_step=1)
 
         assert result.decision == Decision.ALLOW
         advisory = "\n".join(result.context)
-        assert "3.81.0" in advisory
+        assert "9.9.0" in advisory
         assert "step 1" in advisory
         assert "RELEASING.md" in advisory
 

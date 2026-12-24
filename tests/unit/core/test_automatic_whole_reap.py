@@ -257,13 +257,12 @@ class TestThePreview:
 
 
 class TestTheAutomaticReapItself:
-    def _reaper(self, repo: Path, **seams: object) -> AutomaticWholeReap:
-        values: dict[str, object] = {
-            "process_cwds": _nobody,
-            "open_files_fn": OpenFiles,
-            **seams,
-        }
-        return AutomaticWholeReap(repo, CONFIG, "main", **values)  # type-checked by its callers
+    def _reaper(
+        self, repo: Path, *, open_files_fn: Callable[[], OpenFiles] = OpenFiles
+    ) -> AutomaticWholeReap:
+        return AutomaticWholeReap(
+            repo, CONFIG, "main", process_cwds=_nobody, open_files_fn=open_files_fn
+        )
 
     def test_only_the_named_worktree_is_reaped(self, repo: Path) -> None:
         first = _done(repo, "feature-1", repo / "untracked" / "worktrees" / "feature-1")

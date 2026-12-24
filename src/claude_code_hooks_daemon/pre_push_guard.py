@@ -274,7 +274,7 @@ def _has_version_line(lines: list[str]) -> bool:
 
 
 def _version_key(version: str) -> tuple[int, ...]:
-    """The numeric parts of a dotted version, for ordering (``3.80.1`` < ``3.81.0``)."""
+    """The numeric parts of a dotted version, for ordering (``1.9.0`` < ``1.10.0``)."""
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 

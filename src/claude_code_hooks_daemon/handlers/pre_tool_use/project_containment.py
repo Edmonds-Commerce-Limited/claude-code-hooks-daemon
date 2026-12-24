@@ -79,7 +79,7 @@ from claude_code_hooks_daemon.utils.git_facts import landing_directories
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
-from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.realpath import has_symlink_loop, realpath
 from claude_code_hooks_daemon.utils.scratch_dir import (
     SCRATCH_LIFECYCLE_GUIDANCE,
@@ -149,9 +149,9 @@ def _proven_main_scratch(root: Path) -> Path | None:
     except Exception as exc:
         log_and_continue(logger, exc, reason="no main-scratch allowance without a proven root")
         return None
-    if not resolved.is_relative_to(main_checkout):
+    if not path_is_relative_to(resolved, main_checkout):
         return None
-    return None if resolved.is_relative_to(Path(realpath(root))) else resolved
+    return None if path_is_relative_to(resolved, realpath(root)) else resolved
 
 
 #: Commands whose ``-o``-style flag genuinely names an OUTPUT FILE, keyed by

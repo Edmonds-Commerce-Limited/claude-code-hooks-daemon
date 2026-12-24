@@ -248,9 +248,7 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
                 )
                 continue
             if reason != NOT_A_CHECKOUT and os.path.realpath(resolved) != os.path.realpath(root):
-                if not os.path.lexists(
-                    root / rest[0] / rest[1] if len(rest) > 1 else root / rest[0]
-                ):
+                if not os.path.lexists(root.joinpath(*rest[:2])):
                     command = daemon_cli_command("scratch", "new")
                     verdict.refusals.append(
                         f"{normal} is in this worktree's own scratch, but this checkout's scratch "

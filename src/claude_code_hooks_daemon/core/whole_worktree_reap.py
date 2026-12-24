@@ -59,7 +59,7 @@ from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ def collect_open_files(proc_root: Path = Path("/proc")) -> OpenFiles:
                     target = str(descriptor.readlink())
                 except OSError as exc:
                     log_and_continue(
-                        logger, exc, reason="the descriptor was closed", level=logging.DEBUG
+                        logger, exc, reason="closed or unreadable descriptor", level=logging.DEBUG
                     )
                     continue
                 if target.startswith("/"):
@@ -842,19 +842,19 @@ class WholeReap:
     ) -> None:
         if time.monotonic() >= deadline:
             raise _WalkBudgetSpent
-        in_scratch = directory == scratch or scratch in directory.parents
+        in_scratch = path_is_relative_to(directory, scratch)
         with os.scandir(directory) as entries:
             for entry in entries:
                 child = Path(entry.path)
                 walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
-                relative = child.relative_to(root)
+                relative = path_relative_to(child, root)
                 if self._seams.device_of_fn(child) != root_device:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
                     raise _Refusal(f"{where} on another filesystem ({relative})")
                 nested = entry.name == ".git" and directory != root
                 if nested or (entry.is_dir(follow_symlinks=False) and _is_bare_repository(child)):
                     if in_scratch:
-                        top = child.relative_to(scratch).parts[0]
+                        top = path_relative_to(child, scratch).parts[0]
                         raise _Refusal(f"scratch entry holds a .git: {top}")
                     raise _Refusal(f"a nested repository: {relative}")
                 if entry.is_dir(follow_symlinks=False):

@@ -229,14 +229,15 @@ class TestTheFetchReviewRunPatternSurvives:
     def test_downloads_land_somewhere_durable_and_ignored(self) -> None:
         """``untracked/`` is gitignored and survives a container restart.
 
-        ``ensure_scratch_dir`` (Plan 00333) creates ``untracked/scratch/`` and
-        its ignore file, so by the time an UPDATE is run the destination is
-        already there. A fresh INSTALL predates the daemon, so those documents
-        must create the directory themselves rather than assume it.
+        A fresh INSTALL predates the daemon, so nothing has made the scratch
+        folder yet: those documents must create the time-limit folder they
+        download into themselves rather than assume it.
         """
         for name in ("CLAUDE/LLM-INSTALL.md", "docs/guides/GETTING_STARTED.md"):
             content = (REPO_ROOT / name).read_text()
-            assert "mkdir -p untracked/scratch" in content, (
-                f"{name} downloads into untracked/scratch/ but never creates it "
+            by_path = "mkdir -p untracked/scratch/ttl-60m" in content
+            by_name = 'dir="untracked/scratch/ttl-60m/' in content and 'mkdir -p "$dir"' in content
+            assert by_path or by_name, (
+                f"{name} downloads into untracked/scratch/ttl-60m/ but never creates it "
                 "— on a fresh install nothing has made that directory yet."
             )
