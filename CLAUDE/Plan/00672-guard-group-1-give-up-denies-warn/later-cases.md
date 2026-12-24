@@ -12,8 +12,11 @@ in the same command must still refuse.
   `test_gh_delete_routes_text_field_757.py`.
 - A bracket beside a typed backslash (#842): `s=s[:a]+'x\n'+s[b:]` in the body of a quoted heredoc for `python3 -`
   matched every name, so it was refused as soon as the top level of the working directory held a link to a protected
-  file. The other shapes of #842 (`case` arms, `[[ == ]]`, quoted assignments, `awk` text) are not part of this group.
-  Rows: `test_secret_file_guard_bracket_beside_backslash_842.py`.
+  file. Rows: `test_secret_file_guard_bracket_beside_backslash_842.py`.
+- Text taken for a file pattern (#842): `case` items, words in `[[ ]]`, quoted values, an `awk` alternation, Python
+  source given by `-c` or a quoted heredoc. Rows: `test_secret_file_guard_string_patterns_842.py`,
+  `test_secret_file_guard_quoted_text_842.py`, `test_python_text_globs.py`.
+- Escaped backticks in a double-quoted `gh` body (#735). Rows: `test_destructive_git_gh_escaped_backtick_735.py`.
 - Places the guard stood in for with the whole project (#1075): a `git -C` or `--git-dir` only the shell knows, `~-`,
   a `..` after a wildcard, a link to an unknown target, a `cd` to a glob without a match. Rows:
   `test_secret_file_guard_unknown_places_1075.py`.
