@@ -20,6 +20,7 @@ class _Given:
             give=lambda name, value: self.values.setdefault(name, []).append(value),
             refer=lambda name: f"<{name}>",
             form=lambda parts, printed: ["formatted", *parts, *printed],
+            quote=lambda text: text,
         )
 
     def run(self, line: str, *, pipes: bool = False, reads: tuple[str, ...] = ()) -> None:
@@ -55,6 +56,7 @@ class _Given:
         ("read", "REPLY"),
         ("builtin read x", "x"),
         ("command read x", "x"),
+        ("command -p read x", "x"),
         ("mapfile -t x", "x"),
         ("readarray -t -n 2 x", "x"),
         ("mapfile", "MAPFILE"),
@@ -112,30 +114,77 @@ def test_a_group_hands_on_all_that_it_prints(opener: str, closer: str) -> None:
     assert given.texts("x") == {"a*", "b*"}
 
 
-def test_a_process_substitution_reaches_a_variable_read_from_an_unseen_text() -> None:
+@pytest.mark.parametrize(("opener", "closer"), [("while", "done"), ("{", "}"), ("if", "fi")])
+def test_what_a_group_reads_reaches_the_readers_in_it(opener: str, closer: str) -> None:
     given = _Given()
-    given.routes.opened("<(")
-    given.run("echo *")
-    given.routes.closed(")")
+    given.routes.opened(opener)
     given.run("read x")
-    given.routes.finish()
+    given.routes.closed(closer)
+    given.run("", reads=("*",))
+    given.run("read y")
+    assert given.texts("x") == {"*"}
+    assert given.texts("y") == set()
+
+
+@pytest.mark.parametrize("piped", [True, False])
+def test_what_a_function_reads_reaches_the_readers_in_it(piped: bool) -> None:
+    given = _Given("f() {")
+    given.routes.defines("f")
+    given.routes.opened("{")
+    given.run("read x")
+    given.routes.closed("}")
+    if piped:
+        given.run("echo *", pipes=True)
+    given.run("f", reads=() if piped else ("*",))
     assert given.texts("x") == {"*"}
 
 
-def test_the_end_of_a_substitution_answers_with_what_it_printed() -> None:
+def test_exec_opens_a_text_for_later_readers() -> None:
     given = _Given()
-    given.routes.opened("$(")
+    given.run("exec", reads=("*",))
+    given.run("read x")
+    assert given.texts("x") == {"*"}
+
+
+def test_a_second_shell_reads_what_is_piped_into_it() -> None:
+    given = _Given()
+    given.run("echo *", pipes=True)
+    given.run("bash -c PROGRAM")
+    assert given.texts("__input_of_") == {"*"}
+
+
+def test_a_piped_text_is_a_program() -> None:
+    given = _Given()
+    given.run("echo PROGRAM", pipes=True)
+    given.run("bash -s a*")
+    given.routes.finish()
+    assert given.routes.programs == ["PROGRAM"]
+    assert given.texts(given.routes.shell_arguments) == {"-s", "a*"}
+
+
+def test_a_program_that_calls_a_function_gives_it_its_words() -> None:
+    given = _Given("f() {")
+    given.run("eval f;b*")
+    given.routes.finish()
+    assert "b*" in given.texts("__arguments_of_f")
+
+
+@pytest.mark.parametrize("opener", ["$(", "<("])
+def test_the_end_of_a_substitution_answers_with_what_it_printed(opener: str) -> None:
+    given = _Given()
+    given.routes.opened(opener)
     given.run("echo *")
     assert given.routes.closed(")") == [["*"]]
 
 
-def test_a_substitution_reads_nothing_from_the_pipe_outside_it() -> None:
+def test_a_substitution_reads_the_pipe_outside_it() -> None:
     given = _Given()
     given.run("echo *", pipes=True)
+    given.routes.opened("{")
     given.routes.opened("$(")
     given.run("read x")
     given.routes.closed(")")
-    assert given.texts("x") == set()
+    assert given.texts("x") == {"*"}
 
 
 def test_an_end_without_a_beginning_is_passed_over() -> None:

@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_harmless_value_842 import _bash
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    _judge,
+)
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
     project as project,
 )
 
@@ -51,9 +54,47 @@ EXPANDED = {
     "variable-of-a-second-shell": "x='*' bash -c 'cat $x'",
     "exported": "export x='*'; bash -c 'cat $x'",
     "here-string-in-a-substitution": "x='*'; cat $(cat <<<\"$x\")",
+    "here-string-of-a-loop": "while read x; do cat $x; done <<< '*'",
+    "here-string-of-a-group": "{ read x; cat $x; } <<< '*'",
+    "here-string-of-a-branch": "if read x; then cat $x; fi <<< '*'",
+    "heredoc-of-a-loop": "while read x; do cat $x; done <<X\n*\nX",
+    "here-string-of-a-descriptor": "exec 3<<< '*'; read x <&3; cat $x",
+    "here-string-of-a-function": "f() { read x; cat $x; }; f <<< '*'",
+    "pipe-into-a-function": "f() { read x; cat $x; }; echo '*' | f",
+    "here-string-before-the-command": "<<< '*' read x; cat $x",
+    "redirection-before-the-command": "f() { cat $1; }; >/dev/stdout f '*'",
+    "descriptor-before-the-command": "f() { cat $1; }; 2>&1 f '*'",
+    "here-string-before-a-filter": "cat $(<<< '*' cat)",
+    "backticks-and-no-variable": "cat `echo '*'`",
+    "process-given-to-a-filter": "cat $(cat <(echo '*'))",
+    "pipe-into-a-second-shell": "echo '*' | bash -c 'read x; cat $x'",
+    "name-of-a-second-shell": "bash -c 'cat $0' '*'",
+    "argument-of-a-read-program": "bash -s '*' <<< 'cat $1'",
+    "argument-of-a-piped-program": "echo 'cat $1' | bash -s '*'",
+    "exported-function": "f() { cat $1; }; export -f f; bash -c \"f '*'\"",
+    "named-element": "declare -A a=([k]='*'); cat ${a[k]}",
+    "command-in-arithmetic": "x='*'; y=$((1 + $(cat $x)))",
+    "backticks-in-arithmetic": "x='*'; y=$((1 + `cat $x`))",
+    "beside-arithmetic": "x='*'; y=$((1 + 2)); cat $x; y=$((3))",
+    "subshell-in-a-substitution": "x='*'; y=$((cat $x) )",
+    "subshell-in-a-subshell": "x='*'; ((cat $x) )",
+    "subshells-of-another-shell": "x='*'; ((cat $x))",
+    "subshells-in-a-row": "x='*'; ((1; cat $x) | (cat $x))",
+    "extended-glob": "shopt -s extglob; x='*'; cat @((1|$x))",
+    "wrapper-with-an-option": "command -p read x <<< '*'; cat $x",
 }
 
 NOT_EXPANDED = {
+    "here-string-of-another-loop": (
+        "while read x; do cat $x; done < notes.md; while read y; do echo \"$y\"; done <<< '*'"
+    ),
+    "here-string-of-another-function": (
+        "f() { read x; cat $x; }; g() { read y; echo \"$y\"; }; f < notes.md; g <<< '*'"
+    ),
+    "arithmetic": "x='*'; [[ $x == y ]]; y=$((10#$x + (1 + $((2 + $x)))))",
+    "arithmetic-command": "x='*'; (( 10#$x == 1 )) && ls",
+    "target-of-a-redirection": "f() { cat $1; }; f notes.md > out.txt; echo '*'",
+    "name-of-the-script": "echo '*'; cat $0",
     "read-and-quoted": "read x <<< '*'; echo \"$x\"",
     "read-and-compared": "read a b <<< '* x'; [ \"$a\" = '*' ]",
     "read-of-something-else": "echo '*'; read x < notes.md; cat $x",
@@ -76,6 +117,34 @@ NOT_EXPANDED = {
 @pytest.mark.parametrize("command", EXPANDED.values(), ids=EXPANDED.keys())
 def test_a_glob_that_bash_expands_is_refused(project: Path, command: str) -> None:
     assert _bash(project, command) == Decision.DENY
+
+
+_REPOSITORY = Path(__file__).parents[4]
+_LONG_SCRIPTS = [
+    ".claude/init.sh",
+    ".claude/provision.sh",
+    "install.sh",
+    "scripts/lib/python_discovery.sh",
+    "scripts/upgrade.sh",
+]
+
+
+@pytest.mark.parametrize("script", _LONG_SCRIPTS)
+def test_a_long_script_of_this_repository_can_be_written(project: Path, script: str) -> None:
+    content = (_REPOSITORY / script).read_text()
+    written = {"file_path": str(project / "scripts" / Path(script).name), "content": content}
+    assert _judge(project, "Write", written) == Decision.ALLOW
+
+
+def test_a_text_of_very_many_values_is_no_worse_off_for_the_routes(project: Path) -> None:
+    """Past the bound the routes are left out: a value that is never expanded stays text."""
+    joined = "".join(f"$x{n}" for n in range(30))
+    many = "".join(f"x{n}=$(f a); x{n}=$(g b); x{n}=c{n}\n" for n in range(30))
+    command = (
+        "f() { for a in $1 $2; do echo $a; done; }\ng() { f $1; f $2; }\n"
+        f'any=\'*\'\n[ "$any" = "$1" ]\n{many}' + f"y={joined}; echo $y $y $y\n" * 40
+    )
+    assert _bash(project, command) == Decision.ALLOW
 
 
 @pytest.mark.parametrize("command", NOT_EXPANDED.values(), ids=NOT_EXPANDED.keys())
