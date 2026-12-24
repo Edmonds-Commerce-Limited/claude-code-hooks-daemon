@@ -33,6 +33,10 @@ NOT_EXPANDED = {
     "grep-group-in-double-quotes": 'grep -E "x+(error|fail)" f.txt\n',
     "after-another-command": f"cd scripts && {_AWK} x.bash\n",
     "in-a-pipe": f"cat f.txt | {_AWK}\n",
+    "awk-as-a-condition": f"if {_AWK} f.txt; then echo a; fi\n",
+    "awk-beside-a-loop": f"for a in b; do echo a; done\n{_AWK} f.txt\n",
+    "awk-beside-a-variable-piped-on": f"cat ${{x}} | wc -l; {_AWK} f.txt\n",
+    "grep-in-a-loop-piped-on": "for a in b; do grep -E 'x+(b|c)' f.txt; done | sort\n",
     "grep-in-a-substitution": "n=$(grep -cE 'x.*(error|fail)' f.txt)\n",
 }
 
@@ -64,6 +68,26 @@ EXPANDED = {
     "awk-piped-into-a-file": "awk 'BEGIN { print \"cat !(x)\" }' | tee s; . ./s\n",
     "awk-output-sourced": ". <(awk 'BEGIN { print \"cat !(x)\" }')\n",
     "grep-prints-a-here-string": "grep cat <<< 'cat !(x)' > s; . ./s\n",
+    # What is printed comes back as a word: behind a compound command's own pipe, as the last
+    # argument, in a variable, or through a substitution inside another.
+    "echo-in-a-group-piped-on": "{ echo '!(x)'; } | while read x; do cat $x; done\n",
+    "echo-in-a-group-piped-on-later": "{ echo '!(x)'; } 2>&1 | while read x; do cat $x; done\n",
+    "echo-in-a-group-piped-on-next-line": "{ echo '!(x)'; } \\\n| while read x; do cat $x; done\n",
+    "echo-in-a-while-piped-on": "while a; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-an-until-piped-on": "until a; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-a-for-piped-on": "for a in b; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-an-if-piped-on": "if a; then echo '!(x)'; fi | while read x; do cat $x; done\n",
+    "echo-in-a-case-piped-on": "case a in a) echo '!(x)';; esac | while read x; do cat $x; done\n",
+    "echo-first-in-a-subshell-piped-on": "( echo '!(x)'; a ) | while read x; do cat $x; done\n",
+    "echo-in-a-function-piped-on": "f() { echo '!(x)'; }; f | while read x; do cat $x; done\n",
+    "echo-in-a-function-substituted": "f() { echo '!(x)'; }; cat $(f)\n",
+    "echo-in-a-coprocess": "coproc { echo '!(x)'; }; read x <&${COPROC[0]}; cat $x\n",
+    "awk-in-a-group-piped-on": "{ awk 'BEGIN { print \"!(x)\" }'; } | while read x; do cat $x; done\n",
+    "last-argument-of-echo": "echo '!(x)'; cat $_\n",
+    "last-argument-of-grep": "grep -r '!(x)'; cat ${_}\n",
+    "last-argument-of-printf": "printf '!(x)'; cat $_\n",
+    "printf-into-a-variable": "printf -v x '%s' '!(x)'; cat $x\n",
+    "echo-in-a-process-substitution-in-a-substitution": "cat $(grep . <(echo '!(x)'))\n",
     "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
     "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
 }
