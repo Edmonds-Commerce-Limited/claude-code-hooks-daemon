@@ -2733,7 +2733,7 @@ def _moved_link(
     changes directory is judged as leading anywhere, and so is a directory unless
     :func:`_moves_unchanged`; one renamed in place, or a plain file, leads where the
     source does now. A source moved into a directory beside it does too, unless a link
-    in it is seen to lead elsewhere from there, or the command itself made one in it.
+    in it may lead elsewhere from there, or the command itself made one in it.
     """
     operands, target_directory = _link_operands(words[1:])
     if target_directory is not None:
@@ -2763,7 +2763,9 @@ def _moved_link(
                     path_is_dir(landed, unreadable_means=True) for landed in destinations or ()
                 )
                 relocates = _link_made_below(place, tracker) or (
-                    lands_inside and links_unmoved(place, absolute=True) is False
+                    lands_inside
+                    and _may_hold_links(place)
+                    and links_unmoved(place, absolute=True) is not True
                 )
             else:
                 relocates = climbs_after_a_name(source) or (

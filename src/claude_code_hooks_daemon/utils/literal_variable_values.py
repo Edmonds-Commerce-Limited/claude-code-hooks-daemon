@@ -65,6 +65,8 @@ _KEPT_BY_BASH: Final = re.compile(
     r"_|S?RANDOM|SECONDS|LINENO|EPOCH\w+|(?:OLD)?PWD|DIRSTACK|GROUPS|FUNCNAME|E?UID|PPID|HISTCMD"
     r"|PIPESTATUS|COLUMNS|LINES|REPLY|OPT\w+|COMP\w+|BASH\w*"
 )
+#: Quoting whose quotes hold no quote character of the other kind, which is part of the text.
+_PLAINLY_QUOTED: Final = re.compile(r"""(?:[^'"]|'[^'"]*'|"[^'"]*")*""")
 #: A value that is one word and the same text in any quoting.
 _LITERAL: Final = re.compile(r"[A-Za-z0-9._/+@%,:=-]+")
 
@@ -174,6 +176,8 @@ def _tokens(command: str) -> Iterator[_Token]:
 
 def _literal(text: str) -> str | None:
     """The value of a word that is one literal, or None."""
+    if _PLAINLY_QUOTED.fullmatch(text) is None:
+        return None
     value = text.translate(_QUOTING)
     return value if _LITERAL.fullmatch(value) is not None else None
 

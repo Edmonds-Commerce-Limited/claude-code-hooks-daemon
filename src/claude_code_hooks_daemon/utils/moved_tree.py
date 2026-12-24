@@ -110,6 +110,14 @@ _NOT_ONE_KNOWN_COMMAND: Final[re.Pattern[str]] = re.compile(
     r"|(?<![\w-])(?:while|until|for|select|function|coproc)(?![\w-])"
 )
 _BACKGROUND: Final[str] = "&"
+#: Where a known command is found when its directory is written; in any other it is a
+#: project's own program of that name.
+_SYSTEM_DIRECTORIES: Final[frozenset[str]] = frozenset({"", "/bin", "/usr/bin"})
+#: Options of a known command that start a program, by the shortest form accepted.
+_STARTS_A_PROGRAM: Final[dict[str, tuple[str, ...]]] = {
+    "rg": ("--pre", "--hostname-bin"),
+    "sort": ("--co",),
+}
 
 
 def operands_written(words: list[str], segment: str) -> list[str] | None:
@@ -122,7 +130,11 @@ def operands_written(words: list[str], segment: str) -> list[str] | None:
         return None
     if not words:
         return []
-    head = posixpath.basename(words[0])
+    directory, head = posixpath.split(words[0])
+    if directory not in _SYSTEM_DIRECTORIES or any(
+        word.startswith(_STARTS_A_PROGRAM.get(head, ())) for word in words[1:]
+    ):
+        return None
     if head in _NO_LINK_MADE:
         return []
     if head == _COPY:
