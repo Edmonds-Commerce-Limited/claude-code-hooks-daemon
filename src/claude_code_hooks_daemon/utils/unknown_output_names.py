@@ -59,7 +59,8 @@ _PROGRAM: Final = re.compile(
 )
 _NESTED: Final = re.compile(r"\s*+(?:bash|sh)[ \t]+-c[ \t]+'([^']*+)'\s*+")
 _ROOT: Final = re.compile(rf"\$(?:\{{({_NAME})\}}|({_NAME})){_PATH_BELOW}")
-_PARENT: Final = ".."
+#: A path below the variable that names no folder below it.
+_NOT_BELOW: Final = frozenset({".", ".."})
 
 
 def unknown_output_names(command: str) -> frozenset[str]:
@@ -72,6 +73,12 @@ def unknown_output_names(command: str) -> frozenset[str]:
 def is_unknown_output(root: str, names: frozenset[str]) -> bool:
     """Whether ``root`` is one of ``names``, or a plain path below it."""
     found = _ROOT.fullmatch(root)
-    if found is None or _PARENT in root.split("/"):
+    if found is None or not _NOT_BELOW.isdisjoint(root.split("/")):
         return False
     return (found.group(1) or found.group(2)) in names
+
+
+def root_without_output(root: str) -> str | None:
+    """Where ``root``, such a root, leads when the call prints nothing: ``$d/x`` is then ``/x``."""
+    _, slash, below = root.partition("/")
+    return slash + below if slash else None

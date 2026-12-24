@@ -101,6 +101,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
 from claude_code_hooks_daemon.utils.unknown_output_names import (
     is_unknown_output,
+    root_without_output,
     unknown_output_names,
 )
 
@@ -4392,6 +4393,7 @@ def _reads_of_roots(
     for root in roots:
         _check_any_deadline(root)
         _require_placeable_root(root, spelled_as.get(root, root), single_files)
+    roots = (*roots, *_roots_without_output(roots))
     if any(unknown_tilde(root) for root in roots):
         # `~-`/`~N` is a real directory this hook cannot see: judge every indexed file.
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
@@ -4418,6 +4420,15 @@ def _reads_of_roots(
                 follows=follows,
                 physical=True,
             )
+
+
+def _roots_without_output(roots: Sequence[str]) -> list[str]:
+    """Where each root set aside as a tool's folder leads when the tool prints nothing (#965)."""
+    unknown = _unknown_output_roots.get()
+    if unknown is None:
+        return []
+    below = [root_without_output(root) for root in roots if is_unknown_output(root, unknown[0])]
+    return [root for root in below if root is not None]
 
 
 def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str]) -> None:
