@@ -17,10 +17,11 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import IO, Final
 
 from claude_code_hooks_daemon.core.disposal_events import append_event
@@ -348,14 +349,14 @@ def run_ttl_scratch(
     process_cwds: Callable[[], CwdCollection] = collect_process_cwds,
     ctime_of: Callable[[Path], float] | None = None,
     budget_seconds: float | None = None,
-    locked: frozenset[Path] = frozenset(),
+    held: Mapping[Path, str] = MappingProxyType({}),
 ) -> TtlRunResult:
     """Migrate once the date is due, then sweep the four folders and log each entry acted on.
 
     ``session_id`` is the prompting session. With ``sightings`` it is recorded as seen, and the
     old-shape directory of every session seen within :data:`LIVE_SESSION_SECONDS` waits; without
-    it, only the prompting session's does. The scratch of a locked worktree (``locked``) is not
-    migrated, and the notice names it.
+    it, only the prompting session's does. A scratch in ``held`` is not migrated, for the reason
+    given there, and the notice names each locked worktree.
     """
     live: tuple[str, ...] = (session_id,) if session_id else ()
     if sightings is not None:
@@ -375,7 +376,7 @@ def run_ttl_scratch(
             process_cwds=process_cwds().cwds,
             live_session_ids=live,
             written_at=ctime_of,
-            locked=locked,
+            held=held,
         )
         migrated = len(report.moved)
         skipped = report.skipped
