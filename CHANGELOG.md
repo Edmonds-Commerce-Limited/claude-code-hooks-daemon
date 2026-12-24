@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.81.2] - 2026-12-24
+
+_Patch release: removing a large finished worktree is no longer cut off after 30 seconds, and a worktree left half deleted is finished instead of stopping the whole cleanup (#1149). Anyone whose `worktree-reap --reap --whole` stopped with an error should upgrade and run it again._
+
+### Fixed
+
+- `worktree-reap --reap --whole` and the automatic cleanup give `git worktree remove` 300 seconds, and up to 1200 on a loaded host, instead of 30. A removal that is cut off all the same is reported as half deleted, with the reason (#1149, #1144).
+
+- A half-deleted worktree is finished by the next run, by hand or automatic: its files are deleted and its registration is removed. The checks of a whole worktree apply. It stays while it holds an edited, staged or untracked file, a commit that has not landed, a lock, another repository or a running process, or when it may belong to the other side of a shared checkout (#1149, #1144).
+
+- `worktree-reap --reap --whole` no longer stops with an error at a worktree it cannot read, a half-deleted one among them. That one gets a `KEEP` line with the reason, and the rest are judged (#1149).
+
 ## [3.81.1] - 2026-12-24
 
 _Patch release: the move of old scratch entries that came with v3.81.0 no longer empties the scratch of a git-locked worktree (#1145). Anyone who ran v3.81.0 with a locked worktree that holds something in `untracked/scratch` should read the release notes._
