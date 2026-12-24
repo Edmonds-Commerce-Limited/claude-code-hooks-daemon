@@ -34,6 +34,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -2384,7 +2385,7 @@ def _git_reads_stdin_as_message(arguments: list[_Word]) -> bool:
     return any(
         option in _GIT_STDIN_MESSAGE_WORDS
         or (option in _GIT_MESSAGE_FILE_FLAGS and following == "-")
-        for option, following in zip(options, [*options[1:], None], strict=True)
+        for option, following in zip_longest(options, options[1:], fillvalue="")
     )
 
 
