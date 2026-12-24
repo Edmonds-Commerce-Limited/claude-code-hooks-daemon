@@ -19,6 +19,9 @@ of a test must begin as a test does, not with a plain word. Where such a shell m
 text, a test with a term that begins with a quote or an expansion has no span either: the
 shell is named in the text, an interpreter line gives the text to it, or the caller says so
 with :func:`marked_for_an_unknown_shell`.
+
+Known limit: a file named ``.bash``, or whose interpreter line names bash, is read as bash.
+Nothing in its text shows that somebody starts it with ``sh file``.
 """
 
 from __future__ import annotations

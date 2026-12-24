@@ -471,15 +471,18 @@ def _class_line(pattern: str, patterns: tuple[str, ...]) -> str:
     return _CLASS_LINE.format(cls=cls, number=number, total=len(patterns))
 
 
-def _token_position(haystack: str, token: str) -> str:
+def _token_position(haystack: str, token: str, *, any_shell: bool = False) -> str:
     """``line L, column C`` of ``token``'s first occurrence in ``haystack`` (1-based).
 
     A token the scan decoded (quotes removed, an escape resolved) may not occur
     as written; that is said instead of a position that would be wrong. A glob
     token is placed at its first occurrence whose glob characters bash expands,
     not at a literal one (``$?``, a quoted ``?``) before it (GitHub #938).
+    ``any_shell`` says the text was judged as one any shell may run.
     """
-    at = sfm.unexpanded_globs_masked(haystack).find(token)
+    judged = marked_for_an_unknown_shell(haystack) if any_shell else haystack
+    added = len(judged) - len(haystack)
+    at = sfm.unexpanded_globs_masked(judged).find(token, added) - added
     if at < 0:
         at = haystack.find(token)
     if at < 0:
@@ -2967,9 +2970,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 or ""
             )
             line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
-            message += "\n" + line.format(
-                where=_token_position(haystack, token), token=_quoted(token)
+            path = str(tool_input.get(_FIELD_FILE_PATH) or "")
+            where = _token_position(
+                haystack, token, any_shell=bool(path) and not path.endswith(_BASH_EXTENSION)
             )
+            message += "\n" + line.format(where=where, token=_quoted(token))
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 

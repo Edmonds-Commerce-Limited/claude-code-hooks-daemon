@@ -41,6 +41,11 @@ _IN: Final = "in"
 _BEFORE_COMMAND: Final = frozenset(
     {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"}
 )
+#: Between these a command may not run, or not in this shell.
+_OPENS: Final = frozenset({"if", "case", "do", "{"})
+_CLOSES: Final = frozenset({"fi", "esac", "done", "}"})
+_UNSET: Final = "unset"
+_CONDITIONS: Final = ("&&", "||")
 #: Holds what the left side of the last ``=~`` matched.
 _MATCHED: Final = "BASH_REMATCH"
 _MATCH_OPERATOR: Final = "=~"
@@ -202,6 +207,13 @@ class _Reader:
         self._frames = [_Frame(_CODE)]
         self._unexpanded = string_pattern_spans(text)
         self._next_span = 0
+        #: Names that hold one of their values by now, whichever branches ran.
+        self._certain: set[str] = set()
+        #: Names the command being read assigns.
+        self._assigned: set[str] = set()
+        self._nesting = 0
+        #: The command being read follows ``&&``, ``||`` or ``|``.
+        self._conditional = False
 
     def run(self) -> None:
         """Read the whole text."""
@@ -305,8 +317,26 @@ class _Reader:
                 return index + 1
             frame.depth = max(frame.depth, 0)
         if char in _COMMAND_ENDS and frame.closes_at is None:
+            self._end_command(index, frame)
             frame.command, frame.arguments, frame.collects = None, 0, None
         return index + 1
+
+    def _end_command(self, index: int, frame: _Frame) -> None:
+        """Settle which names the command ending at ``index`` has assigned for certain."""
+        if len(self._frames) > 1:
+            return
+        text = self.text
+        condition = text.startswith(_CONDITIONS, index)
+        kept = frame.command is None or frame.command in _DECLARES
+        runs_here = condition or text[index] in ";\n"
+        if kept and runs_here and not (self._nesting or frame.depth or self._conditional):
+            self._certain |= self._assigned
+        self._assigned.clear()
+        if text[index] in "&|":
+            # The second `&` of `&&` is no end of its own; one `&` puts the command behind.
+            self._conditional = condition or text[index] == "|" or self._conditional
+        else:
+            self._conditional = False
 
     def _opens_a_list(self, frame: _Frame) -> bool:
         """Begin the list of ``name=(`` when that is what the word before ``(`` says."""
@@ -317,6 +347,7 @@ class _Reader:
         if assignment is None or parts[0].quoted:
             return False
         frame.parts = None
+        self._assigned.add(assignment.group(1))
         frame.collects, frame.closes_at = assignment.group(1), frame.depth
         frame.depth += 1
         return True
@@ -357,7 +388,7 @@ class _Reader:
             "" if prefix == "#" else name,
             expands=expands,
             any_name=prefix == "!",
-            maybe_empty=name not in self.values,
+            maybe_empty=name not in self._certain,
         )
         self._add(reference)
         return self._open_braces(use.end(), reference, quoted=quoted) if use.group(3) else use.end()
@@ -426,10 +457,16 @@ class _Reader:
             return
         if frame.command is None:
             word = _as_typed(parts)
+            if word in _OPENS:
+                self._nesting += 1
+            elif word in _CLOSES:
+                self._nesting = max(self._nesting - 1, 0)
             if word not in _BEFORE_COMMAND:
                 frame.command = word
         else:
             frame.arguments += 1
+            if frame.command == _UNSET:
+                self._certain.discard(_as_typed(parts))
             if frame.command in _LOOPS and frame.arguments <= 2:
                 if frame.arguments == 1:
                     frame.loop_name = _as_typed(parts)
@@ -457,6 +494,7 @@ class _Reader:
         if assignment is None:
             return False
         name = assignment.group(1)
+        self._assigned.add(name)
         given = self.values.setdefault(name, [])
         value: list[_Part] = [_Text(first.text[assignment.end() :], quoted=first.quoted)]
         value += parts[parts.index(first) + 1 :]
