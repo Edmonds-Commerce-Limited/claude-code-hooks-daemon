@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
 )
+from claude_code_hooks_daemon.utils.expanded_variable_values import expanded_glob_words
 from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
@@ -2468,12 +2469,19 @@ class _GlobExpansionGate:
     other command is re-tokenised once with its text operands blanked
     (:func:`_without_text_operands`); a token is then expandable only if it
     still occurs there, so text that also appears unquoted elsewhere stays
-    judged.
+    judged. ``expanded_words`` are the words a variable hands to an unquoted
+    use: they are expanded there, however they are spelled in the command.
     """
 
-    def __init__(self, command: str, tokenise: Callable[[str], Iterable[str]]) -> None:
+    def __init__(
+        self,
+        command: str,
+        tokenise: Callable[[str], Iterable[str]],
+        expanded_words: frozenset[str] = frozenset(),
+    ) -> None:
         self._command = command
         self._tokenise = tokenise
+        self._expanded_words = expanded_words
         self._expandable: set[str] | None = None
         self._resolved = False
         self._unsent: set[str] | None = None
@@ -2490,6 +2498,8 @@ class _GlobExpansionGate:
         Such text is not opened, expanded or run, so a glob's own spelling there
         names no file. A token also present outside that text stays judged.
         """
+        if token in self._expanded_words:
+            return False
         if not self._sent_resolved:
             view = _without_sent_text(self._command)
             if view != self._command:
@@ -2499,6 +2509,8 @@ class _GlobExpansionGate:
 
     def expands(self, token: str) -> bool:
         """False only when ``token`` occurs solely inside text operands."""
+        if token in self._expanded_words:
+            return True
         if not self._resolved:
             view = _without_text_operands(self._command)
             if view != self._command:
@@ -2513,6 +2525,8 @@ class _GlobExpansionGate:
         character inside quotes in part of a word (``--format='%G?'``), an escaped
         one, and the ``?`` of a special parameter (``$?``): GitHub #938.
         """
+        if token in self._expanded_words:
+            return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
                 self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
@@ -3915,6 +3929,20 @@ def iter_protected_mentions(
         source_code=context == "content",
         normalised_words=normalised_words,
     )
+    # GitHub #842: a glob quoted into a variable is expanded where the variable is unquoted.
+    expanded_values = " ".join(expanded_glob_words(command)) if context == "bash" else ""
+    expanded_words: frozenset[str] = frozenset()
+    if expanded_values:
+        expanded_words = frozenset(
+            _mention_token_stream(
+                expanded_values,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=False,
+                normalised_words=None,
+            )
+        )
+        tokens = itertools.chain(tokens, sorted(expanded_words))
     glob_gate = _GlobExpansionGate(
         command,
         lambda view: _mention_token_stream(
@@ -3924,6 +3952,7 @@ def iter_protected_mentions(
             source_code=False,
             normalised_words=None,
         ),
+        expanded_words,
     )
     # Own live finding (team-lead's 1 MB timing follow-up to review 3): real
     # content is full of REPEATED short tokens (log lines, minified code,
@@ -4088,7 +4117,7 @@ def iter_protected_mentions(
                 source_code=context == "content",
                 normalised_words=None,
             )
-        )
+        ).union(expanded_words)
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
