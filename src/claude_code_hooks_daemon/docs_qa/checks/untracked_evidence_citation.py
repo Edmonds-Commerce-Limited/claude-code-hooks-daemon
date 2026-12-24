@@ -43,7 +43,7 @@ _EVIDENCE_WORD: Final[re.Pattern[str]] = re.compile(
 )
 
 _REMEDY: Final[str] = (
-    "Untracked files expire (scratch is swept after 24 hours by default) and are never reviewed, so the "
+    "Untracked files expire (a scratch entry is removed after at most 24 hours) and are never reviewed, so the "
     "citation will resolve to nothing. Copy the figures the claim rests on into this document, "
     "or file the artefact into the plan folder (`subagent-reports/`) and cite that path."
 )

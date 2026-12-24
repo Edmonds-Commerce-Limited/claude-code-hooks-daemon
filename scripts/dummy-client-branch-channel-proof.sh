@@ -38,7 +38,7 @@ FIXTURE="$REPO_ROOT/scripts/dummy-client-repo.sh"
 DUMMY_ROOT="$REPO_ROOT/untracked/dummy-client-repo"
 DAEMON_DIR="$DUMMY_ROOT/.claude/hooks-daemon"
 BARE="$REPO_ROOT/untracked/dummy-client-repo-remote.git"
-WORK="$REPO_ROOT/untracked/scratch/branch-channel-proof"
+WORK="$REPO_ROOT/untracked/dummy-client-branch-channel-proof"
 BRANCH="proof/branch-channel"
 GITHUB_URL="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon.git"
 

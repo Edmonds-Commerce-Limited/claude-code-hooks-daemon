@@ -121,27 +121,32 @@ The upgrade script itself handles all git operations (fetch, checkout, pull, etc
 # repository: `project_containment` denies a `curl -o` naming a path outside
 # it, and on an update the daemon is by definition installed and enforcing.
 # untracked/ is gitignored and survives a container restart; /tmp does not.
-mkdir -p untracked/scratch
+# Scratch entries live in a time-limit folder and are named by the unix time
+# they were made; this form works whichever daemon version is installed. The
+# sweep removes the script 24 hours after it was fetched. Note the path the
+# echo prints: each command may run in a fresh shell.
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-upgrade.sh" && echo "$UPGRADER"
 
 # Download the latest upgrade script
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$UPGRADER"
 
 # Review the script to ensure you're comfortable with it
-less untracked/scratch/upgrade.sh
+less "$UPGRADER"
 
 # Run it with --project-root pointing to your project directory (REQUIRED)
-bash untracked/scratch/upgrade.sh --project-root /path/to/your/project
+bash "$UPGRADER" --project-root /path/to/your/project
 
 # Exit 3 is the pre-deploy gate stopping before anything was deployed (see
 # "The pre-deploy gate" below). Do NOT delete the script yet: read what it
 # listed, starting with anything under "READ THIS FIRST", carry out each
 # listed task, then re-run it with the digest the stop printed.
-#   bash untracked/scratch/upgrade.sh --project-root /path/to/your/project \
+#   bash "$UPGRADER" --project-root /path/to/your/project \
 #       --skip-reading-confirmation=<digest>
 
 # Clean up, once the upgrade has completed (exit 0, or exit 4: completed with
 # the relay binary not provisioned; see the exit table below)
-rm untracked/scratch/upgrade.sh
+rm "$UPGRADER"
 ```
 
 This works for **any version** (including pre-v2.5.0 installations) and is the safest method since you can inspect what the script will do before running it. The `--project-root` argument is required and must point to the directory containing your `.claude/` folder. The script handles all the git fetch/checkout/pull operations.
@@ -150,13 +155,14 @@ This works for **any version** (including pre-v2.5.0 installations) and is the s
 
 ```bash
 # Fetch and run with version argument (from your project root)
-mkdir -p untracked/scratch
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-upgrade.sh" && echo "$UPGRADER"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$UPGRADER"
 # The script is removed only on exit 0: after an exit 3 stop it is needed for
 # the re-run (see the block above). After exit 4 (completed, relay binary not
 # provisioned) remove it by hand.
-bash untracked/scratch/upgrade.sh --project-root /path/to/your/project v2.9.0 \
-    && rm untracked/scratch/upgrade.sh
+bash "$UPGRADER" --project-root /path/to/your/project v2.9.0 \
+    && rm "$UPGRADER"
 ```
 
 ### What the Script Does (Two-Layer Flow)
@@ -585,10 +591,11 @@ echo "Target version: $TARGET_VERSION"
 #   directly makes it check itself out half way through its own run.
 # The pre-deploy gate runs on this route exactly as on the recommended one:
 # when it stops, read what it lists and re-run with the digest it printed.
-mkdir -p untracked/scratch
-git -C .claude/hooks-daemon show "$TARGET_VERSION:scripts/upgrade.sh" > untracked/scratch/target-upgrade.sh
-bash untracked/scratch/target-upgrade.sh --project-root "$PWD" "$TARGET_VERSION"
-# after a stop:  bash untracked/scratch/target-upgrade.sh --project-root "$PWD" --skip-reading-confirmation=<digest> "$TARGET_VERSION"
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-target-upgrade.sh" && echo "$UPGRADER"
+git -C .claude/hooks-daemon show "$TARGET_VERSION:scripts/upgrade.sh" > "$UPGRADER"
+bash "$UPGRADER" --project-root "$PWD" "$TARGET_VERSION"
+# after a stop:  bash "$UPGRADER" --project-root "$PWD" --skip-reading-confirmation=<digest> "$TARGET_VERSION"
 
 # Restart daemon
 .claude/hooks-daemon/bin/hooks-daemon restart || \
@@ -608,15 +615,18 @@ bash untracked/scratch/target-upgrade.sh --project-root "$PWD" "$TARGET_VERSION"
 
 ```
 
-To test that destructive git is still blocked, save this payload as
-`untracked/scratch/probe-destructive-git.json` with the Write tool:
+To test that destructive git is still blocked, make a scratch entry with
+`.claude/hooks-daemon/bin/hooks-daemon scratch new probes --ttl 60m` (it prints
+its path, shown here as `untracked/scratch/ttl-60m/<unix>-probes`), then save
+this payload as `untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json`
+with the Write tool:
 
 ```json
 {"tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD"}}
 ```
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-destructive-git.json
+.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json
 # Expected: decision: deny
 ```
 
@@ -663,8 +673,9 @@ To find handlers you're missing:
 ```bash
 # Compare YOUR config against the shipped defaults. Anything under
 # "added_handlers" exists upstream but is absent from your config.
-.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > untracked/scratch/default-config.yaml
-.claude/hooks-daemon/bin/hooks-daemon config-diff .claude/hooks-daemon.yaml untracked/scratch/default-config.yaml
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new default-config --ttl 60m)
+.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > "$dir/default-config.yaml"
+.claude/hooks-daemon/bin/hooks-daemon config-diff .claude/hooks-daemon.yaml "$dir/default-config.yaml"
 ```
 
 ### Method 4: Version-Specific Config Migration Advisory (Recommended)
@@ -1045,9 +1056,10 @@ tasks staged under `UNRELEASED/` that a branch install is already running.
 ```bash
 git -C .claude/hooks-daemon fetch --tags
 # The target's own Layer 1, as in step 3 above: never the installed one.
-mkdir -p untracked/scratch
-git -C .claude/hooks-daemon show "v2.2.1:scripts/upgrade.sh" > untracked/scratch/target-upgrade.sh
-bash untracked/scratch/target-upgrade.sh --project-root "$PWD" v2.2.1
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-target-upgrade.sh" && echo "$UPGRADER"
+git -C .claude/hooks-daemon show "v2.2.1:scripts/upgrade.sh" > "$UPGRADER"
+bash "$UPGRADER" --project-root "$PWD" v2.2.1
 .claude/hooks-daemon/bin/hooks-daemon restart
 ```
 
@@ -1171,10 +1183,11 @@ After updating code, compare your config with the new template:
 
 ```bash
 # Generate new default config
-.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > untracked/scratch/new_default_config.yaml
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new new-default-config --ttl 60m)
+.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > "$dir/new_default_config.yaml"
 
 # Diff against your config
-diff .claude/hooks-daemon.yaml untracked/scratch/new_default_config.yaml
+diff .claude/hooks-daemon.yaml "$dir/new_default_config.yaml"
 ```
 
 ### Config Preservation CLI
@@ -1315,12 +1328,13 @@ If your installation is in a broken state (missing venv, corrupt config, nested 
 
 ```bash
 # Download latest upgrade script (from your project root)
-mkdir -p untracked/scratch
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-upgrade.sh" && echo "$UPGRADER"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$UPGRADER"
 
 # Run with explicit project root - it will clean up and rebuild
-bash untracked/scratch/upgrade.sh --project-root /path/to/your/project
-rm untracked/scratch/upgrade.sh
+bash "$UPGRADER" --project-root /path/to/your/project
+rm "$UPGRADER"
 ```
 
 The upgrade script actively cleans up nested install artifacts and rebuilds the venv from scratch.
@@ -1345,27 +1359,28 @@ break the deadlock. Try them in order.
 ```bash
 # 1. Run the canonical Layer-1 script straight from main — it bypasses the old skill shim
 #    entirely, tolerates legacy flags, and fetches its own helpers (from your project root):
-mkdir -p untracked/scratch
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
-bash untracked/scratch/upgrade.sh --project-root /path/to/your/project
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-upgrade.sh" && echo "$UPGRADER"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$UPGRADER"
+bash "$UPGRADER" --project-root /path/to/your/project
 
 # 2. If Python discovery still fails, the USER points it at a known-good interpreter
 #    (3.11+). An agent does not choose the interpreter on its own, so ask the
 #    user to run this line. It picks the interpreter
 #    the venv is built with; the pre-deploy gate never runs on it.
-HOOKS_DAEMON_PYTHON=/usr/bin/python3 bash untracked/scratch/upgrade.sh --project-root /path/to/your/project
+HOOKS_DAEMON_PYTHON=/usr/bin/python3 bash "$UPGRADER" --project-root /path/to/your/project
 
 # 3. To pull the canonical script, and the helper it fetches, from the TARGET tag
 #    instead of main (never a ref older than the target: an older Layer 1 may
 #    predate the pre-deploy gate):
-curl -fsSL "https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/$TARGET_VERSION/scripts/upgrade.sh" -o untracked/scratch/upgrade.sh
-HOOKS_DAEMON_UPGRADE_REF="$TARGET_VERSION" bash untracked/scratch/upgrade.sh --project-root /path/to/your/project "$TARGET_VERSION"
+curl -fsSL "https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/$TARGET_VERSION/scripts/upgrade.sh" -o "$UPGRADER"
+HOOKS_DAEMON_UPGRADE_REF="$TARGET_VERSION" bash "$UPGRADER" --project-root /path/to/your/project "$TARGET_VERSION"
 
 # 4. Last resort — skip the self-bootstrap verification of the local skill shim (only if
 #    1-3 are unavailable and you trust the on-disk script):
 HOOKS_DAEMON_SKIP_BOOTSTRAP=1 bash "$PROJECT_ROOT/.claude/skills/hooks-daemon/scripts/upgrade.sh" --project-root "$PROJECT_ROOT"
 
-rm -f untracked/scratch/upgrade.sh
+rm -f "$UPGRADER"
 ```
 
 Once any path succeeds it installs the current backward-tolerant shim, so the next upgrade
@@ -1574,7 +1589,8 @@ If you encounter update issues:
 ```bash
 # A LOCAL diagnostic, for you to read. Never attach it to an issue: it
 # reproduces this project's config, and the tracker is public and permanent.
-.claude/hooks-daemon/scripts/debug_info.py untracked/scratch/debug_report.md
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new debug-report --ttl 60m)
+.claude/hooks-daemon/scripts/debug_info.py "$dir/debug_report.md"
 ```
 
 <!-- /ssot-quote -->

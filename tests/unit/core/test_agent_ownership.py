@@ -55,11 +55,12 @@ class TestOwnershipRefusal:
     def test_harness_directory_names_the_command_that_reaps_it(self) -> None:
         """Plan 00571 Phase 4 dogfood: `branch-sweep --clean --remote` skipped
         three merged agent worktrees with "left alone" and no way forward;
-        `worktree-reap --reap` is the command whose job they are."""
+        `worktree-reap --reap --whole` is the command whose job they are: a plain
+        `--reap` keeps a worktree over its caches and scratch."""
         holds = RunningHolds(frozenset(), frozenset())
         reason = ownership_refusal("b", Path("/r/.claude/worktrees/b"), locked=False, holds=holds)
         assert reason is not None
-        assert "worktree-reap --reap --only b" in reason
+        assert "worktree-reap --reap --whole --only b" in reason
 
     def test_reap_hint_quotes_a_name_the_shell_would_split_or_run(self) -> None:
         """Plan 00627 D-EXEC L1: the printed command is pasted into a shell."""
@@ -70,7 +71,7 @@ class TestOwnershipRefusal:
         )
         assert reason is not None
         command = reason.split("`")[1]
-        assert shlex.split(command)[-3:] == ["--reap", "--only", name]
+        assert shlex.split(command)[-4:] == ["--reap", "--whole", "--only", name]
 
     def test_reap_hint_names_the_directory_not_the_branch(self) -> None:
         """`worktree-reap --only` matches the worktree directory name, which git keeps
@@ -80,7 +81,7 @@ class TestOwnershipRefusal:
             "worktree-foo", Path("/r/.claude/worktrees/foo"), locked=False, holds=holds
         )
         assert reason is not None
-        assert "worktree-reap --reap --only foo`" in reason
+        assert "worktree-reap --reap --whole --only foo`" in reason
         assert "--only worktree-foo" not in reason
 
     def test_locked(self) -> None:

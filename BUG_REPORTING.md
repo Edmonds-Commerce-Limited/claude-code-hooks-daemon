@@ -69,9 +69,10 @@ be out, and the report costs you both a round trip — upgrade first:
 ```bash
 git -C .claude/hooks-daemon fetch --tags
 TARGET="$(git -C .claude/hooks-daemon describe --tags "$(git -C .claude/hooks-daemon rev-list --tags --max-count=1)")"
-mkdir -p untracked/scratch
-git -C .claude/hooks-daemon show "$TARGET:scripts/upgrade.sh" > untracked/scratch/target-upgrade.sh
-bash untracked/scratch/target-upgrade.sh --project-root "$PWD" "$TARGET"
+mkdir -p untracked/scratch/ttl-60m
+SCRIPT="untracked/scratch/ttl-60m/$(date +%s)-target-upgrade.sh"
+git -C .claude/hooks-daemon show "$TARGET:scripts/upgrade.sh" > "$SCRIPT"
+bash "$SCRIPT" --project-root "$PWD" "$TARGET"
 ```
 
 That runs the target release's own `upgrade.sh`, not the installed one, which
@@ -97,7 +98,7 @@ The fields file is JSON:
   "summary": "sed_blocker denies a command containing no sed",
   "expected": "The deny message lists four exemptions; this command matches the fourth.",
   "observed": "Denied with R-SED-COMMAND regardless.",
-  "reproduction": "1. echo x > untracked/scratch/probe.txt\n2. Run: grep x untracked/scratch/probe.txt | wc -l\n3. Observe the denial",
+  "reproduction": "1. echo x > untracked/scratch/ttl-24h/1800000000-probe.txt\n2. Run: grep x untracked/scratch/ttl-24h/1800000000-probe.txt | wc -l\n3. Observe the denial",
   "handler": "sed_blocker",
   "source_citation": "src/claude_code_hooks_daemon/handlers/pre_tool_use/sed_blocker.py:212",
   "config_considered": [

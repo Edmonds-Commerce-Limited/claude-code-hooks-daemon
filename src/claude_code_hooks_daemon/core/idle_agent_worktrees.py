@@ -27,7 +27,7 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 )
 from claude_code_hooks_daemon.core.branch_cleanup import (
     _remove_worktree,
-    dispose_proven_leftovers,
+    reap_leftovers,
     removal_blockers,
     removal_regenerable,
 )
@@ -96,25 +96,31 @@ def _keep_reason(
         for ref in (f"{HEADS_PREFIX}{name}", f"{_REMOTES_PREFIX}{config.remote}/{name}"):
             if _tip(repo, ref) == head:
                 return f"its HEAD is the tip of {name}, a branch of an open pull request"
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+    from claude_code_hooks_daemon.core.merged_proof import live_refusal
 
     live = live_refusal(path, process_cwds)
     if live is not None:
         return live
     if clock - _last_touched(path) < WORKTREE_GRACE_SECONDS:
         return "it was used within the grace period"
+    return None
+
+
+def _history_reason(repo: Path, path: Path) -> tuple[str | None, bool]:
+    """``(why a plain removal would lose a commit or None, whether it was read)``."""
     # The worktree's HEAD reflog goes with it: a commit only that reflog holds is lost.
     unheld = unheld_reflog_commit(lambda *argv: run_git(path, *argv, timeout=Timeout.GIT_CONTEXT))
     if unheld is None:
-        return "its HEAD reflog could not be read"
+        return "its HEAD reflog could not be read", False
     if unheld:
-        return f"commit {unheld} is held only by its HEAD reflog"
+        return f"commit {unheld} is held only by its HEAD reflog", True
     # Per-worktree refs and their reflogs go with the worktree too.
     from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 
-    return unique_commit_reason(
+    reason = unique_commit_reason(
         repo, path, timeout=Timeout.GIT_CONTEXT, live_heads_fn=LiveReads(repo)
     )
+    return reason, True
 
 
 def reap_idle_agent_worktrees(
@@ -127,7 +133,11 @@ def reap_idle_agent_worktrees(
     now: float | None = None,
     untracked: Path | None = None,
 ) -> HandoverRemoval:
-    """Remove each idle, clean, fully held agent worktree; keep the rest with a reason."""
+    """Remove each idle, fully held agent worktree; keep the rest with a reason.
+
+    One that holds ignored files, or a commit only its own history holds, is removed whole
+    (:class:`whole_worktree_reap.AutomaticWholeReap`), with all of that reap's checks and pins.
+    """
     clock = time.time() if now is None else now
     listing = run_git(repo, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
     if listing.returncode != 0:
@@ -160,6 +170,13 @@ def reap_idle_agent_worktrees(
     live: Mapping[str, str] | None = None
     removed: list[Path] = []
     kept: list[str] = []
+    whole: list[str] = []
+    waiting: list[Path] = []
+    from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
+
+    reaper = AutomaticWholeReap(
+        repo, config, default, process_cwds=process_cwds, now_fn=lambda: clock
+    )
     for record in candidates:
         path, head = record.path, str(record.head)
         if record.locked:
@@ -182,18 +199,29 @@ def reap_idle_agent_worktrees(
         if not _held_live(repo, config, default, head, containment, live):
             kept.append(f"{path}: its HEAD is not held by the default on the live remote")
             continue
+        history, was_read = _history_reason(repo, path)
+        if not was_read:
+            kept.append(f"{path}: {history}")
+            continue
         blockers = removal_blockers(path)
-        held = dispose_proven_leftovers(
-            repo,
-            path,
-            blockers,
-            config=config,
-            default=default,
-            process_cwds=process_cwds,
-            untracked=untracked,
-        )
-        if held is not None:
-            kept.append(f"{path}: {held}")
+        if blockers or history is not None:
+            leftovers = reap_leftovers(
+                repo,
+                path,
+                blockers,
+                history=history,
+                reaper=reaper,
+                config=config,
+                default=default,
+                process_cwds=process_cwds,
+            )
+            if leftovers.reaped is None:
+                kept.append(f"{path}: {leftovers.kept}")
+                if leftovers.waits:
+                    waiting.append(path)
+                continue
+            whole.append(leftovers.reaped)
+            removed.append(path)
             continue
         refusal = _remove_worktree(repo, path, regenerable=removal_regenerable())
         if refusal is not None:
@@ -202,7 +230,9 @@ def reap_idle_agent_worktrees(
         removed.append(path)
     for line in kept:
         logger.info("idle agent worktree kept %s", line)
-    return HandoverRemoval(worktrees=tuple(removed), kept=tuple(kept))
+    return HandoverRemoval(
+        worktrees=tuple(removed), kept=tuple(kept), whole=tuple(whole), waiting=tuple(waiting)
+    )
 
 
 __all__ = ["HandoverReadError", "reap_idle_agent_worktrees"]

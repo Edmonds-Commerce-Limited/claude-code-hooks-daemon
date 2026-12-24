@@ -20,7 +20,7 @@ import pytest
 
 from claude_code_hooks_daemon.core import worktree_daemon_runtime
 from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
-from tests.unit.core.test_removal_gate_keeps_all_but_expired_scratch import (
+from tests.unit.core.test_removal_gate_keeps_leftovers import (
     _git_identity,
     _nested_repository,
     _worktree,

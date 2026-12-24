@@ -138,42 +138,31 @@ class TestEnablingAnAuthorisation:
         assert len(handler.handle(_hook_input()).context) == 3
 
     def test_scratch_expired_cleanup_text_carries_its_bounds(self) -> None:
-        """Plan 00627 R13: the housekeeping step only, no other route, never a kept or live entry."""
+        """Plan 00665: the seat removes its own scratch with rm; the daemon removes the rest by time limit."""
         handler = StandingAuthorisationsHandler()
         _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
         text = " ".join(handler.handle(_hook_input()).context)
-        assert "hooks-daemon housekeeping --run scratch-sweep-apply" in text
-        # #862: the sweep is the route for EXPIRED entries; a seat removes its own scratch
-        # itself, in the command that consumed it, at most 150 paths per rm.
-        assert "Never remove scratch yourself" not in text
-        assert "do not use `rm`" not in text
-        assert "your own scratch" in text
+        assert "housekeeping --run" not in text
+        assert "scratch-sweep" not in text
+        assert ".scratch-keep" not in text
+        assert "declared time limit" in text
+        assert "your own" in text
         assert "chained after the command that consumed them" in text
         assert f"{RM_PATH_LIMIT} paths" in text
-        assert ".scratch-keep" in text
+        assert "another seat" in text
         assert "next message" in text
-        # Issue #632: the step keeps no archive, so the text must not promise a restore.
-        assert "scratch-sweep restore" not in text
-        assert "archive" not in text.replace("no archive", "")
-        assert "scratch-disposal-events.jsonl" in text
-        # Second review of PR 296: "in use" is a working directory, not an owner still running.
-        assert "working directory" in text
-        assert "owner is still running" in text
-        assert "permanently deletes" in text.lower()
 
     def test_scratch_expired_cleanup_short_form_keeps_the_bounds(self) -> None:
         handler = StandingAuthorisationsHandler()
         _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
         short = " ".join(handler._resolve_entries(short=True))
-        assert "housekeeping --run scratch-sweep-apply" in short
-        assert ".scratch-keep" in short
+        assert "housekeeping --run" not in short
         assert "`rm`" in short
-        assert "working directory" in short
-        assert "permanently deletes" in short.lower()
+        assert "declared time limit" in short
         assert "archive" not in short.replace("no archive", "")
 
     def test_scratch_cleanup_never_reads_as_a_ban_on_removing_your_own_scratch(self) -> None:
-        """Owner rule: seats clean their own scratch as they go; the sweep is the safety net.
+        """Owner rule: seats clean their own scratch as they go; the daemon removes the rest by time limit.
 
         The short form is injected on every prompt, so "never `rm`" there read as a ban
         and seats held hundreds of megabytes of their own finished probe clones.
@@ -185,10 +174,10 @@ class TestEnablingAnAuthorisation:
         for text in (long_text, short):
             assert "never `rm`" not in text
             assert "only route" not in text
-            assert "expected" in text
+            assert "pre-requested" in text
             assert "your own finished scratch" in text
             assert "another seat's" in text
-            assert "safety net" in text
+            assert "declared time limit" in text
         assert f"{RM_PATH_LIMIT} paths" in short
 
     def test_unknown_entry_id_is_ignored_not_crashed(self) -> None:

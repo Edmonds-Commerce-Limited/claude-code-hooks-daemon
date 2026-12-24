@@ -7,26 +7,26 @@
 
 ## Why
 
-Scratch is now deleted outright when it is due and is never archived (issue #632), so the tars an earlier sweep packed into the archive store are valueless and only take disk. Restoring from them goes away with them.
+Scratch is now deleted outright when it is due and is never archived (issue #632), so the tars an earlier sweep packed into the archive store only take disk. The verbs that restored and purged them are gone after 3.80.17, and the daemon never touches the store, so it is deleted by hand.
 
 ## How to detect if this applies to you
 
-It applies when the project has an archive store: `untracked/scratch-archive/` exists in the main checkout. A dry run says how many archives and how many bytes:
+It applies when the project has an archive store: `untracked/scratch-archive/` exists in the main checkout. This says how much disk it takes:
 
 ```bash
 # sample
-bin/hooks-daemon scratch-sweep purge-archives
+du -sh untracked/scratch-archive
 ```
 
 ## How to handle
 
-Run the dry run, read the count, then delete: `bin/hooks-daemon scratch-sweep purge-archives --apply`. It takes the store lock, deletes every archive and the index and events files, and appends one event line (count and bytes) to `untracked/scratch-disposal-events.jsonl`. It is permanent: the archives cannot be restored afterwards. Run it from the main checkout, not a linked worktree.
+Take out what you still want first: `untracked/scratch-archive/index.jsonl` says which path each `<id>.tar` came from, and `tar -xf untracked/scratch-archive/<id>.tar -C <an empty folder>` unpacks one. Then delete the folder `untracked/scratch-archive/` in the main checkout. It is permanent: the archives cannot be restored afterwards.
 
-Also run `bin/hooks-daemon scratch-sweep references`: it lists tracked files that name a concrete scratch entry. Scratch is deleted when due, so move each such file into the plan folder it belongs to and link that, or remove the reference; the `scratch-reference` docs QA check blocks new ones.
+Also run `git grep -n 'untracked/scratch/'`: it lists tracked files that name a scratch entry. Scratch is deleted when due, so move each such entry into the plan folder it belongs to and link that, or remove the reference; the `scratch-reference` docs QA check blocks new ones.
 
 ## How to confirm
 
-`purge-archives` (dry run) reports 0 archives, and `scratch-sweep references` reports that no tracked file names a scratch entry.
+`untracked/scratch-archive/` is gone, and the `git grep` above names no concrete scratch entry.
 
 ## Rollback / if this goes wrong
 

@@ -145,7 +145,7 @@ def test_label_is_embedded_in_the_capture_filename(tmp_path: Path) -> None:
     result = _run_pipe("printf 'x\\n'", "--label pytest-run 5", tmp_path)
     assert result.returncode == 0, result.stderr
     capture = _capture_file_from_output(result.stdout)
-    assert capture.name.startswith("command-output-pytest-run-")
+    assert capture.name.partition("-")[2].startswith("command-output-pytest-run-")
 
 
 def test_label_unsafe_characters_are_replaced(tmp_path: Path) -> None:
@@ -155,7 +155,7 @@ def test_label_unsafe_characters_are_replaced(tmp_path: Path) -> None:
     capture = _capture_file_from_output(result.stdout)
     assert capture.parent == tmp_path
     # Separators, spaces and dots all collapse to underscores.
-    assert capture.name.startswith("command-output-a_b____c-")
+    assert capture.name.partition("-")[2].startswith("command-output-a_b____c-")
 
 
 def test_unknown_argument_exits_two(tmp_path: Path) -> None:
@@ -261,7 +261,10 @@ class TestTheLastResortDirectoryIsUnpredictable:
             "2",
             {"CLAUDE_PROJECT_DIR": str(project), "TMPDIR": str(tmp_path / "ignored")},
         )
-        assert _capture_file_from_output(result.stdout).parent == project / "untracked" / "captures"
+        assert (
+            _capture_file_from_output(result.stdout).parent
+            == project / "untracked" / "scratch" / "ttl-60m"
+        )
 
     def test_an_uncreatable_fallback_still_passes_the_stream_through(self, tmp_path: Path) -> None:
         """The pass-through promise holds for this branch too."""

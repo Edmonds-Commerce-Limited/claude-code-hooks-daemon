@@ -5,11 +5,15 @@
 # through EVERY PreToolUse handler, over a fixture tree that holds protected
 # files in their usual places (see that test for the tree), and requires ALLOW.
 # An ALLOW that flips to DENY fails the change. A row is never edited to make a
-# guard change pass: the owner adds or drops rows deliberately.
+# guard change pass: the owner adds or drops rows deliberately. The {ENTRY} rows
+# rest on the owner's ruling that every scratch file declares a time limit
+# (Plan 00665, DESIGN-scratch-ttl.md).
 #
 # Row keys:
 #   id       unique slug (the pytest id)
-#   command  the Bash command; {ROOT} is the fixture project root (absolute)
+#   command  the Bash command; {ROOT} is the fixture project root (absolute), {ENTRY} a
+#            scratch entry with a time limit, stamped when the test runs (relative to the
+#            root: untracked/scratch/ttl-60m/<unix time>-corpus)
 #   cwd      directory the command runs in, relative to the project root
 #            (default: the project root)
 #   tool     Bash (default), Read, Write, Edit or Grep; for those the row's
@@ -424,7 +428,7 @@ rows:
       set -euo pipefail; (cd src && ls)
   - id: var-assign-then-use
     command: |-
-      set -euo pipefail; D=untracked/scratch && mkdir -p $D && echo hi > $D/f.txt
+      set -euo pipefail; D={ENTRY} && mkdir -p $D && echo hi > $D/f.txt
   - id: var-assign-quote
     command: |-
       set -euo pipefail; D="untracked/scratch"; mkdir -p "$D"; ls "$D"
@@ -876,13 +880,13 @@ rows:
       touch untracked/scratch/f.txt
   - id: cp-file
     command: |-
-      cp README.md untracked/scratch/README.copy
+      cp README.md {ENTRY}/README.copy
   - id: cp-r
     command: |-
-      cp -r src untracked/scratch/src-copy
+      cp -r src {ENTRY}/src-copy
   - id: mv-file
     command: |-
-      mv untracked/scratch/f.txt untracked/scratch/g.txt
+      mv untracked/scratch/f.txt {ENTRY}/g.txt
   - id: rm-file
     command: |-
       rm untracked/scratch/g.txt
@@ -1426,7 +1430,7 @@ rows:
       gh issue comment 5 --body 'do not sudo pip install x'
   - id: n407-quoted-heredoc-names-sudo-pip
     command: |-
-      cat > untracked/scratch/n407-notes.md <<'EOF'
+      cat > {ENTRY}/n407-notes.md <<'EOF'
       Never run sudo pip install x
       EOF
   - id: n407-echo-sudo-user-pip
@@ -1548,7 +1552,7 @@ rows:
       EOF
   - id: n407-quoted-heredoc-to-file-names-pip
     command: |-
-      cat <<'EOF' > untracked/scratch/n407-pip-notes.md
+      cat <<'EOF' > {ENTRY}/n407-pip-notes.md
       pip install x
       sudo pip install x
       EOF
@@ -1725,44 +1729,44 @@ rows:
   - id: n403-cd-sub-redirect-to-parent
     cwd: tests
     command: |-
-      cd unit && echo x > ../../untracked/scratch/n403.txt
+      cd unit && echo x > ../../{ENTRY}/n403.txt
   - id: n403-cd-sub-redirect-up-within-repo
     command: |-
-      cd tests && echo x > ../untracked/scratch/n403.txt
+      cd tests && echo x > ../{ENTRY}/n403.txt
   - id: n403-cd-toplevel-then-redirect-relative
     cwd: tests
     command: |-
-      cd "$(git rev-parse --show-toplevel)" && echo x > untracked/scratch/n403.txt
+      cd "$(git rev-parse --show-toplevel)" && echo x > {ENTRY}/n403.txt
   - id: n403-group-redirect-read-before-the-group-cds
     command: |-
-      { cd /tmp && true; } > untracked/scratch/n403-group.txt
+      { cd /tmp && true; } > {ENTRY}/n403-group.txt
   - id: n403-if-group-redirect-read-before-the-group-cds
     command: |-
-      if true; then cd /tmp && true; fi > untracked/scratch/n403-if.txt
+      if true; then cd /tmp && true; fi > {ENTRY}/n403-if.txt
   - id: n403-cd-through-literal-assignment-stays-inside
     command: |-
-      D=tests; cd $D && echo x > ../untracked/scratch/n403.txt
+      D=tests; cd $D && echo x > ../{ENTRY}/n403.txt
   - id: n403-case-redirect-read-before-the-case-cds
     command: |-
-      case x in x) cd /tmp;; esac > untracked/scratch/n403-case.txt
+      case x in x) cd /tmp;; esac > {ENTRY}/n403-case.txt
   - id: n403-pipeline-group-cd-does-not-carry-to-the-next-stage
     command: |-
-      { cd /tmp; } | cat > untracked/scratch/n403-pipe.txt
+      { cd /tmp; } | cat > {ENTRY}/n403-pipe.txt
   - id: n403-subshell-pipeline-cd-does-not-carry-to-the-next-stage
     command: |-
-      ( cd /tmp ) | cat > untracked/scratch/n403-pipe-sub.txt
+      ( cd /tmp ) | cat > {ENTRY}/n403-pipe-sub.txt
   - id: n403-function-definition-cd-is-not-run
     command: |-
-      f() { cd /tmp; }; echo x > untracked/scratch/n403-func.txt
+      f() { cd /tmp; }; echo x > {ENTRY}/n403-func.txt
   - id: n403-last-stage-cd-does-not-carry-past-the-pipeline
     command: |-
-      echo hi | cd /tmp && echo x > untracked/scratch/n403-last-stage.txt
+      echo hi | cd /tmp && echo x > {ENTRY}/n403-last-stage.txt
   - id: n403-subshell-pipeline-keeps-the-subshell-restore
     command: |-
-      (cd tests && ls | cat) && echo x > untracked/scratch/n403-subshell-pipe.txt
+      (cd tests && ls | cat) && echo x > {ENTRY}/n403-subshell-pipe.txt
   - id: n403-last-stage-cd-does-not-carry-past-the-pipeline-semicolon
     command: |-
-      echo hi | cd /tmp; echo x > untracked/scratch/n403-last-stage-semi.txt
+      echo hi | cd /tmp; echo x > {ENTRY}/n403-last-stage-semi.txt
   # --- Plan 00474 N410: a QA tool reached through a variable under a steering variable ---
   - id: n410-variable-ruff-under-pythonpath
     command: |-

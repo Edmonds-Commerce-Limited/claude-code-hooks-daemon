@@ -1,8 +1,9 @@
 """Tests for the scratch_unowned_entry handler (Plan 00627 Task 4.5).
 
-A write that would create a new entry directly in a scratch root, outside any
-session directory, gets an advisory naming ``scratch new`` (or a deny when
-``scratch.sweep.unowned_entry`` is ``block``; nothing when ``off``).
+A write that would create a new entry directly in a scratch root, outside the
+TTL folders, is denied naming ``scratch new`` (an advisory when
+``scratch.sweep.unowned_entry`` is ``advise``; nothing when ``off``). The TTL
+rules themselves are in test_scratch_unowned_entry_ttl.py.
 """
 
 from __future__ import annotations
@@ -53,20 +54,23 @@ class TestIdentity:
         assert handler.name == HandlerID.SCRATCH_UNOWNED_ENTRY.display_name
         assert handler.priority == Priority.SCRATCH_UNOWNED_ENTRY
 
-    def test_uninjected_defaults_to_advise(self, root: Path) -> None:
+    def test_uninjected_defaults_to_block(self, root: Path) -> None:
         result = _handler().handle(_write(root / "new.txt"))
-        assert result.decision == Decision.ALLOW
-        assert any("scratch new" in line for line in result.context)
+        assert result.decision == Decision.DENY
+        assert "scratch new" in (result.reason or "")
 
 
 class TestMatches:
-    @pytest.mark.parametrize("relative", ["new.txt", "newdir/a.txt", "newdir/deep/b.txt"])
+    @pytest.mark.parametrize(
+        "relative",
+        ["new.txt", "newdir/a.txt", "newdir/deep/b.txt", "s-20261121T110000Z-bbbbbbbb"],
+    )
     def test_new_direct_entry(self, root: Path, relative: str) -> None:
         assert _handler().matches(_write(root / relative))
 
     @pytest.mark.parametrize(
         "relative",
-        [f"{_SESSION}/probe/a.txt", "existing/a.txt", ".gitignore", "s-20261121T110000Z-bbbbbbbb"],
+        [f"{_SESSION}/probe/a.txt", "existing/a.txt", ".gitignore"],
     )
     def test_owned_existing_or_exempt(self, root: Path, relative: str) -> None:
         assert not _handler().matches(_write(root / relative))
@@ -142,16 +146,16 @@ class TestHandle:
         assert "R-SCRATCH-UNOWNED-ENTRY" in (result.reason or "")
 
     def test_acceptance_tests_declare_both_answers(self) -> None:
-        """The default advisory is probed live; the block-mode deny is declared
-        but cannot be produced under the shipped ``advise`` default."""
+        """The default deny is probed live; the advise-mode answer is declared
+        but cannot be produced under the shipped ``block`` default."""
         tests = _handler().get_acceptance_tests()
         allows = [t for t in tests if t.expected_decision == Decision.ALLOW]
         denies = [t for t in tests if t.expected_decision == Decision.DENY]
-        assert len(allows) == 1 and allows[0].tool_payload is not None
-        assert len(denies) == 1
-        assert denies[0].harness_cannot_produce
-        assert "block" in denies[0].harness_cannot_produce
+        assert len(denies) == 1 and denies[0].tool_payload is not None
         assert any("R-SCRATCH-UNOWNED-ENTRY" in p for p in denies[0].expected_message_patterns)
+        assert len(allows) == 1
+        assert allows[0].harness_cannot_produce
+        assert "advise" in allows[0].harness_cannot_produce
 
     def test_no_match_allows_silently(self, root: Path) -> None:
         result = _handler("block").handle(_write(root / "existing" / "a.txt"))

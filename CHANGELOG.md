@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.81.0] - 2026-12-24
+
+_Minor release: every scratch entry has a declared time limit and is deleted once it has passed (Plan 00665); a worktree whose work has landed is removed whole, git-ignored files included (#1117); removing a worktree no longer drops commits only its reflog holds (#1118). The old scratch verbs, three handlers and the config keys that tuned them are removed; a config that still sets them loads with one warning per key. Move anything worth keeping out of scratch before upgrading._
+
+### Added
+
+- `hooks-daemon scratch new <name> --ttl <limit>` makes `untracked/scratch/ttl-<limit>/<unix time>-<name>` in the main checkout's scratch, from any linked worktree. The limit is one of 1m, 5m, 60m and 24h, and `--ttl` is required (Plan 00665).
+
+- A time-limit sweep removes an entry once its limit has passed since the time in its name. It never removes an entry that holds a git repository, bare or not, and logs an expired one in `untracked/scratch-disposal-events.jsonl`. It also spares the daily directory of a session seen in the last 24 hours, and never empties an entry with a mount inside (Plan 00665).
+
+- A move into `ttl-24h/` for whatever sits in scratch outside the four folders, from a migration date on. The date is 24 hours after the upgraded daemon first sees the checkout. It is recorded in `untracked/scratch-migration.json`, named on every SessionStart until then, and named once per daemon start on a prompt line. An entry moves at the first cleanup after it has been quiet for 60 minutes, and is removed 24 hours later. The old directory of a session seen in the last 24 hours and an entry a process works in wait, and an entry with a git repository stays; each is named in the daemon log (Plan 00665).
+
+- `hooks-daemon worktree-reap --reap --whole [--only <name>]` removes a worktree whose work has landed, git-ignored files included, and moves its scratch entries into the main checkout's `ttl-24h`. Commits that only the worktree's history holds are pinned under `refs/reaped/<name>/<n>` for 14 days first. A registration whose directory is gone is removed alone, never by a prune that would take others with it (Plan 00665, #1117).
+
+### Changed
+
+- **BREAKING**: the automatic branch cleanup removes a worktree whose work has landed even when it holds git-ignored files. It is kept, with the reason, while anything is uncommitted or untracked, a process or an agent uses it, it is locked, it holds another git repository or a mount, its `untracked` is a link, or anything in it was written in the last 60 minutes. Before, an ignored file that was not a cache, build output or expired scratch kept the worktree (Plan 00665, #1117).
+
+- **BREAKING**: `scratch.sweep.unowned_entry` defaults to `block`. A new scratch entry outside the four time-limit folders, or without a valid stamp, is denied under R-SCRATCH-UNOWNED-ENTRY. A Bash write is judged where the command's own `cd` leaves it; when that cannot be told, the guard warns and allows (Plan 00665).
+
+- A `.scratch-keep` file and a tracked file that names an entry no longer keep that entry (Plan 00665).
+
+- `scratch.untracked_ttl` and `scratch.untracked_default_ttl` still load without a warning, but no longer hold or time any scratch (Plan 00665).
+
+- A session's scratch directory is `untracked/scratch/ttl-24h/<unix time>-s-<YYYYMMDD>-<session id>/` in the main checkout, a new one each UTC day. SessionStart names it, and so does a prompt line on the day's first prompt (Plan 00665).
+
+- The scratch paths that guards and docs recommend all name a time-limit folder, so advice that is followed is not refused (Plan 00665).
+
+- A plain `worktree-reap --reap` keeps a worktree that holds caches or build output, and names the `--whole` command that removes it (Plan 00665).
+
+- `echd-capture` writes into the main checkout's `untracked/scratch/ttl-60m/`, and a capture is removed an hour after its command ended (Plan 00665).
+
+- `project_containment` lets a session in a linked worktree write into the main checkout's scratch, once git proves which checkout that is (Plan 00665).
+
+- `issue-report` refuses a reproduction that names a scratch path which cannot be made, and says how to make one (Plan 00665).
+
+- `scratch new --purpose` and `--plan` are accepted for one more release with a warning, and are not recorded (Plan 00665).
+
+### Removed
+
+- The verbs `scratch-sweep` (with `restore`, `keep`, `held`, `restore-held`, `purge-archives`, `references` and `status`), `scratch-inventory-refresh`, `scratch retire` and `housekeeping --run`, and the option `scratch new --ttl-hours` (Plan 00665).
+
+- The handlers `scratch_cap_guard`, `scratch_keep_marker_guard` and `scratch_inventory_refresher`, and the rule ids R-SCRATCH-CAP and R-SCRATCH-KEEP-MARKER (Plan 00665).
+
+- The config keys `scratch.sweep.auto_apply`, `scratch.sweep.max_listed`, `scratch.caps`, `scratch.archive`, `scratch.keep`, `scratch.filing`, `scratch.max_ttl_hours`, `scratch.max_lifetime_hours`, `scratch.min_age_minutes`, `scratch.hold_max_bytes`, `scratch.hold_max_ids`, `scratch.hold_pass_max_bytes`, `scratch.background_record_max_age_hours` and `scratch.finished_quiet_seconds`. A config that sets one loads, logs one warning per key and ignores it (Plan 00665).
+
+### Fixed
+
+- `git worktree remove` and `rm -r` of a worktree are refused under R-GIT-WORKTREE-REMOVE-FORCE while only the worktree's own reflog holds a commit, for example one made on a detached HEAD or replaced by an amend or a rebase. The refusal names the commit and two ways on (#1118).
+
+- `pipe_blocker` no longer hangs on a command that repeats a wrapper with an option many times before a quoted program (`env -a env -a … '…'`). Its check doubled its work at every repeat, so about 30 repeats held the hook for minutes; it now reads the words once.
+
 ## [3.80.17] - 2026-12-23
 
 _Patch release, the hygiene release: the `delete-branch` batch proof shares its time fairly across branches and resumes across runs (Plan 00671, #1039); `scratch retire --worktree <path> <entry>...` removes only the named plain entries in a retired worktree, and `--worktree-manifest <file>` does that for many worktrees in one run (#1091). By class, in the maintainers' own 64-worktree measurement (posted on #596): the plain-content class (#1091) held 33 worktrees and was the only blocker in 5, and #1039 addresses the time-limit class; a session-named directory in a retired worktree (#1073) remains the only blocker in 8. One config key added under `branches.delete`; none removed or renamed; no handlers removed or renamed._

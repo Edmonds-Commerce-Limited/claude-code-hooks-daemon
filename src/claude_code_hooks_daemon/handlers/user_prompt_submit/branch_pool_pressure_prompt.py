@@ -6,6 +6,9 @@ again only when the pool's count or branch ledger changes (Plan 00656 R5; the
 throttle is shared with the advisor, so one warning is not said twice). Context
 only: it never denies and never holds a prompt.
 
+Every prompt also runs the cheap scratch step (:func:`core.scratch_ttl_runner.session_scratch_step`):
+the session is recorded as seen and today's scratch directory is made, announced once per UTC day.
+
 It also starts the automatic branch hygiene run (Plan 00656 R2,
 :mod:`core.branch_hygiene_runner`) in the background and carries the ONE line
 the last run left saying what it removed.
@@ -13,6 +16,8 @@ the last run left saying what it removed.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +26,9 @@ from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HYGIENE_RUNNER, HygieneRunner
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
+from claude_code_hooks_daemon.core.scratch_ttl_runner import session_scratch_step
+from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.handlers.utils.branch_ladder_surface import BranchLadderSurface
 
 
@@ -41,21 +49,37 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
         )
 
     _hygiene: HygieneRunner = HYGIENE_RUNNER
+    _clock: Callable[[], float] = staticmethod(time.time)
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """True when a ladder notice or a hygiene report is due now."""
         due = self.ladder_matches(hook_input)
         root = self._hygiene_root()
-        if root is None:
+        # A probe or harness prompt stands for no session: it is never sighted, makes no day
+        # directory and starts no run. A real prompt always takes the step below, due or not.
+        if root is None or is_synthetic_event(hook_input):
             return due
         session_id = hook_input.get(HookInputField.SESSION_ID)
+        # Before and independent of the interval-gated run: a session whose prompts all fall inside
+        # another session's interval is still sighted, and a new UTC day still gets its directory.
+        scratch_line = self._scratch_step(root, session_id)
         self._hygiene.kick(
             root, self._branches, session_id if isinstance(session_id, str) else None
         )
         report = self._hygiene.take_report(root)
-        if report is not None:
-            self._due = [report, *self._due]
-        return due or report is not None
+        lines = [line for line in (scratch_line, report) if line is not None]
+        if lines:
+            self._due = [*lines, *self._due]
+        return due or bool(lines)
+
+    def _scratch_step(self, root: Path, session_id: object) -> str | None:
+        """The per-prompt scratch step for the session's scratch root; None when there is nothing to say."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        scratch, _reason = scratch_root_for(root)
+        if not scratch.is_dir():
+            return None
+        return session_scratch_step(scratch, session_id, now=self._clock())
 
     def _hygiene_root(self) -> Path | None:
         """The project root removal may act on; never a guessed working directory."""

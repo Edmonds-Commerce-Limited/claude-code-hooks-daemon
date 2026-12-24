@@ -1,4 +1,4 @@
-"""A fake scratch tree for the scratch-sweep tests (Plan 00627 Task 1.1).
+"""A fake scratch tree for the scratch tests (Plan 00627 Task 1.1).
 
 ``root`` plays ``untracked/scratch/``; ``outside`` is a sibling directory that
 holds dummy files a link inside the root may point at, so a test can prove the
@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - test fixtures build real git repositories
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.scratch_repos import ProjectGit
 from claude_code_hooks_daemon.core.scratch_walk import ScandirFn
 
 #: name relative to ``base`` -> (mtime_ns, ctime_ns), every inode, links not followed.
@@ -208,43 +207,6 @@ class GitProject:
         target = self.tree.root / rel
         git(self.project, "worktree", "add", "-q", "-b", branch, str(target))
         return target
-
-
-#: The one commit :func:`quiet_project_git` reports for HEAD and its one branch.
-QUIET_SHA = "0" * 39 + "1"
-
-
-def quiet_project_git(project_root: Path) -> ProjectGit:
-    """A project whose git answers every question with "nothing": no tracked file
-    under the root, no worktree, no remote, one branch and no reference to the root.
-    For sweep tests whose point is not git.
-
-    The reference set reads an empty answer as UNKNOWN, so the questions it asks
-    get a real "nothing": ``git grep`` answers rc 1 (no match), and HEAD and the
-    branch listing name one fake commit."""
-
-    def runner(
-        cwd: Path, *args: str, timeout: float = 30.0, env: Mapping[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        if "grep" in args:
-            return subprocess.CompletedProcess(["git", *args], 1, "", "")
-        if args[:2] == ("rev-parse", "--verify"):
-            return subprocess.CompletedProcess(["git", *args], 0, f"{QUIET_SHA}\n", "")
-        if args[:1] == ("for-each-ref",) and args[-1] == "refs/heads/":
-            return subprocess.CompletedProcess(
-                ["git", *args], 0, f"{QUIET_SHA} refs/heads/main\n", ""
-            )
-        return subprocess.CompletedProcess(["git", *args], 0, "", "")
-
-    return ProjectGit(
-        root=project_root,
-        remote="origin",
-        runner=runner,
-        worktrees=frozenset(),
-        verified={},
-        verified_note="",
-        remote_blobs=None,
-    )
 
 
 def build_git_project(base: Path) -> GitProject:

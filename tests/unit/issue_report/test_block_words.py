@@ -42,7 +42,7 @@ def _fields(
     summary: str = "sed_blocker denies a command with no sed in it",
     expected: str = "The fourth exemption should apply.",
     observed: str = "It is denied anyway.",
-    reproduction: str = "1. echo x > untracked/scratch/probe.txt\n2. Run the command",
+    reproduction: str = "1. echo x > untracked/scratch/ttl-24h/1800000000-probe.txt\n2. Run the command",
     option: str = "sed_blocker.extra_whitelist",
     why: str = "It whitelists a pipe producer, and there is no pipe stage here.",
     handler: str | None = "sed_blocker",

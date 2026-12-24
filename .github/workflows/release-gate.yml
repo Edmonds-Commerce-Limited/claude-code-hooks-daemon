@@ -4,7 +4,8 @@ name: Release gate
 # ALL_TOOL_NAMES) on a release pull request, split over runners for wall
 # clock. A release pull request comes from a branch named `release/<version>`,
 # which `/release` creates (Design 1). The single required check is the
-# `Release gate` job at the bottom; it needs every other job.
+# `Release gate` job at the bottom; it needs every other job except
+# `startup-budget`, which RELEASING.md Step 8b judges.
 #
 # Layout, from the Task 1.2 timings (trial run 39702691821, one 10544 s job):
 #   - the 42 fast checks in four jobs, one shared setup each (`checks`);
@@ -202,8 +203,56 @@ jobs:
       - name: Performance sweeps (perf_sweep tests only)
         run: pytest tests/ -rs -m perf_sweep
 
-  # The one required check. Green only when every job above succeeded; a
-  # non-release pull request skips the whole gate, this job included.
+  # RELEASING.md Step 8b (Plan 00495): the start-up budget check, alone on a
+  # runner, for when the release host is too busy to measure. Nothing else runs
+  # here and no daemon is started. Only exit 3 (host too loaded, nothing
+  # measured) is tried again, and it never becomes a pass. NOT in the
+  # `Release gate` job's `needs`: Step 8b judges this job, or the same script
+  # run on a quiet host.
+  startup-budget:
+    name: Start-up budget
+    needs: layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Full history and tags: the baseline is the previous release's tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-env
+        with:
+          python-version: "3.13"
+
+      - name: Compare the start-up CPU with the previous release
+        env:
+          RETRY_SECONDS: "60"
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            code=0
+            python scripts/release/check_startup_budget.py > measured.txt 2>&1 || code=$?
+            cat measured.txt
+            if [ "$code" -ne 3 ]; then
+              break
+            fi
+            echo "attempt $attempt: the runner is too loaded to measure"
+            sleep "$RETRY_SECONDS"
+          done
+          if [ "$code" -eq 3 ]; then
+            echo "NOT MEASURED: the runner was too loaded in every attempt" >> measured.txt
+            echo "::error::NOT MEASURED: the runner was too loaded in every attempt"
+          fi
+          {
+            echo "### Start-up budget: exit $code"
+            echo '```'
+            cat measured.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+  # The one required check. Green only when every job above except
+  # `startup-budget` succeeded; a non-release pull request skips the whole
+  # gate, this job included.
   release-gate:
     name: Release gate
     needs: [layout, checks, tests, perf-sweep]

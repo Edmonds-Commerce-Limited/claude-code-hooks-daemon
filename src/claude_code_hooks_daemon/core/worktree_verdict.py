@@ -11,8 +11,8 @@ reads), and this decides which of the three it adds up to.
 Precedence, first match wins: a foreign-side worktree (another side of a shared
 checkout made it, so only that side can judge it) and an unreadable fact are
 ``human``; a live owner and the reap problems are ``keep``; ignored content a
-removal would lose is ``keep: dirty``; leftovers a merged worktree's removal may delete (scratch, reports, out files)
-are deleted with it, unless the branch is unstarted (``keep: young``).
+removal would lose is ``keep: dirty``; a worktree held only by leftovers is left for
+``worktree-reap --reap --whole``.
 """
 
 from __future__ import annotations
@@ -92,9 +92,6 @@ class WorktreeFacts:
     #: Why a live agent owns it (:func:`agent_ownership.ownership_refusal`).
     held: str | None = None
     foreign_side: bool = False
-    #: Whether every blocker is an untracked or ignored leftover a merged worktree's removal
-    #: may delete (Plan 00657); asked only when ``blockers`` is not empty.
-    disposable: Callable[[Sequence[str]], bool] = lambda _blockers: False
 
 
 @dataclass(frozen=True)
@@ -105,10 +102,8 @@ class WorktreeVerdict:
     detail: str
     keep: KeepReason | None = None
     reasons: tuple[KeepReason, ...] = ()
-    #: The paths a removal would lose; for ``remove`` the leftovers deleted first.
+    #: The paths a removal would lose.
     blockers: tuple[str, ...] = ()
-    #: The blockers are leftovers deleted outright (never archived) before the removal.
-    dispose_first: bool = False
     foreign_side: bool = False
     #: ``detail`` already starts with the worktree's name (the reap refusal text does).
     names_worktree: bool = False
@@ -184,7 +179,11 @@ def proof_change(before: WorktreeProof | None, after: WorktreeProof | None) -> s
     if before.tip != after.tip:
         parts.append(f"tip {before.tip[:12]} -> {after.tip[:12]}")
     if before.changed != after.changed:
-        parts.append(f"{len(after.changed)} changed path(s) now, {len(before.changed)} before")
+        added = sorted(set(after.changed) - set(before.changed))
+        parts.append(
+            f"{len(after.changed)} changed path(s) now, {len(before.changed)} before"
+            + (f"; new: {', '.join(added[:3])}" if added else "")
+        )
     if before.untracked != after.untracked:
         added = sorted(set(after.untracked) - set(before.untracked))
         parts.append(
@@ -216,8 +215,7 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
     if facts.problems:
         return _problem_keep(facts)
     blockers = tuple(facts.blockers())
-    disposal = bool(blockers) and facts.disposable(blockers)
-    if blockers and not disposal:
+    if blockers:
         return WorktreeVerdict(
             VerdictKind.KEEP,
             facts.describe_blockers(blockers),
@@ -225,21 +223,10 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
             reasons=(KeepReason.DIRTY,),
             blockers=blockers,
         )
-    if disposal:
-        unstarted = facts.unstarted()
-        if unstarted is not None:
-            return WorktreeVerdict(
-                VerdictKind.KEEP,
-                f"disposal refused: {unstarted}; nothing was changed",
-                keep=KeepReason.YOUNG,
-                reasons=(KeepReason.YOUNG,),
-                blockers=blockers,
-            )
     return WorktreeVerdict(
         VerdictKind.REMOVE,
-        facts.describe_blockers(blockers) if disposal else "nothing a removal would lose",
+        "nothing a removal would lose",
         blockers=blockers,
-        dispose_first=disposal,
     )
 
 

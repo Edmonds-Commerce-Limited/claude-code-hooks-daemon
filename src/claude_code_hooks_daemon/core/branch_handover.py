@@ -28,9 +28,10 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     _never_work,
     _remove_worktree,
     delete_remote_branches,
-    dispose_proven_leftovers,
     linked_worktrees,
+    own_history_reason,
     policy_refusal,
+    reap_leftovers,
     removal_regenerable,
     worktree_blockers,
 )
@@ -51,12 +52,15 @@ from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
+from claude_code_hooks_daemon.utils.name_preview import capped_names
 
 logger = logging.getLogger(__name__)
 
 _REMOTES_PREFIX: Final[str] = "refs/remotes/"
 #: Names shown in the one-line summary before it says how many more.
 SUMMARY_NAMES: Final[int] = 8
+#: How many whole removals, done or waiting, the summary spells out.
+WHOLE_LINES: Final[int] = 3
 #: A linked worktree touched more recently than this is a live work place, never removed.
 WORKTREE_GRACE_SECONDS: Final[float] = 3600.0
 #: The reflog message git writes when a branch is created; it is not work on the branch.
@@ -86,13 +90,47 @@ class HandoverRemoval:
     kept: tuple[str, ...] = ()
     #: Every branch name the proof reached (removed or kept), so a caller never parses text.
     judged: tuple[str, ...] = ()
-    #: The names kept ONLY for the worktree grace; any other keep reason is not listed here.
+    #: The names kept ONLY for the worktree grace or until a whole removal may run; any
+    #: other keep reason is not listed here.
     grace_kept: tuple[str, ...] = ()
+    #: The whole reap's line for each worktree removed with its ignored files.
+    whole: tuple[str, ...] = ()
+    #: The done worktrees a later run removes whole, once nothing uses them.
+    waiting: tuple[Path, ...] = ()
 
     def summary(self) -> str | None:
-        """ONE line naming what was removed and how many were kept, or None for neither."""
+        """ONE line: what was removed, how many were kept, and what whole removals delete.
+
+        None when there is nothing to say.
+        """
+        parts = [part for part in (self._counts(), *self._whole_removals()) if part is not None]
+        return " ".join(parts) if parts else None
+
+    def _whole_removals(self) -> tuple[str, ...]:
+        """What was deleted with a worktree, and the warning about the ones still to go."""
+        parts: list[str] = []
+        if self.whole:
+            more = len(self.whole) - WHOLE_LINES
+            tail = f"; and {more} more (the daemon log names each)" if more > 0 else ""
+            parts.append(f"{'; '.join(self.whole[:WHOLE_LINES])}{tail}.")
+        if self.waiting:
+            from claude_code_hooks_daemon.core.whole_worktree_reap import WHOLE_WARNING
+
+            names = capped_names([str(path) for path in self.waiting], WHOLE_LINES)
+            parts.append(
+                f"{len(self.waiting)} done worktree(s) will be removed whole once nothing uses "
+                f"them and their wait has passed ({names}). For each: {WHOLE_WARNING}."
+            )
+        return tuple(parts)
+
+    def _counts(self) -> str | None:
+        """The removed branches and worktrees and the number kept, or None for neither."""
         names = sorted({*self.local, *(ref.partition("/")[2] for ref in self.remote)})
         kept = f"kept {len(self.kept)} for a person (the daemon log says why)"
+        if not names and self.worktrees:
+            return f"Branch hygiene: removed {len(self.worktrees)} done worktree(s)" + (
+                f"; {kept}." if self.kept else "."
+            )
         if not names:
             return f"Branch hygiene: removed nothing; {kept}." if self.kept else None
         shown = ", ".join(names[:SUMMARY_NAMES])
@@ -504,8 +542,8 @@ def remove_handed_over(
     Nothing here asks a question. A remote copy goes only when the remote-delete
     proof accepts it and its live tip still equals the proven one (the lease); a local
     branch goes only when the safe-delete engine re-proves its tip against the holder.
-    A branch checked out in the main checkout or in a worktree that would lose a path
-    is kept, with the reason, for a person.
+    A branch checked out in the main checkout is kept, with the reason, for a person. A
+    worktree holding ignored files is removed whole, or kept with the whole reap's reason.
 
     Before any local delete the holder's LIVE tip is read from the remote (review B1):
     a tracking ref can be hours stale, so a holder deleted or rewritten upstream, or a
@@ -539,6 +577,11 @@ def remove_handed_over(
     regenerable = removal_regenerable()
     local_gone: list[str] = []
     removed_trees: list[Path] = []
+    whole: list[str] = []
+    waiting: list[Path] = []
+    from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
+
+    reaper = AutomaticWholeReap(repo, config, default, now_fn=lambda: clock)
     locals_ = [h for h in handovers if h.local_tip is not None]
     live = live_heads(repo, config.remote) if locals_ else {}
     refusals = standard_refusals(repo, remote=config.remote)
@@ -570,37 +613,52 @@ def remove_handed_over(
                 grace_kept.append(name)
                 continue
             blockers = worktree_blockers(tree, regenerable)
-            held = dispose_proven_leftovers(repo, tree, blockers, config=config, default=default)
-            if held is not None:
-                kept.append(f"{name}: its worktree {tree} is kept: {held}")
-                continue
-            failure = detach_for_delete(repo, decision)
-            if failure is not None:
-                kept.append(f"{name}: its worktree {tree} is kept: {failure}")
-                continue
-            again = decide_deletions(
-                repo,
-                config,
-                default,
-                [name],
-                scope=Scope.LOCAL,
-                live_tips=live,
-                live_check=check,
-                refusals=refusals,
-            )[name]
-            if not again.allowed or again.checkout is not None:
-                kept.append(
-                    f"{name}: {again.refusal or 'still checked out after the detach'}"
-                    f"{undo_detach_note(tree, name, decision.tip)}"
+            history = None if blockers else own_history_reason(repo, tree)
+            if blockers or history is not None:
+                leftovers = reap_leftovers(
+                    repo,
+                    tree,
+                    blockers,
+                    history=history,
+                    reaper=reaper,
+                    config=config,
+                    default=default,
                 )
-                continue
-            refusal = _remove_worktree(repo, tree, regenerable=regenerable)
-            if refusal is not None:
-                kept.append(
-                    f"{name}: git refused to remove its worktree: {refusal}"
-                    f"{undo_detach_note(tree, name, decision.tip)}"
-                )
-                continue
+                if leftovers.reaped is None:
+                    kept.append(f"{name}: its worktree {tree} is kept: {leftovers.kept}")
+                    if leftovers.waits:
+                        waiting.append(tree)
+                        grace_kept.append(name)
+                    continue
+                whole.append(leftovers.reaped)
+            else:
+                failure = detach_for_delete(repo, decision)
+                if failure is not None:
+                    kept.append(f"{name}: its worktree {tree} is kept: {failure}")
+                    continue
+                again = decide_deletions(
+                    repo,
+                    config,
+                    default,
+                    [name],
+                    scope=Scope.LOCAL,
+                    live_tips=live,
+                    live_check=check,
+                    refusals=refusals,
+                )[name]
+                if not again.allowed or again.checkout is not None:
+                    kept.append(
+                        f"{name}: {again.refusal or 'still checked out after the detach'}"
+                        f"{undo_detach_note(tree, name, decision.tip)}"
+                    )
+                    continue
+                refusal = _remove_worktree(repo, tree, regenerable=regenerable)
+                if refusal is not None:
+                    kept.append(
+                        f"{name}: git refused to remove its worktree: {refusal}"
+                        f"{undo_detach_note(tree, name, decision.tip)}"
+                    )
+                    continue
             removed_trees.append(tree)
         deleted = delete_branches(
             repo,
@@ -623,4 +681,6 @@ def remove_handed_over(
         kept=tuple(kept),
         judged=judged,
         grace_kept=tuple(grace_kept),
+        whole=tuple(whole),
+        waiting=tuple(waiting),
     )

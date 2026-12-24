@@ -7,7 +7,7 @@ merged LOCAL branch named on the command line is handed to
 commit the target now holds and reports one line (branch, short tip, the branch
 that holds it; no restore command); ``act`` is the default; ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
-``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
+``worktree-reap --reap --whole --only <name>`` line instead of ``git worktree remove``),
 and a patch-equivalent branch is open work, not merged: no route deletes it.
 """
 
@@ -38,7 +38,10 @@ from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
 from claude_code_hooks_daemon.core.owner_merge_record import OwnedMerge, record_merges
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    WHOLE_REAP_DOES,
+    daemon_cli_command_for_docs,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, branch_ref, run_git
@@ -240,9 +243,9 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             "branch checked out in a worktree is never removed here: the worktree "
             "removal is printed for you to run, unless the worktree holds scratch "
             "(`untracked/scratch/`), when the line names "
-            f"`{daemon_cli_command_for_docs('worktree-reap', '--reap', '--only', '<name>')}` "
-            "instead, to delete the scratch permanently and remove the "
-            "worktree (this handler deletes nothing). A patch-equivalent branch "
+            f"`{daemon_cli_command_for_docs('worktree-reap', '--reap', '--whole', '--only', '<name>')}` "
+            f"instead, which {WHOLE_REAP_DOES} "
+            "(this handler deletes nothing). A patch-equivalent branch "
             "is open work: it is never cleaned, and goes through "
             "`branch-reject` when nobody wants it. The remote delete is never run here: the "
             f"line points at `{daemon_cli_command_for_docs('branch-sweep', '--clean', '--remote')}`, "
@@ -273,7 +276,7 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
                     "The PostToolUse context names the deleted branch, its short tip and "
                     "the branch that holds it (act), or the delete command "
                     "(advise). A branch held by a worktree that holds scratch gets the "
-                    "`worktree-reap --reap --only <name>` line, never `git worktree remove`. "
+                    "`worktree-reap --reap --whole --only <name>` line, never `git worktree remove`. "
                     "A merge into a work branch produces no context."
                 ),
                 expected_decision=Decision.ALLOW,

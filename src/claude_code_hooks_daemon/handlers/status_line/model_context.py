@@ -132,9 +132,9 @@ _EFFORT_DIM = "\033[2;37m"
 _EFFORT_LEVELS_ORDERED = ("low", "medium", "high", "xhigh", "max")
 
 # Effort level shown when no effort data is available at all (absent from
-# both hook_input and settings): Claude Code's own built-in default on every
-# model that supports effort except Opus 5.5 (medium) and Opus 4.7 (xhigh)
-# (remote-docs model-config.md). Also used as the bar-count fallback for an
+# both hook_input and settings). Claude Code's own default differs by model
+# (remote-docs model-config.md), so this is only a stand-in until the payload
+# carries the real level. Also used as the bar-count fallback for an
 # unrecognized effort string (e.g. a future tier the daemon doesn't know
 # about yet).
 _EFFORT_DEFAULT = "high"

@@ -93,9 +93,8 @@ _KEY_AUTHORISATIONS: Final[str] = "authorisations"
 AUTHORISATION_SUBAGENT_DELEGATION: Final[str] = "subagent-delegation"
 AUTHORISATION_WORKFLOWS: Final[str] = "workflow-orchestration"
 AUTHORISATION_COMMIT_PUSH_CADENCE: Final[str] = "commit-push-cadence"
-# Plan 00627 R13: running the unconfirmed scratch-apply housekeeping step
-# without asking first. Bounded to that one step: the step logs every removal
-# and never acts on a kept, in-use or in-TTL entry.
+# Plan 00627 R13, kept by Plan 00665: removing your own finished scratch with `rm`
+# without asking first. The daemon removes the rest by each entry's declared time limit.
 AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: Final[str] = "scratch-expired-cleanup"
 # Plan 00625: upgrading the daemon to the latest published release unattended.
 AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
@@ -106,9 +105,6 @@ AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
 # injected and the upgrade pre-check (`install/auto_upgrade.py`) refuses, because
 # one config line must never buy an unsigned unattended install.
 UNATTENDED_SIGNATURE_GATE_WIRED: Final[bool] = False
-
-# The one invocation the scratch entry authorises (see daemon/housekeeping.py).
-_SCRATCH_STEP_COMMAND: Final[str] = "hooks-daemon housekeeping --run scratch-sweep-apply"
 
 # Where a reader can audit and revoke any of this. Named in every entry's
 # text: an authorisation that cannot be found is not auditable, and one that
@@ -155,27 +151,16 @@ _WORKFLOWS_TEXT: Final[str] = (
 )
 
 _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
-    "STANDING AUTHORISATION (on file for this project). Cleaning up expired "
-    "scratch is pre-requested here: you may run `"
-    f"{_SCRATCH_STEP_COMMAND}` to remove the scratch entries the sweep finds "
-    "due, without asking each time. The sweep is the safety net, not the main "
-    "route: removing your own finished scratch directly is expected. Clean as "
-    "you go: remove your own scratch files with `rm`, chained after the command "
-    "that consumed them (`... && rm file`) or as a separate command once nothing "
-    "reads them, at most "
-    f"{RM_PATH_LIMIT} paths per `rm`. The "
-    "step permanently deletes every entry it removes, with no archive and "
-    "nothing to restore (one event line per entry goes to "
-    "untracked/scratch-disposal-events.jsonl), and removes empty old session "
-    "directories. It never acts on an entry holding a "
-    ".scratch-keep marker, an entry inside its TTL, or an entry in use. In use "
-    "means a process has its working directory inside it or a recorded "
-    "background command names it, so an old, quiet session directory can be "
-    "deleted even while its owner is still running elsewhere. Never remove "
-    "another seat's scratch, or an entry you did not write. Report what the "
-    "step removed (the counts and entry names it printed) in your next message. "
-    f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
-    "and withdrawn."
+    "STANDING AUTHORISATION (on file for this project). Cleaning up your own "
+    "finished scratch is pre-requested here, without asking each time. The "
+    "daemon removes every scratch entry by its declared time limit (the "
+    "`ttl-*` folder it sits in), so this is the early route: remove your own "
+    "scratch files with `rm`, chained after the command that consumed them "
+    "(`... && rm file`) or as a separate command once nothing reads them, at "
+    f"most {RM_PATH_LIMIT} paths per `rm`. Never remove another seat's "
+    "scratch, or an entry you did not write. Report what you removed in your "
+    f"next message. This request is recorded in {_CONFIG_LOCATION}, where it "
+    "can be read and withdrawn."
 )
 
 # What daemon-auto-upgrade covers and, as much, what it does not. The scripts
@@ -217,14 +202,10 @@ _WORKFLOWS_SHORT: Final[str] = (
 )
 
 _SCRATCH_EXPIRED_CLEANUP_SHORT: Final[str] = (
-    "STANDING AUTHORISATION (on file): expired-scratch cleanup is pre-requested "
-    f"for this project — run `{_SCRATCH_STEP_COMMAND}` without asking. The sweep "
-    "is the safety net: removing your own finished scratch directly with `rm` is "
-    f"expected (clean as you go, at most {RM_PATH_LIMIT} paths per `rm`); never "
-    "another seat's. The sweep skips .scratch-keep, in-TTL and in-use entries "
-    "(in use = a process's working directory or a recorded background command), "
-    "so a quiet session directory can go while its owner still runs. It "
-    "permanently deletes what it removes; there is no archive. Report what it "
+    "STANDING AUTHORISATION (on file): removing your own finished scratch is "
+    "pre-requested for this project. The daemon removes the rest by each "
+    "entry's declared time limit; remove your own with `rm` as you go (at most "
+    f"{RM_PATH_LIMIT} paths per `rm`), never another seat's. Report what you "
     "removed in your next message. Recorded in .claude/hooks-daemon.yaml."
 )
 
@@ -331,7 +312,7 @@ _SUPERVISOR_CHANNEL_NAMES: Final[dict[str, str]] = {
     AUTHORISATION_SUBAGENT_DELEGATION: "sub-agent delegation",
     AUTHORISATION_WORKFLOWS: "multi-agent workflow orchestration",
     AUTHORISATION_COMMIT_PUSH_CADENCE: "frequent commit-and-push",
-    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: "expired-scratch cleanup via the housekeeping step",
+    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: "removing your own finished scratch",
     AUTHORISATION_DAEMON_AUTO_UPGRADE: "automatic daemon upgrades",
 }
 _SUPERVISOR_CHANNEL_BODY: Final[str] = (

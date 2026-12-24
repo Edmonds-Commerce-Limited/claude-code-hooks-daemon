@@ -3,7 +3,8 @@
 The cleanup prints and nothing else: when the holding worktree's
 ``untracked/scratch`` has a child, the bare ``git worktree remove`` line (which
 the guard would deny, and which would lose the notes) is replaced by
-``worktree-reap --reap --only <name>``, which archives the scratch first. Real repositories.
+``worktree-reap --reap --whole --only <name>``, which moves the scratch into the main
+checkout's ``ttl-24h`` first. Real repositories.
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ def _scratch(worktree: Path) -> Path:
 
 
 def _reap_command(name: str) -> str:
-    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", name)
+    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--whole", "--only", name)
 
 
 def _clean(repo: Path) -> CleanupReport:
@@ -160,8 +161,10 @@ class TestCleanupAfterMergeWithScratch:
         assert _reap_command(_NAME) in report.commands
         assert not any(c.startswith("git worktree remove") for c in report.commands)
         assert any(
-            "holds scratch" in line and "worktree-reap --reap" in line for line in report.skipped
+            "holds scratch" in line and "worktree-reap --reap --whole" in line
+            for line in report.skipped
         )
+        assert not any("permanently" in line for line in report.skipped)
         assert (worktree / "untracked" / "scratch" / "notes.md").read_text() == "keep me\n"
 
     def test_the_branch_delete_line_is_kept(self, repo: Path) -> None:
@@ -181,23 +184,22 @@ class TestCleanupAfterMergeWithScratch:
         assert _reap_command(_NAME) not in report.commands
         assert report.skipped == (f"{_NAME}: checked out in the worktree {worktree}",)
 
-    def test_outside_the_sanctioned_roots_no_command_is_printed(
+    def test_outside_the_two_roots_the_same_command_is_printed(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        """The whole reap judges every registered worktree, wherever it is."""
         worktree = _merged_and_held(repo, _NAME, tmp_path / "elsewhere" / _NAME)
         (_scratch(worktree) / "notes.md").write_text("x\n", encoding="utf-8")
         report = _clean(repo)
-        assert not any("worktree-reap" in c for c in report.commands)
+        assert _reap_command(_NAME) in report.commands
         assert not any(c.startswith("git worktree remove") for c in report.commands)
-        assert any("holds scratch" in line and "plan journal" in line for line in report.skipped)
 
-    def test_a_nested_path_under_a_sanctioned_root_gets_no_command(self, repo: Path) -> None:
+    def test_a_nested_path_under_a_root_gets_the_same_command(self, repo: Path) -> None:
         nested = repo / ".claude" / "worktrees" / "group" / _NAME
         worktree = _merged_and_held(repo, _NAME, nested)
         (_scratch(worktree) / "notes.md").write_text("x\n", encoding="utf-8")
         report = _clean(repo)
-        assert not any("worktree-reap" in c for c in report.commands)
-        assert any("plan journal" in line for line in report.skipped)
+        assert _reap_command(_NAME) in report.commands
 
     @pytest.mark.parametrize("dirname", ["plain-name", "my wt", "wt $(touch pwned)", "a;b", "it's"])
     def test_the_reap_command_splits_back_to_exactly_the_directory_name(
@@ -206,10 +208,10 @@ class TestCleanupAfterMergeWithScratch:
         worktree = _merged_and_held(repo, _NAME, repo / ".claude" / "worktrees" / dirname)
         (_scratch(worktree) / "notes.md").write_text("x\n", encoding="utf-8")
 
-        _line, commands = branch_cleanup._held_worktree_advice(repo, _NAME, worktree)
+        _line, commands = branch_cleanup._held_worktree_advice(_NAME, worktree)
 
-        assert [shlex.split(command)[-4:] for command in commands] == [
-            ["worktree-reap", "--reap", "--only", dirname]
+        assert [shlex.split(command)[-5:] for command in commands] == [
+            ["worktree-reap", "--reap", "--whole", "--only", dirname]
         ]
 
     def test_unreadable_scratch_prints_the_human_line(

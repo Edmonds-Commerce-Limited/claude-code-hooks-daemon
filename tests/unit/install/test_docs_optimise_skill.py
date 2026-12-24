@@ -59,7 +59,7 @@ class TestSkillSource:
 
     def test_skill_states_the_proposal_only_contract(self) -> None:
         text = SKILL_MD.read_text()
-        assert "untracked/scratch/docs-optimise/" in text
+        assert "scratch new docs-optimise --ttl 24h" in text
         assert "never" in text.lower()
 
     def test_skill_closes_with_both_handoffs(self) -> None:

@@ -11442,3 +11442,19 @@ So the false positive depends on length, or on lines combining, and two differen
 **Severity**: LOW. The fix for the sender is easy (send from a file), but the deny claims a secret was mentioned when none was, and this teaches agents to route text around the guard.
 
 **Status**: ⬜ Open. Wanted, test first: only judge a token as a path when it is shaped like one (no whitespace runs or newlines, or a path-like prefix). Or match protected globs against the token's path-shaped words rather than against the whole string, keeping every real mention, quoted or not, still denied. Reproduce with invented prose; do not put a real protected name in the test.
+
+### N996 — a plain `delete-branch` of a merged branch says nothing about the remote copy it left
+
+Reported by a reviewer seat, relaying another project's coordinator, 2026-12-23. A plain `bin/hooks-daemon delete-branch <name>` of a branch that is MERGED and also has a remote copy prints `Deleted 1 branch(es)` and its holder, and nothing about the remote copy, which it leaves. Only the remote-held case mentions the remote. A seat read the line as a full delete, so the remote branch lingers in the pool while the seat believes it is gone.
+
+**Severity**: LOW. Nothing is lost, but the output misleads, and the branch pool stays fuller than the seat thinks.
+
+**Status**: ⬜ Open. Wanted, test first: a merged branch with a remote copy, deleted plainly, prints that the remote copy remains and the exact `--remote-only` command that removes it. The same line goes in the JSON output if there is one.
+
+### N997 — the secret guard refuses text that names its own options key
+
+Reported by a reviewer seat, 2026-12-23. A Code Mode script or a Write whose text holds the secret guard's own `handlers.<event>.<name>.options` key is refused as if it named a protected file, because that key matches the guard's own secret glob. The issue can't be filed upstream without rewording the very token the guard refuses, so it is recorded here.
+
+**Severity**: LOW. It blocks documenting or testing the guard's own configuration.
+
+**Status**: ⬜ Open. Wanted, test first, in the guard group after v3.81.0: a script or Write whose text holds the guard's own options key is allowed, while every real mention of a protected file stays denied. The key is named only in the test file.

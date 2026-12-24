@@ -53,8 +53,6 @@ class Priority:
     ASK_USER_QUESTION_BLOCKER = 10
     LOCK_FILE_EDIT_BLOCKER = 10
     WRITE_PROTECTED_PATHS = 18  # Safety band: a PreToolUse write blocker
-    SCRATCH_KEEP_MARKER_GUARD = 18  # Plan 00627: a write blocker on one file name
-    SCRATCH_CAP_GUARD = 19  # Plan 00627 Task 5.4: directory creation into scratch at the block cap
     AUTO_APPROVE_READS = 10
     VALIDATE_ESLINT_ON_WRITE = 10
     COMPACTION_SIGNAL = 20  # PreCompact: drop compaction signal for the PTY supervisor
@@ -401,9 +399,6 @@ class Priority:
     # depends on its order.)
     EVACUATION_RECORDER = 41
 
-    # Scratch inventory refresher (Priority: 42 - PostToolUse sensor; Plan 00627
-    # Task 5.1. Starts a background inventory refresh; nothing depends on its order.)
-    SCRATCH_INVENTORY_REFRESHER = 42
     # CI state reading (Priority: 44 - PostToolUse advisory; Plan 00636 Task 2.3.
     # Reads gh output already printed; no other PostToolUse handler reads it.)
     CI_STATE_READING = 44

@@ -16,7 +16,7 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
 from claude_code_hooks_daemon.core.branch_ladder import LadderThrottle, PressureCache
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
+from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 from claude_code_hooks_daemon.handlers.user_prompt_submit.branch_pool_pressure_prompt import (
     BranchPoolPressurePromptHandler,
 )
@@ -90,9 +90,9 @@ class TestPromptHandler:
         """Review r1: the automatic scratch delete must know whose session is prompting."""
         seen: list[str | None] = []
 
-        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+        def step(_repo: Path, session_id: str | None) -> TtlRunResult:
             seen.append(session_id)
-            return ScratchApplyResult()
+            return TtlRunResult()
 
         handler = _handler(tmp_path, 1)
         handler._hygiene = HygieneRunner(
@@ -107,9 +107,9 @@ class TestPromptHandler:
     def test_a_prompt_without_a_session_id_passes_none(self, tmp_path: Path) -> None:
         seen: list[str | None] = []
 
-        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+        def step(_repo: Path, session_id: str | None) -> TtlRunResult:
             seen.append(session_id)
-            return ScratchApplyResult()
+            return TtlRunResult()
 
         handler = _handler(tmp_path, 1)
         handler._hygiene = HygieneRunner(

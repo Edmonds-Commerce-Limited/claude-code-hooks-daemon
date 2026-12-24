@@ -100,7 +100,7 @@ _DESTINATION_KEYWORD_PATTERN = re.compile(
 _PLAN_REPORTS_SUBDIR: Final[str] = "subagent-reports/"
 
 # A path-shaped token: a "/" with non-space characters on both sides (e.g.
-# "CLAUDE/Plan/00307-x/report.md", "/tmp/out.txt", "untracked/scratch/x").
+# "CLAUDE/Plan/00307-x/report.md", "/tmp/out.txt", "untracked/scratch/ttl-5m/<unix>-x").
 # Loose by design — this only needs to distinguish "names a path" from
 # "names nothing", not parse a full path grammar.
 _PATH_TOKEN_PATTERN = re.compile(r"\S*/\S+")

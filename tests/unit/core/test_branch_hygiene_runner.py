@@ -1,4 +1,4 @@
-"""The automatic hygiene run and its one-line report (Plan 00656 R2)."""
+"""The automatic hygiene run and its one-line report (Plan 00656 R2; scratch by Plan 00665 TTL)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
+from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 
 CONFIG = BranchesConfig()
 
@@ -115,31 +115,35 @@ def test_linked_worktrees_share_one_run(tmp_path: Path) -> None:
     assert calls == [root]
 
 
-def _scratch_result(*names: str, errors: tuple[str, ...] = ()) -> ScratchApplyResult:
-    return ScratchApplyResult(removed=names, deleted=len(names), freed_bytes=10, errors=errors)
+def _scratch_result(removed: int = 0, *, notice: str | None = None) -> TtlRunResult:
+    return TtlRunResult(removed=removed, notice=notice)
 
 
-class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
-    """Review r1: the prompting session is passed in, the budget is small, a switch turns it off."""
+class TestTheAutomaticScratchStepIsTheTtlSweep:
+    """Plan 00665 TTL: the prompting session is passed in, the budget is small, nothing turns it off."""
 
     def _capture(self, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
         from claude_code_hooks_daemon.core import branch_hygiene_runner
 
         calls: list[dict[str, object]] = []
 
-        def fake(repo: Path, **kwargs: object) -> ScratchApplyResult:
-            calls.append({"repo": repo, **kwargs})
-            return ScratchApplyResult()
+        def fake(
+            main_scratch: Path, worktree_scratches: tuple[Path, ...], **kwargs: object
+        ) -> TtlRunResult:
+            calls.append(
+                {"main_scratch": main_scratch, "worktree_scratches": worktree_scratches, **kwargs}
+            )
+            return TtlRunResult()
 
-        monkeypatch.setattr(branch_hygiene_runner, "apply_expired_scratch", fake)
+        monkeypatch.setattr(branch_hygiene_runner, "run_ttl_scratch", fake)
         return calls
 
     def test_kick_hands_the_prompting_session_to_the_scratch_step(self, tmp_path: Path) -> None:
         seen: list[str | None] = []
 
-        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+        def step(_repo: Path, session_id: str | None) -> TtlRunResult:
             seen.append(session_id)
-            return ScratchApplyResult()
+            return TtlRunResult()
 
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
@@ -150,94 +154,75 @@ class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
         runner.kick(tmp_path, CONFIG, "sess-1")
         assert seen == ["sess-1"]
 
-    def test_the_default_step_passes_the_session_and_the_small_budget(
+    def test_the_default_step_sweeps_the_resolved_root_with_the_small_budget(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from claude_code_hooks_daemon.core.branch_hygiene_runner import (
-            apply_expired_scratch_quietly,
+            TTL_SWEEP_BUDGET_SECONDS,
+            sweep_ttl_scratch_quietly,
         )
-        from claude_code_hooks_daemon.core.scratch_apply import (
-            SCRATCH_AUTO_APPLY_ENTRY_SHARE,
-            SCRATCH_AUTO_APPLY_MAX_INODES,
-            SCRATCH_AUTO_APPLY_SECONDS,
-        )
+        from claude_code_hooks_daemon.core.disposal_events import EVENTS_FILE_NAME
+        from claude_code_hooks_daemon.core.scratch_ttl_runner import RECORD_NAME, SIGHTINGS_NAME
 
+        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
         calls = self._capture(monkeypatch)
-        apply_expired_scratch_quietly(tmp_path, "sess-1")
-        assert calls == [
-            {
-                "repo": tmp_path,
-                "own_session": "sess-1",
-                "budget_seconds": SCRATCH_AUTO_APPLY_SECONDS,
-                "max_inodes": SCRATCH_AUTO_APPLY_MAX_INODES,
-                "entry_share": SCRATCH_AUTO_APPLY_ENTRY_SHARE,
-                "include_worktrees": False,
-            }
-        ]
+        sweep_ttl_scratch_quietly(tmp_path, "sess-1")
+
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["main_scratch"] == tmp_path / "untracked" / "scratch"
+        assert call["session_id"] == "sess-1"
+        assert call["budget_seconds"] == TTL_SWEEP_BUDGET_SECONDS
+        assert call["record"] == tmp_path / "untracked" / RECORD_NAME
+        assert call["events"] == tmp_path / "untracked" / EVENTS_FILE_NAME
+        assert call["sightings"] == tmp_path / "untracked" / SIGHTINGS_NAME
+        assert TTL_SWEEP_BUDGET_SECONDS <= 5.0
 
     def test_an_unknown_session_is_passed_as_none(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
-            apply_expired_scratch_quietly,
-        )
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_ttl_scratch_quietly
 
+        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
         calls = self._capture(monkeypatch)
-        apply_expired_scratch_quietly(tmp_path, None)
-        assert calls[0]["own_session"] is None
+        sweep_ttl_scratch_quietly(tmp_path, None)
+        assert calls[0]["session_id"] is None
 
-    def test_the_switch_turns_the_automatic_delete_off(
+    def test_an_obsolete_auto_apply_false_does_not_turn_the_sweep_off(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
-            apply_expired_scratch_quietly,
-        )
+        """Design 8.09: the time-limit sweep ignores the key; the config loader warns once."""
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_ttl_scratch_quietly
 
         (tmp_path / ".claude").mkdir()
         (tmp_path / ".claude" / "hooks-daemon.yaml").write_text(
             'version: "2.0"\nscratch:\n  sweep:\n    auto_apply: false\n'
         )
+        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
         calls = self._capture(monkeypatch)
-        result = apply_expired_scratch_quietly(tmp_path, "sess-1")
-        assert calls == []
-        assert result == ScratchApplyResult()
+        sweep_ttl_scratch_quietly(tmp_path, "sess-1")
+        assert len(calls) == 1
 
-    def test_an_unreadable_config_is_logged_and_the_step_stays_enabled(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
+    def test_no_scratch_root_means_no_run_and_no_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from claude_code_hooks_daemon.core import branch_hygiene_runner
-
-        def unreadable(_repo: Path) -> object:
-            raise ValueError("bad yaml")
-
-        monkeypatch.setattr(branch_hygiene_runner, "project_config", unreadable)
-        calls = self._capture(monkeypatch)
-        with caplog.at_level("WARNING"):
-            branch_hygiene_runner.apply_expired_scratch_quietly(tmp_path, "sess-1")
-        assert len(calls) == 1
-        assert "config could not be read" in caplog.text
-
-    def test_the_switch_defaults_on(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
-            apply_expired_scratch_quietly,
-        )
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_ttl_scratch_quietly
 
         calls = self._capture(monkeypatch)
-        apply_expired_scratch_quietly(tmp_path, "sess-1")
-        assert len(calls) == 1
+
+        assert sweep_ttl_scratch_quietly(tmp_path, "sess-1") == TtlRunResult()
+        assert calls == []
+        assert not (tmp_path / "untracked").exists()
 
 
 class TestScratchInTheSameRun:
-    """Task 2.8: the expired-scratch apply runs in-process and joins the ONE summary line."""
+    """Task 2.8: the scratch step runs in-process and joins the ONE summary line."""
 
     def test_the_scratch_count_joins_the_one_branch_line(self, tmp_path: Path) -> None:
         removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
         runner = HygieneRunner(
             sweep=lambda _r, _c: removal,
-            scratch=lambda _r, _s: _scratch_result("a", "b", "c"),
+            scratch=lambda _r, _s: _scratch_result(3),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -252,7 +237,7 @@ class TestScratchInTheSameRun:
     def test_scratch_alone_still_reports_one_line(self, tmp_path: Path) -> None:
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r, _s: _scratch_result("a"),
+            scratch=lambda _r, _s: _scratch_result(1),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -272,7 +257,7 @@ class TestScratchInTheSameRun:
         assert runner.take_report(tmp_path) is None
 
     def test_a_scratch_failure_does_not_stop_the_branch_part(self, tmp_path: Path) -> None:
-        def broken(_repo: Path, _session: str | None) -> ScratchApplyResult:
+        def broken(_repo: Path, _session: str | None) -> TtlRunResult:
             raise RuntimeError("scratch broke")
 
         removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
@@ -285,28 +270,30 @@ class TestScratchInTheSameRun:
         assert "feat" in line
         assert "scratch" not in line
 
-    def test_a_scratch_refusal_is_logged_and_the_branch_part_still_reports(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_the_migration_notice_joins_the_line_once_until_it_changes(
+        self, tmp_path: Path
     ) -> None:
-        refused = ScratchApplyResult(refusal="the config could not be read")
-        removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
+        notices = ["Scratch migration is set for X.", "Scratch migration is set for X.", "Y."]
         runner = HygieneRunner(
-            sweep=lambda _r, _c: removal,
-            scratch=lambda _r, _s: refused,
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=lambda _r, _s: _scratch_result(notice=notices.pop(0)),
             start=_inline,
             clock=lambda: 0.0,
+            interval=0.0,
         )
-        with caplog.at_level("WARNING"):
-            runner.kick(tmp_path, CONFIG)
-        assert "the config could not be read" in caplog.text
-        assert runner.take_report(tmp_path) is not None
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) == "Scratch migration is set for X."
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is None
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) == "Y."
 
     def test_the_scratch_step_prints_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r, _s: _scratch_result("a"),
+            scratch=lambda _r, _s: _scratch_result(1),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -314,10 +301,10 @@ class TestScratchInTheSameRun:
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", "")
 
-    def test_the_default_step_runs_the_real_apply_in_process_and_prints_nothing(
+    def test_the_default_step_runs_in_process_and_prints_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """No scratch directory here: the real core refuses, silently, and nothing breaks."""
+        """No scratch directory here: the real step does nothing, silently, and nothing breaks."""
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(), start=_inline, clock=lambda: 0.0
         )
@@ -326,35 +313,12 @@ class TestScratchInTheSameRun:
         assert (captured.out, captured.err) == ("", "")
         assert runner.take_report(tmp_path) is None
 
-    def test_the_automatic_path_reads_processes_with_the_checkout_owners(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#647: removal is permanent, so a checkout owner's process is never skipped."""
-        from claude_code_hooks_daemon.core import scratch_liveness
 
-        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
-        seen: list[frozenset[int]] = []
-
-        def spy(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
-            owners = kwargs["checkout_owners"]
-            assert isinstance(owners, frozenset)
-            seen.append(owners)
-            return scratch_liveness.ProcessCwdReading({}, ())
-
-        monkeypatch.setattr(scratch_liveness, "read_process_cwds", spy)
-        runner = HygieneRunner(
-            sweep=lambda _r, _c: HandoverRemoval(), start=_inline, clock=lambda: 0.0
-        )
-        runner.kick(tmp_path, CONFIG)
-        assert seen
-        assert seen[0] == frozenset({tmp_path.stat().st_uid})
+def _failed_result(*names: str) -> TtlRunResult:
+    return TtlRunResult(failed=tuple(Path("/scratch/ttl-24h") / name for name in names))
 
 
-def _stuck_result(*names: str) -> ScratchApplyResult:
-    return ScratchApplyResult(stuck=tuple((name, "walk capped") for name in names))
-
-
-def _stuck_runner(results: list[ScratchApplyResult]) -> HygieneRunner:
+def _failed_runner(results: list[TtlRunResult]) -> HygieneRunner:
     queue = list(results)
     return HygieneRunner(
         sweep=lambda _r, _c: HandoverRemoval(),
@@ -365,19 +329,19 @@ def _stuck_runner(results: list[ScratchApplyResult]) -> HygieneRunner:
     )
 
 
-class TestStuckEntriesAreNamedWithinACapAndOnlyWhenTheSetChanges:
+class TestEntriesThatCouldNotBeRemovedAreNamedWithinACapAndOnlyWhenTheSetChanges:
     def test_five_names_then_plus_n_more(self) -> None:
         from claude_code_hooks_daemon.core.branch_hygiene_runner import run_summary
 
         names = tuple(f"e{i}" for i in range(8))
         line = run_summary(HandoverRemoval(), 0, (), names)
         assert line is not None
-        assert "8 scratch entries" in line
+        assert "8 scratch entries could not be removed" in line
         assert "(e0, e1, e2, e3, e4, +3 more)" in line
         assert "e5" not in line
 
     def test_the_same_set_twice_is_silent_the_second_time(self, tmp_path: Path) -> None:
-        runner = _stuck_runner([_stuck_result("a", "b"), _stuck_result("b", "a")])
+        runner = _failed_runner([_failed_result("a", "b"), _failed_result("b", "a")])
         runner.kick(tmp_path, CONFIG)
         first = runner.take_report(tmp_path)
         assert first is not None
@@ -386,7 +350,9 @@ class TestStuckEntriesAreNamedWithinACapAndOnlyWhenTheSetChanges:
         assert runner.take_report(tmp_path) is None
 
     def test_a_changed_set_speaks_again(self, tmp_path: Path) -> None:
-        runner = _stuck_runner([_stuck_result("a"), _stuck_result("a", "b"), _stuck_result("b")])
+        runner = _failed_runner(
+            [_failed_result("a"), _failed_result("a", "b"), _failed_result("b")]
+        )
         for expected in ("a", "a, b", "b"):
             runner.kick(tmp_path, CONFIG)
             line = runner.take_report(tmp_path)
@@ -394,14 +360,14 @@ class TestStuckEntriesAreNamedWithinACapAndOnlyWhenTheSetChanges:
             assert f"({expected})" in line
 
     def test_empty_after_non_empty_is_silent(self, tmp_path: Path) -> None:
-        runner = _stuck_runner([_stuck_result("a"), _stuck_result()])
+        runner = _failed_runner([_failed_result("a"), _failed_result()])
         runner.kick(tmp_path, CONFIG)
         assert runner.take_report(tmp_path) is not None
         runner.kick(tmp_path, CONFIG)
         assert runner.take_report(tmp_path) is None
 
     def test_the_set_returning_after_a_clear_speaks_again(self, tmp_path: Path) -> None:
-        runner = _stuck_runner([_stuck_result("a"), _stuck_result(), _stuck_result("a")])
+        runner = _failed_runner([_failed_result("a"), _failed_result(), _failed_result("a")])
         for spoken in (True, False, True):
             runner.kick(tmp_path, CONFIG)
             assert (runner.take_report(tmp_path) is not None) is spoken

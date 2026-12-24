@@ -5,7 +5,7 @@ from typing import cast
 
 import pytest
 
-from claude_code_hooks_daemon.docs_qa.checks import all_checks
+from claude_code_hooks_daemon.docs_qa.checks import all_checks, scratch_reference
 from claude_code_hooks_daemon.docs_qa.checks.scratch_reference import (
     CHECK_ID,
     CHECKS,
@@ -88,6 +88,33 @@ class TestWhatIsConcrete:
     )
     def test_generic_descriptions_are_not(self, text: str) -> None:
         assert concrete_references(text) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "untracked/scratch/ttl-60m/",
+            "untracked/scratch/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>/",
+            "untracked/scratch/ttl-<limit>/<unix time>-<name>",
+            "untracked/scratch/ttl-5m/<unix>-probe/out.txt",
+            "make it in `untracked/scratch/ttl-1m`.",
+        ],
+    )
+    def test_a_ttl_folder_is_scratch_generically_until_an_entry_is_named(self, text: str) -> None:
+        # Plan 00665: the folder is the layout, the stamped segment after it is the entry.
+        assert concrete_references(text) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "untracked/scratch/ttl-60m/1800000000-report.md",
+            "see untracked/scratch/ttl-24h/1800000000-s-20270115-aaaa/notes.md",
+        ],
+    )
+    def test_a_named_entry_in_a_ttl_folder_is_concrete(self, text: str) -> None:
+        assert len(concrete_references(text)) == 1
+
+    def test_the_remedy_names_the_ttl_layout(self) -> None:
+        assert "untracked/scratch/ttl-<limit>/" in scratch_reference.REMEDY
 
     def test_line_numbers_are_reported(self) -> None:
         found = concrete_references("a\nb untracked/scratch/x1/y.md\n")

@@ -2239,7 +2239,7 @@ def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
     """The call-shape problems shared by every daemon-gated review dispatch.
 
     Exact agent type, a session and tool_use_id to bind, Opus or above, a fresh agent,
-    and the shipped definition. The scratch-sweep review gate reuses it (issue #608).
+    and the shipped definition.
     """
     problems: list[str] = []
     if call.subagent_type != expected_type:

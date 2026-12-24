@@ -61,14 +61,17 @@ fi
 # denies a `curl -o` naming a path outside the repo, so a /tmp destination is
 # blocked in any project that already has the daemon — a repair or reinstall.
 # untracked/ is gitignored and survives a container restart; /tmp does not.
-mkdir -p untracked/scratch
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o untracked/scratch/hooks-daemon-install.sh
+# Scratch entries live in a time-limit folder, named by the unix time they were
+# made, so the sweep removes the download once its 60 minutes are up.
+mkdir -p untracked/scratch/ttl-60m
+INSTALLER="untracked/scratch/ttl-60m/$(date +%s)-hooks-daemon-install.sh"
+curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
 
 # Inspect it (good security practice)
-cat untracked/scratch/hooks-daemon-install.sh
+cat "$INSTALLER"
 
 # Run it
-bash untracked/scratch/hooks-daemon-install.sh
+bash "$INSTALLER"
 ```
 
 **Exit `4` is an install that completed.** Everything was installed and the
@@ -81,8 +84,8 @@ is a failed install.
 (one-shot, at fresh-install time only; afterwards `.claude/hooks-daemon.yaml` is the source of truth):
 
 ```bash
-HANDLER_PROFILE=recommended bash untracked/scratch/hooks-daemon-install.sh  # safety + code quality + plan workflow
-HANDLER_PROFILE=strict bash untracked/scratch/hooks-daemon-install.sh       # recommended + lsp_enforcement, npm_command, british_english, validate_eslint_on_write
+HANDLER_PROFILE=recommended bash "$INSTALLER"  # safety + code quality + plan workflow
+HANDLER_PROFILE=strict bash "$INSTALLER"       # recommended + lsp_enforcement, npm_command, british_english, validate_eslint_on_write
 ```
 
 `minimal` (the default) leaves the config as shipped. Note that `strict` is not "every handler on": it adds only
@@ -117,12 +120,13 @@ This will:
 
 ```bash
 # Install specific version
-mkdir -p untracked/scratch
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o untracked/scratch/hooks-daemon-install.sh
-DAEMON_BRANCH=v2.5.0 bash untracked/scratch/hooks-daemon-install.sh
+mkdir -p untracked/scratch/ttl-60m
+INSTALLER="untracked/scratch/ttl-60m/$(date +%s)-hooks-daemon-install.sh"
+curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
+DAEMON_BRANCH=v2.5.0 bash "$INSTALLER"
 
 # Force reinstall
-FORCE=true bash untracked/scratch/hooks-daemon-install.sh
+FORCE=true bash "$INSTALLER"
 ```
 
 ---
@@ -246,23 +250,29 @@ To test that the blockers fire, the payload goes in a FILE. The guards judge
 your own Bash command's text too, so a command that spells out
 `git reset --hard` is denied before the probe ever runs. Save each payload
 below with the Write tool, not a shell heredoc, which is judged the same way.
+First make a scratch entry for them; the command prints its path, shown here as
+`untracked/scratch/ttl-60m/<unix>-probes`:
 
-`untracked/scratch/probe-destructive-git.json`:
+```bash
+.claude/hooks-daemon/bin/hooks-daemon scratch new probes --ttl 60m
+```
+
+`untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json`:
 
 ```json
 {"tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD"}}
 ```
 
-`untracked/scratch/probe-sed.json`:
+`untracked/scratch/ttl-60m/<unix>-probes/probe-sed.json`:
 
 ```json
 {"tool_name": "Bash", "tool_input": {"command": "sed -i s/foo/bar/ file.txt"}}
 ```
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-destructive-git.json
+.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json
 # Expected: decision: deny
-.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-sed.json
+.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/ttl-60m/<unix>-probes/probe-sed.json
 # Expected: decision: deny
 ```
 
@@ -281,7 +291,7 @@ A successful installation meets ALL of these conditions:
 
 1. **Daemon running**: `.claude/hooks-daemon/bin/hooks-daemon status` shows `RUNNING`
 2. **Hooks deployed**: `.claude/hooks/pre-tool-use` and the other hook scripts exist. The executable bit is NOT a requirement — `settings.json` invokes each wrapper as `bash <path>` precisely so a dropped `+x` cannot break hooks (Plan 00102)
-3. **Blocking works**: `.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-destructive-git.json` (the payload file from step 5) prints `decision: deny`
+3. **Blocking works**: `.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json` (the payload file from step 5) prints `decision: deny`
 4. **Safe commands pass**: `echo '{"tool_name":"Bash","tool_input":{"command":"ls"},"synthetic_source":"manual-probe"}' | bash .claude/hooks/pre-tool-use` returns `{}` (allow)
 5. **No DEGRADED MODE**: `.claude/hooks-daemon/bin/hooks-daemon logs` shows no "DEGRADED MODE" warnings
 6. **Git clean**: `.claude/hooks-daemon/` is excluded via `.gitignore`, not tracked by git
@@ -297,8 +307,9 @@ If any of these fail, see Troubleshooting section below.
 **Step 6.1: Generate the full default config with ALL handlers visible:**
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > untracked/scratch/full-config.yaml
-cat untracked/scratch/full-config.yaml
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new full-config --ttl 60m)
+.claude/hooks-daemon/bin/hooks-daemon init-config --stdout > "$dir/full-config.yaml"
+cat "$dir/full-config.yaml"
 ```
 
 `--stdout` prints the template for review and writes nothing, so it is safe to
@@ -403,8 +414,9 @@ This displays:
 **Save for reference:**
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon handlers > untracked/scratch/handler-status.txt
-cat untracked/scratch/handler-status.txt
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new handler-status --ttl 24h)
+.claude/hooks-daemon/bin/hooks-daemon handlers > "$dir/handler-status.txt"
+cat "$dir/handler-status.txt"
 ```
 
 ---
@@ -664,7 +676,8 @@ the whole procedure; an agent drives it with the `hooks-daemon` skill, args
 ```bash
 # A LOCAL diagnostic, for you to read. Never attach it to an issue: it
 # reproduces this project's config, and the tracker is public and permanent.
-.claude/hooks-daemon/scripts/debug_info.py untracked/scratch/debug_report.md
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new debug-report --ttl 60m)
+.claude/hooks-daemon/scripts/debug_info.py "$dir/debug_report.md"
 ```
 
 ### Common Quick Fixes
@@ -687,7 +700,7 @@ python3 --version
 ```bash
 # Test the hook by hand with the step 5 payload file. The helper marks the
 # probe, so the verdict log does not count it as real
-.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/probe-destructive-git.json
+.claude/hooks-daemon/bin/hooks-daemon probe PreToolUse --file untracked/scratch/ttl-60m/<unix>-probes/probe-destructive-git.json
 
 # Check handler config
 grep -A 1 "destructive_git:" .claude/hooks-daemon.yaml

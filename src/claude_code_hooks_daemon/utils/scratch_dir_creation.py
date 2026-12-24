@@ -1,7 +1,6 @@
 """Which directories a Bash command creates (Plan 00627 DESIGN.md section 8).
 
-Shared by the PostToolUse inventory refresh (Task 5.1) and the PreToolUse
-``R-SCRATCH-CAP`` rule (Task 5.4). Recognised: ``mkdir``, ``install -d``/``-D``,
+Read by the PreToolUse ``R-SCRATCH-UNOWNED-ENTRY`` rule. Recognised: ``mkdir``, ``install -d``/``-D``,
 ``git clone``, ``git init``, ``git worktree add``, a recursive ``cp`` or
 ``rsync``, ``tar`` extraction, ``unzip``, ``mktemp -d``, and ``mv``/``ln -s``
 of an existing directory. The shared wrapper table is peeled (``timeout``,

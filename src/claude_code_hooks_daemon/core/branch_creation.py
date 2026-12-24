@@ -109,7 +109,11 @@ from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as char
 from claude_code_hooks_daemon.core.holder_refs import local_patterns
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    WHOLE_REAP_DOES,
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import SEE_UNTRACKED, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
@@ -1181,14 +1185,11 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
     return [work for work in merged if work.stale]
 
 
-#: The route for a merged branch that has a worktree (N845): the sweep first, a keep
-#: only for what the sweep still refuses (its KEEP line names the entry).
+#: The route for a merged branch that has a worktree (N845): the whole reap first, a keep
+#: only for what it still refuses (its KEEP line names the reason).
 MERGED_WORKTREE_ROUTE: Final[str] = (
-    "`{sweep}` permanently deletes its worktree's ignored leftovers (untracked/scratch/ "
-    "included, with no copy kept), then removes the "
-    "worktree and deletes the branch. The sweep still refuses a scratch entry that is "
-    "KEPT, PROTECTED or in use, and its KEEP line names it: resolve that entry, or "
-    "keep the branch on purpose with `{keep_fix}`"
+    "`{reap}` " + WHOLE_REAP_DOES + " and deletes the branch. If it keeps the worktree, its "
+    "KEEP line names why: resolve that, or keep the branch on purpose with `{keep_fix}`"
 )
 
 
@@ -1230,9 +1231,10 @@ def _merged_pool_lines(
         lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
         keep_fix = f"{keep} {work.name} --reason ..."
         if worktrees is not None and work.name in worktrees:
-            # N845: the sweep disposes of a merged worktree's scratch; a keep
-            # is only the fallback for an entry the sweep still refuses.
-            route = MERGED_WORKTREE_ROUTE.format(sweep=sweep, keep_fix=keep_fix)
+            # N845: the whole reap takes a merged worktree's leftovers; a keep
+            # is only the fallback for what it still refuses.
+            reap = whole_reap_command(worktrees[work.name].name)
+            route = MERGED_WORKTREE_ROUTE.format(reap=reap, keep_fix=keep_fix)
             lines.append(f"      -> {route}")
             continue
         fixes.append(keep_fix)

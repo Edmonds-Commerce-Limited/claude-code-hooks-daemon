@@ -516,6 +516,9 @@
     },
     "kind": "model",
     "model": "BranchesConfig",
+    "obsolete_keys": [
+     "evacuation_quiet_minutes"
+    ],
     "open": false
    },
    "ccy": {
@@ -1354,7 +1357,6 @@
        "operator_signal_notice",
        "plan_fact_check_feed",
        "recovery_cron_advisor",
-       "scratch_inventory_refresher",
        "validate_eslint_on_write"
       ],
       "kind": "map",
@@ -1507,8 +1509,6 @@
        "resume_guard",
        "review_round_advisor",
        "root_recursion_guard",
-       "scratch_cap_guard",
-       "scratch_keep_marker_guard",
        "scratch_unowned_entry",
        "seat_terminal_wait_guard",
        "secret_file_guard",
@@ -2080,6 +2080,9 @@
      "python_qa_suppression_blocker",
      "remind_prompt_library",
      "remind_validator",
+     "scratch_cap_guard",
+     "scratch_inventory_refresher",
+     "scratch_keep_marker_guard",
      "status_message",
      "subagent_completion_logger",
      "task_completion_checker",
@@ -2770,169 +2773,8 @@
    },
    "scratch": {
     "fields": {
-     "archive": {
-      "fields": {
-       "disposable_hours": {
-        "kind": "scalar",
-        "type": "int"
-       },
-       "uncertain_hours": {
-        "kind": "scalar",
-        "type": "int"
-       }
-      },
-      "kind": "model",
-      "model": "ScratchArchiveConfig",
-      "open": false
-     },
-     "background_record_max_age_hours": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "caps": {
-      "fields": {
-       "bytes": {
-        "fields": {
-         "block": {
-          "kind": "scalar",
-          "type": "int"
-         },
-         "warn": {
-          "kind": "scalar",
-          "type": "int"
-         }
-        },
-        "kind": "model",
-        "model": "ScratchThresholdConfig",
-        "open": false
-       },
-       "directories": {
-        "fields": {
-         "block": {
-          "kind": "scalar",
-          "type": "int"
-         },
-         "warn": {
-          "kind": "scalar",
-          "type": "int"
-         }
-        },
-        "kind": "model",
-        "model": "ScratchThresholdConfig",
-        "open": false
-       },
-       "entries": {
-        "fields": {
-         "block": {
-          "kind": "scalar",
-          "type": "int"
-         },
-         "warn": {
-          "kind": "scalar",
-          "type": "int"
-         }
-        },
-        "kind": "model",
-        "model": "ScratchThresholdConfig",
-        "open": false
-       },
-       "mode": {
-        "kind": "enum",
-        "values": [
-         "advise",
-         "block",
-         "off"
-        ]
-       },
-       "pressure_idle_minutes": {
-        "kind": "scalar",
-        "type": "int"
-       },
-       "project_directories": {
-        "fields": {
-         "block_percent": {
-          "kind": "scalar",
-          "type": "int"
-         },
-         "warn_percent": {
-          "kind": "scalar",
-          "type": "int"
-         }
-        },
-        "kind": "model",
-        "model": "ScratchProjectDirectoriesCapConfig",
-        "open": false
-       }
-      },
-      "kind": "model",
-      "model": "ScratchCapsConfig",
-      "open": false
-     },
-     "filing": {
-      "fields": {
-       "max_bytes": {
-        "kind": "scalar",
-        "type": "int"
-       }
-      },
-      "kind": "model",
-      "model": "ScratchFilingConfig",
-      "open": false
-     },
-     "finished_quiet_seconds": {
-      "kind": "scalar",
-      "nullable": true,
-      "type": "int"
-     },
-     "hold_max_bytes": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "hold_max_ids": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "hold_pass_max_bytes": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "keep": {
-      "fields": {
-       "max_hours": {
-        "kind": "scalar",
-        "type": "int"
-       },
-       "max_keeps": {
-        "kind": "scalar",
-        "type": "int"
-       }
-      },
-      "kind": "model",
-      "model": "ScratchKeepConfig",
-      "open": false
-     },
-     "max_lifetime_hours": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "max_ttl_hours": {
-      "kind": "scalar",
-      "type": "int"
-     },
-     "min_age_minutes": {
-      "kind": "scalar",
-      "type": "int"
-     },
      "sweep": {
       "fields": {
-       "auto_apply": {
-        "kind": "scalar",
-        "type": "bool"
-       },
-       "max_listed": {
-        "kind": "scalar",
-        "type": "int"
-       },
        "unowned_entry": {
         "kind": "enum",
         "values": [
@@ -2944,6 +2786,10 @@
       },
       "kind": "model",
       "model": "ScratchSweepConfig",
+      "obsolete_keys": [
+       "auto_apply",
+       "max_listed"
+      ],
       "open": false
      },
      "untracked_default_ttl": {
@@ -2955,6 +2801,20 @@
     },
     "kind": "model",
     "model": "ScratchConfig",
+    "obsolete_keys": [
+     "archive",
+     "background_record_max_age_hours",
+     "caps",
+     "filing",
+     "finished_quiet_seconds",
+     "hold_max_bytes",
+     "hold_max_ids",
+     "hold_pass_max_bytes",
+     "keep",
+     "max_lifetime_hours",
+     "max_ttl_hours",
+     "min_age_minutes"
+    ],
     "open": false
    },
    "settings": {

@@ -17,7 +17,7 @@ GitHub issue.
 """
 
 import logging
-from collections import Counter
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, TypeGuard
@@ -26,10 +26,12 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.constants.paths import DaemonPath
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
+from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptMessage, TranscriptReader
 from claude_code_hooks_daemon.daemon.housekeeping import report_only_steps
 from claude_code_hooks_daemon.handlers.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.stale_checkouts import (
     DEFAULT_MAX_IDLE_DAYS,
     SCAN_BUDGET_SECONDS,
@@ -108,49 +110,34 @@ class _DayCountOption:
 
 
 def scratch_sweep_report(project_root: Path) -> str | None:
-    """What the scratch sweep has due, from its cached inventory only, or None.
+    """How many entries sit in the scratch time-limit folders, or None when there are none.
 
-    Plan 00627 Task 7.2: this replaces a per-file age walk that printed a
-    ``find ... -delete``. It never walks scratch and never suggests a delete:
-    it names the sweep's dry run, which judges each entry before anything is
-    removed. Quiet when nothing is due and the inventory is complete; never
-    quiet when the inventory is unusable while a scratch root exists, or
-    incomplete.
+    Information only: every entry is removed by its declared time limit, so this names no
+    command and removes nothing. It counts the top-level entries of the four ``ttl-*``
+    folders and never walks below them.
     """
-    # Imported where the report is built: only an idle prompt asks for it, and the
-    # inventory reader stays out of daemon start-up.
-    from claude_code_hooks_daemon.core.scratch_inventory import INVENTORY_FILE, read_inventory
-
-    untracked = project_root / DaemonPath.UNTRACKED_DIR
-    reading = read_inventory(untracked / INVENTORY_FILE)
-    sweep = daemon_cli_command_for_docs("scratch-sweep")
-    inventory = reading.inventory
-    if inventory is None:
-        if not (untracked / _SCRATCH_DIR).is_dir():
-            return None
-        return (
-            f"SCRATCH (report only): the scratch inventory is {reading.problem}, so what is "
-            f"due is unknown. Run `{sweep}` (a dry run that changes nothing) to judge "
-            f"`{DaemonPath.UNTRACKED_DIR}/{_SCRATCH_DIR}/`."
-        )
-    due = Counter(entry.verdict for entry in inventory.entries if entry.due)
-    if not due and not inventory.incomplete:
+    scratch = project_root / DaemonPath.UNTRACKED_DIR / _SCRATCH_DIR
+    total = 0
+    for folder in TTL_FOLDERS:
+        try:
+            with os.scandir(scratch / folder) as listing:
+                total += sum(1 for _ in listing)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger, exc, reason=f"there is no {folder} folder yet", level=logging.DEBUG
+            )
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason=f"an unreadable {folder} folder is left out of the count"
+            )
+    if not total:
         return None
-    lines = [
-        "SCRATCH DUE (report only; this advisory removes nothing, and nothing is removed on age alone):"
-    ]
-    if inventory.incomplete:
-        reasons = "; ".join(inventory.incomplete_reasons) or "no reason recorded"
-        lines.append(f"INVENTORY INCOMPLETE: {reasons}, so the count below is a floor.")
-    total = sum(due.values())
     noun = "entry" if total == 1 else "entries"
-    by_verdict = ", ".join(f"{verdict} {count}" for verdict, count in sorted(due.items()))
-    lines.append(f"  - {total} {noun} due" + (f" ({by_verdict})" if by_verdict else ""))
-    lines.append(
-        f"  Run `{sweep}` for the table and its filing proposals; its `--apply` is the "
-        "housekeeping pass's mutating step, held here."
+    return (
+        f"SCRATCH (information only): {total} {noun} in the "
+        f"`{DaemonPath.UNTRACKED_DIR}/{_SCRATCH_DIR}/ttl-*` folders; each is removed when its "
+        "declared time limit passes, and this advisory removes nothing."
     )
-    return "\n".join(lines)
 
 
 def count_trailing_noop_recovery_ticks(messages: list[TranscriptMessage], marker: str) -> int:
@@ -440,10 +427,8 @@ class IdleHousekeepingAdvisoryHandler(UserPromptSubmitHandlerBase):
             "and stale daemons (dead pid file, project root gone) with the exact cleanup "
             "command for each; it only names them, never runs them, and stays quiet when "
             "nothing is stale (`report_stale_checkouts: false` turns it off). It also "
-            "reports the scratch entries the sweep's cached inventory marks due, by "
-            "verdict, and names the `scratch-sweep` dry run that judges them; it never "
-            "walks scratch and never suggests a delete (`report_stale_scratch: false` turns "
-            "it off) and "
+            "counts the entries in the scratch time-limit folders, as information only "
+            "(`report_stale_scratch: false` turns it off) and "
             "`refs/integration/changed-green/*` refs whose branch no longer exists locally "
             "or on a remote (at most 5 named, with one `git update-ref --stdin` command that "
             "deletes every one of them) "

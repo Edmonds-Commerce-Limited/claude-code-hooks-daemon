@@ -26,6 +26,7 @@ make the guard under test deny the authoring of this very file.
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,10 +36,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
+from claude_code_hooks_daemon.config.models import ScratchConfig, ScratchSweepConfig
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.router import EventRouter
+from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_unowned_entry import (
+    ScratchUnownedEntryHandler,
+)
 from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +52,12 @@ CORPUS_PATH = REPO_ROOT / "tests" / "fixtures" / "ordinary_command_corpus.yaml"
 
 #: Fewer rows than this means the corpus lost its breadth, not that it is clean.
 MINIMUM_CORPUS_ROWS = 300
+
+#: Stands in a row for a scratch entry with a time limit; the stamp must be fresh.
+_ENTRY = "{ENTRY}"
+_SCRATCH = "untracked/scratch"
+#: How many rows write into scratch through ``{ENTRY}``.
+_ENTRY_ROW_COUNT = 19
 
 _TOOL_BASH = "Bash"
 _PATH_FIELD_BY_TOOL = {
@@ -125,6 +137,7 @@ def load_rows(path: Path = CORPUS_PATH) -> list[Row]:
 
 
 ROWS = load_rows()
+ENTRY_ROWS = [row for row in ROWS if _ENTRY in row.command]
 
 
 def _params() -> list[Any]:
@@ -182,9 +195,10 @@ def chain(fixture_root: Path) -> Iterator[EventRouter]:
     yield router
 
 
-def _hook_input(row: Row, root: Path) -> dict[str, Any]:
+def _hook_input(row: Row, root: Path, entry: str | None = None) -> dict[str, Any]:
     cwd = root / row.cwd if row.cwd else root
-    command = row.command.replace("{ROOT}", str(root))
+    fresh = f"{_SCRATCH}/ttl-60m/{int(time.time())}-corpus"
+    command = row.command.replace("{ROOT}", str(root)).replace(_ENTRY, entry or fresh)
     base: dict[str, Any] = {
         "hook_event_name": "PreToolUse",
         "tool_name": row.tool,
@@ -245,3 +259,34 @@ class TestOrdinaryCommandsStayAllowed:
             "A guard change flipped an ALLOW to a deny. Fix the guard; a row is only "
             "dropped by the owner."
         )
+
+
+class TestAStrayScratchFileIsRefusedByOneRuleOnly:
+    """The ``{ENTRY}`` rows written straight into scratch: refused, by the time-limit rule alone."""
+
+    def test_every_entry_row_is_covered(self) -> None:
+        assert len(ENTRY_ROWS) == _ENTRY_ROW_COUNT
+
+    @pytest.mark.parametrize("row", ENTRY_ROWS, ids=lambda row: row.id)
+    def test_it_is_refused_naming_the_rule(
+        self, row: Row, chain: EventRouter, fixture_root: Path
+    ) -> None:
+        outcome = chain.route(EventType.PRE_TOOL_USE, _hook_input(row, fixture_root, _SCRATCH))
+
+        assert outcome.result.decision == Decision.DENY
+        assert RuleID.SCRATCH_UNOWNED_ENTRY in (outcome.result.reason or "")
+
+    @pytest.mark.parametrize("row", ENTRY_ROWS, ids=lambda row: row.id)
+    def test_no_other_rule_refuses_it(
+        self, row: Row, chain: EventRouter, fixture_root: Path
+    ) -> None:
+        (guard,) = [
+            handler
+            for handler in chain.get_chain(EventType.PRE_TOOL_USE).handlers
+            if isinstance(handler, ScratchUnownedEntryHandler)
+        ]
+        guard._scratch = ScratchConfig(sweep=ScratchSweepConfig(unowned_entry="advise"))
+
+        outcome = chain.route(EventType.PRE_TOOL_USE, _hook_input(row, fixture_root, _SCRATCH))
+
+        assert outcome.result.decision == Decision.ALLOW

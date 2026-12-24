@@ -23,7 +23,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import scratch_worktree_release
 from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, conceded_removal_fn
-from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
+from claude_code_hooks_daemon.core.merged_proof import default_merged_proof
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
     ReapOutcome,

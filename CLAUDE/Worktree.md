@@ -110,11 +110,15 @@ deletes one by hand.
 - **Removal is by proof.** A `remove: lossless` worktree is removed by
   `worktree-reap --reap`, or by the sweep after its branch merges. The tip, the
   changed paths and the untracked set are read again just before the removal,
-  and any change keeps the worktree. Its ignored leftovers (scratch and the like) are
-  deleted with it, never archived; an untracked file that is not ignored keeps it.
+  and any change keeps the worktree. The sweep removes one that holds ignored files
+  (caches, build output, scratch, a local settings file) whole: the scratch moves into the
+  main checkout's `ttl-24h`, every other ignored file is deleted. It waits until nothing has
+  been written in the worktree for an hour. `worktree-reap --reap --whole` does the same,
+  with the same wait, for every done worktree when you run it; a plain `--reap` keeps one
+  that holds ignored files. An untracked file that is not ignored always keeps it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
   A merged worktree it keeps names its reason: a live process, a git lock, a
-  `.scratch-keep` marker, a tracked change or an untracked file that is not ignored.
+  tracked change, or files a removal would lose, with the `--whole` command for ignored ones.
 - **This checkout is shared by a container and its host.** Worktree links are
   recorded under `/workspace/...`, so from the host every container worktree
   looks `prunable`. Such a record is `foreign-side`: it is judged and removed

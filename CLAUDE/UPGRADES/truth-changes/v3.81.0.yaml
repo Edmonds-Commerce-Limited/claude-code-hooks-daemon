@@ -1,0 +1,86 @@
+# Plan 00665: scratch is removed by its declared time limit, and a finished
+# worktree is removed whole. A project's own docs are likely to assert the
+# earlier rules, verbs and paths.
+version: "3.81.0"
+
+truth_changes:
+  - topic: scratch-sweep
+    id: scratch-sweep-keeps-unproven
+    was: >
+      The scratch sweep deletes only due entries judged DISPOSABLE. An
+      UNCERTAIN entry, a REFERENCED one (a tracked file names it) and one with
+      a `.scratch-keep` marker are kept, and some are moved into the hold store
+      `untracked/scratch-held/`.
+    now: >
+      A scratch entry is `untracked/scratch/ttl-<limit>/<unix time>-<name>`,
+      where the limit is 1m, 5m, 60m or 24h, and it is deleted once that limit
+      has passed since the time in its name. Nothing keeps it longer: no keep
+      marker, no tracked file that names it, and no use of it. Two things are
+      spared: an entry holding a git repository, and the daily directory of a
+      session seen in the last 24 hours. Anything made straight in
+      `untracked/scratch/` is moved into `ttl-24h` once it has been quiet for
+      60 minutes. There are no verdicts, caps, holds or archives.
+  - topic: scratch-sweep
+    id: scratch-retire-worktree-disposable-only
+    was: >
+      `scratch retire --worktree <path> [entry ...]` and
+      `scratch retire --worktree-manifest <file>` remove entries of a retired
+      worktree's scratch.
+    now: >
+      `scratch retire` is gone. A linked worktree's scratch entries go in the
+      main checkout's scratch, and what a finished worktree still holds in its
+      own is moved into the main checkout's `ttl-24h` folder when the worktree
+      is removed.
+  - topic: scratch-sweep
+    id: scratch-entry-creation
+    was: >
+      Make a scratch entry with `scratch new <name> --purpose '...'
+      [--plan NNNNN]`, optionally with `--ttl-hours`, or write straight into
+      `untracked/scratch/`.
+    now: >
+      Make a scratch entry with `hooks-daemon scratch new <name> --ttl <limit>`
+      and write inside the path it prints. `--ttl` is required, `--purpose` and
+      `--plan` are no longer recorded, and a new entry outside the four
+      time-limit folders is refused by default.
+  - topic: scratch-cleanup
+    id: seat-removes-its-own-scratch
+    was: >
+      A seat removes its own scratch itself, in the same command that consumed
+      it, at most 150 paths per `rm`. `housekeeping --run scratch-sweep-apply`
+      stays the route for expired entries in general.
+    now: >
+      A seat may still remove its own scratch itself, at most 150 paths per
+      `rm`. Expired entries are removed without a command, and
+      `housekeeping --run` no longer exists. A git repository in scratch is
+      always its seat's to remove.
+  - topic: daemon-cli
+    id: scratch-archiving
+    was: >
+      Due scratch is deleted outright, and `restore`, `keep`, `status`,
+      `references` and `purge-archives` remain under `scratch-sweep`.
+    now: >
+      `scratch-sweep` and `scratch-inventory-refresh` no longer exist. What an
+      older version left in `untracked/scratch-archive/` is unpacked with `tar`
+      and deleted by hand.
+  - topic: daemon-cli
+    id: capture-output-folder
+    was: >
+      `echd-capture` saves the full output under `untracked/captures/`.
+    now: >
+      `echd-capture` saves the full output under the main checkout's
+      `untracked/scratch/ttl-60m/`, where it is removed an hour after its
+      command ended. `ECHD_CAPTURE_DIR` still overrides the folder.
+  - topic: worktree-removal
+    id: removal-advice-names-the-agent-route
+    was: >
+      An agent inspects the listed paths of a kept worktree, removes leftovers
+      that are only logs, caches or generated output with `rm`, then runs a
+      plain `git worktree remove <path>`. The automatic cleanup keeps a
+      worktree that holds an ignored file which is not a cache, build output
+      or expired scratch.
+    now: >
+      The automatic cleanup removes a finished worktree whole, and its
+      git-ignored files are deleted with it. To do it at once, run
+      `hooks-daemon worktree-reap --reap --whole`, with `--only <name>` for one
+      worktree. A plain `git worktree remove` is refused while only the
+      worktree's own reflog holds a commit, as after an amend or a rebase.

@@ -126,10 +126,11 @@ bash "$tmp" --project-root "$PWD" v{NEW_VERSION}
 `.claude/hooks-daemon/` is missing):
 
 ```bash
-mkdir -p untracked/scratch
+mkdir -p untracked/scratch/ttl-24h
+UPGRADER="untracked/scratch/ttl-24h/$(date +%s)-upgrade.sh" && echo "$UPGRADER"
 curl -fsSL "https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/v{NEW_VERSION}/scripts/upgrade.sh" \
-    -o untracked/scratch/upgrade.sh
-bash untracked/scratch/upgrade.sh --project-root "$PWD" v{NEW_VERSION}
+    -o "$UPGRADER"
+bash "$UPGRADER" --project-root "$PWD" v{NEW_VERSION}
 ```
 
 The `/hooks-daemon upgrade` skill fetches the upgrade script from `main` unless
