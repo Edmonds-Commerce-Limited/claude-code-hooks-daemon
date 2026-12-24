@@ -32,10 +32,10 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_gua
 )
 from claude_code_hooks_daemon.utils import link_index, link_reach, recursive_search
 from claude_code_hooks_daemon.utils.resolution_failure import (
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     ReadRootDeadlineError,
     UncertainReadRootError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
 )
 
 _ = (_fresh_index_cache, _host_independent_deadlines, _reset_disclosure_tracker, handler)
@@ -195,8 +195,8 @@ class TestEachBudgetStop:
         "stop",
         [
             ReadRootDeadlineError("cp a.txt b.txt", "the command takes too long to judge"),
-            IncompleteScanOnBudgetError("a link scan stopped", "it passed its deadline"),
-            UnscannedOnBudgetError("b.txt", "a link scan stopped", "it passed its cap"),
+            IncompleteScanWithCauseError("a link scan stopped", "it passed its deadline"),
+            UnscannedWithCauseError("b.txt", "a link scan stopped", "it passed its cap"),
         ],
         ids=["deadline", "incomplete-scan", "unscanned-word"],
     )

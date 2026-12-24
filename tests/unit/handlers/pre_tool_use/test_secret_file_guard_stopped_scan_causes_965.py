@@ -200,7 +200,7 @@ class TestADirectoryThatCannotBeListed:
     def test_a_word_the_other_directories_clear_names_the_refusing_one(self, root: Path) -> None:
         cwds = sfm.effective_cwds(f"{_MOVE} && cat sub/other", str(root))
         cwds._listings[cwds._existing[0]] = None
-        with pytest.raises(sfm.UnscannedOnBudgetError) as raised:
+        with pytest.raises(sfm.UnscannedWithCauseError) as raised:
             sfm._overflow_mention(
                 "sub/other", cwds, SecretFileGuardHandler()._patterns(), str(root)
             )
@@ -213,9 +213,9 @@ class TestARecursiveReadOfAVariable:
     @pytest.mark.parametrize(
         "command",
         [
-            'd=$(npm root); grep -rn Word "$d"',
+            'd=$(npm root -g); grep -rn Word "$d"',
             'd="$(go list -m example.org/mod)"; grep -rn Word "$d/pkg"',
-            "bash -c 'set -euo pipefail; d=$(npm root); grep -rn Word \"$d\"'",
+            "bash -c 'set -euo pipefail; d=$(npm root -g); grep -rn Word \"$d\"'",
         ],
     )
     def test_the_output_of_another_command_warns_and_names_the_variable(
@@ -242,12 +242,16 @@ class TestARecursiveReadOfAVariable:
         [
             "bash -c 'd={root}/keys; grep -rn Word \"$d\"'",
             "bash -c 'for d in sub keys; do grep -rn Word \"$d\"; done'",
-            'd=$(npm root); grep -rn Word "$d" keys',
-            f'd=$(npm root); grep -rn Word "$d"; cat keys/{_PROTECTED}',
+            'd=$(npm root -g); grep -rn Word "$d" keys',
+            f'd=$(npm root -g); grep -rn Word "$d"; cat keys/{_PROTECTED}',
             'd=$(echo keys); grep -rn Word "$d"',
-            'd=$(npm root); d=keys; grep -rn Word "$d"',
-            'd=$(npm root); grep -rn Word "$d/../keys"',
+            'd=$(npm root -g); d=keys; grep -rn Word "$d"',
+            'd=$(npm root -g); grep -rn Word "$d/../keys"',
             'd=$(git rev-parse --show-toplevel); grep -rn Word "$d"',
+            'd=$(npm root); grep -rn Word "$d"',
+            'd=$(npm root -g)"/.."; grep -rn Word "$d"',
+            'export GOPATH=$PWD/keys; d=$(go env GOPATH); grep -rn Word "$d"',
+            "d=$(go env GOROOT); grep -rn Word $d",
         ],
     )
     def test_a_read_that_is_known_or_could_be_is_still_denied(
