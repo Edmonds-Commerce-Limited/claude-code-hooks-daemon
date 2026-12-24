@@ -168,6 +168,8 @@ _GIT_OPTIONS_TAKING_VALUE: Final[frozenset[str]] = GIT_GLOBAL_OPTIONS_TAKING_SEP
 # A configuration override naming this key moves the work tree as `--work-tree` does.
 _GIT_CONFIG_OPTIONS: Final[frozenset[str]] = frozenset({"-c", "--config-env"})
 _GIT_WORKTREE_KEY: Final[str] = "core.worktree"
+# The option and the variable that name a work tree outright.
+_WORK_TREE_NAMES: Final[frozenset[str]] = frozenset({_GIT_WORK_TREE, "GIT_WORK_TREE"})
 # Where a link leads that an earlier statement made, when that cannot be told.
 _EVERYTHING: Final[str] = "/"
 # Why a read is a doubt: each names its own case, for the warning.
@@ -2190,7 +2192,7 @@ def _command_reads(
             raise UncertainReadRootError(words[0], "an alias only the running shell can expand")
         # An alias defined earlier in the command may run in place of the command word.
         yield from _reads(f"{alias} {shlex.join(words[1:])}", here, depth + 1, tracker)
-    relocating_env = _assigns_a_relocating_variable(segment, words)
+    relocating_env = _relocating_assignments(segment, words)
     # `env -C dir cmd` runs cmd in dir; the wrapper is peeled from `words`. The
     # segment already split cleanly into `words`, so this split cannot raise.
     raw_words = _past_command_prefix(_split_words(segment))
@@ -2614,8 +2616,7 @@ _SUFFIX_OPTIONS: Final[frozenset[str]] = frozenset({"-S", "--suffix"})
 _SEED_WORKTREE: Final[str] = "seed-worktree"
 _HOOKS_DAEMON: Final[str] = "hooks-daemon"
 _INPUT_REDIRECT: Final[str] = "<"
-#: An interpreter one-liner that may make a link: its operands cannot be placed (N683 class),
-#: so the link is judged as leading anywhere and landing anywhere.
+#: An interpreter one-liner may make a link: :func:`_program_link` reads the ends it writes out.
 _INTERPRETER: Final[re.Pattern[str]] = re.compile(
     r"(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun|perl|ruby|php|lua"
 )
@@ -2626,6 +2627,14 @@ _INTERPRETER: Final[re.Pattern[str]] = re.compile(
 _INTERPRETER_LINK_CALL: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z_])(?:symlink(?:Sync|_to)?|(?:hard)?link(?:Sync|_to)?)(?=\s*[(\"'$])" r"|[\"']ln\b"
 )
+_LN_PROGRAM: Final[str] = "ln"
+_PROGRAM_STRING: Final[str] = r"\\?[\"']([^\"'\\]+)\\?[\"']"
+#: The target of such a call, and the link's name when both are plain strings.
+_INTERPRETER_LINK_ENDS: Final[re.Pattern[str]] = re.compile(
+    rf"\s*\(?\s*{_PROGRAM_STRING}(?:\s*,\s*{_PROGRAM_STRING})?(?=\s*(?:[),;]|\\?[\"']|$))"
+)
+#: A program that moves itself first: a relative end is then read from there.
+_PROGRAM_CHDIR: Final[re.Pattern[str]] = re.compile(r"chdir\b")
 
 
 def _only_assigns(segment: str) -> bool:
@@ -2657,7 +2666,7 @@ def _made_link(
         # What a seed list links is the project's configuration: every file may be behind one.
         return _MadeLink((_EVERYTHING,), destinations, tuple(words))
     if _INTERPRETER.fullmatch(head) and _INTERPRETER_LINK_CALL.search(segment):
-        return _MadeLink((_EVERYTHING,), None, tuple(words))
+        return _program_link(words, here, segment)
     if head == _MOVE:
         return _moved_link(words, here, segment, tracker)
     if not _makes_a_link(head, words[1:]):
@@ -2689,6 +2698,36 @@ def _made_link(
         ]
         placed.update(dict.fromkeys(found or [_EVERYTHING]))
     return _MadeLink(tuple(placed), destinations, tuple(words))
+
+
+def _program_link(words: list[str], here: tuple[str, ...], segment: str) -> _MadeLink:
+    """The links an interpreter one-liner makes, placed from the ends it writes out.
+
+    A call whose target is not a plain string may lead anywhere. One whose link name is not
+    may land anywhere, and a relative target is then read from an unknown directory.
+    """
+    sources: dict[str, None] = {}
+    destinations: dict[str, None] = {}
+    lands_anywhere = False
+    moves = _PROGRAM_CHDIR.search(segment) is not None
+    for call in _INTERPRETER_LINK_CALL.finditer(segment):
+        ends = _INTERPRETER_LINK_ENDS.match(segment, call.end())
+        if moves or ends is None or call.group().endswith(_LN_PROGRAM):
+            sources[_EVERYTHING] = None
+            lands_anywhere = True
+            continue
+        target, name = ends.groups()
+        landed = _places([name], here) if name else None
+        if landed is None:
+            lands_anywhere = True
+            if not posixpath.isabs(target):
+                sources[_EVERYTHING] = None
+        destinations.update(dict.fromkeys(landed or ()))
+        beside = tuple(posixpath.dirname(place) for place in landed or ())
+        symbolic = call.group().startswith("symlink")
+        anchors = beside if symbolic and beside else (*beside, *here)
+        sources.update(dict.fromkeys(_places([target], anchors) or (_EVERYTHING,)))
+    return _MadeLink(tuple(sources), None if lands_anywhere else tuple(destinations), tuple(words))
 
 
 def _surely_symbolic(head: str, arguments: list[str]) -> bool:
@@ -3276,8 +3315,8 @@ def _git_short_cluster(cluster: str, grammar: _GitOptionGrammar) -> tuple[set[st
     return letters, False
 
 
-def _assigns_a_relocating_variable(segment: str, words: list[str]) -> bool:
-    """Does ``segment`` set ``GIT_DIR``/``GIT_WORK_TREE``/... before the command ``words`` run?
+def _relocating_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
+    """Each ``GIT_DIR=x``/``GIT_WORK_TREE=x``/... ``segment`` sets for the command ``words``.
 
     The assignments are the words :func:`_command_words` stripped: those the
     segment holds before its command word, as a prefix or after ``env``.
@@ -3285,11 +3324,12 @@ def _assigns_a_relocating_variable(segment: str, words: list[str]) -> bool:
     try:
         every_word = _split_words(segment)
     except ValueError:
-        return False
+        return ()
     stripped = every_word[: len(every_word) - len(words)]
-    return any(
-        _ASSIGNMENT.match(word) and word.partition("=")[0] in RELOCATING_VARIABLES
+    return tuple(
+        word
         for word in stripped
+        if _ASSIGNMENT.match(word) and word.partition("=")[0] in RELOCATING_VARIABLES
     )
 
 
@@ -3438,9 +3478,11 @@ def _is_search(words: list[str]) -> bool:
 
 
 def _search_reads(
-    words: list[str], cwd: str | None, *, piped_in: bool, relocating_env: bool = False
+    words: list[str], cwd: str | None, *, piped_in: bool, relocating_env: tuple[str, ...] = ()
 ) -> Iterator[Read]:
     """The trees one grep-family command reads, if it recurses."""
+    # An earlier `-C` does not move what `~+` names, so it is the shell's directory itself.
+    words = [_settled_tilde(word, cwd or ".") for word in words]
     found = search_command(words)
     if found is None:
         return
@@ -3465,22 +3507,104 @@ def _search_reads(
     yield from _reads_of_roots(roots, cwd, rules, follows=follows)
 
 
+@dataclass
+class _GitMove:
+    """Where the options and variables of one ``git grep`` move it, as far as they say."""
+
+    #: Where git runs; None when only the running shell knows.
+    directory: str | None
+    #: The values that name a work tree.
+    work_trees: list[str] = field(default_factory=list)
+    #: A repository or a setting is named, so a configuration file may choose the tree.
+    configured: bool = False
+    #: A value only the running shell can expand.
+    unknown: bool = False
+
+    def take(self, name: str, value: str) -> None:
+        """Follow one option, or one variable set for the command."""
+        if name == _GIT_DASH_C:
+            if value:
+                self.directory = _one_directory(value, self.directory)
+            return
+        if name in _GIT_CONFIG_OPTIONS:
+            key, _equals, value = value.partition("=")
+            if key.lower() != _GIT_WORKTREE_KEY:
+                return
+            # `--config-env` names a variable, not the value.
+            self.unknown = self.unknown or name != "-c"
+            self.configured = True
+        elif name not in _WORK_TREE_NAMES:
+            self.configured = True
+        if _UNPLACEABLE_ROOT.search(value) or unknown_tilde(value):
+            self.unknown = True
+        elif name in _WORK_TREE_NAMES or name in _GIT_CONFIG_OPTIONS:
+            self.work_trees.append(value)
+
+    def trees(self, cwd: str | None) -> tuple[str, ...]:
+        """Each place a named work tree may stand: a setting's is relative to the git directory."""
+        bases = [cwd, self.directory]
+        if self.directory is not None:
+            bases.append(posixpath.join(self.directory, ".git"))
+        placed = (_place(value, base) for value in self.work_trees for base in bases)
+        return tuple(dict.fromkeys(tree for tree in placed if tree is not None))
+
+
+def _one_directory(value: str, base: str | None) -> str | None:
+    """Where a ``-C`` value leads from ``base``: a glob counts when it names one directory."""
+    if not _UNPLACEABLE_ROOT.search(value):
+        return _place(value, base)
+    placed = _place(value, base, unplaceable=_EXPANSION_ROOT)
+    if placed is None:
+        return None
+    found = expand_directory_glob("/", placed)
+    return found.value[0] if found.complete and len(found.value) == 1 else None
+
+
+def _git_move(words: list[str], cwd: str | None, relocating_env: tuple[str, ...]) -> _GitMove:
+    """Follow every option and variable that moves the ``git grep`` in ``words``."""
+    move = _GitMove(cwd)
+    git_index = _running_git_index(words)
+    if git_index is not None:
+        for option, value in _git_global_options(words, git_index):
+            name = option.partition("=")[0]
+            if name in _GIT_RELOCATING_OPTIONS or name in _GIT_CONFIG_OPTIONS:
+                move.take(name, value)
+    for assignment in relocating_env:
+        name, _equals, value = assignment.partition("=")
+        move.take(name, value)
+    return move
+
+
 def _relocated_git_grep_reads(
-    words: list[str], start: int, scan: SearchArguments, cwd: str | None, relocating_env: bool
+    words: list[str],
+    start: int,
+    scan: SearchArguments,
+    cwd: str | None,
+    relocating_env: tuple[str, ...],
 ) -> Iterator[Read]:
     """The trees a ``git grep`` reads once git's global options have moved it.
 
-    A literal ``-C`` is judged as the ``cd`` it equals. A move that cannot be
-    placed (an expansion, ``--git-dir``, ``core.worktree``, a relocating
-    environment variable) is a doubt; an absolute path beside it is still read.
+    A literal ``-C`` is judged as the ``cd`` it equals. A move that is not certain (an
+    expansion, ``--git-dir``, ``core.worktree``, a relocating environment variable) is a
+    doubt, and every tree the command does write out is still read.
     """
     behind_link = _git_directory_behind_link(words, cwd)
     placement = git_placement(words, cwd)
     if placement.unplaceable or relocating_env:
-        _set_aside(UncertainReadRootError(" ".join(words), _UNKNOWN_REPOSITORY))
-        for word in dict.fromkeys((*scan.operands, *words[start:])):
-            if posixpath.isabs(word) and not _UNPLACEABLE_ROOT.search(word):
-                yield Read(word, view=TreeView.ALL)
+        move = _git_move(words, cwd, relocating_env)
+        unknown = placement.hidden or move.unknown or move.directory is None
+        if unknown or move.configured:
+            _set_aside(UncertainReadRootError(" ".join(words), _UNKNOWN_REPOSITORY))
+        if unknown:
+            for word in dict.fromkeys((*scan.operands, *words[start:])):
+                if posixpath.isabs(word) and not _UNPLACEABLE_ROOT.search(word):
+                    yield Read(word, view=TreeView.ALL)
+        else:
+            foreign = move.configured or bool(move.work_trees)
+            directory = behind_link or move.directory
+            yield from _git_grep_reads(words[start:], scan, directory, foreign=foreign)
+        for tree in move.trees(cwd):
+            yield Read(tree, view=TreeView.ALL)
         return
     if behind_link is not None:
         yield from _git_grep_reads(words[start:], scan, behind_link, foreign=True)
@@ -4372,15 +4496,15 @@ def unknown_tilde(word: str) -> bool:
     return expand_tilde(word) is None
 
 
-def _settled_tilde(word: str) -> str:
-    """The word a ``cd`` really gets for a tilde whose place does not depend on the shell.
+def _settled_tilde(word: str, shell: str = ".") -> str:
+    """The word a command really gets for a tilde whose place does not depend on the shell.
 
-    ``~+`` is the directory the shell is in. A ``~user`` nobody has stays as written, so
-    it names an entry of that directory.
+    ``~+`` is ``shell``, the directory the shell is in. A ``~user`` nobody has stays as
+    written, so it names an entry of that directory.
     """
     name = word.partition("/")[0]
     if name == "~+":
-        return f".{word[len(name) :]}"
+        return f"{shell}{word[len(name) :]}"
     user = name[1:]
     names_a_user = name.startswith(_TILDE) and user and not user.isdigit()
     if names_a_user and not user.startswith(_TILDE_SHELL_STATE) and unknown_tilde(word):
@@ -4511,7 +4635,7 @@ def _reads_of_roots(
     placed_literals: list[str] = []
     for root in written:
         _check_any_deadline(root)
-        placed_literals.append(_quoted_literal(_pwd_placed(root)))
+        placed_literals.append(_quoted_literal(_pwd_placed(_settled_tilde(root))))
     roots = tuple(placed_literals)
     spelled_as = dict(zip(roots, written, strict=True))
     try:

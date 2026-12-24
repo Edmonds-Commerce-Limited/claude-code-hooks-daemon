@@ -17,6 +17,9 @@ in the same command must still refuse.
 - Places the guard stood in for with the whole project (#1075): a `git -C` or `--git-dir` only the shell knows, `~-`,
   a `..` after a wildcard, a link to an unknown target, a `cd` to a glob without a match. Rows:
   `test_secret_file_guard_unknown_places_1075.py`.
+- A `git` move the command writes out (`GIT_WORK_TREE=deep`, `--git-dir=.git`, `-c core.worktree=x`, `-C` with a glob),
+  `~+`, and a link a program makes with both ends in plain strings are followed, and a protected file there still
+  refuses. Rows: `test_secret_file_guard_git_relocation.py` and `test_secret_file_guard_unknown_places_1075.py`.
 - Every warning is logged with its text, without a term of the secret word list. Rows:
   `test_not_judged_warnings_are_logged_1075.py`.
 - `v='grep ...'; bash -c "$v"` and `eval "$v"` only warn. The release note says so.
@@ -30,6 +33,8 @@ in the same command must still refuse.
 
 - A root made by `$(pwd)` or `$(git rev-parse --show-toplevel)` warns: `grep -R x "$(pwd)/docs"`. Working both out
   would bring back the refusal for the likeliest accident.
+- A search of a worktree seeded in the same command warns (`hooks-daemon seed-worktree wt && grep -R x wt`): the guard
+  does not read the seed list. In a later command it sees the links themselves.
 - An unknown `cd` inside a subshell also makes the reads after it a doubt: `(cd "$X" && make); grep -r x .`.
 
 ## Left to the branch-hygiene unit
