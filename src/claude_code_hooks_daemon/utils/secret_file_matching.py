@@ -99,6 +99,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
     default_glob_semantics,
     dot_names_hidden,
 )
+from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -2565,6 +2566,9 @@ def unexpanded_globs_masked(command: str) -> str:
     a program that hands text to a second shell to read again (``watch``,
     ``eval``, ``ssh``, ``sh -c``, ``| sh``: :data:`_SECOND_SHELL`), that shell
     expands it, so only the special parameters are masked (guard-branch review).
+
+    A ``case`` item and the words inside ``[[ ]]`` are matched against a string by
+    whichever shell reads them (GitHub #842), so they are masked in either case.
     """
     out = list(command)
     if not _names_a_second_shell(command):
@@ -2586,6 +2590,10 @@ def unexpanded_globs_masked(command: str) -> str:
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
             out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    for start, end in string_pattern_spans(command):
+        for position in range(start, end):
+            if command[position] in _GLOB_CHARACTERS:
+                out[position] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
 
 

@@ -194,6 +194,12 @@ rules:
   - glob: "src/claude_code_hooks_daemon/utils/secret_file_matching.py"
     tests: [tests/integration/test_ordinary_command_regression_gate.py]
     why: the matcher behind secret_file_guard, which the ordinary-command gate drives
+  - glob: "src/claude_code_hooks_daemon/utils/string_pattern_spans.py"
+    tests:
+      - tests/integration/test_ordinary_command_regression_gate.py
+      - tests/unit/handlers/pre_tool_use/test_secret_file_guard_string_patterns_842.py
+      - tests/unit/handlers/pre_tool_use/test_secret_file_guard_script_unexpanded_glob.py
+    why: clears a glob for secret_file_guard, so its refusals must be run again
   - glob: "src/claude_code_hooks_daemon/utils/shell_*.py"
     tests: [tests/integration/test_ordinary_command_regression_gate.py]
     why: the shell reader every guard shares, which the ordinary-command gate drives
