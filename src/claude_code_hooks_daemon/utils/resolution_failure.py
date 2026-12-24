@@ -41,7 +41,7 @@ class IncompleteScanError(ResolutionFailedError):
     """
 
 
-class IncompleteScanOnBudgetError(IncompleteScanError):
+class IncompleteScanWithCauseError(IncompleteScanError):
     """An :class:`IncompleteScanError` whose scan says why it stopped (its budget or the tree).
 
     GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never
@@ -109,7 +109,7 @@ class UnscannedWordError(LinkUnresolvedError):
     """
 
 
-class UnscannedOnBudgetError(UnscannedWordError):
+class UnscannedWithCauseError(UnscannedWordError):
     """An :class:`UnscannedWordError` whose link scan says why it stopped.
 
     GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never

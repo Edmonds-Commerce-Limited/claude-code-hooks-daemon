@@ -1,11 +1,15 @@
-"""Which variables hold only what some command prints, which no reader of the text can know.
+"""The variable that holds only what some tool prints, which no reader of the text can know.
 
 GitHub #965: ``d=$(go list -m -f '{{.Dir}}' example.org/mod); grep -rn Word "$d"`` reads a tree
-nobody can name from the text, so a guard warns about it. The answer is closed by construction:
-wherever the name stands in the command it is either used as ``$name`` or assigned from a
-call in :data:`_CALLS`, which print a folder of a tool, a library or a new empty one. Every
-other command may print a place the text names, or the project's own (``echo``, ``pwd``, ``npm
-prefix``), and a name anything else could set is not in the answer.
+nobody can name from the text, so a guard warns about it. A list of what else could give the
+variable a value is never complete, so the whole command has to have one form instead: ``set``
+options, one assignment from a call in :data:`_CALLS`, then only commands that read or print,
+with the variable alone in double quotes. The same may stand as the program of ``bash -c '...'``.
+Any other command has no such variable.
+
+The calls print a folder of a tool, a library or a new empty one. Known limit: ``go list -m``
+prints a folder of the project for the project's own module and for one that ``go.mod``
+replaces with a local folder.
 """
 
 from __future__ import annotations
@@ -13,64 +17,61 @@ from __future__ import annotations
 import re
 from typing import Final
 
-_NAME: Final = r"[A-Za-z_][A-Za-z0-9_]*"
-#: Calls whose output the text does not show, each written out in full. ``go list -m`` without a
-#: module that has a host name prints the project's own folder.
+#: Bash sets no variable of its own in lower-case letters that a listed command could change.
+_NAME: Final = r"[a-z][a-z0-9_]*+"
 _CALLS: Final = "|".join(
     (
-        r"brew\s+--(?:cache|cellar|prefix)(?:\s+[\w@.+-]+)?",
-        r"gem\s+env\s+gemdir",
-        r"go\s+env\s+(?:GOCACHE|GOMODCACHE|GOPATH|GOROOT)",
-        r"go\s+list\s+-m\s+(?:-f\s+(?:'[^'\n]*'|\"[^\"`$\n]*\")\s+)?"
-        r"[\w-]+(?:\.[\w-]+)+/[\w./@-]+",
-        r"mktemp(?:\s+(?:-d|--directory))?",
-        r"npm\s+root(?:\s+(?:-g|--global))?",
-        r"pip3?\s+cache\s+dir",
-        r"pnpm\s+(?:root(?:\s+(?:-g|--global))?|store\s+path)",
-        r"rustc\s+--print\s+sysroot",
-        r"yarn\s+(?:cache|global)\s+dir",
+        r"brew[ \t]+--(?:cache|cellar|prefix)(?:[ \t]+[\w@.+-]++)?",
+        r"gem[ \t]+env[ \t]+gemdir",
+        r"go[ \t]+env[ \t]+(?:GOCACHE|GOMODCACHE|GOPATH|GOROOT)",
+        r"go[ \t]+list[ \t]+-m[ \t]+(?:-f[ \t]+(?:'\{\{\.Dir\}\}'|\"\{\{\.Dir\}\}\")[ \t]+)?"
+        r"[\w-]++(?:\.[\w-]++)+/[\w./@-]++",
+        r"mktemp[ \t]+(?:-d|--directory)",
+        r"npm[ \t]+root[ \t]+(?:-g|--global)",
+        r"pip3?[ \t]+cache[ \t]+dir",
+        r"pnpm[ \t]+(?:root[ \t]+(?:-g|--global)|store[ \t]+path)",
+        r"rustc[ \t]+--print[ \t]+sysroot",
+        r"yarn[ \t]+(?:cache|global)[ \t]+dir",
     )
 )
-#: ``name=$(call)`` or ``name="$(call)"``.
-_ASSIGNED: Final = re.compile(
-    rf"(?<![A-Za-z0-9_$-])({_NAME})=(\"?)\$\(\s*(?:{_CALLS})(?:\s+2>\s*/dev/null)?\s*\)\2(?=[\s;&|)'\"]|$)"
+_QUIET: Final = r"(?:[ \t]+2>[ \t]*+/dev/null)?"
+_NEXT: Final = r"[ \t]*+(?:;|&&|\|\|?|\n)\s*+"
+_PATH_BELOW: Final = r"(?:/[A-Za-z0-9_.-]++)*+"
+#: A word that is no use of a variable: quoted text without an expansion, and plain characters.
+_WORD: Final = (
+    r"(?:'[^'\n]*+'|\"(?:[^\"$`\\\n]|\\[^\n])*+\"|\\[^\n]|[^\s;&|<>()$`\"'\\#]|(?<=[^\s])#)++"
 )
-#: A name where the text does not use its value.
-_BARE: Final = re.compile(rf"(?<![A-Za-z0-9_$])(?<!\$\{{)({_NAME})(?![A-Za-z0-9_])")
-#: The letters of an option, which may end in a name it sets (``printf -vd``, ``read -ad``).
-_OPTION: Final = re.compile(r"(?<![^\s'\"(])-([A-Za-z0-9_]+)")
-_ROOT: Final = re.compile(rf"\$(?:\{{({_NAME})\}}|({_NAME}))(/[A-Za-z0-9_./-]*)?")
+#: The variable has to be a whole word: with text beside its quotes it names another place.
+_USE: Final = rf"\"\$(?:(?P=name)|\{{(?P=name)\}}){_PATH_BELOW}\"(?=[\s;&|]|\Z)"
+_REDIRECTION: Final = rf"(?:2>&1|[12]?>{{1,2}}[ \t]*+{_WORD})"
+_READS: Final = (
+    rf"(?:cat|diff|du|echo|[ef]?grep|head|ls|rg|sort|tail|wc)"
+    rf"(?:[ \t]++(?:{_USE}|{_REDIRECTION}|{_WORD}))*+"
+)
+#: These read the project and never get the variable: an empty one would mean the project itself.
+_OTHERS: Final = (
+    rf"(?:git[ \t]++(?:diff|log|show|status)|true)(?:[ \t]++(?:{_REDIRECTION}|{_WORD}))*+"
+)
+_PROGRAM: Final = re.compile(
+    rf"\s*+(?:set[ \t]+-[a-z]++(?:[ \t]+pipefail)?{_NEXT})?"
+    rf"(?P<name>{_NAME})=(?P<quote>\"?)\$\([ \t]*+(?:{_CALLS}){_QUIET}[ \t]*+\)(?P=quote)"
+    rf"(?:{_NEXT}(?:{_READS}|{_OTHERS}))++\s*+;?\s*+"
+)
+_NESTED: Final = re.compile(r"\s*+(?:bash|sh)[ \t]+-c[ \t]+'([^']*+)'\s*+")
+_ROOT: Final = re.compile(rf"\$(?:\{{({_NAME})\}}|({_NAME})){_PATH_BELOW}")
 _PARENT: Final = ".."
-#: What could make one of the calls something else: a function, an alias, another search path.
-_REDEFINES: Final = re.compile(
-    r"\(\s*\)|\b(?:alias|function|hash|enable|source)\b|\bPATH=|(?<!\S)\.\s"
-)
 
 
 def unknown_output_names(command: str) -> frozenset[str]:
-    """The variables of ``command`` whose every value is the output of a call in ``_CALLS``."""
-    assigned = {found.start(1): found.group(1) for found in _ASSIGNED.finditer(command)}
-    names = frozenset(assigned.values())
-    if not names or _REDEFINES.search(command) is not None:
-        return frozenset()
-    refused: set[str] = set()
-    lengths = {len(name) for name in names}
-    options: set[int] = set()
-    for option in _OPTION.finditer(command):
-        letters = option.group(1)
-        options.add(option.start(1))
-        refused.update(letters[-length:] for length in lengths if length < len(letters))
-    refused.update(
-        found.group(1)
-        for found in _BARE.finditer(command)
-        if found.start(1) not in assigned and found.start(1) not in options
-    )
-    return names - refused
+    """The variable of ``command`` that holds only the output of a call in ``_CALLS``, if any."""
+    nested = _NESTED.fullmatch(command)
+    program = _PROGRAM.fullmatch(nested.group(1) if nested is not None else command)
+    return frozenset() if program is None else frozenset({program.group("name")})
 
 
 def is_unknown_output(root: str, names: frozenset[str]) -> bool:
     """Whether ``root`` is one of ``names``, or a plain path below it."""
     found = _ROOT.fullmatch(root)
-    if found is None or _PARENT in (found.group(3) or "").split("/"):
+    if found is None or _PARENT in root.split("/"):
         return False
     return (found.group(1) or found.group(2)) in names

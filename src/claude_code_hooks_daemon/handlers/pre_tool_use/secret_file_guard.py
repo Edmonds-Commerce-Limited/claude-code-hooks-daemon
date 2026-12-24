@@ -106,12 +106,12 @@ from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     UnscannedWordError,
     fail_closed_finding,
     fails_closed,
@@ -1873,7 +1873,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
-            if isinstance(exc, UnscannedOnBudgetError):
+            if isinstance(exc, UnscannedWithCauseError):
                 # GitHub #958, #965, owner's rule: a stopped scan warns; a
                 # literal protected path, or a recursive read the stop leaves placed
                 # (an absolute root), is still denied first.
@@ -1915,7 +1915,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
             )
-        except IncompleteScanOnBudgetError as exc:
+        except IncompleteScanWithCauseError as exc:
             logger.info("secret_file_guard: a read follows a move whose link scan ran out")
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
@@ -2043,7 +2043,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     cwd,
                     deadline=deadline_within(_RECHECK_GRACE_SECONDS),
                 ) or self._brace_spelled_literal(command, cwd)
-            except (UnscannedOnBudgetError, IncompleteScanOnBudgetError) as exc:
+            except (UnscannedWithCauseError, IncompleteScanWithCauseError) as exc:
                 log_and_continue(
                     logger,
                     exc,

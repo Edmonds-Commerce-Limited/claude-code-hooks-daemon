@@ -82,7 +82,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     UnscannedWordError,
     fails_closed,
     refuse_process_view,
@@ -4247,11 +4247,11 @@ def _graver_unresolved(
 ) -> LinkUnresolvedError:
     """The unresolved word to raise once the scan ends: the first, unless only a warning.
 
-    GitHub #958: an :class:`UnscannedOnBudgetError` is allowed with an advisory,
+    GitHub #958: an :class:`UnscannedWithCauseError` is allowed with an advisory,
     so a later word the guard denies takes its place rather than being lost.
     """
     if held is None or (
-        isinstance(held, UnscannedOnBudgetError) and not isinstance(new, UnscannedOnBudgetError)
+        isinstance(held, UnscannedWithCauseError) and not isinstance(new, UnscannedWithCauseError)
     ):
         return new
     return held
@@ -8929,7 +8929,7 @@ def _overflow_mention(
     resolve) raises :class:`LinkUnresolvedError`, which the guard denies with its
     own reason (GitHub #394): no protected pattern matched it, so none is claimed.
     GitHub #965: when one of the directories cannot be listed, a word the others
-    clear raises :class:`UnscannedOnBudgetError` naming that directory.
+    clear raises :class:`UnscannedWithCauseError` naming that directory.
 
     Review D2: after a computed move whose link scan did not finish, a
     relative word that could name a path reaching a protected file
@@ -8953,7 +8953,7 @@ def _overflow_mention(
         detail = "a computed directory change's link scan stopped before it finished"
         if cwds.scan_stop is not None:
             # GitHub #958, #965: a stopped scan is the guard unable to judge, so it warns.
-            raise UnscannedOnBudgetError(token, detail, cwds.scan_stop)
+            raise UnscannedWithCauseError(token, detail, cwds.scan_stop)
         raise UnscannedWordError(token, detail)
     if not cwds.overflowed:
         return None
@@ -8966,7 +8966,7 @@ def _overflow_mention(
         and (unlisted := cwds.unlisted) is not None
         and _unscanned_word_may_reach(token, cwds, patterns)
     ):
-        raise UnscannedOnBudgetError(
+        raise UnscannedWithCauseError(
             token,
             "a word may pass through a link in a directory that cannot be listed",
             _DIRECTORY_UNLISTED.format(directory=unlisted),
@@ -9216,7 +9216,7 @@ def _link_mention(
 
     try:
         overflow = _overflow_mention(token, cwds, patterns, project_root)
-    except UnscannedOnBudgetError as doubt:
+    except UnscannedWithCauseError as doubt:
         known = None if doubt.why in _BUDGET_SCAN_STOPS else through_known_links()
         if known is None:
             raise

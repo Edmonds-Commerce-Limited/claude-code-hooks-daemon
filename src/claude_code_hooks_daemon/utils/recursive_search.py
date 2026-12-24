@@ -69,7 +69,7 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     ReadRootDeadlineError,
     ShellPlacedRootError,
     UncertainReadRootError,
@@ -639,7 +639,7 @@ EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
 _TOKEN_PREVIEW: Final[int] = 60
 
 
-class BudgetStoppedSearchError(IncompleteScanOnBudgetError):
+class BudgetStoppedSearchError(IncompleteScanWithCauseError):
     """A reader followed a move whose link scan stopped only on time or size.
 
     Raised by :func:`search_reads` once every read in the command is found, and

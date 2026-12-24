@@ -70,10 +70,10 @@ from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     ReadRootDeadlineError,
     ResolutionFailedError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     fail_closed_finding,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -229,8 +229,8 @@ class _UnknownDirectoryError(Exception):
 #: a doubt about what the command reaches, so they warn rather than deny.
 _BUDGET_STOPS: Final[tuple[type[ResolutionFailedError], ...]] = (
     ReadRootDeadlineError,
-    IncompleteScanOnBudgetError,
-    UnscannedOnBudgetError,
+    IncompleteScanWithCauseError,
+    UnscannedWithCauseError,
 )
 _BUDGET_STOP_REASON: Final[str] = (
     "the scan stopped on its time or size limit before every path in the command was placed "
@@ -240,7 +240,7 @@ _BUDGET_STOP_REASON: Final[str] = (
 
 def _stop_why(stop: ResolutionFailedError) -> str:
     """Why a budget stop stopped, as its raiser said."""
-    if isinstance(stop, (IncompleteScanOnBudgetError, UnscannedOnBudgetError)):
+    if isinstance(stop, (IncompleteScanWithCauseError, UnscannedWithCauseError)):
         return stop.why
     return str(stop)
 
