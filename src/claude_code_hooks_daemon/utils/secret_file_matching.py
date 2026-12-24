@@ -66,6 +66,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
@@ -1979,7 +1980,8 @@ def find_protected_mention_detail(
 #: how the text is used. An ALLOWLIST: a missing head costs a false positive, a
 #: wrong one costs the guard. Deliberately absent, because each globs or runs
 #: text of its own: ``find``, ``ls``, ``python``, ``bash``/``sh -c``, ``xargs``.
-_ECHO_HEADS: Final[frozenset[str]] = frozenset({"echo", "printf"})
+_PRINTF_HEAD: Final[str] = "printf"
+_ECHO_HEADS: Final[frozenset[str]] = frozenset({"echo", _PRINTF_HEAD})
 _GREP_HEADS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep"})
 _RG_HEAD: Final[str] = "rg"
 _AWK_HEADS: Final[frozenset[str]] = frozenset({"awk", "gawk", "mawk"})
@@ -2104,11 +2106,16 @@ def _without_text_operands(command: str) -> str:
 
 
 def _text_operand_spans(
-    text: str, offset: int, depth: int, *, awk_prints: bool = False
+    text: str, offset: int, depth: int, *, never_reread: bool = False
 ) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
-    at ``offset`` in the whole command. With ``awk_prints`` an ``awk`` operand is
-    held to the rule of ``echo``: its text may be what is written or piped on.
+    at ``offset`` in the whole command.
+
+    With ``never_reread`` only an operand whose text cannot come back as a word
+    counts. ``echo`` and ``awk`` print theirs, so they count only at the top level,
+    in no group and with no compound command piped on; ``printf`` never does
+    (``-v`` assigns); and an operand of an outer command never reaches into a
+    substitution, whose own commands are read on their own.
 
     Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
     there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
@@ -2128,6 +2135,7 @@ def _text_operand_spans(
         inner_regions = []
     operands: dict[tuple[int, int], str] = {}
     programs: list[tuple[int, int]] = []
+    rereads = OperandRereads(text, inner_regions) if never_reread else None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
@@ -2138,7 +2146,17 @@ def _text_operand_spans(
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
-            if (head in _ECHO_HEADS or (awk_prints and head in _AWK_HEADS)) and (
+            if rereads is not None:
+                prints = head in _ECHO_HEADS or head in _AWK_HEADS
+                spans = [
+                    span
+                    for span in spans
+                    if head != _PRINTF_HEAD
+                    and rereads.never_reread(
+                        span[0] - offset, (region_start, region_end), prints=prints
+                    )
+                ]
+            if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
                 _redirects_to_a_file(region)
                 or not _only_sent_text_filters_follow(region, segments, position)
             ):
@@ -2164,7 +2182,7 @@ def _text_operand_spans(
                 text[program_start:program_end],
                 offset + program_start,
                 depth + 1,
-                awk_prints=awk_prints,
+                never_reread=never_reread,
             )
     return found
 
@@ -4194,12 +4212,12 @@ def _without_quoted_extglob_text(command: str) -> str:
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
     extended globs, but a quoted operand reaches awk, grep or echo as written.
-    Nothing is blanked when the command names a second shell, which may read the
-    text again, or feeds a here-string, which ``awk`` and ``grep`` print. A heredoc body is left as it is, so a script written by one stays
-    judged, and it is hidden while operands are looked for: an apostrophe in it
-    opens no quote.
+    Nothing is blanked where something may pick the text up again: a second shell,
+    a here-string (``awk`` and ``grep`` print it), or ``$_``. A heredoc body is left
+    as it is, so a script written by one stays judged, and it is hidden while
+    operands are looked for: an apostrophe in it opens no quote.
     """
-    if "<<<" in command or _names_a_second_shell(command):
+    if "<<<" in command or names_earlier_text(command) or _names_a_second_shell(command):
         return command
     scan = scan_heredocs(command)
     if scan.stopped_at is not None:
@@ -4209,7 +4227,7 @@ def _without_quoted_extglob_text(command: str) -> str:
         start, end = heredoc.body_start, heredoc.closer_end
         shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     out = list(command)
-    for start, end in _text_operand_spans("".join(shown), 0, 0, awk_prints=True):
+    for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     return "".join(out)
 
