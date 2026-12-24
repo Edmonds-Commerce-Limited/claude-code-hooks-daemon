@@ -10,13 +10,14 @@ in the same command must still refuse.
   pipe. Rows: `test_secret_file_guard_everyday_commands_1075.py`.
 - Remote branch delete (#757): a `gh api` PATCH on a comment with a substitution in a field value. Rows:
   `test_gh_delete_routes_text_field_757.py`.
+- A bracket beside a typed backslash (#842): `s=s[:a]+'x\n'+s[b:]` in the body of a quoted heredoc for `python3 -`
+  matched every name, so it was refused as soon as the top level of the working directory held a link to a protected
+  file. The other shapes of #842 (`case` arms, `[[ == ]]`, quoted assignments, `awk` text) are not part of this group.
+  Rows: `test_secret_file_guard_bracket_beside_backslash_842.py`.
 - `v='grep ...'; bash -c "$v"` and `eval "$v"` only warn. The release note says so.
 
 ## Open
 
-- #842: `s=s[:a]+'JOBS = […'+s[b:]` in the body of a quoted heredoc for `python3 -` is read as a glob, and matches as
-  soon as any protected file lies at the top level of the working directory. A row needs such a file; without one it
-  passes and proves nothing. Wanted: a bracket glob matches only what bash itself would expand it to.
 - #1033: `G=<literal> && cd $G/<dir> && ...; grep ... $G/<file>` in the quarantine guard, with its `;` and `export`
   variants.
 - Scratch entry guard: `echo x > untracked/scratch/ttl-60m/{<valid>-a,<valid>-b}/f` is refused as "no valid stamp",

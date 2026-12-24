@@ -6612,19 +6612,26 @@ def _shell_glob_regex(pattern: str) -> str:
 
     A backslash may be an escape or, in a word already dequoted, a literal
     character: it becomes an optional literal backslash and the next character
-    keeps its glob meaning, which covers both readings. A bracket beside a
-    backslash, or holding a POSIX class, equivalence class or collating symbol,
-    makes the whole component anything; any other bracket is read exactly by
-    :func:`_bracket_regex`, and one that does not close is a literal ``[``.
+    keeps its glob meaning, which covers both readings. The two readings of a
+    bracket with a backslash in it or right before it can close in different
+    places, so from there to the last ``]`` anything matches; what follows holds
+    no bracket and is read as usual (GitHub #842). A bracket holding a POSIX
+    class, equivalence class or collating symbol makes the whole component
+    anything; any other bracket is read exactly by :func:`_bracket_regex`, and
+    one that does not close is a literal ``[``.
     """
-    if "\\" in pattern and "[" in pattern:
-        return _ANY_NAME_REGEX
     parts: list[str] = []
+    last_close = pattern.rfind("]")
     index = 0
     while index < len(pattern):
         char = pattern[index]
-        if char == "[":
+        if char == "[" and index < last_close:
             bracket = _bracket_regex(pattern, index)
+            end = len(pattern) if bracket is None else bracket[1]
+            if "\\" in pattern[max(index - 1, 0) : end]:
+                parts.append(_ANY_NAME_REGEX)
+                index = last_close + 1
+                continue
             if bracket is not None:
                 regex, index = bracket
                 if regex == _ANY_NAME_REGEX:
