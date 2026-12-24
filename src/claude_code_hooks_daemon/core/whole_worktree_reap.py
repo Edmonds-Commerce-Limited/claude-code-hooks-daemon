@@ -574,20 +574,21 @@ class WholeReap:
         moved = self._move_scratch(judged, scratch_root_for(self._repo)[0])
         if self._seams.before_reread_fn is not None:
             self._seams.before_reread_fn(path)
-        self._reread(item, judged.tip)
+        ignored = self._reread(item, judged.tip)
         finishing = self._half is not None
-        self._remove(path, moved)
+        self._delete_judged(path, moved, ignored)
         return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
 
-    def _remove(self, path: Path, moved: int) -> None:
+    def _delete_judged(self, path: Path, moved: int, ignored: tuple[str, ...]) -> None:
         """Delete the judged worktree at ``path`` and its registration, or say how far it got.
 
-        What a cut-off removal leaves is recognised by the next run, so its line says so.
+        ``ignored`` are the files the last read found ignored. What a cut-off removal leaves is
+        recognised by the next run, so its line says so.
         """
         entries = self._admin_entries(path)
         admin = self._common / "worktrees" / entries[0] if len(entries) == 1 else None
         if admin is not None:
-            begin_removal(admin, self._main)
+            begin_removal(admin, self._main, ignored)
         if self._half is not None:
             try:
                 delete_tree(path)
@@ -598,7 +599,7 @@ class WholeReap:
                     waits=True,
                 ) from exc
             self._half = None
-        why = self._drop(path)
+        why = self._drop_worktree(path)
         if why is None:
             return
         if not os.path.lexists(path):
@@ -613,7 +614,7 @@ class WholeReap:
             clear_removal_mark(admin)
         raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved): {why}")
 
-    def _drop(self, path: Path) -> str | None:
+    def _drop_worktree(self, path: Path) -> str | None:
         """``git worktree remove`` of ``path``; None when it went, else why it did not.
 
         It deletes the whole tree file by file, so its limit is the one sized for that.
@@ -661,7 +662,7 @@ class WholeReap:
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
         pins = self._pin(admin, name)
         self._refuse_unpinned(path, gone=True)
-        why = self._drop(path)
+        why = self._drop_worktree(path)
         if why is not None:
             raise _Refusal(
                 f"its directory is gone but its registration was not removed: {why}; {remove}"
@@ -750,10 +751,12 @@ class WholeReap:
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
         scratch = self._walk_and_list(path)
+        # Its scratch is moved, not deleted.
+        prefix = f"{_SCRATCH.as_posix()}/"
         return _Judged(
             tip=tip,
             scratch=scratch,
-            ignored=ignored,
+            ignored=sum(1 for name in ignored if not name.startswith(prefix)),
             unreadable_fds=unreadable,
         )
 
@@ -857,8 +860,8 @@ class WholeReap:
         if code != 0:
             raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
 
-    def _refuse_changes(self, path: Path) -> int:
-        """Refuse a worktree that holds work of its own; the number of its ignored files."""
+    def _refuse_changes(self, path: Path) -> tuple[str, ...]:
+        """Refuse a worktree that holds work of its own; the names of its ignored files."""
         if self._half is not None:
             reason, ignored = self._half.files_left(self._seams.run_fn)
             if reason is not None:
@@ -871,7 +874,7 @@ class WholeReap:
                 raise _Refusal(f"untracked file: {line[3:]}")
             raise _Refusal(f"uncommitted change: {line[3:]}")
         self._refuse_hidden_changes(path)
-        return self._count_ignored(path)
+        return self._ignored_files(path)
 
     def _refuse_hidden_changes(self, path: Path) -> None:
         """Refuse an edit to a file whose index entry hides it from ``git status``."""
@@ -915,12 +918,11 @@ class WholeReap:
                 raise _Refusal(f"in use: process {pid} ({name}) has a file open inside", waits=True)
         return held.unreadable
 
-    def _count_ignored(self, path: Path) -> int:
+    def _ignored_files(self, path: Path) -> tuple[str, ...]:
         listing = self._git_ok(
             path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
         )
-        prefix = f"{_SCRATCH.as_posix()}/"
-        return sum(1 for entry in listing.split("\0") if entry and not entry.startswith(prefix))
+        return tuple(filter(None, listing.split("\0")))
 
     # ---- the one walk -------------------------------------------------------------------
 
@@ -1033,20 +1035,24 @@ class WholeReap:
             moved += 1
         return moved
 
-    def _reread(self, item: ClassifiedWorktree, tip: str) -> None:
-        """Read the worktree again after the moves: a change or a new owner keeps it, named."""
+    def _reread(self, item: ClassifiedWorktree, tip: str) -> tuple[str, ...]:
+        """Read the worktree again after the moves: a change or a new owner keeps it, named.
+
+        Returns the names of its ignored files, as this read found them.
+        """
         path = item.record.path
         try:
             self._refuse_owned(item)
             now_tip = self._git_ok(path, "rev-parse", "HEAD").strip()
             if now_tip != tip:
                 raise _Refusal(f"tip moved from {tip[:_SHORT]} to {now_tip[:_SHORT]}")
-            self._refuse_changes(path)
+            ignored = self._refuse_changes(path)
             self._refuse_in_use(path, fresh=True)
         except _Refusal as refusal:
             raise _Refusal(
                 f"changed after its scratch was moved: {refusal.reason}", waits=True
             ) from refusal
+        return ignored
 
     # ---- pins ---------------------------------------------------------------------------
 

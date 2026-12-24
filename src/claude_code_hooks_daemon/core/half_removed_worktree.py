@@ -6,17 +6,20 @@ asked anything: without its ``.git`` file git walks up and answers for the check
 So every question here names the admin entry (``--git-dir``) and the folder (``--work-tree``).
 
 Two signs make a folder half removed: its ``.git`` is gone, or the note :func:`begin_removal`
-wrote into the admin entry still names its HEAD while tracked files are missing. The second is
-needed because git may delete the ``.git`` file last; without the note a missing tracked file is
-a person's own change.
+wrote into the admin entry still names its HEAD while files are missing. The second is needed
+because git may delete the ``.git`` file last; without the note a missing tracked file is a
+person's own change.
 
-The ``.gitignore`` files may be gone too, so what is ignored is asked of the rules in the index.
+The ``.gitignore`` files may be gone too. So a file counts as ignored when the rules in the index
+or a rule file still in the folder say so (a virtual environment carries its own), or when the
+note names it: it was ignored when the removal began.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -45,9 +48,11 @@ logger = logging.getLogger(__name__)
 #: File in a worktree's admin entry saying that a removal began, at which HEAD.
 REMOVAL_MARK_FILE: Final[str] = "hooks-daemon-removing"
 _GIT_ENTRY: Final[str] = ".git"
+_IGNORE_FILE: Final[str] = ".gitignore"
+#: What git output holds in place of a byte that is not UTF-8.
+_UNDECODED: Final[str] = "\ufffd"
 #: The porcelain status of a tracked file that is only missing from the folder.
 _MISSING: Final[str] = " D"
-_SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
 #: ``git check-ignore`` found nothing ignored: an answer, not a failure.
 _NONE_IGNORED: Final[int] = 1
 
@@ -69,29 +74,32 @@ class HalfRemoved:
         """The options that make git answer for this folder, whatever is missing in it."""
         return ("--git-dir", str(self.admin), "--work-tree", str(self.path))
 
-    def files_left(self, run_fn: RunGit) -> tuple[str | None, int]:
-        """``(why a file in it keeps it, how many ignored files it holds)``.
+    def files_left(self, run_fn: RunGit) -> tuple[str | None, tuple[str, ...]]:
+        """``(why a file in it keeps it, the ignored files it holds)``.
 
         A missing tracked file is what the removal did. An edited, staged or untracked one is
-        work. The ignored count leaves out its scratch, which is moved and not deleted.
+        work.
         """
         status = self._ask(run_fn, "status", "--porcelain=v1", "-z", "--untracked-files=no")
         if status is None:
-            return "its status could not be read", 0
+            return "its status could not be read", ()
         for entry in filter(None, status):
             if not entry.startswith(_MISSING):
-                return f"uncommitted change: {entry[3:]}", 0
+                return f"uncommitted change: {entry[3:]}", ()
         others = self._ask(run_fn, "ls-files", "--others", "-z")
         if others is None:
-            return "its files could not be read", 0
+            return "its files could not be read", ()
         found = [name for name in others if name]
-        ignored = self._ignored(run_fn, found) if found else frozenset()
+        noted = _read_mark(self.admin)
+        known = noted.ignored if noted is not None else frozenset()
+        asked = [name for name in found if name not in known]
+        ignored = self._ignored(run_fn, asked) if asked else frozenset()
         if ignored is None:
-            return "its ignore rules could not be read", 0
-        for name in found:
+            return "its ignore rules could not be read", ()
+        for name in asked:
             if name not in ignored:
-                return f"untracked file: {name}", 0
-        return None, sum(1 for name in found if not name.startswith(_SCRATCH_PREFIX))
+                return f"untracked file: {name}", ()
+        return None, tuple(found)
 
     def _ask(self, run_fn: RunGit, *args: str) -> list[str] | None:
         """The NUL-separated answer of one git listing, or None when git gave none."""
@@ -99,10 +107,11 @@ class HalfRemoved:
         return result.stdout.split("\0") if result.returncode == 0 else None
 
     def _ignored(self, run_fn: RunGit, names: list[str]) -> frozenset[str] | None:
-        """Those of ``names`` the index's ``.gitignore`` files ignore; None when git cannot say.
+        """Those of ``names`` git's ignore rules cover; None when git cannot say.
 
-        The rules are written out to an empty folder and asked there, so the leftover itself is
-        only read.
+        The rules are the ``.gitignore`` files of the index and the untracked ones among
+        ``names``. They are written out to an empty folder and asked there, so the leftover
+        itself is only read.
         """
         rules = self._ask(run_fn, "ls-files", "-z", "--", ":(glob)**/.gitignore")
         if rules is None:
@@ -120,6 +129,13 @@ class HalfRemoved:
             )
             if written.returncode != 0:
                 return None
+            for name in names:
+                own = self.path / name
+                # git reads no ignore rules through a link.
+                if own.name == _IGNORE_FILE and own.is_file() and not own.is_symlink():
+                    copy = Path(folder) / name
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(own, copy)
             asked = run_fn(
                 Path(folder),
                 "--git-dir",
@@ -143,16 +159,35 @@ def find_half_removed(path: Path, admin: Path, run_fn: RunGit) -> HalfRemoved | 
     half = HalfRemoved(path=path, admin=admin)
     if not os.path.lexists(path / _GIT_ENTRY):
         return half
-    begun_at = _read_mark(admin)
-    if not begun_at or begun_at != _head_text(admin):
+    noted = _read_mark(admin)
+    if noted is None:
         return None
     missing = half._ask(run_fn, "ls-files", "--deleted", "-z")
-    return half if missing is not None and any(missing) else None
+    if missing is not None and any(missing):
+        return half
+    gone = any(
+        _UNDECODED not in name and not os.path.lexists(path / name) for name in noted.ignored
+    )
+    return half if gone else None
 
 
-def _read_mark(admin: Path) -> str | None:
+@dataclass(frozen=True)
+class _Mark:
+    """What :func:`begin_removal` noted: the HEAD, and the files ignored at that moment."""
+
+    head: str
+    ignored: frozenset[str]
+
+
+def _read_mark(admin: Path) -> _Mark | None:
+    """The note of a begun removal, or None without one that still names the HEAD."""
     mark = admin / REMOVAL_MARK_FILE
-    return mark.read_text(encoding="utf-8") if mark.is_file() else None
+    if not mark.is_file():
+        return None
+    head, *ignored = mark.read_text(encoding="utf-8").split("\0")
+    if not head or head != _head_text(admin):
+        return None
+    return _Mark(head=head, ignored=frozenset(filter(None, ignored)))
 
 
 def _head_text(admin: Path) -> str:
@@ -161,8 +196,12 @@ def _head_text(admin: Path) -> str:
     return result.stdout.strip()
 
 
-def begin_removal(admin: Path, main_checkout: Path | None) -> None:
+def begin_removal(admin: Path, main_checkout: Path | None, ignored: tuple[str, ...]) -> None:
     """Note in ``admin`` that a removal begins now, and that this side made the worktree.
+
+    ``ignored`` names the git-ignored files the last check found: the removal may delete the
+    rules that say so before it deletes the files. The names are kept, not a time: an old
+    file moved in after the cut keeps its old times.
 
     Written while the worktree is whole and answers here, which is what proves it is this side's.
     Both notes only help a later run, so a failure to write them is logged and stops nothing.
@@ -171,7 +210,10 @@ def begin_removal(admin: Path, main_checkout: Path | None) -> None:
         common = admin.parent.parent
         if main_checkout is not None and read_origin_marker(common, admin.name) is None:
             write_origin_marker(common, admin.name, main_checkout)
-        (admin / REMOVAL_MARK_FILE).write_text(_head_text(admin), encoding="utf-8")
+        mark = admin / REMOVAL_MARK_FILE
+        partial = mark.with_suffix(".tmp")
+        partial.write_text("\0".join((_head_text(admin), *ignored)), encoding="utf-8")
+        partial.replace(mark)
     except OSError as exc:
         log_and_continue(
             logger, exc, reason="a removal cut off now may not be recognised by the next run"
