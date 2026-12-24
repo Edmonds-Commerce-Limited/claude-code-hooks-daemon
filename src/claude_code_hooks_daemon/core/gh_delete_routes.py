@@ -61,6 +61,7 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
+    mask_quoted,
     shell_word_spans,
     strip_message_bodies,
     strip_unrun_heredoc_bodies,
@@ -155,6 +156,8 @@ _SETTINGS_ENDPOINT: Final[re.Pattern[str]] = re.compile(
 _SETTINGS_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH"})
 #: The path segments a DELETE is never passed with (:func:`_names_a_settings_part`).
 _SETTINGS_PARTS: Final[frozenset[str]] = frozenset({"rulesets", "protection"})
+#: The methods whose fields only change what a literal endpoint names.
+_FIELD_METHODS: Final[tuple[str, ...]] = ("POST", "PATCH")
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
 _INPUT_NAME: Final[str] = "--input"
 #: The most of a query file (or request body) that is read.
@@ -1647,25 +1650,54 @@ def _judge_gh_step(
     return []
 
 
+#: A ``body`` or ``title`` field whose whole value is what ``cat`` prints of one plain path,
+#: in double quotes: one word of data, whatever the file holds.
+_TEXT_FIELD_FROM_A_FILE: Final[re.Pattern[str]] = re.compile(
+    r"(?<=[ ])(?P<option>-f|-F|--field|--raw-field)[ ]+"
+    r"(?:(?P<name>body|title)=\"|\"(?P<quoted_name>body|title)=)"
+    r"\$\(cat[ ]+[A-Za-z0-9_./][A-Za-z0-9_./-]*\)\"(?=[ ;\n]|\Z)"
+)
+
+
+def _without_text_fields_from_files(command: str) -> str:
+    """``command`` with each :data:`_TEXT_FIELD_FROM_A_FILE` value replaced by a plain word.
+
+    Only one that starts outside quotes: inside another string its quotes would end that
+    string, and what the file holds would be split into words.
+    """
+    unquoted = mask_quoted(command, keep_double=False)
+
+    def plain(found: re.Match[str]) -> str:
+        option = found["option"]
+        if not unquoted.startswith(option, found.start()):
+            return found[0]
+        return f"{option} {found['name'] or found['quoted_name']}={MESSAGE_BODY_WORD}"
+
+    return _TEXT_FIELD_FROM_A_FILE.sub(plain, command)
+
+
 def _without_inert_text(command: str) -> str:
     """``command`` with the text the shell cannot execute taken out of it.
 
     That is the value of a ``git`` commit, tag or merge message that cannot substitute, the
     body, title and body-file path of a ``gh issue|pr`` comment, create or edit (same
-    condition), and the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
-    that is piped on to a shell, sits in a substitution or feeds an interpreter).
+    condition), the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
+    that is piped on to a shell, sits in a substitution or feeds an interpreter), and a text field
+    of ``gh api`` filled from a file.
     """
     stripped = strip_message_bodies(strip_unrun_heredoc_bodies(command, _TEXT_RECEIVERS))
-    return stripped.replace(f"<{MESSAGE_BODY_WORD}>", MESSAGE_BODY_WORD)
+    return _without_text_fields_from_files(
+        stripped.replace(f"<{MESSAGE_BODY_WORD}>", MESSAGE_BODY_WORD)
+    )
 
 
 def _is_plain_api_call(arguments: Sequence[str]) -> bool:
-    """Whether the words after ``gh`` are one of the two ``gh api`` calls that delete no branch.
+    """Whether the words after ``gh`` are a ``gh api`` call that deletes and moves no branch.
 
-    Either a GET (no method, no field and no input option) of any endpoint, or a DELETE
-    (``-X DELETE``) of a literal endpoint that is plainly not under ``git/refs`` or
-    ``branches`` and not GraphQL. Neither takes a field or an input option, names more than
-    one endpoint or holds a shell expansion.
+    Either a GET (no method, no field and no input option) of any endpoint, or a DELETE, or
+    a POST or PATCH with any field, of a literal endpoint that is plainly not under
+    ``git/refs`` or ``branches``, not a repository itself and not GraphQL. None takes an
+    input option, names more than one endpoint or holds a shell expansion.
     """
     if not arguments or arguments[0] != API or any(_unknown(word) for word in arguments):
         return False
@@ -1692,12 +1724,14 @@ def _is_plain_api_call(arguments: Sequence[str]) -> bool:
     if not methods and not fields:
         return True
     method = methods[0] if methods else "POST"
-    if fields and method != "POST":
+    if fields and method not in _FIELD_METHODS:
         return False
     if method == _DELETE_METHOD and _names_a_settings_part(positional[0]):
         # Removing a ruleset takes away the cover against force pushes and deletes (#1024).
         return False
-    return method in (_DELETE_METHOD, "POST") and _is_plainly_not_a_ref_endpoint(positional[0])
+    return method in (_DELETE_METHOD, *_FIELD_METHODS) and _is_plainly_not_a_ref_endpoint(
+        positional[0]
+    )
 
 
 def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
