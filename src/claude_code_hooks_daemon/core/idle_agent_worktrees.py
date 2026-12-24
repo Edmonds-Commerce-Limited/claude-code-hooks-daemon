@@ -41,9 +41,11 @@ from claude_code_hooks_daemon.core.branch_handover import (
     _last_touched,
     _live_holders,
 )
+from claude_code_hooks_daemon.core.half_removed_worktree import cut_off_worktrees
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,19 @@ def _held_live(
     return False
 
 
+def _open_pr_reason(
+    repo: Path, config: BranchesConfig, branch: str | None, head: str, keep: Collection[str]
+) -> str | None:
+    """Why an open pull request (``keep``: its branch names) holds the worktree, or None."""
+    if branch is not None and branch in keep:
+        return f"{branch} is the head or base of an open pull request"
+    for name in keep:
+        for ref in (f"{HEADS_PREFIX}{name}", f"{_REMOTES_PREFIX}{config.remote}/{name}"):
+            if _tip(repo, ref) == head:
+                return f"its HEAD is the tip of {name}, a branch of an open pull request"
+    return None
+
+
 def _keep_reason(
     repo: Path,
     config: BranchesConfig,
@@ -90,12 +105,9 @@ def _keep_reason(
     clock: float,
 ) -> str | None:
     """Why the worktree is kept before the holder check, or None."""
-    if branch is not None and branch in keep:
-        return f"{branch} is the head or base of an open pull request"
-    for name in keep:
-        for ref in (f"{HEADS_PREFIX}{name}", f"{_REMOTES_PREFIX}{config.remote}/{name}"):
-            if _tip(repo, ref) == head:
-                return f"its HEAD is the tip of {name}, a branch of an open pull request"
+    pull_request = _open_pr_reason(repo, config, branch, head, keep)
+    if pull_request is not None:
+        return pull_request
     from claude_code_hooks_daemon.core.merged_proof import live_refusal
 
     live = live_refusal(path, process_cwds)
@@ -121,6 +133,53 @@ def _history_reason(repo: Path, path: Path) -> tuple[str | None, bool]:
         repo, path, timeout=Timeout.GIT_CONTEXT, live_heads_fn=LiveReads(repo)
     )
     return reason, True
+
+
+def finish_cut_off_removals(
+    repo: Path, config: BranchesConfig, default: str, *, keep: Collection[str]
+) -> HandoverRemoval:
+    """Finish each worktree removal that was cut off part-way; keep the rest with a reason.
+
+    No other step reaches such a leftover: git calls it prunable, and its folder answers no
+    git question. The whole reap's checks decide; an open pull request or an active-wip
+    entry keeps its worktree here as in the other steps.
+    """
+    try:
+        found = cut_off_worktrees(repo)
+    except (RuntimeError, OSError) as exc:
+        log_and_continue(
+            logger, exc, reason="cut-off worktree removals could not be listed; none is finished"
+        )
+        found = ()
+    if not found:
+        return HandoverRemoval()
+    from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
+
+    (refusals,) = standard_refusals(repo, remote=config.remote)
+    reaper = AutomaticWholeReap(repo, config, default)
+    removed: list[Path] = []
+    kept: list[str] = []
+    whole: list[str] = []
+    waiting: list[Path] = []
+    for record in found:
+        path, branch = record.path, record.branch
+        reason = _open_pr_reason(repo, config, branch, str(record.head), keep)
+        if reason is None and branch is not None:
+            reason = refusals(branch)
+        if reason is None:
+            outcome = reaper.reap(path)
+            if outcome.removed:
+                removed.append(path)
+                whole.append(outcome.line)
+                continue
+            reason = outcome.line
+            if outcome.waits:
+                waiting.append(path)
+        kept.append(f"{path}: {reason}")
+        logger.info("cut-off worktree removal not finished %s", kept[-1])
+    return HandoverRemoval(
+        worktrees=tuple(removed), kept=tuple(kept), whole=tuple(whole), waiting=tuple(waiting)
+    )
 
 
 def reap_idle_agent_worktrees(
@@ -235,4 +294,4 @@ def reap_idle_agent_worktrees(
     )
 
 
-__all__ = ["HandoverReadError", "reap_idle_agent_worktrees"]
+__all__ = ["HandoverReadError", "finish_cut_off_removals", "reap_idle_agent_worktrees"]

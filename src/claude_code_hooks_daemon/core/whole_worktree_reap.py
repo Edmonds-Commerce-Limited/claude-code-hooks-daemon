@@ -11,7 +11,9 @@ The automatic cleanup calls the same reap for one worktree at a time
 (:class:`AutomaticWholeReap`), which prints nothing and leaves the branch to its caller.
 
 Every refusal is a verdict line (``KEEP``/``SKIPPED``) with its reason; nothing is moved before every
-check has passed. One flock per repository (in the git common dir) serialises runs.
+check has passed. A worktree whose removal was cut off part-way is judged by the same checks,
+read through its admin entry (:mod:`half_removed_worktree`), and then finished: its folder is
+deleted and its registration dropped. One flock per repository (in the git common dir) serialises runs.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -33,6 +36,13 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
+from claude_code_hooks_daemon.core.half_removed_worktree import (
+    HalfRemoved,
+    begin_removal,
+    clear_removal_mark,
+    find_half_removed,
+    other_side_reason,
+)
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     collect_mount_points,
@@ -63,7 +73,12 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.git_repo import (
+    GIT_TIMED_OUT,
+    parse_worktree_porcelain,
+    run_git,
+)
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 
 logger = logging.getLogger(__name__)
@@ -211,6 +226,11 @@ def current_worktree() -> Path | None:
     return Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
 
 
+def delete_tree(path: Path) -> None:
+    """Delete the folder at ``path``; links in it are removed, never followed."""
+    shutil.rmtree(path)
+
+
 @dataclass
 class _Walk:
     newest: float = 0.0
@@ -269,11 +289,21 @@ class WholeReap:
         self._proof_ref = f"{remote}/{base_branch}"
         self._proof_sha = ""
         self._table: tuple[ProcessCwds, OpenFiles] | None = None
+        #: The repository's main checkout (None for a bare one), from the last listing.
+        self._main: Path | None = None
+        #: The worktree being judged when its removal was cut off, else None.
+        self._half: HalfRemoved | None = None
 
     # ---- git ----------------------------------------------------------------------------
 
     def _git(self, cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
-        """``(returncode, stdout)`` of git run through the run seam."""
+        """``(returncode, stdout)`` of git run through the run seam.
+
+        In a half-removed worktree git is told the admin entry and the folder: on its own it
+        would answer for the checkout around it.
+        """
+        if self._half is not None and cwd == self._half.path:
+            args = (*self._half.git_args, *args)
         if timeout is None:
             result = self._seams.run_fn(cwd, *args)
         else:
@@ -345,13 +375,19 @@ class WholeReap:
             log_and_continue(logger, exc, reason=f"{path} could not be read, so it is kept")
             return WholeOutcome(f"it could not be read ({type(exc).__name__})")
 
+    def _classified(self, listing: str) -> list[ClassifiedWorktree]:
+        """Every linked worktree of a porcelain listing with its side; notes the main checkout."""
+        records = parse_worktree_porcelain(listing)
+        self._main = records[0].path if records and not records[0].bare else None
+        classified = classify_listing(records, self._common)
+        return [item for item in classified[1:] if not item.record.bare]
+
     def _listed(self, path: Path) -> tuple[ClassifiedWorktree, list[ClassifiedWorktree]]:
         """The live worktree git lists at ``path``, and every linked one."""
         code, listing = self._git(self._repo, "worktree", "list", "--porcelain")
         if code != 0:
             raise _Refusal("the worktrees could not be listed")
-        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
-        every = [item for item in classified[1:] if not item.record.bare]
+        every = self._classified(listing)
         wanted = os.path.realpath(path)
         for item in every:
             if os.path.realpath(item.record.path) == wanted:
@@ -386,8 +422,7 @@ class WholeReap:
         if code != 0:
             print("worktree-reap: the worktrees could not be listed; nothing was changed")
             return 1
-        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
-        every = [item for item in classified[1:] if not item.record.bare]
+        every = self._classified(listing)
         linked, ambiguous = self._selected(every)
         # The one fetch of the run, then the one read of the proof ref: every worktree is judged
         # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
@@ -441,8 +476,7 @@ class WholeReap:
         if code != 0 or code_list != 0 or not common_text.strip() or self._resolve_proof():
             return 0
         self._common = Path(common_text.strip())
-        classified = classify_listing(parse_worktree_porcelain(listing), self._common)
-        every = [item for item in classified[1:] if not item.record.bare]
+        every = self._classified(listing)
         reapable = 0
         for item in every:
             try:
@@ -503,9 +537,10 @@ class WholeReap:
     def _verdict(
         self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree], fetch_failure: str | None
     ) -> tuple[str, str]:
-        """``(KEEP|SKIPPED|REAPED, line)`` for one worktree."""
-        name = self._name_of(item)
+        """``(KEEP|SKIPPED|REAPED, line)`` for one worktree; one that cannot be read is kept."""
+        name = item.record.path.name
         try:
+            name = self._name_of(item)
             self._refuse_by_side(item, name)
             if fetch_failure is not None:
                 raise _Refusal(fetch_failure)
@@ -515,6 +550,10 @@ class WholeReap:
         except _Refusal as refusal:
             kind = "SKIPPED" if refusal.skipped else "KEEP"
             return kind, f"{kind:<7} {name}: {refusal.reason}"
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{name} could not be read, so it is kept")
+            why = f"it could not be read ({type(exc).__name__}: {exc.strerror})"
+        return "KEEP", f"{'KEEP':<7} {name}: {why}"
 
     def _refuse_by_side(self, item: ClassifiedWorktree, name: str) -> None:
         if item.side is WorktreeSide.FOREIGN_SIDE:
@@ -536,10 +575,57 @@ class WholeReap:
         if self._seams.before_reread_fn is not None:
             self._seams.before_reread_fn(path)
         self._reread(item, judged.tip)
-        code, _ = self._git(path, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE)
-        if code != 0:
-            raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved)")
-        return self._proof_line(item.record.branch, name, judged, moved, pins)
+        finishing = self._half is not None
+        self._remove(path, moved)
+        return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
+
+    def _remove(self, path: Path, moved: int) -> None:
+        """Delete the judged worktree at ``path`` and its registration, or say how far it got.
+
+        What a cut-off removal leaves is recognised by the next run, so its line says so.
+        """
+        entries = self._admin_entries(path)
+        admin = self._common / "worktrees" / entries[0] if len(entries) == 1 else None
+        if admin is not None:
+            begin_removal(admin, self._main)
+        if self._half is not None:
+            try:
+                delete_tree(path)
+            except OSError as exc:
+                raise _Refusal(
+                    f"half deleted: a file in it could not be deleted ({type(exc).__name__}: "
+                    f"{exc.strerror}); the next run tries again",
+                    waits=True,
+                ) from exc
+            self._half = None
+        why = self._drop(path)
+        if why is None:
+            return
+        if not os.path.lexists(path):
+            raise _Refusal(
+                f"its folder is deleted but its registration was not removed: {why}; the next run "
+                "finishes it",
+                waits=True,
+            )
+        if admin is not None:
+            if find_half_removed(path, admin, self._seams.run_fn) is not None:
+                raise _Refusal(f"half deleted: {why}; the next run finishes it", waits=True)
+            clear_removal_mark(admin)
+        raise _Refusal(f"removal failed after its scratch was moved ({moved} entries moved): {why}")
+
+    def _drop(self, path: Path) -> str | None:
+        """``git worktree remove`` of ``path``; None when it went, else why it did not.
+
+        It deletes the whole tree file by file, so its limit is the one sized for that.
+        """
+        limit = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
+        result = self._seams.run_fn(self._repo, "worktree", "remove", str(path), timeout=limit)
+        if result.returncode == 0:
+            return None
+        if result.returncode == GIT_TIMED_OUT:
+            return f"git worktree remove was stopped at its time limit of {limit:.0f} seconds"
+        said = " ".join(result.stderr.split())
+        return f"git worktree remove exited {result.returncode}" + (f" ({said})" if said else "")
 
     def _reap_gone(self, item: ClassifiedWorktree, name: str) -> str:
         """Remove the ONE registration whose directory is gone, when its HEAD has landed.
@@ -575,11 +661,11 @@ class WholeReap:
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
         pins = self._pin(admin, name)
         self._refuse_unpinned(path, gone=True)
-        code, _ = self._git(
-            self._repo, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE
-        )
-        if code != 0:
-            raise _Refusal(f"its directory is gone but its registration was not removed; {remove}")
+        why = self._drop(path)
+        if why is not None:
+            raise _Refusal(
+                f"its directory is gone but its registration was not removed: {why}; {remove}"
+            )
         parts = [
             f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
             f"with {remove}",
@@ -591,10 +677,19 @@ class WholeReap:
         return f"REAPED {name}: " + "; ".join(parts)
 
     def _proof_line(
-        self, branch: str | None, name: str, judged: _Judged, moved: int, pins: tuple[str, ...]
+        self,
+        branch: str | None,
+        name: str,
+        judged: _Judged,
+        moved: int,
+        pins: tuple[str, ...],
+        *,
+        finishing: bool,
     ) -> str:
         now = self._seams.now_fn()
         parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        if finishing:
+            parts.append("an earlier removal of it had been cut off and is now finished")
         if moved:
             due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + _DAY))
             noun = "entry" if moved == 1 else "entries"
@@ -636,6 +731,7 @@ class WholeReap:
     def _judge(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree]) -> _Judged:
         record = item.record
         path = record.path
+        self._half = None
         own = self._seams.own_worktree_fn()
         real_path = Path(os.path.realpath(path))
         if own is not None and path_is_relative_to(Path(os.path.realpath(own)), real_path):
@@ -646,19 +742,38 @@ class WholeReap:
             for other in linked
         ):
             raise _Refusal("a registered worktree inside it")
+        self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
         self._refuse_unlanded(path, tip)
-        self._refuse_changes(path)
+        ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
         scratch = self._walk_and_list(path)
         return _Judged(
             tip=tip,
             scratch=scratch,
-            ignored=self._count_ignored(path),
+            ignored=ignored,
             unreadable_fds=unreadable,
         )
+
+    def _half_removed(self, path: Path) -> HalfRemoved | None:
+        """What a cut-off removal left at ``path``, None for a whole worktree.
+
+        One that may be the other side's worktree is refused: without its ``.git`` file the
+        folder does not say whose it is.
+        """
+        entries = self._admin_entries(path)
+        if len(entries) != 1:
+            if os.path.lexists(path / ".git"):
+                return None
+            raise _Refusal("its .git is gone and no single admin entry names it")
+        half = find_half_removed(path, self._common / "worktrees" / entries[0], self._seams.run_fn)
+        if half is not None:
+            reason = other_side_reason(path, entries[0], self._main, self._common)
+            if reason is not None:
+                raise _Refusal(f"half deleted, and {reason}")
+        return half
 
     def _refuse_owned(self, item: ClassifiedWorktree) -> None:
         """Refuse a worktree that is git-locked or an agent's, both read now.
@@ -684,7 +799,8 @@ class WholeReap:
         grace_hours = self._branches.unstarted_grace_hours
         now = self._seams.now_fn()
         if branch is None:
-            if now - (path / ".git").stat().st_mtime < grace_hours * 3600:
+            made = path / ".git" if self._half is None else self._half.admin / "gitdir"
+            if now - made.stat().st_mtime < grace_hours * 3600:
                 raise _Refusal(
                     "detached and created within branches.unstarted_grace_hours", waits=True
                 )
@@ -741,15 +857,29 @@ class WholeReap:
         if code != 0:
             raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
 
-    def _refuse_changes(self, path: Path) -> None:
+    def _refuse_changes(self, path: Path) -> int:
+        """Refuse a worktree that holds work of its own; the number of its ignored files."""
+        if self._half is not None:
+            reason, ignored = self._half.files_left(self._seams.run_fn)
+            if reason is not None:
+                raise _Refusal(f"half deleted, and it still holds work or cannot be read: {reason}")
+            self._refuse_hidden_changes(path)
+            return ignored
         status = self._git_ok(path, "status", "--porcelain=v1", "--untracked-files=normal")
         for line in status.splitlines():
             if line[:2] == _UNTRACKED_CODE:
                 raise _Refusal(f"untracked file: {line[3:]}")
             raise _Refusal(f"uncommitted change: {line[3:]}")
+        self._refuse_hidden_changes(path)
+        return self._count_ignored(path)
+
+    def _refuse_hidden_changes(self, path: Path) -> None:
+        """Refuse an edit to a file whose index entry hides it from ``git status``."""
         for entry in filter(None, self._git_ok(path, "ls-files", "-v", "-z").split("\0")):
             tag, changed = entry[0], entry[2:]
             if not (tag.islower() or tag == "S"):
+                continue
+            if self._half is not None and not os.path.lexists(path / changed):
                 continue
             kind = "skip-worktree" if tag in "Ss" else "assume-unchanged"
             _, expected = self._git(path, "rev-parse", f"HEAD:{changed}")
@@ -849,7 +979,9 @@ class WholeReap:
         with os.scandir(directory) as entries:
             for entry in entries:
                 child = Path(entry.path)
-                walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
+                # Deleting a file touches its folder, so in a leftover only the files tell.
+                if self._half is None or not entry.is_dir(follow_symlinks=False):
+                    walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
                 relative = path_relative_to(child, root)
                 if self._seams.device_of_fn(child) != root_device:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
@@ -986,7 +1118,9 @@ class WholeReap:
         """Refuse a worktree whose own record still holds a commit alone after the pins.
 
         The pins cover the HEAD reflog. A per-worktree ref, or its reflog, can hold one too.
+        A half-removed worktree is read as a gone one: from its admin entry.
         """
+        gone = gone or self._half is not None
         judge = gone_unique_commit_reason if gone else unique_commit_reason
         lost = judge(
             self._repo, path, timeout=Timeout.GIT_WORKTREE, live_heads_fn=LiveReads(self._repo)
