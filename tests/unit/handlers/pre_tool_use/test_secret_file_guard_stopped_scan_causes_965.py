@@ -252,6 +252,10 @@ class TestARecursiveReadOfAVariable:
             'd=$(npm root -g)"/.."; grep -rn Word "$d"',
             'export GOPATH=$PWD/keys; d=$(go env GOPATH); grep -rn Word "$d"',
             "d=$(go env GOROOT); grep -rn Word $d",
+            'd=$(go env GOROOT); grep -rn Word "$d{root}"',
+            'd=$(go env GOROOT); grep -rn Word "${d}{root}/keys"',
+            'd=$(go env GOROOT); grep -rn Word "$d/."',
+            'd=$(npm root -g); cat "$d/x"; grep -rn Word',
         ],
     )
     def test_a_read_that_is_known_or_could_be_is_still_denied(

@@ -8,6 +8,7 @@ import pytest
 
 from claude_code_hooks_daemon.utils.unknown_output_names import (
     is_unknown_output,
+    root_without_output,
     unknown_output_names,
 )
 
@@ -129,10 +130,31 @@ def test_the_variable_or_a_plain_path_below_it_is_such_a_root(root: str) -> None
 
 @pytest.mark.parametrize(
     "root",
-    ["d", "$e", "$d/", "$d/..", "$d/../keys", "$d$d", "a/$d", "${d%x}", "$d/*", "$d/$e", "$da"],
+    [
+        "d",
+        "$e",
+        "$d/",
+        "$d/..",
+        "$d/.",
+        "$d/./x",
+        "$d/../keys",
+        "$d$d",
+        "a/$d",
+        "${d%x}",
+        "$d/*",
+        "$d/$e",
+        "$da",
+    ],
 )
 def test_any_other_root_is_not(root: str) -> None:
     assert not is_unknown_output(root, frozenset({"d"}))
+
+
+@pytest.mark.parametrize(
+    ("root", "expected"), [("$d", None), ("${d}", None), ("$d/x", "/x"), ("${d}/x/y", "/x/y")]
+)
+def test_without_output_the_path_below_is_absolute(root: str, expected: str | None) -> None:
+    assert root_without_output(root) == expected
 
 
 @pytest.mark.parametrize(
