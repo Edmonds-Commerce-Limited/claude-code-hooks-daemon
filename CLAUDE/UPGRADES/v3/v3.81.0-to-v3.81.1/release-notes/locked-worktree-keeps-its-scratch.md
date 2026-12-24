@@ -1,4 +1,7 @@
-# A locked worktree keeps its scratch
+# Callout: A locked worktree keeps its scratch
+
+**Plan**: none (GitHub #1145)
+**Audience**: operators
 
 From v3.81.0 the entries in `untracked/scratch` of every linked worktree move into the main checkout's 24-hour folder and are deleted 24 hours later. That included a worktree you had locked with `git worktree lock`, although the same release leaves a locked worktree itself alone (#1145).
 
