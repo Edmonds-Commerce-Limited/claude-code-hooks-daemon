@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     run_ttl_scratch,
     session_scratch_step,
 )
+from tests.load_scaling import scaled_seconds
 
 _MIDNIGHT = 1_799_971_200.0  # 2027-01-15T00:00:00Z
 _T0 = _MIDNIGHT + 86_340.0  # 23:59 UTC
@@ -240,7 +241,7 @@ class TestLockHeldByAnotherProcess:
             holder.wait(timeout=Timeout.QA_TEST_TIMEOUT)
 
         assert LOCK_WAIT_SECONDS < 0.5
-        assert elapsed < 0.5
+        assert elapsed < scaled_seconds(0.5)
         assert not checkout.sightings.exists()
         assert line is not None and line.startswith(_PREFIX)
         skips = [

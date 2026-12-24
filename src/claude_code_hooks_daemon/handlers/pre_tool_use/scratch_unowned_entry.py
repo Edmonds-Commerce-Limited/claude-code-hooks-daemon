@@ -345,7 +345,7 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         """The verdict on every write; a stray in only some of its places is advice."""
         verdict = _Verdict()
         cwd = hook_input.get(HookInputField.CWD)
-        session_id = hook_input.get("session_id")
+        session_id = hook_input.get(HookInputField.SESSION_ID)
         now = self._now()
         writes, unplaced = self._read(hook_input)
         for write in writes:

@@ -39,7 +39,7 @@ def test_it_says_what_the_migration_spares() -> None:
     text = _callout()
     assert "seen in the last 24 hours" in text
     assert "a process has its working directory inside" in text
-    assert "`.git`" in text
+    assert "holding a git repository" in text
 
 
 def test_it_names_the_verb_that_cleans_done_worktrees() -> None:

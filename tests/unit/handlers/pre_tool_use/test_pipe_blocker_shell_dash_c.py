@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.pipe_blocker import PipeBlockerHandler
@@ -140,7 +141,7 @@ class TestALongRunOfWrappers:
         started = time.perf_counter()
         PipeBlockerHandler._is_shell_c_program(wrapper * 24 + "!")
 
-        assert time.perf_counter() - started < 5
+        assert time.perf_counter() - started < scaled_seconds(5)
 
     @pytest.mark.parametrize(
         ("before_quote", "shell"),

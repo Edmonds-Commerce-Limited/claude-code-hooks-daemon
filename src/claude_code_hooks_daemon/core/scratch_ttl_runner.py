@@ -15,7 +15,6 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import os
 import threading
 import time
 from collections.abc import Callable
@@ -33,6 +32,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     sweep_scratch,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ def _write_schedule(record: Path, schedule: MigrationSchedule) -> str | None:
         "due_at": schedule.due_at,
         "done_at": schedule.done_at,
     }
-    partial = record.with_name(f".{record.name}.{os.getpid()}.tmp")
+    partial = unique_temp_path(record)
     try:
         record.parent.mkdir(parents=True, exist_ok=True)
         partial.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
@@ -251,7 +251,7 @@ def record_sighting(path: Path, session_id: str, *, now: float) -> tuple[str, ..
             seen = _read_sightings(path)
             seen[session_id] = now
             fresh = {s: at for s, at in seen.items() if now - at <= LIVE_SESSION_SECONDS}
-            partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            partial = unique_temp_path(path)
             partial.write_text(json.dumps(fresh, sort_keys=True) + "\n", encoding="utf-8")
             partial.replace(path)
     except OSError as exc:
