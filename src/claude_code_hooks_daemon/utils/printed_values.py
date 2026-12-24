@@ -165,20 +165,14 @@ def printed_value_spans(text: str) -> list[tuple[int, int]]:
     return sorted((start, end) for _, start, end in _printed_values(text))
 
 
-def values_put_to_use(before: str, after: str, added: str) -> str:
+def values_put_to_use(before: str, after: str) -> str:
     """The assignments whose value is only printed in ``before`` and used otherwise in ``after``.
 
-    ``before`` and ``after`` are a file around an edit that writes ``added``. A value that was
-    let pass as printed text is judged again, with ``added``, when the edit names its variable.
-    An edit that reaches it without its name (``set -a``, a sourced file) is a known limit, as is
-    a line added to the file by a Bash command.
+    ``before`` and ``after`` are a file around an edit. A value that was let pass as printed text
+    is judged again once an edit takes that reading away, wherever the edit is. A line added to
+    the file by a Bash command is a known limit.
     """
-    names = {found.group() for found in _NAME.finditer(added)}
-    was = {
-        (name, before[start - 1 : end + 1])
-        for name, start, end in _printed_values(before)
-        if name in names
-    }
+    was = {(name, before[start - 1 : end + 1]) for name, start, end in _printed_values(before)}
     if not was:
         return ""
     still = {(name, after[start - 1 : end + 1]) for name, start, end in _printed_values(after)}

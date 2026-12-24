@@ -14,11 +14,13 @@ function's arguments. The words returned are only ever judged in addition to the
 from __future__ import annotations
 
 import itertools
+import logging
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import (
     Heredoc,
@@ -26,6 +28,8 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     substitution_end,
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
+
+logger = logging.getLogger(__name__)
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 _NAME: Final = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -738,7 +742,14 @@ def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 
         for parts in reader.words:
             check_evaluation_deadline()
             words.update(dict.fromkeys(speller.word(parts)))
-    except _TooManyError:
+    except _TooManyError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the values make more words than are written out, so every value holding a "
+            "glob is reported as it stands and stays judged",
+            level=logging.DEBUG,
+        )
         words = dict.fromkeys(_glob_words_of(values))
     if second_shell and _depth < _MAX_SHELL_DEPTH:
         for body in [*reader.bodies, *reader.quoted]:

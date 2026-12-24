@@ -2803,8 +2803,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return found
         before, edited = around
         if found is None:
-            # A value let pass as printed text is judged again once an edit uses its variable.
-            values = values_put_to_use(before, edited, content)
+            # A value let pass as printed text is judged again once it is not only printed.
+            values = values_put_to_use(before, edited)
             return judge(values + content, is_whole=False) if values else None
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.

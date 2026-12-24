@@ -2005,7 +2005,8 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline", "|")
 #: An awk program given by file, or one that includes or loads a file, is not shown.
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
-)  #: Heads whose pattern operand is a regular expression, never a path.
+)
+#: Heads whose pattern operand is a regular expression, never a path.
 _REGEX_PATTERN_HEADS: Final[frozenset[str]] = _GREP_HEADS | frozenset({_RG_HEAD})
 _GIT_HEAD: Final[str] = "git"
 _FIND_HEAD: Final[str] = "find"
