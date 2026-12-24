@@ -18,6 +18,11 @@ _ = project
 _EVERYDAY = {
     "move-then-check-ignore": "mv a_dir b_dir && git check-ignore b_dir/x",
     "move-then-log": "mv a_dir b_dir && git log -1",
+    # `src` and `c` exist in the project: a move of a real folder is judged further (#1147).
+    "move-a-real-folder-then-log": "mv src moved && git log -1",
+    "move-a-real-folder-then-ls-files": "mv c moved && git ls-files",
+    "move-a-real-folder-then-check-ignore": "mv src moved && git check-ignore moved/m.py",
+    "move-a-real-folder-out-of-scratch": "mv src/ x/y/kept && git log -1 --oneline",
     "move-in-a-loop": "for s in a b; do mv scratch/$s kept/$s; done",
     "move-a-glob-then-find": "mv scratch/* kept/ && find kept -name '*.md'",
     "git-grep-in-a-loop": "for f in README.md NOTES.md; do git grep -n '' HEAD -- $f; done",
