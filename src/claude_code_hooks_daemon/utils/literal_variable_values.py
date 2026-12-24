@@ -31,7 +31,7 @@ _QUOTING: Final = str.maketrans("", "", "'\"")
 #: What may set a variable, split a value or change how text is read without this reader seeing it.
 _UNCERTAIN: Final = re.compile(
     r"\\|`|<<|\(\(|\(\s*\)|\$\[|\$'|\$\"|\$\{(?!" + _NAME + r"\})"
-    r"|\bprintf\s+-"
+    r"|\]\+?="
     r"|\b(?:IFS|read|readarray|mapfile|getopts|declare|typeset|local|export|readonly|unset|eval"
     r"|source|let|select|alias|trap|coproc|wait|function|case|enable)\b"
 )
@@ -41,6 +41,23 @@ _ASSIGNMENT: Final = re.compile(rf"({_NAME})=(.*)", re.DOTALL)
 _SETS_A_NAME: Final = re.compile(_NAME + r"(?:\[[^\]]*\])?\+?=")
 #: Any text that could give a name a value, wherever it stands.
 _GIVES_A_VALUE: Final = re.compile(rf"(?<![A-Za-z0-9_$])({_NAME})(?=\+?=|\[)")
+#: A name that stands as text, so not as ``$name``.
+_BARE_NAME: Final = re.compile(rf"(?<![A-Za-z0-9_$])(?<!\$\{{){_NAME}")
+#: Letters of options are no name bash could set.
+_OPTION: Final = re.compile(r"-[A-Za-z]+")
+#: A redirection that puts a file's number in a variable.
+_NUMBER_KEPT: Final = re.compile(r"\{.*\}", re.DOTALL)
+#: What lets bash make another word of one: a variable, braces or a glob.
+_MADE_LATER: Final = re.compile(r"[${*?\[]")
+#: A format of ``printf`` that sets the variable its argument names.
+_COUNTS: Final = re.compile(r"%[^%A-Za-z]*[hlLjztq]*n")
+_PRINTF: Final = "printf"
+_TIME: Final = "time"
+_COMPARES: Final = "[["
+_TESTS: Final = frozenset({_COMPARES, "[", "test"})
+_IS_SET: Final = "-v"
+#: Between these ``[[`` works out both sides as numbers, which may set a variable.
+_COMPARES_NUMBERS: Final = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 #: Variables bash sets by itself, so an assignment does not say what they hold.
 _KEPT_BY_BASH: Final = re.compile(
     r"_|S?RANDOM|SECONDS|LINENO|EPOCH\w+|(?:OLD)?PWD|DIRSTACK|GROUPS|FUNCNAME|E?UID|PPID|HISTCMD"
@@ -56,7 +73,7 @@ _SEQUENCE: Final = frozenset({";", "\n"})
 _LOOPS: Final = frozenset({"while", "until"})
 _OPENS_A_BRANCH: Final = frozenset({"if", "{"})
 _CLOSES_A_BRANCH: Final = frozenset({"fi", "}"})
-_BEFORE_COMMAND: Final = frozenset({"then", "else", "elif", "!", "time"})
+_BEFORE_COMMAND: Final = frozenset({"then", "else", "elif", "!", _TIME})
 #: A sourced file may set anything; the other two may be what sources it.
 _SOURCES: Final = frozenset({".", "command", "builtin"})
 _MOVES: Final = frozenset({"cd", "pushd", "popd"})
@@ -143,6 +160,11 @@ def _tokens(command: str) -> Iterator[_Token]:
                     raise _NotReadError
                 index = end
             index += 1
+        if index < len(command) and command[index] in "<>":
+            if command[start:index].isdigit():
+                continue  # the number of the file the redirection is for
+            if _NUMBER_KEPT.fullmatch(command, start, index) is not None:
+                raise _NotReadError
         yield _Token(command[start:index], start, is_word=True)
         if command.startswith("$(", index):
             index += 1
@@ -183,6 +205,7 @@ class _Reader:
     def run(self) -> dict[str, _Values]:
         """Read every token."""
         tokens = self._tokens
+        self._refuse_what_sets_a_name_unseen()
         index = 0
         at_command = True
         before = ";"  # the operator that ended the statement before this one
@@ -197,6 +220,10 @@ class _Reader:
                     self._open.append("(")
                 elif token.text == ")":
                     self._close("(")
+                    if index < len(tokens) and (
+                        tokens[index].is_word or tokens[index].text in _REDIRECTIONS
+                    ):
+                        raise _NotReadError  # `x=$(y) command`: its command is not looked at
                 if token.text != "\n" or at_command is False:
                     before = token.text  # a newline after `&&` does not end the statement
                 at_command = token.text != ")"
@@ -222,19 +249,77 @@ class _Reader:
                 at_command = False
             elif word in _BEFORE_COMMAND:
                 before = word
+                if word == _TIME and index < len(tokens) and tokens[index].text.startswith("-"):
+                    raise _NotReadError  # its option stands where the command is looked for
             elif _ASSIGNMENT.fullmatch(word) is not None:
                 index = self._assignments(index - 1, before)
-                at_command = False
+                # `x=1 command`, also with a redirection between them.
+                at_command = index < len(tokens) and (
+                    tokens[index].is_word or tokens[index].text in _REDIRECTIONS
+                )
+            elif _SETS_A_NAME.match(word) is not None:
+                continue  # `x+=1 command`
             else:
                 plain = word.translate(_QUOTING)
                 if plain in _SOURCES or (plain in _MOVES and self._in_a_loop()):
                     raise _NotReadError  # after a move a later pass starts somewhere else
-                if "/" not in plain and ("$" in plain or not plain):
+                if not plain or (
+                    plain not in _TESTS
+                    and _MADE_LATER.search(plain) is not None
+                    and ("/" not in plain or "{" in plain)
+                ):
                     raise _NotReadError  # a command the text does not name may be `read`
                 at_command = False
         if self._open:
             raise _NotReadError
         return self.names
+
+    def _refuse_what_sets_a_name_unseen(self) -> None:
+        """Give up on a ``printf`` or a test that may set a variable the text does not name."""
+        test = ""
+        for index, token in enumerate(self._tokens):
+            plain = token.text.translate(_QUOTING)
+            if not token.is_word:
+                if test != _COMPARES and token.text not in _REDIRECTIONS:
+                    test = ""
+                continue
+            if plain == _PRINTF:
+                form = self._tokens[index + 1] if index + 1 < len(self._tokens) else None
+                if form is None or not form.is_word:
+                    raise _NotReadError
+                text = form.text.translate(_QUOTING)
+                if (
+                    text.startswith("-")
+                    or _MADE_LATER.search(text) is not None
+                    or _COUNTS.search(text) is not None
+                ):
+                    raise _NotReadError
+            if plain in _TESTS:
+                test = plain
+            elif plain == "]]":
+                test = ""
+            elif (test and plain == _IS_SET) or (test == _COMPARES and plain in _COMPARES_NUMBERS):
+                raise _NotReadError
+
+    def names_set_elsewhere(self) -> set[str]:
+        """The names that stand as text where this reader did not read them being given a value.
+
+        Whatever sets a variable has to name it (``printf %n d``, ``[[ d++ -eq 0 ]]``), so a name
+        found only as ``$d`` and in its own assignments holds nothing else.
+        """
+        found: set[str] = set()
+        for token in self._tokens:
+            check_evaluation_deadline()
+            plain = token.text.translate(_QUOTING)
+            if not token.is_word or _OPTION.fullmatch(plain) is not None:
+                continue
+            for text in {token.text, plain}:
+                for match in _BARE_NAME.finditer(text):
+                    entry = self.names.get(match.group())
+                    if entry is None or (match.start() == 0 and token.start in entry.understood):
+                        continue
+                    found.add(match.group())
+        return found
 
     def _in_a_loop(self) -> bool:
         return any(isinstance(item, _Loop) or item in _LOOPS for item in self._open)
@@ -382,6 +467,8 @@ def _choices(command: str, reader: _Reader) -> dict[tuple[str, int], list[_Use]]
         entry = names.get(match.group(1))
         if entry is not None and match.start() not in entry.understood:
             entry.unknown = True
+    for name in reader.names_set_elsewhere():
+        names[name].unknown = True
     by_name: dict[str, list[_Use]] = {}
     all_uses = _uses(command)
     for use in all_uses:
