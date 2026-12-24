@@ -80,6 +80,8 @@ _MAX_COMBINATIONS: Final = 64
 #: Words and values written out for one text; past it every value is reported as it stands.
 _MAX_SPELLINGS: Final = 20_000
 _MAX_CHAIN: Final = 50
+#: Values one name is taken to hold at one place; past it an unknown one stands for the oldest.
+_MAX_HELD: Final = 8
 #: How many shells deep a quoted body is read.
 _MAX_SHELL_DEPTH: Final = 3
 
@@ -211,6 +213,9 @@ class _Reader:
         self._certain: set[str] = set()
         #: Names the command being read assigns.
         self._assigned: set[str] = set()
+        self._written: dict[str, list[list[_Part]]] = {}
+        #: The values each name may hold by now; an empty one while it may be unassigned.
+        self._held: dict[str, list[list[_Part]]] = {}
         self._nesting = 0
         #: The command being read follows ``&&``, ``||`` or ``|``.
         self._conditional = False
@@ -331,7 +336,9 @@ class _Reader:
         runs_here = condition or text[index] in ";\n"
         if kept and runs_here and not (self._nesting or frame.depth or self._conditional):
             self._certain |= self._assigned
+            self._held.update(self._written)
         self._assigned.clear()
+        self._written.clear()
         if text[index] in "&|":
             # The second `&` of `&&` is no end of its own; one `&` puts the command behind.
             self._conditional = condition or text[index] == "|" or self._conditional
@@ -451,6 +458,7 @@ class _Reader:
             self.quoted.append(_as_typed(parts))
         if frame.collects is not None:
             self.values.setdefault(frame.collects, []).append(parts)
+            self._hold(frame.collects, [parts])
             self._use(parts)
             return
         if self._assigns(parts, frame):
@@ -498,11 +506,26 @@ class _Reader:
         given = self.values.setdefault(name, [])
         value: list[_Part] = [_Text(first.text[assignment.end() :], quoted=first.quoted)]
         value += parts[parts.index(first) + 1 :]
-        if assignment.group(2) and given:
-            before = given[-1] if len(given[-1]) <= _MAX_COMBINATIONS else [_UNKNOWN_PART]
-            value = [*before, *value]
-        given.append(value)
+        if assignment.group(2):
+            value = [_Reference(name, expands=False), *value]
+        written = [value]
+        if any(_is_plain_use(part, name) for part in value):
+            # The value is built from the name's own: from each it may hold by now.
+            held = self._held.get(name, [[]])
+            written = [_with_own_value(value, name, before) for before in held]
+        given += written
+        self._written[name] = written
+        self._hold(name, written)
         return True
+
+    def _hold(self, name: str, values: list[list[_Part]]) -> None:
+        """Note that ``name`` may hold ``values`` from here on, besides what it held."""
+        held = [*self._held.get(name, [[]]), *values]
+        if len(held) > _MAX_HELD:
+            # An unknown value stands for those left out; the empty one is kept.
+            unset: list[list[_Part]] = [[]] if [] in held else []
+            held = [*unset, [_UNKNOWN_PART], *held[2 - _MAX_HELD :]]
+        self._held[name] = held
 
     def _use(self, parts: list[_Part]) -> None:
         if any(isinstance(part, _Reference) and part.expands for part in parts):
@@ -514,6 +537,21 @@ class _Reader:
         while self._next_span < len(spans) and spans[self._next_span][1] <= index:
             self._next_span += 1
         return self._next_span < len(spans) and spans[self._next_span][0] <= index
+
+
+def _is_plain_use(part: _Part, name: str) -> bool:
+    """Whether ``part`` is ``$name`` or ``${name}``, with no operator."""
+    return isinstance(part, _Reference) and part.name == name and not part.operator
+
+
+def _with_own_value(value: list[_Part], name: str, before: list[_Part]) -> list[_Part]:
+    """``value`` with each ``$name`` in it replaced by ``before``, its value until now."""
+    if len(before) > _MAX_COMBINATIONS:
+        before = [_UNKNOWN_PART]
+    written: list[_Part] = []
+    for part in value:
+        written += before if _is_plain_use(part, name) else [part]
+    return written if len(written) <= 2 * _MAX_COMBINATIONS else [_UNKNOWN_PART, *value]
 
 
 def _as_typed(parts: Iterable[_Part]) -> str:
