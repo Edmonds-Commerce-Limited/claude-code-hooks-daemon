@@ -73,6 +73,7 @@ SPELLED = {
     "program below the value": ("d=a; ./$d/x ./$d/*", ["d=a; ./a/x ./a/*"]),
     "same letter as an option": ("d=a; ls -d ./$d/*", ["d=a; ls -d ./a/*"]),
     "after a redirection with a number": ("d=a; ls ./$d/* 2>f", ["d=a; ls ./a/* 2>f"]),
+    "after a file opened both ways": ("d=a; ls ./$d/* <>f", ["d=a; ls ./a/* <>f"]),
     "beside a printed text": (
         "d=a; printf '%s ' $d; ls ./$d/*",
         ["d=a; printf '%s ' a; ls ./a/*"],
@@ -135,6 +136,10 @@ UNKNOWN = {
     "sourced file after a substitution": "d=a; X=$(y) . ./x; ls ./$d/*",
     "sourced file after a substitution with more": "d=a; X=$(y)z . ./x; ls ./$d/*",
     "sourced file after a redirection with a number": "d=a; 2>f . ./x; ls ./$d/*",
+    "sourced file after a file opened both ways": "d=a; <>f . ./x; ls ./$d/*",
+    "sourced file after a numbered file opened both ways": "d=a; 1<>f . ./x; ls ./$d/*",
+    "sourced file after a variable and a file opened both ways": ("d=a; X=1 <>f . ./x; ls ./$d/*"),
+    "redirection without a word": "d=a; > < f; ls ./$d/*",
     "sourced file after an option of time": "d=a; time -p . ./x; ls ./$d/*",
     "sourced through a builtin after a variable": "d=a; X=1 command . ./x; ls ./$d/*",
     "sourced by braces": "d=a; {.,./x}; ls ./$d/*",
