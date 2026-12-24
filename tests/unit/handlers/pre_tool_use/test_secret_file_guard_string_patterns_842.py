@@ -55,6 +55,10 @@ MATCHED_AGAINST_A_STRING = {
     "test-regex": "[[ $b =~ ^(a|b)*$ ]] && echo y\n",
     "test-in-an-if": "if [[ $b == * ]]; then echo y; fi\n",
     "test-negated": "if ! [[ $b == * ]]; then echo y; fi\n",
+    "escaped-blank-before-the-star": ('stops() { [[ "$(live_facts)" != *stops=[01]\\ * ]]; }\n'),
+    "alternatives-with-blanks": (
+        'case "${1:-}" in lease | abort | abort-run) ;; *) return 1 ;; esac\n'
+    ),
     "beside-a-second-shell": (
         'case "$1" in a) flock l true;; *) ssh h true;; esac\n[[ "$b" == *"f"* ]] && echo y\n'
     ),
