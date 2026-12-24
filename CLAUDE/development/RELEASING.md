@@ -1126,6 +1126,12 @@ limit to get a verdict.
 ANY non-zero exit = ABORT: 1 means the start got slower than the previous release (find the commit that added the cost;
 do not raise the margin to pass), 2 means the measurement itself failed, 3 means the host was too loaded to measure.
 
+The check may also run as the `Start-up budget` job of `.github/workflows/release-gate.yml`, which runs the same script
+alone on a runner for the release pull request. The gate is passed when that job is green on the recorded head, or when
+the script exits 0 on a quiet host. `Release gate` does not include that job, so read it by name. A job that ends NOT
+MEASURED gives no verdict. Re-run a job that exits 1 once; a second exit 1, or an exit 1 on a quiet host, is a
+regression. Record the numbers of every run in the pull request.
+
 It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken per side.
 It measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
 are in [../Performance/README.md](../Performance/README.md#start-up-budget).
