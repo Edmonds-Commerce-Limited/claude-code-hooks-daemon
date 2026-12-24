@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import (
@@ -159,12 +160,17 @@ class TestNestingDepth:
         assert decision is Decision.ALLOW
         assert "the command reached a size limit" in said
 
-    @pytest.mark.parametrize("levels", [1, 2, 3, 4, 5, 6, 7, 8])
-    def test_a_nested_directory_change_and_read_is_denied_at_any_depth(
+    @pytest.mark.parametrize("levels", [1, 2, 3, 4])
+    def test_a_nested_directory_change_and_read_is_denied(
         self, project: Project, levels: int
     ) -> None:
         command = _nested("env -C inner cat rel", levels)
         assert _bash_decision(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("levels", [5, 6, 7, 8])
+    def test_one_nested_too_deep_to_read_warns(self, project: Project, levels: int) -> None:
+        command = _nested("env -C inner cat rel", levels)
+        warning_for(SecretFileGuardHandler(), _bash(command, project.root))
 
     @pytest.mark.parametrize("levels", [1, 2, 6, 8])
     def test_a_nested_command_that_reads_nothing_is_still_allowed(
@@ -174,16 +180,16 @@ class TestNestingDepth:
 
 
 class TestPlacementStat:
-    """N663: a word the kernel opens but the guard cannot place is denied."""
+    """N663: a word the kernel opens but the guard cannot place warns."""
 
     @pytest.mark.parametrize("hops", [448, 449, 450])
-    def test_a_word_that_fits_path_max_only_relative_to_the_project_is_denied(
+    def test_a_word_that_fits_path_max_only_relative_to_the_project_warns(
         self, project: Project, hops: int
     ) -> None:
         word = "plain/../" * hops + "flink"
         joined = f"{project.root}/{word}"
         assert len(word.encode()) < _PATH_MAX <= len(joined.encode())
-        assert _bash_decision(project, f"cat {word}") is Decision.DENY
+        warning_for(SecretFileGuardHandler(), _bash(f"cat {word}", project.root))
 
     def test_a_long_word_that_is_no_path_is_allowed(self, project: Project) -> None:
         assert _bash_decision(project, "echo " + "x" * 5000) is Decision.ALLOW
@@ -199,7 +205,7 @@ class TestPlacementStat:
 
 
 class TestProcSelf:
-    """N668: a path through the daemon's own /proc/self cannot be placed, so it is denied."""
+    """N668: a path through the daemon's own /proc/self cannot be placed, so it warns."""
 
     @pytest.mark.parametrize(
         "command",
@@ -214,20 +220,29 @@ class TestProcSelf:
             "cd /proc && cat self/cwd/flink",
         ],
     )
-    def test_a_word_through_proc_self_is_denied(self, project: Project, command: str) -> None:
-        assert _bash_decision(project, command) is Decision.DENY
+    def test_a_word_through_proc_self_warns(self, project: Project, command: str) -> None:
+        warning_for(SecretFileGuardHandler(), _bash(command, project.root))
 
-    def test_the_read_tool_through_proc_self_is_denied(self, project: Project) -> None:
+    def test_the_read_tool_through_proc_self_warns(self, project: Project) -> None:
         hook_input = {"tool_name": "Read", "tool_input": {"file_path": "/proc/self/cwd/flink"}}
+        warning_for(SecretFileGuardHandler(), hook_input)
+
+    @pytest.mark.parametrize("tool", ["Read", "Grep"])
+    def test_a_protected_name_through_proc_self_is_denied(
+        self, project: Project, tool: str
+    ) -> None:
+        path = f"/proc/self/cwd/own/{_PROTECTED}"
+        given = {"file_path": path} if tool == "Read" else {"pattern": "x", "path": path}
+        hook_input = {"tool_name": tool, "tool_input": given, "cwd": str(project.root)}
         assert _decision(hook_input) is Decision.DENY
 
-    def test_the_grep_tool_through_proc_self_is_denied(self, project: Project) -> None:
+    def test_the_grep_tool_through_proc_self_warns(self, project: Project) -> None:
         hook_input = {
             "tool_name": "Grep",
             "tool_input": {"pattern": "x", "path": "/proc/self/cwd/olink"},
             "cwd": str(project.root),
         }
-        assert _decision(hook_input) is Decision.DENY
+        warning_for(SecretFileGuardHandler(), hook_input)
 
     @pytest.mark.parametrize(
         "command",
@@ -250,13 +265,12 @@ class TestProcSelf:
             "cat /proc/self/status/../cwd/flink",
             "cat /proc/self/task/1/cwd/flink",
             "cd /proc/self && cat cwd/flink",
-            "cd /proc/self/root && cat flink",
         ],
     )
-    def test_a_link_bearing_or_unnamed_proc_self_path_is_denied(
+    def test_a_link_bearing_or_unnamed_proc_self_path_warns(
         self, project: Project, command: str
     ) -> None:
-        assert _bash_decision(project, command) is Decision.DENY
+        warning_for(SecretFileGuardHandler(), _bash(command, project.root))
 
     def test_a_proc_path_that_is_not_self_is_allowed(self, project: Project) -> None:
         assert _bash_decision(project, "cat /proc/version") is Decision.ALLOW
@@ -294,14 +308,23 @@ class TestProcSelf:
             "tee {root}/n.md {root}/x.sh <<'EOF'\ncat {self}/cwd/flink\nEOF\n",
             "cat /proc/se'lf'/cwd/flink",
             "ansible-playbook --vault-password-file {self}/cwd/flink site.yml",
-            "cat {self}/cwd/own/{protected}",
         ],
     )
-    def test_a_view_in_a_read_position_beside_an_exempt_shape_is_still_denied(
+    def test_a_view_in_a_read_position_beside_an_exempt_shape_warns(
         self, project: Project, command: str
     ) -> None:
-        """Near misses for F2: each opens the view, so each stays denied."""
-        assert _bash_decision(project, _views(command, project.root)) is Decision.DENY
+        """Near misses for F2: each opens the view, so none passes in silence."""
+        hook_input = _bash(_views(command, project.root), project.root)
+        warning_for(SecretFileGuardHandler(), hook_input)
+
+    def test_a_link_named_after_a_move_through_a_view_is_denied(self, project: Project) -> None:
+        """The project holds a link of that name to a protected file, so the name says it."""
+        command = "cd /proc/self/root && cat flink"
+        assert _bash_decision(project, command) is Decision.DENY
+
+    def test_a_protected_name_behind_a_view_is_denied(self, project: Project) -> None:
+        command = _views("cat {self}/cwd/own/{protected}", project.root)
+        assert _bash_decision(project, command) is Decision.DENY
 
     @pytest.mark.parametrize("view", ["{self}/cwd/flink", "{fd}/0"])
     @pytest.mark.parametrize(
@@ -311,7 +334,7 @@ class TestProcSelf:
             ". ./n.md",
             "sh n.m?",
             "sh n.*",
-            "cp n.m? r.sh; . ./r.sh",
+            "cp n.md r.sh; . ./r.sh",
             "bash $(ls -t | sort -r)",
             "for f in $(ls); do bash $f; done",
             # Doubled braces: the command passes through ``str.format`` in ``_views``.
@@ -321,12 +344,12 @@ class TestProcSelf:
             "bash ${{f}}d",
         ],
     )
-    def test_a_markdown_body_the_command_then_runs_is_still_denied(
+    def test_a_markdown_body_the_command_then_runs_warns(
         self, project: Project, view: str, runner: str
     ) -> None:
         """F2 near miss: a ``.md`` body named again (or by a glob) may be run, so it is judged."""
         command = _views(f"cat > n.md <<'EOF'\ncat {view}\nEOF\n{runner}")
-        assert _bash_decision(project, command) is Decision.DENY
+        warning_for(SecretFileGuardHandler(), _bash(command, project.root))
 
 
 def test_a_view_is_never_confirmed_encrypted(project: Project) -> None:

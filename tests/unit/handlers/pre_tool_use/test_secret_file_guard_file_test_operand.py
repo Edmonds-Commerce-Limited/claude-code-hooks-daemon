@@ -22,6 +22,7 @@ import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
+from tests.not_judged import warning_for
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, scaling_ratio
 
 from claude_code_hooks_daemon.core import Decision
@@ -97,8 +98,17 @@ def _decide(root: Path, tool_name: str, tool_input: dict[str, Any]) -> Decision:
     return result.decision
 
 
+#: What the warning for a call that was not judged in full says.
+_NOT_JUDGED = "Not judged"
+
+
 def _bash(root: Path, command: str) -> Decision:
     return _decide(root, "Bash", {"command": command})
+
+
+def _bash_warning(root: Path, command: str) -> str:
+    call = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(root)}
+    return warning_for(SecretFileGuardHandler(), call)
 
 
 def _write(root: Path, content: str) -> Decision:
@@ -506,41 +516,44 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the input"
 
     @pytest.mark.parametrize(
-        ("heads", "decision"),
-        [(50, Decision.ALLOW), (500, Decision.DENY)],
+        ("heads", "warning"),
+        [(50, None), (500, _NOT_JUDGED)],
         ids=["within the span nesting bound", "past it"],
     )
     def test_the_guard_decides_a_shared_closer_command_quickly(
-        self, project: Path, heads: int, decision: Decision
+        self, project: Path, heads: int, warning: str | None
     ) -> None:
         """The quoted word is re-read as a command once its quotes are
-        removed; past the span scanner's nesting bound that read is denied
-        as unresolved (issue 479, PR 482 review)."""
+        removed; past the span scanner's nesting bound that read is a doubt,
+        which warns (issue 479, PR 482 review, GitHub #1075)."""
         command = "echo '" + "${a=x" * heads + "}'"
         started = time.perf_counter()
-        assert _bash(project, command) is decision
+        if warning is None:
+            assert _bash(project, command) is Decision.ALLOW
+        else:
+            assert warning in _bash_warning(project, command)
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
-    def test_deeply_nested_words_past_the_bound_fail_closed(self, project: Path) -> None:
+    def test_deeply_nested_words_past_the_bound_warn(self, project: Path) -> None:
         depth = 1000
         command = "echo " + "${a:-" * depth + "x" + "}" * depth
         started = time.perf_counter()
-        assert _bash(project, command) is Decision.DENY
+        assert _NOT_JUDGED in _bash_warning(project, command)
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
     # `$(` is left out: its nesting meets the older nested-command depth cap
     # (`_MAX_NESTED_SHELL_DEPTH`) long before this bound.
     @pytest.mark.parametrize("opening", ["${a=x", '"${a='])
-    def test_a_deep_opening_run_is_denied_not_allowed_on_an_error(
+    def test_a_deep_opening_run_warns_and_is_not_an_error(
         self, project: Path, opening: str
     ) -> None:
         """Issue 479: the brace-word scan overflowed Python's recursion limit
         at about 500 openings, and the guard's catch-all allowed with an
-        advisory. Past the span scanner's depth bound the command is denied
-        as unresolved, whatever it reads."""
+        advisory. Past the span scanner's depth bound the command is a doubt,
+        and the warning says so."""
         started = time.perf_counter()
         with patch.object(guard_module.logger, "exception") as logged_an_error:
-            assert _bash(project, opening * 600 + "; cat README.md") is Decision.DENY
+            assert _NOT_JUDGED in _bash_warning(project, opening * 600 + "; cat README.md")
         logged_an_error.assert_not_called()
         assert time.perf_counter() - started < scaled_seconds(2.0)
 

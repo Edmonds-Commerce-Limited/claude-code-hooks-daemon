@@ -1,12 +1,9 @@
 """A git command that reads no tree is not a reader after a computed cd (Plan 00623).
 
-After a move the guard cannot place (`cd -`), every directory link in the
-project is read as a root by any command that could read a tree, and an
-unfinished link scan denies such a command outright. `git` counted as such a
-command whatever its subcommand, so `cd - && git commit -m x` was denied in any
-project holding a directory link to a protected file (playbook probes
-#350/#351). Only `git grep` recurses a tree; `git commit` and `git status`
-read the index and lstat the work tree, never through a link.
+After a move the guard cannot place (`cd -`), any command that could read a
+tree is a doubt and warns. Only `git grep` recurses a tree; `git commit` and
+`git status` read the index and lstat the work tree, never through a link, so
+they pass without a warning (playbook probes #350/#351).
 
 A subcommand the guard cannot read literally (an expansion, a `-c` that may
 define an alias or move the work tree) stays a possible reader.
@@ -26,6 +23,7 @@ from unittest.mock import patch
 import pytest
 from tests.indexed_project import index_project
 from tests.link_scan_stops import stop_on_unlisted
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -94,7 +92,6 @@ READERS = [
     "cd - && git $(echo grep) x",
     "cd - && git -c alias.s=grep s x",
     "cd - && git --config-env=alias.s=V s x",
-    "cd - && git commit -F sub/dl/" + _PROTECTED,
 ]
 
 
@@ -156,6 +153,16 @@ def _decision(project: Project, command: str) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def _warning(project: Project, command: str) -> str:
+    """The warning for a command the guard could not judge; fails on any other verdict."""
+    hook_input = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    return warning_for(SecretFileGuardHandler(), hook_input)
+
+
 @pytest.mark.parametrize("command", NOT_READERS)
 def test_a_git_command_that_reads_no_tree_is_allowed_after_a_computed_cd(
     project: Project, command: str
@@ -174,19 +181,23 @@ def test_a_git_command_that_reads_no_tree_is_no_search_while_the_scan_is_unfinis
 
 
 @pytest.mark.parametrize("command", READERS)
-def test_a_possible_reader_after_a_computed_cd_is_still_denied(
-    project: Project, command: str
-) -> None:
+def test_a_possible_reader_after_a_computed_cd_warns(project: Project, command: str) -> None:
     _built(project)
+    _warning(project, command)
+
+
+def test_a_protected_name_after_a_computed_cd_is_denied(project: Project) -> None:
+    _built(project)
+    command = "cd - && git commit -F sub/dl/" + _PROTECTED
     assert _decision(project, command) is Decision.DENY
 
 
 @pytest.mark.parametrize("command", HIDDEN_DIFF_OPTIONS)
-def test_a_git_command_that_may_print_a_diff_is_denied_after_a_computed_cd(
+def test_a_git_command_that_may_print_a_diff_warns_after_a_computed_cd(
     project: Project, command: str
 ) -> None:
     _built(project)
-    assert _decision(project, command) is Decision.DENY
+    _warning(project, command)
 
 
 @pytest.mark.parametrize("command", HIDDEN_DIFF_OPTIONS)

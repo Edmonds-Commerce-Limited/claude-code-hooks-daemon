@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -329,9 +330,7 @@ class TestDirectoryStackTildes:
             "grep -r hello ~+/sub",
             "cd sub && git -C ~+ grep --no-index -e hello",
             "cd deep && git -C ~+ grep --no-index -e .",
-            # A tilde reached through a `cd`, a pathspec or an unknown user fails closed too.
-            "cd ~- && grep -r . deep",
-            "pushd ~-/deep && git grep --no-index -e .",
+            # A tilde reached through a pathspec or an unknown user fails closed too.
             "git grep --no-index -e . -- ~-/deep",
             "git grep --no-index -e . ~+/deep",
             "git -C ~nosuchuser0618 grep --no-index -e .",
@@ -340,6 +339,15 @@ class TestDirectoryStackTildes:
     )
     def test_every_shell_state_tilde_fails_closed(self, repo: Path, command: str) -> None:
         assert _verdict(repo, command) is Decision.DENY, command
+
+    @pytest.mark.parametrize(
+        "command", ["cd ~- && grep -r . deep", "pushd ~-/deep && git grep --no-index -e ."]
+    )
+    def test_a_search_after_a_move_to_the_previous_folder_warns(
+        self, repo: Path, command: str
+    ) -> None:
+        hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
+        warning_for(SecretFileGuardHandler(), hook_input)
 
     def test_a_cd_tilde_does_not_deny_a_command_that_reads_nothing(self, repo: Path) -> None:
         assert _verdict(repo, "cd ~- && echo hi") is Decision.ALLOW

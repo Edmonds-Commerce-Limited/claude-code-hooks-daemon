@@ -29,6 +29,7 @@ from tests.evaluation_deadlines import (
     restore_production_deadlines,
 )
 from tests.load_scaling import scaled_cpu_seconds
+from tests.not_judged import warning_for
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, counted_ratio, scaling_ratio
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots import (
     _CD,
@@ -42,6 +43,9 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_scan_timeout_warns 
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
 from claude_code_hooks_daemon.utils import recursive_search
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.resolution_failure import UncertainReadRootError
@@ -137,13 +141,20 @@ def test_a_reader_among_many_handed_words_is_denied_quickly(project: Path, build
         "bash -c 'shift; \"$@\"' _ a grep -R foo x",
         "bash -c '\"${@:2}\"' _ a grep -R foo x",
         "bash -c '$2 $3 $4 $5' _ a grep -R foo x",
-        "bash -c 'shift; \"$@\"' _ " + _words(300),
     ],
 )
 def test_a_body_that_may_shift_its_handed_words_is_judged_from_every_position(
     project: Path, command: str
 ) -> None:
     assert _judged_within_the_hook_budget(command, project) == Decision.DENY
+
+
+def test_a_body_handed_too_many_words_to_place_warns(project: Path) -> None:
+    """GitHub #1075: no word names a protected file, so what the body reads is a doubt."""
+    command = "bash -c 'shift; \"$@\"' _ " + _words(300)
+    assert _judged_within_the_hook_budget(command, project) == Decision.ALLOW
+    hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(project)}
+    warning_for(SecretFileGuardHandler(), hook_input)
 
 
 _CDPATH_CHAINS: list[tuple[Builder, int]] = [

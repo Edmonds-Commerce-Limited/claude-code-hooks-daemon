@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -244,6 +245,15 @@ class TestARecursiveReadOfAVariable:
             "bash -c 'for d in sub keys; do grep -rn Word \"$d\"; done'",
             'd=$(npm root -g); grep -rn Word "$d" keys',
             f'd=$(npm root -g); grep -rn Word "$d"; cat keys/{_PROTECTED}',
+            'd=$(npm root -g); cat "$d/x"; grep -rn Word',
+        ],
+    )
+    def test_a_read_that_is_known_is_still_denied(self, root: Path, command: str) -> None:
+        assert _judge(root, command.replace("{root}", str(root)))[0] is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
             'd=$(echo keys); grep -rn Word "$d"',
             'd=$(npm root -g); d=keys; grep -rn Word "$d"',
             'd=$(npm root -g); grep -rn Word "$d/../keys"',
@@ -255,10 +265,15 @@ class TestARecursiveReadOfAVariable:
             'd=$(go env GOROOT); grep -rn Word "$d{root}"',
             'd=$(go env GOROOT); grep -rn Word "${d}{root}/keys"',
             'd=$(go env GOROOT); grep -rn Word "$d/."',
-            'd=$(npm root -g); cat "$d/x"; grep -rn Word',
         ],
     )
-    def test_a_read_that_is_known_or_could_be_is_still_denied(
-        self, root: Path, command: str
-    ) -> None:
-        assert _judge(root, command.replace("{root}", str(root)))[0] is Decision.DENY
+    def test_a_read_only_the_shell_can_place_warns(self, root: Path, command: str) -> None:
+        """GitHub #1075: whatever command gives the value, it is the same doubt."""
+        warning_for(
+            SecretFileGuardHandler(),
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": command.replace("{root}", str(root))},
+                "cwd": str(root),
+            },
+        )

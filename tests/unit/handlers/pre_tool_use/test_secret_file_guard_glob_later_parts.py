@@ -30,6 +30,7 @@ import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_cpu_seconds
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -116,6 +117,12 @@ def _write(content: str, cwd: Path) -> Decision:
 
 def _both(command: str, cwd: Path) -> tuple[Decision, Decision]:
     return _bash(command, cwd), _write(f"{_SHEBANG}{command}\n", cwd)
+
+
+def _assert_bash_warns(command: str, cwd: Path) -> None:
+    """A command the guard could not finish judging is ALLOWED, with a warning."""
+    hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    warning_for(SecretFileGuardHandler(), hook_input)
 
 
 def _assert_write_warns(content: str, cwd: Path, reason: str) -> None:
@@ -240,17 +247,15 @@ def test_a_quoted_glob_is_a_literal_and_allowed(project: Project) -> None:
     assert _both("cat 'kit/*/late'", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
 
-class TestFailsClosed:
-    """An expansion that cannot finish is a finding, never "no match"."""
+class TestAnUnfinishedExpansion:
+    """An expansion that cannot finish is a doubt that warns, never "no match"."""
 
-    def test_more_linked_matches_than_the_cap_is_denied_on_bash_and_warns_on_write(
-        self, project: Project
-    ) -> None:
+    def test_more_linked_matches_than_the_cap_warns_on_both_routes(self, project: Project) -> None:
         for number in range(4):
             (project.root / "many" / f"d{number}").mkdir(parents=True)
             (project.root / "many" / f"d{number}" / "x.txt").symlink_to(project.root / "r.md")
         with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 2):
-            assert _bash("cat many/*/x.txt", project.root) is Decision.DENY
+            _assert_bash_warns("cat many/*/x.txt", project.root)
             _assert_write_warns(
                 f"{_SHEBANG}cat many/*/x.txt\n", project.root, "placing its words raised an error"
             )
@@ -292,25 +297,23 @@ class TestFailsClosed:
         assert str(hidden / "late") not in narrow.value
         assert _bash("shopt -s dotglob; cat kit/*/late", project.root) is Decision.DENY
 
-    def test_more_listings_than_the_cap_is_denied_on_bash_and_warns_on_write(
-        self, project: Project
-    ) -> None:
+    def test_more_listings_than_the_cap_warns_on_both_routes(self, project: Project) -> None:
         for number in range(4):
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_LISTING_CAP", 2):
-            assert _bash("cat wide/*/*/x", project.root) is Decision.DENY
+            _assert_bash_warns("cat wide/*/*/x", project.root)
             _assert_write_warns(
                 f"{_SHEBANG}cat wide/*/*/x\n", project.root, "placing its words raised an error"
             )
         assert _both("cat wide/*/*/x", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
-    def test_more_paths_in_one_step_than_the_frontier_cap_warns_on_write_and_denies_bash(
+    def test_more_paths_in_one_step_than_the_frontier_cap_warns_on_both_routes(
         self, project: Project
     ) -> None:
         for number in range(4):
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_WORD_FRONTIER_CAP", 2):
-            assert _bash("cat wide/*/x", project.root) is Decision.DENY
+            _assert_bash_warns("cat wide/*/x", project.root)
             _assert_write_warns(
                 f"{_SHEBANG}cat wide/*/x\n", project.root, "placing its words raised an error"
             )
@@ -420,7 +423,7 @@ class TestShapesTheMatcherMustNotNarrow:
         assert globbed == literal
 
 
-class TestUnreadableIsAFinding:
+class TestUnreadableIsADoubt:
     def test_an_unlistable_directory_stops_the_expansion(self, project: Project) -> None:
         real_scandir = os.scandir
         refused = str(project.kit / "bin")
@@ -436,7 +439,7 @@ class TestUnreadableIsAFinding:
                 f"{_SHEBANG}cat kit/bin/l*\n", project.root, "placing its words raised an error"
             )
             with patch.object(SecretFileGuardHandler, "_index", return_value=None):
-                assert _bash("cat kit/bin/l*", project.root) is Decision.DENY
+                _assert_bash_warns("cat kit/bin/l*", project.root)
 
     def test_an_entry_that_cannot_be_classified_stops_the_expansion(self, project: Project) -> None:
         real_scandir = os.scandir

@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -59,12 +60,17 @@ REACHING = [
     'cd "$D" && cat z*/late',
     'cd "$D" && cat ./zz//late',
     'cd "$D" && cat dl/' + _PROTECTED,
+    "cd ~ && cat late",
+    "cd - && head late",
+]
+
+#: The same links, by a word whose place depends on the folder only the shell knows.
+REACHING_FROM_AN_UNKNOWN_FOLDER = [
     'cd "$D" && cat ../zz/late',
     'cd "$D" && cat src/../zz/late',
     'cd "$D" && grep -r x dl',
     'cd "$D" && grep -r x .',
-    "cd ~ && cat late",
-    "cd - && head late",
+    "cd - && grep -r x .",
 ]
 
 
@@ -135,6 +141,16 @@ def _decision(project: Project, command: str) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def _warning(project: Project, command: str) -> str:
+    """The warning for a command the guard could not judge; fails on any other verdict."""
+    hook_input = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    return warning_for(SecretFileGuardHandler(), hook_input)
+
+
 def _judge(project: Project, command: str) -> tuple[Decision, str]:
     """The decision on ``command``, and its deny reason or advisory text."""
     handler = SecretFileGuardHandler()
@@ -181,6 +197,12 @@ def test_a_word_reaching_a_link_to_the_protected_dummy_is_denied(
 ) -> None:
     _built(reaching)
     assert _decision(reaching, command) is Decision.DENY
+
+
+@pytest.mark.parametrize("command", REACHING_FROM_AN_UNKNOWN_FOLDER)
+def test_a_word_placed_only_by_the_unknown_folder_warns(reaching: Project, command: str) -> None:
+    _built(reaching)
+    _warning(reaching, command)
 
 
 def _make_late_links(project: Project) -> None:
@@ -293,16 +315,14 @@ def test_past_the_cap_the_holding_directories_are_judged_by_name(many: Project) 
     assert scan.value.directories == ()
 
 
-def test_a_search_from_a_holding_directory_is_judged_over_every_indexed_file(
-    many: Project,
-) -> None:
-    """Past the cap the holding directories are not places a search is put, so it is lost."""
+def test_a_search_of_a_relative_folder_after_an_unknown_move_warns(many: Project) -> None:
+    """No stand-in is judged for the unknown folder, past the cap as below it."""
     nested = many.root / _LAST / ".bin" / "sub"
     nested.mkdir()
     (nested / _PROTECTED).write_bytes(b"DUMMY\n")
     index_project(many.root, SecretFileGuardHandler()._patterns())
     _built(many)
-    assert _decision(many, 'cd "$D" && grep -r x sub') is Decision.DENY
+    assert "$D" in _warning(many, 'cd "$D" && grep -r x sub')
 
 
 #: Release 3.76.0 review 2 F4: an apostrophe makes a body line unparseable on its own.

@@ -97,10 +97,17 @@ def test_an_operand_only_the_shell_can_place_is_a_doubt(
     handler: QuarantineArtefactReadGuardHandler, project: Path
 ) -> None:
     """GitHub #988, owner rule 41: a doubt warns; it is no proven reach, so it never denies."""
-    payload = _hook_input("Bash", {"command": f'D={_PLAN}; bash scan.sh "$D" x'}, cwd=project)
+    payload = _hook_input("Bash", {"command": 'D=$(tool); bash scan.sh "$D" x'}, cwd=project)
     result = handler.handle(payload)
     assert result.decision == Decision.ALLOW
     assert result.context and "could NOT fully judge" in result.context[0]
+
+
+def test_an_operand_whose_value_the_command_shows_is_judged(
+    handler: QuarantineArtefactReadGuardHandler, project: Path
+) -> None:
+    payload = _hook_input("Bash", {"command": f'D={_PLAN}; bash scan.sh "$D" x'}, cwd=project)
+    assert handler.handle(payload).decision == Decision.DENY
 
 
 @pytest.mark.parametrize(

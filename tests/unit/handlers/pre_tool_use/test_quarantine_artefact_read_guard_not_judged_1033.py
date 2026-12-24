@@ -3,16 +3,13 @@
 Case 1: `G=<literal> && cd $G/<dir> && ...; grep ... $G/<file>` (and its `;` and
 `export` variants). G is a literal, so the guard substitutes it and JUDGES the
 call: allowed, with no not-judged text. A relative read after a cd through a
-literal is placed and denied when it names an artefact. Only a value the shell
-alone knows (`G=$(pwd)`) earns the not-judged warning naming the case. The live
+literal is placed and denied when it names an artefact. After a cd into
+a value the shell alone knows (`G=$(pwd)`) a file is judged by its name. The live
 deny of #1033 needs the project's link-index state and is not a unit red: its
 evidence is Plan 00672 Task 3.1's corpus comparison plus a client re-run.
 
-Case 2: the not-judged advisory for a script argument must show the value the
-command assigned (`<dir>/changed2.txt`), not the unsubstituted `$G/changed2.txt`.
-
-The warning wording is a contract these tests pin: the case is named by
-``_CD_CASE``, for an unknown value only (confirmed in the Plan 00672 Task 1.3 review).
+Case 2: a script argument that begins with a variable the command assigned is judged
+by that value (`<dir>/changed2.txt`), so no advisory names `$G/changed2.txt`.
 """
 
 from __future__ import annotations
@@ -112,13 +109,14 @@ class TestCase1CdIntoAVariableNamedDirectory:
         assert decision == Decision.DENY, said
         assert _DENY_RULE in said, said
 
-    def test_a_cd_into_an_unknown_value_is_allowed_with_a_warning_naming_the_case(
-        self, handler: QuarantineArtefactReadGuardHandler, project: Path
+    @pytest.mark.parametrize("name", ["changed2.txt", _ARTEFACT])
+    def test_a_read_after_a_cd_into_an_unknown_value_is_judged_by_its_name(
+        self, handler: QuarantineArtefactReadGuardHandler, project: Path, name: str
     ) -> None:
-        """RED now: allowed in silence; only a value the shell alone knows earns the warning."""
-        decision, said = _said(handler, "G=$(pwd) && cd $G/clone && grep x changed2.txt", project)
-        assert decision == Decision.ALLOW, said
-        assert _CD_CASE in said, said
+        """Wherever the shell stands, the name says whether the file is an artefact."""
+        decision, said = _said(handler, f"G=$(pwd) && cd $G/clone && grep x {name}", project)
+        assert decision == (Decision.DENY if name == _ARTEFACT else Decision.ALLOW), said
+        assert _CD_CASE not in said, said
         assert _GIVE_UP_CAUSE not in said, said
 
     @pytest.mark.parametrize("template", _REPORTED_FORMS)
@@ -165,18 +163,19 @@ class TestCase1CdIntoAVariableNamedDirectory:
 
 
 class TestCase2ScriptArgumentAdvisorySubstitutesTheLiteral:
-    """A program run handed `$G/<file>` where `G` holds a literal: the advisory shows the value."""
+    """A program run handed `$G/<file>` where `G` holds a literal: the value is judged."""
 
-    def test_the_advisory_shows_the_assigned_path_not_the_variable(
+    def test_an_assigned_path_is_judged_so_no_advisory_names_it(
         self, handler: QuarantineArtefactReadGuardHandler, project: Path
     ) -> None:
-        """RED now: the advisory says `$G/changed2.txt`, 'only the running shell can place'."""
+        """`G` is a literal, so the argument is placed; an artefact there is denied."""
         gate = _gate(project)
         command = f"G={gate} && python3 q.py $G/changed2.txt"
         decision, said = _said(handler, command, project)
         assert decision == Decision.ALLOW, said
-        assert f"{gate}/changed2.txt" in said, said
         assert "`$G/changed2.txt`" not in said
+        command = f"G={project / _PLAN} && python3 q.py $G/{_ARTEFACT}"
+        assert _said(handler, command, project)[0] == Decision.DENY
 
     def test_an_unknown_variable_stays_named_as_a_variable(
         self, handler: QuarantineArtefactReadGuardHandler, project: Path

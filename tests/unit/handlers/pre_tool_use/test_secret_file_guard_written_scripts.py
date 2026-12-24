@@ -1,10 +1,10 @@
-"""Script text a command writes into a shell is judged exactly as written, or denied.
+"""Script text a command writes into a shell is judged exactly as written, or warned about.
 
 ``echo``/``printf`` piped into a shell, a here-string, a ``-c`` body and a
 ``source <( )`` of either hand the shell text the command itself carries. That
 text is rebuilt exactly (one line per ``printf '%s\\n'`` argument, a comment
 hiding only its own line) and judged as a script; a format, flag, escape or
-quoting the guard does not decode exactly is denied when a shell runs it.
+quoting the guard does not decode exactly is a doubt when a shell runs it.
 Synthetic fixtures only (see ``test_secret_file_guard_certain_roots``).
 """
 
@@ -17,6 +17,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots impor
     _CD,
     _FROM_C,
     _judge,
+    _warning,
     project,
 )
 
@@ -37,9 +38,9 @@ WRITTEN_READERS = [
     "source <(echo grep -R foo x)",
     ". <(printf 'grep -R foo x\\n')",
     "bash <(echo grep -R foo x)",
-    "source <(echo " + _CD + " x); grep -R foo sub",
     "bash <<< $'grep -R foo \\x78'",
     "bash -c $'grep -R foo \\170'",
+    'bash -c $"grep -R foo x"',
     "bash -c $'ls\\ngrep -R foo x'",
 ]
 
@@ -57,7 +58,6 @@ INEXACT_SCRIPTS = [
     "bash -c $'grep -R foo \\u0078'",
     "bash -c $'grep -R foo \\cx'",
     "bash -c $'grep -R foo \\xff'",
-    'bash -c $"grep -R foo x"',
     "cat <<< $'grep -R foo x' | bash",
     "source <(echo -e 'grep -R foo x')",
 ]
@@ -93,7 +93,7 @@ LITERAL_DOLLAR_READERS = [
     "bash <<< 'echo $HOME; grep -R foo x'",
 ]
 
-#: Written text the OUTER shell expands before a shell reads it: not known, so denied.
+#: Written text the OUTER shell expands before a shell reads it: not known.
 EXPANDED_WRITTEN_TEXT = [
     'echo "$X" | bash',
     "echo $X | bash",
@@ -139,7 +139,6 @@ ATTACHED_HERE_STRING_READERS = [
     "bash <<<'ls'$'\\n''grep -R foo x'",
     "bash <<< 'ls'$'\\n''grep -R foo x'",
     "bash <<<$'grep -R foo \\x78'",
-    "bash <<<$'grep -R foo \\u0078'",
     "bash >/dev/null <<<$'grep -R foo x'",
     "bash <<<$'ls' 2>/dev/null <<<$'grep -R foo x'",
 ]
@@ -151,9 +150,20 @@ ATTACHED_HERE_STRING_EVERYDAY = [
     "bash <<<$'ls\\npwd'",
 ]
 
-#: ANSI-C text that cannot be decoded exactly, run by a shell or eval: denied.
+#: What a group or a list writes into a shell, and a move a sourced text makes: not followed.
+GROUP_WRITTEN_TEXT = [
+    "{ echo 'grep -R foo x'; } | bash",
+    "{ echo ls; echo 'grep -R foo x'; } | bash",
+    "{ printf '%s\\n' 'grep -R foo x'; } | sh",
+    "(echo ls; echo 'grep -R foo x') | bash",
+    "if true; then echo 'grep -R foo x'; fi | bash",
+    "source <(echo " + _CD + " x); grep -R foo sub",
+]
+
+#: ANSI-C text that cannot be decoded exactly, run by a shell or eval.
 ANSI_C_UNDECODABLE = [
     "eval $'grep -R foo \\u0078'",
+    "bash <<<$'grep -R foo \\u0078'",
     "bash -c $'echo it\\'s \\u00e9\\ngrep -R foo x'",
 ]
 
@@ -214,7 +224,7 @@ _STDIN = "/".join(["", "dev", "stdin"])
 _FD0 = "/".join(["", "dev", "fd", "0"])
 _SRC = "sou" + "rce"
 
-#: Other ways a literal producer or a group hands a shell its script.
+#: Other ways a literal producer hands a shell its script.
 SHELL_FEEDING_SHAPES = [
     f"printf '%s\\n' 'grep -R foo x' | {_SRC} {_STDIN}",
     f"printf '%s\\n' 'grep -R foo x' | . {_STDIN}",
@@ -234,11 +244,6 @@ SHELL_FEEDING_SHAPES = [
     f"if true; then {_SRC} <(echo grep -R foo x); fi",
     "while true; do bash <(echo grep -R foo x); done",
     f"{{ {_SRC} <(echo grep -R foo x); }}",
-    "{ echo 'grep -R foo x'; } | bash",
-    "{ echo ls; echo 'grep -R foo x'; } | bash",
-    "{ printf '%s\\n' 'grep -R foo x'; } | sh",
-    "(echo ls; echo 'grep -R foo x') | bash",
-    "if true; then echo 'grep -R foo x'; fi | bash",
     "echo 'grep -R foo x' |& bash",
     "echo 'grep -R foo x' |& sh",
     f"{_SRC} <((echo grep -R foo x))",
@@ -272,16 +277,19 @@ SHELL_FEEDING_EVERYDAY = [
 @pytest.mark.parametrize(
     "command",
     LITERAL_DOLLAR_READERS
-    + EXPANDED_WRITTEN_TEXT
     + ANSI_C_ESCAPED_QUOTE_READERS
-    + ANSI_C_UNDECODABLE
     + ATTACHED_HERE_STRING_READERS
     + QUOTED_CONTINUATION_READERS
     + FED_BODY_CONTINUATION_READERS
     + SHELL_FEEDING_SHAPES,
 )
-def test_script_text_handed_to_a_shell_is_judged_or_denied(project: Path, command: str) -> None:
+def test_script_text_handed_to_a_shell_is_judged(project: Path, command: str) -> None:
     assert _judge(command, project)[0] == Decision.DENY
+
+
+@pytest.mark.parametrize("command", EXPANDED_WRITTEN_TEXT + GROUP_WRITTEN_TEXT + ANSI_C_UNDECODABLE)
+def test_script_text_the_guard_does_not_know_warns(project: Path, command: str) -> None:
+    _warning(command, project)
 
 
 @pytest.mark.parametrize(
@@ -306,10 +314,10 @@ def test_written_script_text_that_reads_a_protected_tree_is_denied(
 
 
 @pytest.mark.parametrize("command", INEXACT_SCRIPTS)
-def test_script_text_not_decoded_exactly_is_denied_when_a_shell_runs_it(
+def test_script_text_not_decoded_exactly_warns_when_a_shell_runs_it(
     project: Path, command: str
 ) -> None:
-    assert _judge(command, project)[0] == Decision.DENY
+    _warning(command, project)
 
 
 @pytest.mark.parametrize("command", EVERYDAY_WRITTEN)

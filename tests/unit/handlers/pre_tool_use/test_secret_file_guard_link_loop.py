@@ -33,6 +33,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -189,11 +190,21 @@ def test_a_loop_entry_is_a_link_and_not_a_directory(looped: Project) -> None:
 class TestStillDenied:
     """None of this weakens a real finding."""
 
-    @pytest.mark.parametrize("word", ["t2", "chat", "t*"])
-    def test_a_word_naming_the_loop_links_is_denied_on_the_bash_route(
+    def test_a_glob_meeting_a_loop_link_is_denied_by_the_index(self, looped: Project) -> None:
+        """The protected-file index lists a link loop as protected, wherever it leads."""
+        assert _bash(looped, f"{_MOVE} && cat t*") is Decision.DENY
+
+    @pytest.mark.parametrize("word", ["t2", "chat"])
+    def test_a_word_naming_the_loop_links_warns_on_the_bash_route(
         self, looped: Project, word: str
     ) -> None:
-        assert _bash(looped, f"{_MOVE} && cat {word}") is Decision.DENY
+        """The loop leads to no file, so nothing protected is found and the guard says so."""
+        hook_input: dict[str, Any] = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"{_MOVE} && cat {word}"},
+            "cwd": str(looped.root),
+        }
+        warning_for(SecretFileGuardHandler(), hook_input)
 
     @pytest.mark.parametrize("word", ["t2", "chat", "t*"])
     def test_a_word_naming_the_loop_links_warns_on_the_write_route(

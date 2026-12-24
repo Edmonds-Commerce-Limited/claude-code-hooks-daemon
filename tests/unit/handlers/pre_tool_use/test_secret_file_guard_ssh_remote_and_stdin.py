@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -18,6 +19,8 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 # Assembled so this file never spells a protected name itself.
 _P = "id_" + "rsa"
 _PROJECT = "/tmp/proj"
+#: The cause named for a fed program the guard could not read.
+_FED = "the command runs text the guard did not see"
 
 
 @pytest.fixture
@@ -40,6 +43,13 @@ def _decision(command: str, cwd: str | None = None) -> Decision:
     if not handler.matches(hook_input):
         return Decision.ALLOW
     return handler.handle(hook_input).decision
+
+
+def _warning(command: str) -> str:
+    """The warning for a command the guard could not judge; fails on any other verdict."""
+    return warning_for(
+        SecretFileGuardHandler(), {"tool_name": "Bash", "tool_input": {"command": command}}
+    )
 
 
 _REMOTE_CD_SHAPES = [
@@ -111,34 +121,30 @@ class TestAFileFedToAnInterpreterIsJudged:
     def test_a_protected_file_as_the_source_is_denied_unread(self, project: Path) -> None:
         assert _decision(f"bash -s < {project / _P}") == Decision.DENY
 
-    def test_a_missing_file_is_denied(self, project: Path) -> None:
-        assert _decision(f"ssh box1 bash -s < {project / 'nope.sh'}") == Decision.DENY
+    def test_a_missing_file_warns(self, project: Path) -> None:
+        assert _FED in _warning(f"ssh box1 bash -s < {project / 'nope.sh'}")
 
-    def test_a_directory_is_denied(self, project: Path) -> None:
-        assert _decision(f"bash < {project}") == Decision.DENY
+    def test_a_directory_warns(self, project: Path) -> None:
+        assert _FED in _warning(f"bash < {project}")
 
-    def test_a_computed_path_is_denied(self, project: Path) -> None:
-        assert _decision("bash < $SCRIPT") == Decision.DENY
+    def test_a_computed_path_warns(self, project: Path) -> None:
+        assert "only the running shell knows which file" in _warning("bash < $SCRIPT")
 
-    def test_a_file_over_the_size_cap_is_denied(
+    def test_a_file_over_the_size_cap_warns(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(guard_module, "_STDIN_FILE_MAX_BYTES", 8)
         script = project / "big.sh"
         script.write_text("echo hello world\n")
-        assert _decision(f"bash < {script}") == Decision.DENY
+        assert _FED in _warning(f"bash < {script}")
 
-    def test_files_naming_each_other_in_a_loop_are_denied(self, project: Path) -> None:
+    def test_files_naming_each_other_in_a_loop_warn(self, project: Path) -> None:
         script = project / "loop.sh"
         script.write_text(f"bash < {script}\n")
-        assert _decision(f"bash < {script}") == Decision.DENY
+        assert "too many files" in _warning(f"bash < {script}")
 
-    def test_the_deny_says_why_when_the_file_cannot_be_judged(self, project: Path) -> None:
-        handler = SecretFileGuardHandler()
-        result = handler.handle(
-            {"tool_name": "Bash", "tool_input": {"command": f"bash < {project / 'nope.sh'}"}}
-        )
-        assert "feeds a file to a command interpreter" in str(result.reason)
+    def test_the_warning_names_the_file_that_cannot_be_judged(self, project: Path) -> None:
+        assert "nope.sh" in _warning(f"bash < {project / 'nope.sh'}")
 
     @pytest.mark.parametrize(
         "command",
@@ -194,7 +200,7 @@ class TestAFileFedToAnInterpreterIsJudged:
         script = project / "run.txt"
         script.write_text(f"cat {_P}\n")
         assert _decision(f"{head} < {script}") == Decision.DENY
-        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+        assert _FED in _warning(f"{head} < {project / 'nope.txt'}")
 
     @pytest.mark.parametrize(
         "head",
@@ -226,7 +232,7 @@ class TestAFileFedToAnInterpreterIsJudged:
         script.write_text(f"cat {_P}\n")
         assert _decision(f"{head} < {script}") == Decision.DENY
         assert _decision(f"{head} < {project / _P}") == Decision.DENY
-        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+        assert _FED in _warning(f"{head} < {project / 'nope.txt'}")
 
     @pytest.mark.parametrize(
         "head",
@@ -257,7 +263,7 @@ class TestAFileFedToAnInterpreterIsJudged:
         script.write_text(f"cat {_P}\n")
         assert _decision(f"{head} < {script}") == Decision.DENY
         assert _decision(f"{head} < {project / _P}") == Decision.DENY
-        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+        assert _FED in _warning(f"{head} < {project / 'nope.txt'}")
 
     @pytest.mark.parametrize(
         "command",

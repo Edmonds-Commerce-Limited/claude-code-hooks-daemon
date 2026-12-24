@@ -13,6 +13,7 @@ built inside ``tmp_path``. RED tests fail on v3.80.16 for the stated reason; the
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -139,11 +140,9 @@ class TestConditionAEveryNotJudgedAdvisoryNamesItsCase:
         assert "a variable root whose value is unknown" in said, said
         assert "beside a glob or `..`" not in said
 
-    def test_an_unscanned_word_after_a_variable_cd_is_allowed_with_a_warning(
-        self, project: Path
-    ) -> None:
-        """RED now: `cd $UNSET/x` is a move the guard cannot place, so `cat y` is given up on."""
-        decision, said = _said("cd $UNSET/x && cat y", project)
+    def test_a_tree_read_after_a_variable_cd_is_allowed_with_a_warning(self, project: Path) -> None:
+        """`cd $UNSET/x` is a move the guard cannot place, so what `.` holds is unknown."""
+        decision, said = _said("cd $UNSET/x && grep -r foo .", project)
         assert decision == Decision.ALLOW, said
         assert "could NOT fully judge" in said, said
         assert _MENTION_HEADING not in said, said
@@ -152,8 +151,55 @@ class TestConditionAEveryNotJudgedAdvisoryNamesItsCase:
 #: Real commands that reach the uncertain-root and unscanned-word sites (condition g, real).
 _REAL_GIVE_UPS = [
     pytest.param("diff -r $UNSET_S/a $UNSET_S/b", id="uncertain-root"),
-    pytest.param("cd $UNSET/x && cat y", id="unscanned-word"),
+    pytest.param("cd $UNSET/x && grep -r foo .", id="tree-after-a-variable-cd"),
 ]
+
+
+class TestAFolderNobodyCanList:
+    """A glob over a folder outside the project that the guard's user cannot list."""
+
+    @pytest.fixture
+    def closed(self, tmp_path_factory: pytest.TempPathFactory, monkeypatch: Any) -> Path:
+        """An existing folder whose listing, and the status of what it holds, is refused."""
+        folder = tmp_path_factory.mktemp("spool") / "closed"
+        folder.mkdir()
+        listing, status = os.scandir, os.stat
+
+        def refused(path: Any) -> bool:
+            return isinstance(path, str | Path) and str(path).startswith(str(folder))
+
+        def scandir(path: Any = ".") -> Any:
+            if refused(path):
+                raise PermissionError(13, "Permission denied", str(path))
+            return listing(path)
+
+        def stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if refused(path) and str(path) != str(folder):
+                raise PermissionError(13, "Permission denied", str(path))
+            return status(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        monkeypatch.setattr(os, "stat", stat)
+        return folder
+
+    @pytest.mark.parametrize("options", ["", "-d "])
+    def test_listing_what_it_holds_is_allowed(
+        self, project: Path, closed: Path, options: str
+    ) -> None:
+        decision, said = _said(f"ls {options}{closed}/*", project)
+        assert decision is Decision.ALLOW, said
+        assert "raised an error" not in said, said
+
+    def test_reading_what_it_holds_warns_naming_the_glob(self, project: Path, closed: Path) -> None:
+        decision, said = _said(f"cat {closed}/*", project)
+        assert decision is Decision.ALLOW, said
+        assert f"{closed}/*" in said, said
+
+    def test_a_literal_protected_path_beside_it_still_denies(
+        self, project: Path, closed: Path
+    ) -> None:
+        decision, said = _said(f"ls -d {closed}/*; {_LITERAL_READ}", project)
+        assert decision is Decision.DENY, said
 
 
 class TestConditionGLiteralWinsBesideARealGiveUp:
