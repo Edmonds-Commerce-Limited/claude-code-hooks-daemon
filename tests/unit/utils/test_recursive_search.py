@@ -242,7 +242,7 @@ class TestWorkingDirectoryFollowsCd:
 
     @pytest.mark.parametrize(
         ("move", "named"),
-        [('cd "$D"', "$D"), ("cd $(pwd)/x", "$(pwd)/x"), ("cd -", "-"), ("cd ~-", "~-")],
+        [('cd "$D"', "$D"), ("cd $(pwd)/x", "$(pwd)/x"), ("cd -", "cd -"), ("cd ~-", "~-")],
     )
     def test_a_search_after_a_move_only_the_shell_can_place_is_a_doubt(
         self, tree: Path, move: str, named: str
@@ -252,9 +252,9 @@ class TestWorkingDirectoryFollowsCd:
             self._roots_from_project(f"{move} && grep -r x .", tree)
         assert raised.value.token == named
 
-    def test_a_bare_cd_goes_home_which_is_unknown(self, tree: Path) -> None:
-        expected = [str(tree), str(tree / "sub")]
-        assert self._roots_from_project("cd && grep -r x .", tree) == expected
+    def test_a_bare_cd_goes_home(self, tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tree / "clean"))
+        assert self._roots_from_project("cd && grep -r x .", tree) == [str(tree / "clean")]
 
     @pytest.mark.parametrize(
         ("command", "root"),
