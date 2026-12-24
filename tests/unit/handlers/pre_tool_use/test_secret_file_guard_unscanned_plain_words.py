@@ -149,11 +149,16 @@ def _bash_advisory(project: Project, command: str) -> str:
     return " ".join(result.context or [])
 
 
+#: How the two judges of a move say it: the word check, and the search reader (#1075).
+_MOVE_CAUSES = ("could not place", "after a move the guard cannot place")
+
+
 def _suspect_word_verdict(project: Project, command: str) -> str:
     """Denied ("deny"), allowed with an advisory ("warn") or allowed ("allow")."""
     if _bash_denied(project, command):
         return "deny"
-    return "warn" if "could not place" in _bash_advisory(project, command) else "allow"
+    said = _bash_advisory(project, command)
+    return "warn" if any(cause in said for cause in _MOVE_CAUSES) else "allow"
 
 
 def test_the_scan_really_stops_in_this_project(project: Project) -> None:

@@ -142,7 +142,6 @@ DECODED_ROOTS = [
     "grep -R foo a/dl/$'..'/*/",
     "grep -R foo a/dl/..$'/'*/",
     "grep -R foo x/$'s'*/",
-    "grep -R foo a/dl/$'s'*/../",
     'grep -R foo a/dl/$"..""/"*/',
     "grep -R foo a/dl/$'\\x2e\\x2e'/sub/",
 ]
@@ -249,6 +248,10 @@ def test_a_quoted_root_is_judged_as_the_word_it_spells(project: Path, command: s
     decision, reason = _judge(command, project)
     assert decision == Decision.DENY
     assert "Root that reached it" in reason
+
+
+def test_a_quoted_wildcard_before_a_parent_warns(project: Path) -> None:
+    assert "a `..` after a wildcard" in _warning("grep -R foo a/dl/$'s'*/../", project)
 
 
 @pytest.mark.parametrize("command", EXPANDED_ROOTS)
