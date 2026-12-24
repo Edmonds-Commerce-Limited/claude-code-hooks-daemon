@@ -52,6 +52,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_transparent_reserved_words,
 )
+from claude_code_hooks_daemon.utils.compared_text import unrunnable_text_spans
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     check_evaluation_deadline,
@@ -2080,7 +2081,8 @@ def _without_text_operands(command: str) -> str:
     by a placeholder: a ``grep``/``rg``/``awk`` pattern, ``echo``/``printf``
     arguments, a ``gh`` body or title, a ``-m`` message and the body of a
     quoted-delimiter heredoc fed to a data sink. Bash hands each of those on
-    literally, so a glob character in one is not a glob.
+    literally, so a glob character in one is not a glob. So is quoted text that no
+    shell could run (:func:`unrunnable_text_spans`), whatever it is given to.
 
     What is left is what bash or a program can still expand. Unquoted words,
     tool glob options, and any quoted text given to a program that globs or
@@ -2098,7 +2100,9 @@ def _without_text_operands(command: str) -> str:
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
     text = strip_inert_spans(command)
-    operands = _text_operand_spans(text, 0, 0)
+    operands = _text_operand_spans(text, 0, 0).union(
+        unrunnable_text_spans(text, _quoted_spans(text))
+    )
     pieces: list[str] = []
     copied_to = 0
     for operand_start, operand_end in sorted(operands):

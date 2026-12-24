@@ -89,6 +89,7 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
+from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
@@ -2818,6 +2819,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 text = marked_for_an_unknown_shell(text)
             if context == "bash" and not is_whole:
                 text = marked_as_a_part(text)
+            if is_shell_extension or is_shebang_shell:
+                # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
+                text = text_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(
