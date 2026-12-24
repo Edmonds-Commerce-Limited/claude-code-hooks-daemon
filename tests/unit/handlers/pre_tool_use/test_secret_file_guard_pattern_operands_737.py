@@ -145,6 +145,26 @@ class TestARealProtectedPathInTheSameFileIsStillDenied:
         decision, said = _author(project, f'in_file "$PLAY" -e {_LITERAL}\n')
         assert decision == Decision.DENY, said
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "x=$(true; grep '{n}' list); cat $x",
+            "cat $(cd a && grep '{n}' list)",
+            "cat `true; grep '{n}' list`",
+            "while read -r f; do cat $f; done < <(true; grep '{n}' list)",
+            "for i in a; do grep '{n}' $i; done | xargs cat",
+            "if true; then grep '{n}' list; fi | xargs cat",
+            "exec > >(xargs cat); grep '{n}' list",
+            "grep '{n}' list > l2; xargs cat < l2",
+            "grep() { cat \"$2\"; }; grep -q '{n}'",
+            "alias grep=cat; grep '{n}'",
+            "a=(\ngrep '{n}'\n); cat ${a[1]}",
+        ],
+    )
+    def test_a_name_grep_prints_for_a_later_read_is_denied(self, project: Path, body: str) -> None:
+        decision, said = _author(project, body.replace("{n}", _LITERAL) + "\n")
+        assert decision == Decision.DENY, said
+
     def test_an_unquoted_glob_that_reaches_a_protected_file_is_denied(self, project: Path) -> None:
         decision, said = _author(project, f"cat .claude/*{_SUFFIX}\n")
         assert decision == Decision.DENY, said

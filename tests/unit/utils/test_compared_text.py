@@ -59,6 +59,25 @@ class TestTextThatIsOnlyCompared:
             f"ls | grep '{_NAME}' | tr a a",
             f"cat $(ls | grep '{_NAME}')",
             f"cat `ls | grep '{_NAME}'`",
+            f"x=$(true; grep '{_NAME}' list); cat $x",
+            f"x=$(\ngrep '{_NAME}' list); cat $x",
+            f"cat $(cd a && grep '{_NAME}' list)",
+            f"cat `true; grep '{_NAME}' list`",
+            f"while read -r f; do cat $f; done < <(true; grep '{_NAME}' list)",
+            f"for i in a; do grep '{_NAME}' $i; done | xargs cat",
+            f"if true; then grep '{_NAME}' list; fi | xargs cat",
+            f"exec > >(xargs cat); grep '{_NAME}' list",
+            f"grep '{_NAME}' list > l2; xargs cat < l2",
+            f"grep '{_NAME}' list >> l2; xargs cat < l2",
+            f"grep '{_NAME}' list |& xargs cat",
+            f"eval \"$(true; grep -l '{_NAME}' list)\"",
+            # It is not grep, or no command at all.
+            f"grep() {{ cat \"$2\"; }}; grep -q '{_NAME}'",
+            f"function grep {{ cat \"$2\"; }}; grep -q '{_NAME}'",
+            f"alias grep=cat; grep '{_NAME}'",
+            f"./grep -q '{_NAME}'",
+            f"a=(\ngrep -q '{_NAME}'\n); cat ${{a[2]}}",
+            f"a+=( x\ngrep -q '{_NAME}' ); cat ${{a[3]}}",
             f"grep '.*{_NAME}' ; cat $_",
             # Not one literal quoted word.
             f"grep -q {_NAME} log.txt",
@@ -74,6 +93,32 @@ class TestTextThatIsOnlyCompared:
         ],
     )
     def test_anything_else_is_left(self, script: str) -> None:
+        assert _NAME in text_blanked(script)
+
+    @pytest.mark.parametrize(
+        "search",
+        [
+            f"grep -q '{_NAME}' list",
+            f"grep -sqE '{_NAME}' list",
+            f"grep --quiet '{_NAME}' list",
+            f"grep -c '{_NAME}' list",
+            f"grep --count -e '{_NAME}' list",
+        ],
+    )
+    @pytest.mark.parametrize("script", ["n=$(true; {}); echo $n", "a=(b c); {} | tr a b"])
+    def test_a_search_that_prints_no_text_goes_anywhere(self, script: str, search: str) -> None:
+        assert _NAME not in text_blanked(script.replace("{}", search))
+
+    @pytest.mark.parametrize(
+        "script",
+        ["grep '{}' list 2>/dev/null || true", "grep '{}' list 2>&1", "grep '{}' list >/dev/null"],
+    )
+    def test_a_redirection_that_keeps_no_text_is_none(self, script: str) -> None:
+        assert _NAME not in text_blanked(script.replace("{}", _NAME))
+
+    @pytest.mark.parametrize("value", ["-ec", "-e -c", "-e --count", "-m1 -eq"])
+    def test_a_value_that_reads_like_an_option_is_none(self, value: str) -> None:
+        script = f"cat $(true; grep {value} -e '{_NAME}' list)"
         assert _NAME in text_blanked(script)
 
     def test_only_the_pattern_goes(self) -> None:
@@ -103,6 +148,75 @@ class TestTextNoShellCouldRun:
         assert [command[start:end] for start, end in unrunnable_text_spans(command)] == [
             "units: .*if"
         ]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "eval 'cat ' '| cat k*'",
+            "ssh h cat x '| cat k*'",
+            "watch cat x '| cat k*'",
+            "sudo ssh h cat x '| cat k*'",
+            "xargs sh -c 'a: k*'",
+            "bash -c 'cat '\"a: k*\"",
+            "run 'cat '\"a: k*\"",
+            "run x'a: k*'",
+            "printf '%s%s' 'cat x' '| cat k*' | bash",
+            "{ printf '%s%s' 'cat x' '| cat k*'; } | bash",
+            "eval \"$(printf '%s%s' 'cat x' '| cat k*')\"",
+            "bash <(printf '%s%s' 'cat x' '| cat k*')",
+            "printf '%s%s' 'cat x' '| cat k*' > s; bash s",
+            "perl -e 'A: print <k*>'",
+            "make -f - 'a: k*'",
+            "python3 -c 'a: k*'",
+            "$tool 'a: k*'",
+        ],
+    )
+    def test_text_a_command_may_join_or_run_is_not(self, command: str) -> None:
+        assert unrunnable_text_spans(command) == []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "in_file 'a: k*'; echo \"$(date)\" | tr a b",
+            "# stop | here\nin_file 'a: k*'",
+            "NOTE='a: k*'",
+            "X=1 in_file 'a: k*' 2>&1",
+            "in_file 'a: k*' || exit 1",
+            "echo 'a: k*'",
+        ],
+    )
+    def test_a_word_of_a_command_that_only_uses_it_is(self, command: str) -> None:
+        assert [command[start:end] for start, end in unrunnable_text_spans(command)] == ["a: k*"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "X='| cat k*'; eval \"cat x $X\"",
+            "X='| cat k*'; bash -c \"cat x $X\"",
+            "a=(x 'a: k*'); \"${a[@]}\"",
+            "bash <(run x '| cat k*')",
+            "eval $(true; run x '| cat k*')",
+            "eval `run x '| cat k*'`",
+            "run x '| cat k*' > s; bash s",
+            "while true; do run x '| cat k*'; done | bash",
+            "exec > >(bash); run x '| cat k*'",
+            "# don't\nprintf '%s%s' 'cat x' '| cat k*' | bash",
+        ],
+    )
+    def test_text_that_may_still_reach_a_shell_is_not(self, command: str) -> None:
+        assert unrunnable_text_spans(command) == []
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            f"# don't\ngrep '{_NAME}' list | xargs cat",
+            f"cat <<E\ndon't\nE\ngrep '{_NAME}' list | xargs cat",
+            f"echo ${{x:-a #'}} ; grep '{_NAME}' list | xargs cat #'",
+            f"echo a\\ #' ; grep '{_NAME}' list | xargs cat #'",
+        ],
+    )
+    def test_a_quote_that_quotes_nothing_hides_no_pipe(self, script: str) -> None:
+        assert _NAME in text_blanked(script)
 
     def test_a_computed_double_quoted_text_is_not(self) -> None:
         assert unrunnable_text_spans('run "a: $rest *.key"') == []
