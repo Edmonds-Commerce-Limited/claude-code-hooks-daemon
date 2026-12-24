@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/manifest-reference
-fetched_at: '2026-12-23T03:18:14.257645+00:00'
+fetched_at: '2026-12-24T11:18:34.670979+00:00'
 fidelity: converted
 source_sha256: 498164f808f09889350f9ee80147357c6a21a23d74be58c252045aadce7e0dd2
 licence: unreviewed
-stale_after: '2027-03-23'
+stale_after: '2027-03-24'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

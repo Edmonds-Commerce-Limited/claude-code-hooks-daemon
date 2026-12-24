@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/llms.txt
-fetched_at: '2026-12-23T03:18:20.301137+00:00'
+fetched_at: '2026-12-24T11:18:47.104733+00:00'
 fidelity: converted
 source_sha256: 31360bf85b5afa3025972933be2034d0087e089b49099db448298ddec79dc6d8
 licence: unreviewed
-stale_after: '2027-03-23'
+stale_after: '2027-03-24'
 fetch_method: agent-browser-lite-headless (text)
 ---
 

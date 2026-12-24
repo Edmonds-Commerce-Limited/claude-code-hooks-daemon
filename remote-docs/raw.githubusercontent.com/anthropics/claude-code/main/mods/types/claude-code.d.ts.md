@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-23T03:18:25.279427+00:00'
+fetched_at: '2026-12-24T11:18:56.862926+00:00'
 fidelity: converted
-source_sha256: d453e94783deeee23ffc02d96648213c177c8473a35f3bf29ad3c736ca0fa835
+source_sha256: 9c3ea76d1e4d951827f1855e7e24e3199fd7583c104d7b47820cd2368bc016a8
 licence: unreviewed
-stale_after: '2027-03-23'
+stale_after: '2027-03-24'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -12820,6 +12820,10 @@ declare module 'claude-code' {
       tool_input: unknown;
       tool_use_id: string;
       mcp_server?: McpServerProvenance;
+      /**
+       * Only for command and HTTP hooks that set bindResolvedPaths: the names that the call's path (for Grep and Glob, where the search starts) resolved through before this hook ran, as far as its symbolic links could be followed. Check each entry as written, without resolving it again. The list doesn't cover a path that updatedInput substitutes later, or what a language server already has open or reads itself.
+       */
+      resolved_paths?: string[];
   };
 
   /**
@@ -12944,7 +12948,8 @@ declare module 'claude-code' {
       stdout: string;
       /**
        * What the child wrote to standard error, as text: its first 4194304
-       * bytes (4 MiB), the rest read and dropped (`isStderrTruncated`).
+       * bytes (4 MiB), the rest read and dropped (`isStderrTruncated`). On a Mac,
+       * Claude Code can add a line on a certificate check that its sandbox blocked.
        */
       stderr: string;
       /**
@@ -12977,6 +12982,9 @@ declare module 'claude-code' {
        *
        * Nothing of the stream is dropped: once 1048576 characters wait unread,
        * the child blocks on its next write until the loop pulls.
+       *
+       * On a Mac, a `stderr` chunk can be Claude Code's own line on a certificate
+       * check that its sandbox blocked.
        */
       text: string;
   };
