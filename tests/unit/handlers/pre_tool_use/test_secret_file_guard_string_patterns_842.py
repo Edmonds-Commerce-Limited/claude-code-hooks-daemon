@@ -11,7 +11,7 @@ Synthetic fixtures only: protected names are assembled at run time.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -154,7 +154,7 @@ def project(
     protected_file_index.reset_index_cache()
 
 
-def _judge(root: Path, tool: str, tool_input: dict[str, str]) -> Decision:
+def _judge(root: Path, tool: str, tool_input: Mapping[str, object]) -> Decision:
     handler = SecretFileGuardHandler()
     hook_input: dict[str, Any] = {
         "tool_name": tool,
@@ -216,6 +216,18 @@ class TestAGlobAnotherShellExpands:
         path = str(project / "scripts" / "x.sh")
         written = _judge(project, "Write", {"file_path": path, "content": shebang + text})
         assert written == Decision.DENY
+
+    def test_the_refusal_names_the_line_and_column_in_the_file(self, project: Path) -> None:
+        content = "echo $*\n[[ $a == b || $b == * ]]\n"
+        hook_input = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(project / "scripts" / "x.sh"), "content": content},
+            "cwd": str(project),
+            "transcript_path": str(project.parent / "transcript.jsonl"),
+        }
+        handler = SecretFileGuardHandler()
+        assert handler.matches(hook_input)
+        assert "line 2, column 21" in str(handler.handle(hook_input).reason)
 
     @_ANOTHER_SHELL
     def test_in_a_file_fed_to_a_shell_it_is_refused(self, project: Path, text: str) -> None:
