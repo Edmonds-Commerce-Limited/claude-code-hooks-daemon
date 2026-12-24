@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
@@ -2102,9 +2103,12 @@ def _without_text_operands(command: str) -> str:
     return "".join(pieces)
 
 
-def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, int]]:
+def _text_operand_spans(
+    text: str, offset: int, depth: int, *, awk_prints: bool = False
+) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
-    at ``offset`` in the whole command.
+    at ``offset`` in the whole command. With ``awk_prints`` an ``awk`` operand is
+    held to the rule of ``echo``: its text may be what is written or piped on.
 
     Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
     there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
@@ -2134,7 +2138,7 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
-            if head in _ECHO_HEADS and (
+            if (head in _ECHO_HEADS or (awk_prints and head in _AWK_HEADS)) and (
                 _redirects_to_a_file(region)
                 or not _only_sent_text_filters_follow(region, segments, position)
             ):
@@ -2157,7 +2161,10 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
         for program_start, program_end in programs:
             found |= _text_operand_spans(
-                text[program_start:program_end], offset + program_start, depth + 1
+                text[program_start:program_end],
+                offset + program_start,
+                depth + 1,
+                awk_prints=awk_prints,
             )
     return found
 
@@ -4092,7 +4099,10 @@ def iter_protected_mentions(
         # Ledger 00474 N720 item 4: judged BEFORE the token streams, whose brace
         # stream can stop at a size limit first; a `b?n` word in the ordinary
         # stream is judged before that limit, and an extglob word is too.
-        for word in _extglob_words(command):
+        extglob_words = _extglob_words(command)
+        if extglob_words:
+            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
+        for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
             try:
@@ -4174,6 +4184,31 @@ _WORD_BREAKS: Final[frozenset[str]] = frozenset(" \t\n;&|<>()")
 _EXTGLOB_OPERATORS: Final[frozenset[str]] = frozenset("?*+@!")
 #: Backslash escapes bash removes inside double quotes.
 _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
+
+
+def _without_quoted_extglob_text(command: str) -> str:
+    """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
+
+    ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
+    extended globs, but a quoted operand reaches awk, grep or echo as written.
+    Nothing is blanked when the command names a second shell, which may read the
+    text again, or feeds a here-string, which ``awk`` and ``grep`` print. A heredoc body is left as it is, so a script written by one stays
+    judged, and it is hidden while operands are looked for: an apostrophe in it
+    opens no quote.
+    """
+    if "<<<" in command or _names_a_second_shell(command):
+        return command
+    scan = scan_heredocs(command)
+    if scan.stopped_at is not None:
+        return command
+    shown = list(command)
+    for heredoc in scan.heredocs:
+        start, end = heredoc.body_start, heredoc.closer_end
+        shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    out = list(command)
+    for start, end in _text_operand_spans("".join(shown), 0, 0, awk_prints=True):
+        out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    return "".join(out)
 
 
 def _extglob_words(command: str) -> list[str]:
