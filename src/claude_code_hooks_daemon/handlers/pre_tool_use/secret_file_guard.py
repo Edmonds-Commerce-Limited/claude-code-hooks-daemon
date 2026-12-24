@@ -102,6 +102,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
+from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanOnBudgetError,
@@ -609,6 +610,8 @@ _FIELD_PATH: Final[str] = "path"
 _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
+_FIELD_OLD_STRING: Final[str] = "old_string"
+_FIELD_REPLACE_ALL: Final[str] = "replace_all"
 #: The script of a Code Mode ``REPL`` call.
 _FIELD_CODE: Final[str] = "code"
 
@@ -2756,15 +2759,54 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
             else "content"
         )
-        if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
-            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
-            # directory. A whole file only: an Edit's fragment may land in a nested body.
-            content = place_own_directory(content, path)
-        if context == "bash" and not path.endswith(_BASH_EXTENSION):
-            content = marked_for_an_unknown_shell(content)
-        if is_ci_yaml:
-            content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
-        return self._authored_text_mention(path, content, context, patterns, cwd, index_unavailable)
+        whole = bool(tool_input.get(_FIELD_CONTENT))
+
+        def judge(text: str, *, is_whole: bool) -> tuple[str, str] | None:
+            if context == "bash" and not is_ci_yaml and is_whole:
+                # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
+                # directory. A whole file only: an Edit's fragment may land in a nested body.
+                text = place_own_directory(text, path)
+            if context == "bash" and not path.endswith(_BASH_EXTENSION):
+                text = marked_for_an_unknown_shell(text)
+            if context == "bash" and not is_whole:
+                text = marked_as_a_part(text)
+            if is_ci_yaml:
+                text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
+            return self._authored_text_mention(
+                path, text, context, patterns, cwd, index_unavailable
+            )
+
+        found = judge(content, is_whole=whole)
+        if found is None or whole or context != "bash":
+            return found
+        # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
+        # value only printed elsewhere), so the file as it will be may clear what it alone did not.
+        edited = self._file_after_edit(path, tool_input)
+        if edited is None:
+            return found
+        try:
+            return found if judge(edited, is_whole=True) is not None else None
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the file as it will be after the edit could not be judged, so the "
+                "finding in the edited text stands (denied)",
+                level=logging.INFO,
+            )
+            return found
+
+    def _file_after_edit(self, path: str, tool_input: dict[str, Any]) -> str | None:
+        """The text the file at ``path`` will have once the Edit is done, or None if not known."""
+        old, new = tool_input.get(_FIELD_OLD_STRING), tool_input.get(_FIELD_NEW_STRING)
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            return None
+        text = self._read_stdin_file([path])
+        if text is None or old not in text:
+            return None
+        if tool_input.get(_FIELD_REPLACE_ALL):
+            return text.replace(old, new)
+        return text.replace(old, new) if text.count(old) == 1 else None
 
     def _repl_script_mention(
         self,

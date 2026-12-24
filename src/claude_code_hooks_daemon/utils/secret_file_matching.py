@@ -74,6 +74,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
@@ -2608,6 +2609,8 @@ def unexpanded_globs_masked(command: str) -> str:
 
     A ``case`` item and the words inside ``[[ ]]`` are matched against a string by
     whichever shell reads them (GitHub #842), so they are masked in either case.
+    A quoted value the command only prints or compares (:func:`printed_value_spans`)
+    is text while no second shell is named.
     """
     out = list(command)
     if not _names_a_second_shell(command):
@@ -2625,6 +2628,10 @@ def unexpanded_globs_masked(command: str) -> str:
                 and _is_escaped(command, position)
             ):
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for start, end in printed_value_spans(command):
+            for position in range(start, end):
+                if command[position] in _GLOB_CHARACTERS:
+                    out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
