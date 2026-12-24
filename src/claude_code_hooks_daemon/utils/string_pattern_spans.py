@@ -10,7 +10,12 @@ count only as unquoted words where bash reads a reserved word: the same text as 
 (``echo case x in *``) or in an array is expanded. A construct counts only once its end is
 read. At anything the reader does not model it stops, and only the constructs already closed
 are reported: a missing span keeps a glob judged, a wrong one would clear it. Command
-substitutions inside a pattern are commands of their own and are never part of a span.
+substitutions inside a pattern are commands of their own and are never part of a span, and
+neither is text bash uses again: an assigning default (``${x:=*}``), what ``=~`` matches
+(``BASH_REMATCH``), or a quoted ``$(`` an arithmetic operand would run.
+
+A shell without ``[[`` runs what follows ``||`` or a newline in it as a command, so each term
+of a test must begin as a test does, not with a plain word.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import re
 from typing import Final
 
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
+from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
 
 _CASE: Final = "case"
 _ESAC: Final = "esac"
@@ -26,16 +32,20 @@ _IN: Final = "in"
 _TEST_OPEN: Final = "[["
 _TEST_CLOSE: Final = "]]"
 _FUNCTION: Final = "function"
+_MATCHES: Final = "=~"
+_JOINED_LINE: Final = "\\\n"
 _LOOP_WORDS: Final = frozenset({"for", "select"})
 #: Reserved words bash reads another reserved word after.
 _RESERVED_BEFORE_COMMAND: Final = frozenset(
     {"if", "while", "until", "then", "do", "else", "elif", "!", "{", "time"}
 )
-#: Renames a command or a reserved word: with one named anywhere, ``case`` may be anything.
-_RENAMES: Final = re.compile(r"alias")
+#: With one of these anywhere nothing is certain: an alias may rename ``case``, and
+#: ``BASH_COMMAND`` holds the text of a test for a trap to use.
+_UNCERTAIN: Final = re.compile(r"alias|BASH_COMMAND")
 _QUOTING: Final = str.maketrans("", "", "'\"\\")
 
 _BLANKS: Final = " \t"
+_BLANK_OR_NOTHING: Final = frozenset({"", " ", "\t", "\n"})
 _WORD_ENDS: Final = frozenset(" \t\n;&|<>()")
 _EXTGLOB_OPERATORS: Final = "?*+@!"
 #: A run of characters with no meaning to the reader, inside a word.
@@ -49,6 +59,13 @@ _ARRAY_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=")
 _EMPTY_PARENTHESES: Final = re.compile(r"\([ \t]*\)")
 _REDIRECTION: Final = re.compile(r"<<<|<<-?|[<>][&|<>]?")
 _ARM_END: Final = re.compile(r";;&?|;&")
+#: What a term of a test may begin with: an expansion, a quote, an operator or a grouping.
+_TERM_START: Final = frozenset("$\"'-!(")
+#: ``${ cmd; }`` and ``${| cmd; }`` run a command (bash 5.3).
+_BRACE_COMMAND_START: Final = frozenset(" \t\n|")
+#: Quoted text that is a command once something evaluates it.
+_LITERAL_COMMAND: Final = re.compile(r"\$\(|`|\$$")
+_ESCAPED_COMMAND: Final = re.compile(r"\\(?:`|\$[(\\'\"])")
 #: How deeply constructs may nest before the reader stops.
 _MAX_DEPTH: Final = 40
 
@@ -66,7 +83,10 @@ class _Reader:
     def __init__(self, text: str) -> None:
         self.text = text
         self.spans: list[tuple[int, int]] = []
-        self._heredocs: list[tuple[str, bool]] = []
+        self._heredocs: list[Heredoc] = []
+        self._known_heredocs: dict[int, Heredoc] | None = None
+        #: Whether the word being read holds quoted text that is a command once evaluated.
+        self._holds_command_text = False
         self._depth = 0
         #: How many spans there were when the outermost open substitution began.
         self._before_substitution: int | None = None
@@ -146,7 +166,7 @@ class _Reader:
         if word in _LOOP_WORDS:
             start = self._blanks(end)
             if self.text.startswith("((", start):
-                return self._arithmetic(start), True, False
+                return self._arithmetic(start, None, start)[0], True, False
         if word == _FUNCTION:
             end = self._word(self._blanks(end), None)
             empty = _EMPTY_PARENTHESES.match(self.text, self._blanks(end))
@@ -156,7 +176,7 @@ class _Reader:
     def _parenthesis(self, index: int) -> int:
         """Read a subshell or ``(( ))`` opening at ``index``; the offset past it."""
         if self.text.startswith("((", index):
-            return self._arithmetic(index)
+            return self._arithmetic(index, None, index)[0]
         return self.commands(index + 1, _CLOSE_PARENTHESIS) + 1
 
     def _redirection(self, index: int) -> int:
@@ -177,11 +197,18 @@ class _Reader:
                 # loses a `;`, so a later `[[` or `case` is an argument and its glob expands.
                 del self.spans[self._before_substitution :]
                 raise _NotReadError
-            delimiter = text[start:end]
-            if "$" in delimiter or "`" in delimiter or "\n" in delimiter:
-                raise _NotReadError
-            self._heredocs.append((delimiter.translate(_QUOTING), operator.group() == "<<-"))
+            self._heredocs.append(self._heredoc_at(operator.start()))
         return end
+
+    def _heredoc_at(self, index: int) -> Heredoc:
+        """The heredoc whose operator is at ``index``, as the shared scanner reads it."""
+        if self._known_heredocs is None:
+            found = scan_heredocs(self.text).heredocs
+            self._known_heredocs = {heredoc.operator.start: heredoc for heredoc in found}
+        heredoc = self._known_heredocs.get(index)
+        if heredoc is None or not heredoc.terminated:
+            raise _NotReadError
+        return heredoc
 
     def _case(self, index: int) -> int:
         """Read a ``case`` from after its first word to past ``esac``."""
@@ -218,21 +245,48 @@ class _Reader:
         """Read a ``[[`` from after its first word to past ``]]``."""
         text = self.text
         own: list[tuple[int, int]] = []
+        before_word = 0  # how many spans there were before the last word
+        term_starts = False
+        outer_holds_command_text = self._holds_command_text  # this test may be in a word
+        in_regex, regex_depth = False, 0  # a regex holds its own `(` and `|`
         while True:
-            index = self._gap(index, comments=False)
+            start = self._gap(index, comments=False)
+            term_starts = term_starts or "\n" in text[index:start]
+            index = start
             if index >= len(text) or text[index] == "#":
                 raise _NotReadError
+            if text.startswith(("&&", "||"), index):
+                index += 2
+                term_starts, in_regex, regex_depth = True, False, 0
+                continue
             char = text[index]
-            if char in "<>&|()" and not text.startswith(("<(", ">("), index):
+            if char in "()<>" and not text.startswith(("<(", ">("), index):
+                index += 1
+                regex_depth += (char == "(") - (char == ")") if in_regex else 0
+                continue
+            if char == "|" and regex_depth > 0:
                 index += 1
                 continue
-            if char == ";":
+            if char in ";|&":
                 raise _NotReadError
+            spans_before = len(own)
+            self._holds_command_text = False
             end = self._word(index, own)
-            if text[index:end] == _TEST_CLOSE:
+            word = text[index:end]
+            if word == _TEST_CLOSE:
                 own.pop()
                 self.spans.extend(own)
+                self._holds_command_text = outer_holds_command_text
                 return end
+            if term_starts and char not in _TERM_START:
+                raise _NotReadError
+            if self._holds_command_text:
+                del own[spans_before:]
+            if word == _MATCHES:
+                del own[before_word:]
+                in_regex = True
+            before_word = spans_before
+            term_starts = term_starts and word == "!"
             index = end
 
     # ── Words ───────────────────────────────────────────────────────────────
@@ -250,17 +304,19 @@ class _Reader:
             char = text[index]
             if char == "(":
                 if index > start and _ARRAY_NAME.fullmatch(text, start, index):
+                    if own is not None:
+                        raise _NotReadError
                     index = self._array(index + 1)
                 elif index > start and text[index - 1] in _EXTGLOB_OPERATORS:
                     if index - start == 1 and text[start] == "!" and own is None:
                         raise _NotReadError  # `!(x)`: a glob, or `!` and a subshell
-                    index = self._group(index + 1)
+                    index, kept = self._group(index + 1, own, kept)
                 else:
                     break
             elif text.startswith(("<(", ">("), index):
                 kept = self._keep(own, kept, index)
                 index = kept = self._substitution(index + 2)
-            elif char in _WORD_ENDS:
+            elif char in _WORD_ENDS or self._ends_at_joined_line(index):
                 break
             else:
                 index, kept = self._piece(index, own, kept)
@@ -268,6 +324,11 @@ class _Reader:
         if self._heredocs and "\n" in text[start:index]:
             raise _NotReadError
         return index
+
+    def _ends_at_joined_line(self, index: int) -> bool:
+        """Whether the word ends at a line continuation at ``index``: a blank follows it."""
+        text = self.text
+        return text.startswith(_JOINED_LINE, index) and text[index + 2 : index + 3] in (" ", "\t")
 
     def _substitution(self, index: int) -> int:
         """Read a ``$(...)`` or ``<(...)`` from past its opening; the offset past ``)``."""
@@ -294,9 +355,16 @@ class _Reader:
         text = self.text
         char = text[index]
         if char == "\\":
+            if text.startswith(_JOINED_LINE, index):
+                raise _NotReadError  # bash joins the two halves before it reads the word
+            if _ESCAPED_COMMAND.match(text, index):
+                self._holds_command_text = True
             return min(index + 2, len(text)), kept
         if char == "'":
-            return self._closing("'", index + 1) + 1, kept
+            end = self._closing("'", index + 1)
+            if _LITERAL_COMMAND.search(text[index + 1 : end]):
+                self._holds_command_text = True
+            return end + 1, kept
         if char == '"':
             return self._double_quoted(index + 1, own, kept)
         if char == "`":
@@ -304,9 +372,12 @@ class _Reader:
             end = self._backticks(index + 1)
             return end, end
         if text.startswith("$'", index):
-            return self._ansi_c(index + 2), kept
+            end = self._ansi_c(index + 2)
+            if "$" in text[index + 2 : end] or "\\" in text[index + 2 : end]:
+                self._holds_command_text = True
+            return end, kept
         if text.startswith("$((", index):
-            return self._arithmetic(index + 1), kept
+            return self._arithmetic(index + 1, own, kept)
         if text.startswith("$(", index):
             self._keep(own, kept, index)
             end = self._substitution(index + 2)
@@ -328,6 +399,8 @@ class _Reader:
                 return index + 1, kept
             elif text.startswith("$'", index):
                 index += 1
+            elif text.startswith(_JOINED_LINE, index) and text[index - 1] != "$":
+                index += 2
             else:
                 index, kept = self._piece(index, own, kept)
         raise _NotReadError
@@ -340,9 +413,13 @@ class _Reader:
         """
         text = self.text
         self._go_deeper()
+        if text[index : index + 1] in _BRACE_COMMAND_START:
+            raise _NotReadError
         while index < len(text):
             plain = _IN_BRACES.match(text, index)
             if plain is not None:
+                if own is not None and "=" in plain.group():
+                    raise _NotReadError  # `${x:=*}` keeps the text for a later `$x`
                 index = plain.end()
             elif text[index] == "}":
                 self._depth -= 1
@@ -367,27 +444,29 @@ class _Reader:
                 raise _NotReadError
             index = end
 
-    def _group(self, index: int) -> int:
-        """Read an extended glob's group from past ``(``; the offset past ``)``."""
+    def _group(self, index: int, own: list[tuple[int, int]] | None, kept: int) -> tuple[int, int]:
+        """Read an extended glob's group from past ``(``; past ``)``, and as :meth:`_piece`."""
         text = self.text
         self._go_deeper()
         while index < len(text):
             char = text[index]
             if char == ")":
                 self._depth -= 1
-                return index + 1
+                return index + 1, kept
             if char == "(":
-                index = self._group(index + 1)
+                index, kept = self._group(index + 1, own, kept)
             elif char in "'\"\\":
-                index = self._piece(index, None, index)[0]
+                index, kept = self._piece(index, own, kept)
             elif char in "$`\n":
                 raise _NotReadError
             else:
                 index += 1
         raise _NotReadError
 
-    def _arithmetic(self, index: int) -> int:
-        """Read ``((...))`` from its first parenthesis; the offset past the last one."""
+    def _arithmetic(
+        self, index: int, own: list[tuple[int, int]] | None, kept: int
+    ) -> tuple[int, int]:
+        """Read ``((...))`` from its first parenthesis; past the last one, and as :meth:`_piece`."""
         self._go_deeper()
         text = self.text
         depth = 0
@@ -405,13 +484,13 @@ class _Reader:
                 index += 1
                 if depth == 0:
                     self._depth -= 1
-                    return index
+                    return index, kept
                 if depth == 1 and not text.startswith(")", index):
                     raise _NotReadError  # `((a) | b)` is a subshell holding another
-            elif char == "'":
-                raise _NotReadError
+            elif char in "'`":
+                raise _NotReadError  # nested backticks in arithmetic split unlike other text
             else:
-                index = self._piece(index, None, index)[0]
+                index, kept = self._piece(index, own, kept)
         raise _NotReadError
 
     def _is_word(self, index: int, word: str) -> bool:
@@ -459,7 +538,10 @@ class _Reader:
         while index < len(text):
             if text[index] in _BLANKS:
                 index += 1
-            elif text.startswith("\\\n", index):
+            elif text.startswith(_JOINED_LINE, index):
+                before, after = text[max(index - 1, 0) : index], text[index + 2 : index + 3]
+                if before not in _BLANK_OR_NOTHING and after not in _BLANK_OR_NOTHING:
+                    raise _NotReadError  # `;\\` and `;` on the next line are one `;;`
                 index += 2
             else:
                 break
@@ -486,16 +568,12 @@ class _Reader:
         check_evaluation_deadline()
         text = self.text
         index += 1
-        for delimiter, tabbed in self._heredocs:
-            while True:
-                if index >= len(text):
-                    raise _NotReadError
-                end = text.find("\n", index)
-                line_end = len(text) if end < 0 else end
-                line = text[index:line_end]
-                index = min(line_end + 1, len(text))
-                if (line.lstrip("\t") if tabbed else line) == delimiter:
-                    break
+        for heredoc in self._heredocs:
+            if heredoc.body_start != index:
+                raise _NotReadError
+            index = heredoc.closer_end
+            if index < len(text):
+                index += 1  # the newline after the closing line
         self._heredocs.clear()
         return index
 
@@ -508,7 +586,7 @@ def string_pattern_spans(text: str) -> list[tuple[int, int]]:
     """
     if _CASE not in text and _TEST_OPEN not in text:
         return []
-    if _RENAMES.search(text.translate(_QUOTING)) is not None:
+    if _UNCERTAIN.search(text.translate(_QUOTING)) is not None:
         return []
     reader = _Reader(text)
     try:
