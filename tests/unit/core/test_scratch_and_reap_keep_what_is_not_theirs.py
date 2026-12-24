@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.branch_hygiene_runner import _worktree_scratches
 from claude_code_hooks_daemon.core.scratch_ttl import (
     OUTCOME_UNFINISHED,
@@ -54,7 +55,9 @@ def _file(path: Path, text: str = "x\n") -> Path:
 
 def _bare(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True, timeout=30)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(path)], check=True, timeout=Timeout.GIT_WORKTREE
+    )
     return path
 
 

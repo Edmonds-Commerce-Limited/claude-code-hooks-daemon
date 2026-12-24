@@ -276,6 +276,9 @@ class _Sweep:
         except _BudgetSpent:
             self.events.append((entry, OUTCOME_UNFINISHED, age))
             raise
+        except _HoldsRepository:
+            self.left.append(entry)
+            self.events.append((entry, OUTCOME_LEFT, age))
         except FileNotFoundError as exc:
             log_and_continue(
                 logger, exc, reason="something else removed part of the entry", level=logging.DEBUG
@@ -288,16 +291,11 @@ class _Sweep:
             self._fail(entry, age)
 
     def _remove_directory(self, entry: Path, age: float) -> None:
-        """Remove a directory entry; an ``OSError`` on the way is the caller's to judge."""
+        """Remove a directory entry; what stops it on the way is the caller's to record."""
         if mount_within(entry, self.mount_points()) is not None:
             self._fail(entry, age)
             return
-        try:
-            paths = _walk_bottom_up(entry, self.check_budget)
-        except _HoldsRepository:
-            self.left.append(entry)
-            self.events.append((entry, OUTCOME_LEFT, age))
-            return
+        paths = _walk_bottom_up(entry, self.check_budget)
         if any(self.device_of(path) != self.root_device for path, _is_dir in paths):
             self._fail(entry, age)
             return
