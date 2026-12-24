@@ -2002,7 +2002,10 @@ _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
 #: An awk program containing one of these can hand its text to a shell or read
 #: a file it names, so it is not merely a pattern.
 _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline", "|")
-#: Heads whose pattern operand is a regular expression, never a path.
+#: An awk program given by file, or one that includes or loads a file, is not shown.
+_AWK_HIDDEN_PROGRAM: Final = re.compile(
+    r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
+)  #: Heads whose pattern operand is a regular expression, never a path.
 _REGEX_PATTERN_HEADS: Final[frozenset[str]] = _GREP_HEADS | frozenset({_RG_HEAD})
 _GIT_HEAD: Final[str] = "git"
 _FIND_HEAD: Final[str] = "find"
@@ -2106,6 +2109,21 @@ def _without_text_operands(command: str) -> str:
     return "".join(pieces)
 
 
+def _awk_hands_text_on(command: str) -> bool:
+    """Whether an ``awk`` command may run or write its text, or has a program that is not shown.
+
+    Read over every word: the text may be in one (``-v s=TEXT``), what writes it in another.
+    A ``>`` anywhere after the first ``print`` may name a file; one before it only compares.
+    """
+    command = command.translate(_QUOTE_REMOVAL)
+    prints = command.find("print")
+    return (
+        (prints >= 0 and command.find(">", prints) >= 0)
+        or any(marker in command for marker in _AWK_RUNNING_MARKERS)
+        or _AWK_HIDDEN_PROGRAM.search(command) is not None
+    )
+
+
 def _text_operand_spans(
     text: str, offset: int, depth: int, *, never_reread: bool = False
 ) -> set[tuple[int, int]]:
@@ -2157,6 +2175,8 @@ def _text_operand_spans(
                         span[0] - offset, (region_start, region_end), prints=prints
                     )
                 ]
+            if never_reread and head in _AWK_HEADS and _awk_hands_text_on(segment):
+                spans = []
             if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
                 _redirects_to_a_file(region)
                 or not _only_sent_text_filters_follow(region, segments, position)
