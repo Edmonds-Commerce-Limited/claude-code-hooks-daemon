@@ -61,7 +61,12 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.scratch_dir import project_dir_path
 from claude_code_hooks_daemon.utils.scratch_dir_creation import directory_creating_targets
+from claude_code_hooks_daemon.utils.shell_expansion import (
+    TooManyToEnumerateError,
+    expand_braces,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    expand_known_variables,
     substitute_known_variables,
     variable_states,
 )
@@ -151,6 +156,23 @@ class _Reading(NamedTuple):
     unplaced: bool
 
 
+def _folders(text: str, cwd: Path) -> list[str]:
+    """The entries ``text`` creates, a variable it sets itself read as its value."""
+    spelled = expand_known_variables(text, variable_states(text).succeeded)
+    return [str(target) for target in directory_creating_targets(spelled, cwd)]
+
+
+def _spelled(write: _Write) -> list[_Write]:
+    """``write`` once for each word of its brace groups, as the shell makes them.
+
+    Raises :class:`TooManyToEnumerateError` when they cannot all be listed.
+    """
+    if not any("{" in path for path in write.paths):
+        return [write]
+    spellings = zip(*(expand_braces(path) for path in write.paths), strict=True)
+    return [_Write(paths, write.settled) for paths in spellings]
+
+
 def _scan(text: str, cwd: Path) -> tuple[BashWriteTargets, list[str]]:
     """The files ``text`` writes run in ``cwd``, and the directories it creates."""
     targets = scan_bash_write_targets(
@@ -160,7 +182,7 @@ def _scan(text: str, cwd: Path) -> tuple[BashWriteTargets, list[str]]:
             HookInputField.CWD: str(cwd),
         }
     )
-    return targets, [str(target) for target in directory_creating_targets(text, cwd)]
+    return targets, _folders(text, cwd)
 
 
 def _step_text(step: SimpleCommand, known: dict[str, str]) -> str:
@@ -330,7 +352,7 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
             targets = scan_bash_write_targets(hook_input)
             paths = list(targets.paths)
             if start is not None:
-                paths.extend(str(t) for t in directory_creating_targets(command, start))
+                paths.extend(_folders(command, start))
             reading = _Reading(
                 [_Write((path,)) for path in paths],
                 bool(targets.unreadable or targets.unresolved),
@@ -349,7 +371,14 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         session_id = hook_input.get(HookInputField.SESSION_ID)
         now = self._now()
         writes, unplaced = self._read(hook_input)
+        spelled: list[_Write] = []
         for write in writes:
+            try:
+                spelled.extend(_spelled(write))
+            except TooManyToEnumerateError as exc:
+                log_and_continue(logger, exc, reason="too many names: advised, not judged")
+                unplaced = True
+        for write in spelled:
             first, *others = [self._judge(path, cwd, now, session_id) for path in write.paths]
             strays = [bool(judged.refusals) for judged in (first, *others)]
             if all(strays) or not any(strays) or (write.settled and not first.refusals):
