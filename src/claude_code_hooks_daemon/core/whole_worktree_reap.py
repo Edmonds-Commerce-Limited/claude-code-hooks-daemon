@@ -35,6 +35,10 @@ from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
+    collect_mount_points,
+    holds_repository_here,
+    linked_component,
+    mount_within,
     scratch_root_for,
     stamp_into_ttl_24h,
 )
@@ -53,6 +57,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     ClassifiedWorktree,
     WorktreeSide,
     classify_listing,
+    gone_unique_commit_reason,
     unique_commit_reason,
 )
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
@@ -85,12 +90,9 @@ _IN_PROGRESS: Final[tuple[str, ...]] = (
     "rebase-apply",
 )
 # What already keeps a reflog commit, so it needs no pin. A remote-tracking ref is left out: the
-# forge can delete that branch, and the reap removes the only other holder, the reflog.
-_REACHABLE_FROM: Final[tuple[str, ...]] = (
-    "refs/heads",
-    "refs/tags",
-    PIN_REF_PREFIX,
-)
+# forge can delete that branch, and the reap removes the only other holder, the reflog. A pin is
+# left out too: another worktree's runs out on that worktree's day, not on this one's.
+_REACHABLE_FROM: Final[tuple[str, ...]] = ("refs/heads", "refs/tags")
 _SCRATCH: Final[Path] = Path("untracked") / "scratch"
 #: What an agent must check before a whole removal, said before one and while one waits.
 WHOLE_WARNING: Final[str] = (
@@ -195,6 +197,7 @@ class WholeReapSeams:
     before_reread_fn: Callable[[Path], None] | None = None
     walk_budget_seconds: float = DEFAULT_WALK_BUDGET_SECONDS
     open_files_fn: OpenFilesFn = collect_open_files
+    mount_points_fn: Callable[[], tuple[Path, ...]] = collect_mount_points
 
 
 def real_device(path: Path) -> int:
@@ -206,24 +209,6 @@ def current_worktree() -> Path | None:
     """The top of the checkout the process runs in, or None (the default own-worktree seam)."""
     result = run_git(Path.cwd(), "rev-parse", "--show-toplevel")
     return Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
-
-
-def _is_bare_repository(directory: Path) -> bool:
-    """True when ``directory`` has a bare repository's shape: a HEAD file, objects/ and refs/.
-
-    Links are not followed, so only what lies inside the worktree is read.
-    """
-    head = directory / "HEAD"
-    objects = directory / "objects"
-    refs = directory / "refs"
-    return (
-        head.is_file()
-        and not head.is_symlink()
-        and objects.is_dir()
-        and not objects.is_symlink()
-        and refs.is_dir()
-        and not refs.is_symlink()
-    )
 
 
 @dataclass
@@ -589,6 +574,7 @@ class WholeReap:
         if code != 0:
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
         pins = self._pin(admin, name)
+        self._refuse_unpinned(path, gone=True)
         code, _ = self._git(
             self._repo, "worktree", "remove", str(path), timeout=Timeout.GIT_WORKTREE
         )
@@ -813,6 +799,16 @@ class WholeReap:
 
         Returns the scratch entries to move. A walk past its budget is SKIPPED, never "quiet".
         """
+        try:
+            mount = mount_within(path, self._seams.mount_points_fn())
+        except OSError as exc:
+            raise _Refusal(
+                f"the mount table could not be read ({type(exc).__name__}), so what a mount "
+                "inside it holds is unknown",
+                skipped=True,
+            ) from exc
+        if mount is not None:
+            raise _Refusal(f"a mount at or inside it: {mount}")
         deadline = time.monotonic() + self._seams.walk_budget_seconds
         walk = _Walk()
         scratch = path / _SCRATCH
@@ -828,6 +824,13 @@ class WholeReap:
         if age < QUIET_MINUTES * 60:
             raise _Refusal(
                 f"inside its quiet period: written {int(age // 60)} minutes ago", waits=True
+            )
+        linked = linked_component(path)
+        if linked is not None:
+            raise _Refusal(
+                f"its {linked} is a link, so its scratch may be another checkout's; remove the "
+                f"link (`rm {shlex.quote(str(path / linked))}`; what it points to stays), then "
+                "reap it again"
             )
         return self._scratch_entries(scratch)
 
@@ -852,7 +855,7 @@ class WholeReap:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
                     raise _Refusal(f"{where} on another filesystem ({relative})")
                 nested = entry.name == ".git" and directory != root
-                if nested or (entry.is_dir(follow_symlinks=False) and _is_bare_repository(child)):
+                if nested or (entry.is_dir(follow_symlinks=False) and holds_repository_here(child)):
                     if in_scratch:
                         top = path_relative_to(child, scratch).parts[0]
                         raise _Refusal(f"scratch entry holds a .git: {top}")
@@ -979,19 +982,24 @@ class WholeReap:
                 found.append(sha)
         return found
 
-    def _refuse_unpinned(self, path: Path) -> None:
+    def _refuse_unpinned(self, path: Path, *, gone: bool = False) -> None:
         """Refuse a worktree whose own record still holds a commit alone after the pins.
 
         The pins cover the HEAD reflog. A per-worktree ref, or its reflog, can hold one too.
         """
-        lost = unique_commit_reason(
+        judge = gone_unique_commit_reason if gone else unique_commit_reason
+        lost = judge(
             self._repo, path, timeout=Timeout.GIT_WORKTREE, live_heads_fn=LiveReads(self._repo)
         )
         if lost is not None:
             raise _Refusal(lost)
 
     def _pin(self, path: Path, name: str) -> tuple[str, ...]:
-        """Pin the tips of the commits only the reflog holds; each pin with its commit."""
+        """Pin the tips of the commits only the reflog holds; each pin with its commit.
+
+        One this worktree's name already pins (a reap that was refused later) keeps its ref, and
+        its days start again.
+        """
         unreachable = self._unreachable_reflog_commits(path)
         tips = [
             sha
@@ -1005,16 +1013,23 @@ class WholeReap:
             return ()
         ledger = self._read_ledger()
         _, listed = self._git(
-            self._repo, "for-each-ref", "--format=%(refname)", f"{PIN_REF_PREFIX}/{name}/"
+            self._repo,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            f"{PIN_REF_PREFIX}/{name}/",
         )
-        numbers = [int(ref.rsplit("/", 1)[1]) for ref in listed.split() if ref[-1].isdigit()]
+        pins = [line.split() for line in listed.splitlines()]
+        held = {sha: ref for ref, sha in pins}
+        numbers = [int(ref.rsplit("/", 1)[1]) for ref, _sha in pins if ref[-1].isdigit()]
         number = max(numbers, default=0)
         pinned: list[str] = []
         for sha in tips:
-            number += 1
-            ref = f"{PIN_REF_PREFIX}/{name}/{number}"
-            if self._git(self._repo, "update-ref", ref, sha)[0] != 0:
-                raise _Refusal(f"pinning {sha[:_SHORT]} as {ref} failed, so nothing was moved")
+            ref = held.get(sha)
+            if ref is None:
+                number += 1
+                ref = f"{PIN_REF_PREFIX}/{name}/{number}"
+                if self._git(self._repo, "update-ref", ref, sha)[0] != 0:
+                    raise _Refusal(f"pinning {sha[:_SHORT]} as {ref} failed, so nothing was moved")
             ledger[ref] = self._seams.now_fn()
             pinned.append(f"{ref} (commit {sha[:_SHORT]})")
         self._write_ledger(ledger)
@@ -1057,6 +1072,7 @@ class AutomaticWholeReap:
         process_cwds: ProcessCwdsFn | None = None,
         open_files_fn: OpenFilesFn = collect_open_files,
         now_fn: Callable[[], float] = time.time,
+        mount_points_fn: Callable[[], tuple[Path, ...]] = collect_mount_points,
     ) -> None:
         self._reap = WholeReap(
             repo,
@@ -1067,6 +1083,7 @@ class AutomaticWholeReap:
                 own_worktree_fn=lambda: repo,
                 process_cwds_fn=process_cwds if process_cwds is not None else default_process_cwds,
                 open_files_fn=open_files_fn,
+                mount_points_fn=mount_points_fn,
             ),
             remote=config.remote,
             base_branch=base_branch,

@@ -20,6 +20,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -61,6 +62,13 @@ _STAMPED: Final[re.Pattern[str]] = re.compile(r"([0-9]{10})-(.+)", re.ASCII | re
 OUTCOME_REMOVED: Final[str] = "removed"
 OUTCOME_LEFT: Final[str] = "left-for-worktree-rule"
 OUTCOME_FAILED: Final[str] = "failed"
+#: An entry whose walk or removal used up the run's budget; a later run goes on with it.
+OUTCOME_UNFINISHED: Final[str] = "unfinished"
+#: The mount point's place in a mount-table line, and the octal escapes the kernel writes in it.
+_MOUNT_POINT_FIELD: Final[int] = 4
+_MOUNT_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\([0-7]{3})")
+#: How long nothing in an entry outside the four folders was written before it is moved.
+QUIET_SECONDS: Final[float] = 3600.0
 
 
 #: The folder a session's day directory lives in, and that directory's name shape (group 1 = id).
@@ -72,6 +80,14 @@ _DAY_SESSION_DIR: Final[re.Pattern[str]] = re.compile(
 
 class _BudgetSpent(Exception):
     """The run's budget ran out part-way; the next run resumes."""
+
+
+class _HoldsRepository(Exception):
+    """The walk met a git repository, so nothing more of the entry need be read."""
+
+
+class _JustWritten(Exception):
+    """The walk met a path written within the quiet period, so the entry waits."""
 
 
 def stamp_of(name: str, *, now: float) -> int | None:
@@ -97,12 +113,67 @@ def _real_device(path: Path) -> int:
     return os.lstat(path).st_dev
 
 
-def _walk_bottom_up(entry: Path, check_budget: Callable[[], None]) -> list[tuple[Path, bool]]:
+def collect_mount_points(mountinfo: Path = Path("/proc/self/mountinfo")) -> tuple[Path, ...]:
+    """Every mount point this process sees; none on a system without the table.
+
+    ``st_dev`` cannot show a bind mount of the same filesystem, so the table is read. Any other
+    ``OSError`` is raised: a table that cannot be read proves nothing.
+    """
+    try:
+        lines = mountinfo.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return ()
+    fields = [line.split(" ") for line in lines]
+    return tuple(
+        Path(_MOUNT_ESCAPE.sub(lambda found: chr(int(found.group(1), 8)), each[_MOUNT_POINT_FIELD]))
+        for each in fields
+        if len(each) > _MOUNT_POINT_FIELD
+    )
+
+
+def mount_within(path: Path, mounts: tuple[Path, ...]) -> Path | None:
+    """The first of ``mounts`` at or below ``path``, else None (compared as real paths)."""
+    real = Path(os.path.realpath(path.parent)) / path.name
+    return next((mount for mount in mounts if path_is_relative_to(mount, real)), None)
+
+
+def linked_component(checkout: Path) -> str | None:
+    """The first of ``untracked/`` and ``untracked/scratch/`` that is a symlink, else None.
+
+    Behind a link the scratch may be another checkout's, so nothing is made in it or moved
+    out of it.
+    """
+    for relative in (DaemonPath.UNTRACKED_DIR, ProjectPath.SCRATCH_DIR):
+        if (checkout / relative).is_symlink():
+            return str(relative)
+    return None
+
+
+def holds_repository_here(directory: Path) -> bool:
+    """True when ``directory`` has a bare repository's shape: HEAD, objects and refs.
+
+    Whether each is a file, a directory or a link is not asked: a link still names a repository
+    somebody may need, and leaving one too many is the cheap mistake.
+    """
+    return all(os.path.lexists(directory / name) for name in ("HEAD", "objects", "refs"))
+
+
+def _ask_nothing(_path: Path) -> None:
+    """The walk's default question: none."""
+
+
+def _walk_bottom_up(
+    entry: Path,
+    check_budget: Callable[[], None],
+    ask: Callable[[Path], None] = _ask_nothing,
+) -> list[tuple[Path, bool]]:
     """Every path under a directory ``entry``, children before parents; links are never followed.
 
     ``check_budget`` runs before each directory below ``entry`` is listed (the entry itself was
     checked just before its judgement), so a deep tree's walk alone cannot overrun the run's
-    budget; it raises, and nothing of the entry has been removed yet.
+    budget; it raises, and nothing of the entry has been removed yet. A ``.git`` or a bare
+    repository raises :class:`_HoldsRepository` where it is met, so a clone is not walked whole.
+    ``ask`` is called with each path as it is met, and may raise to end the walk there.
     """
     found: list[tuple[Path, bool]] = []
     pending = [entry]
@@ -111,13 +182,19 @@ def _walk_bottom_up(entry: Path, check_budget: Callable[[], None]) -> list[tuple
         current = pending.pop()
         if current != entry:
             check_budget()
+        if holds_repository_here(current):
+            raise _HoldsRepository
+        ask(current)
         try:
             with os.scandir(current) as listing:
                 for child in listing:
                     path = Path(child.path)
+                    if child.name == ".git":
+                        raise _HoldsRepository
                     if child.is_dir(follow_symlinks=False):
                         pending.append(path)
                     else:
+                        ask(path)
                         found.append((path, False))
         except FileNotFoundError:
             if current == entry:
@@ -128,10 +205,6 @@ def _walk_bottom_up(entry: Path, check_budget: Callable[[], None]) -> list[tuple
         ordered_dirs.append(current)
     found.extend((directory, True) for directory in reversed(ordered_dirs))
     return found
-
-
-def _holds_a_git(paths: list[tuple[Path, bool]]) -> bool:
-    return any(path.name == ".git" for path, _is_dir in paths)
 
 
 class _Sweep:
@@ -148,8 +221,10 @@ class _Sweep:
         budget_seconds: float | None,
         strays: bool = True,
         live_session_ids: frozenset[str] = frozenset(),
+        mount_points: Callable[[], tuple[Path, ...]] = collect_mount_points,
     ) -> None:
         self.root = root
+        self.mount_points = mount_points
         self.strays = strays
         self.live_session_ids = live_session_ids
         self.now = now
@@ -180,7 +255,7 @@ class _Sweep:
         return self.now - self.ctime_of(entry)
 
     def judge(self, entry: Path, limit: float) -> None:
-        """Remove ``entry`` when it is past ``limit``; leave a ``.git`` holder; record the outcome."""
+        """Remove ``entry`` when it is past ``limit``; leave a repository; record the outcome."""
         age: float | None = None
         is_dir = entry.is_dir() and not entry.is_symlink()
         try:
@@ -198,6 +273,9 @@ class _Sweep:
             else:
                 entry.unlink(missing_ok=True)
                 self._removed(entry, age)
+        except _BudgetSpent:
+            self.events.append((entry, OUTCOME_UNFINISHED, age))
+            raise
         except FileNotFoundError as exc:
             log_and_continue(
                 logger, exc, reason="something else removed part of the entry", level=logging.DEBUG
@@ -211,8 +289,12 @@ class _Sweep:
 
     def _remove_directory(self, entry: Path, age: float) -> None:
         """Remove a directory entry; an ``OSError`` on the way is the caller's to judge."""
-        paths = _walk_bottom_up(entry, self.check_budget)
-        if _holds_a_git(paths):
+        if mount_within(entry, self.mount_points()) is not None:
+            self._fail(entry, age)
+            return
+        try:
+            paths = _walk_bottom_up(entry, self.check_budget)
+        except _HoldsRepository:
             self.left.append(entry)
             self.events.append((entry, OUTCOME_LEFT, age))
             return
@@ -261,31 +343,47 @@ class _Sweep:
             # An unlistable root is reported, never raised to the prompt-time runner.
             self._fail(self.root, 0.0)
             return False
+        found: list[tuple[Path, float]] = []
+        for child in children:
+            if child.name in _NOT_ENTRIES:
+                continue
+            limit = TTL_FOLDERS.get(child.name)
+            if limit is None:
+                if self.strays:
+                    found.append((child, STRAY_LIMIT_SECONDS))
+                continue
+            if child.is_symlink() or not child.is_dir():
+                self._fail(child, 0.0)
+                continue
+            try:
+                entries = sorted(child.iterdir())
+            except OSError:
+                # A folder that cannot be listed fails alone; the other folders still run.
+                self._fail(child, 0.0)
+                continue
+            spared = child.name == _SESSION_FOLDER
+            found.extend(
+                (entry, limit)
+                for entry in entries
+                if not (spared and self._is_live_session_dir(entry))
+            )
         try:
-            for child in children:
-                if child.name in _NOT_ENTRIES:
-                    continue
-                limit = TTL_FOLDERS.get(child.name)
-                if limit is None:
-                    if self.strays:
-                        self.judge(child, STRAY_LIMIT_SECONDS)
-                    continue
-                if child.is_symlink() or not child.is_dir():
-                    self._fail(child, 0.0)
-                    continue
-                try:
-                    entries = sorted(child.iterdir())
-                except OSError:
-                    # A folder that cannot be listed fails alone; the other folders still run.
-                    self._fail(child, 0.0)
-                    continue
-                for entry in entries:
-                    if child.name == _SESSION_FOLDER and self._is_live_session_dir(entry):
-                        continue
-                    self.judge(entry, limit)
+            for entry, limit in self._in_turn(found):
+                self.judge(entry, limit)
         except _BudgetSpent:
             return True
         return False
+
+    def _in_turn(self, found: list[tuple[Path, float]]) -> list[tuple[Path, float]]:
+        """``found`` from a start that differs from run to run when the run has a budget.
+
+        An entry too large to walk inside the budget would otherwise end every run at the same
+        place, and nothing behind it would ever go.
+        """
+        if self.deadline is None or not found:
+            return found
+        start = int(self.now) % len(found)
+        return [*found[start:], *found[:start]]
 
     def report(self, incomplete: bool) -> SweepReport:
         return SweepReport(
@@ -308,13 +406,16 @@ def sweep_scratch(
     budget_seconds: float | None = None,
     strays: bool = True,
     live_session_ids: frozenset[str] = frozenset(),
+    mount_points: Callable[[], tuple[Path, ...]] | None = None,
 ) -> SweepReport:
     """Remove every entry under ``root`` past its folder's limit. ``None`` seams mean the real ones.
 
     No verdicts and no state: an entry goes when its stamp (or, unstamped, its ctime) plus its
-    folder's limit is before ``now``. An entry holding a ``.git`` anywhere is left for the worktree
-    rule; one with a mount below it fails with nothing removed; a link is removed as a link. A
-    symlinked root or folder is refused. A run past ``budget_seconds`` stops and the next resumes.
+    folder's limit is before ``now``. An entry holding a git repository (a ``.git`` or a bare one)
+    anywhere is left for the worktree rule; one with a mount at or below it, seen in the mount
+    table or by its device, fails with nothing removed; a link is removed as a link. A symlinked
+    root or folder is refused. A run past ``budget_seconds`` stops, names the entry it stopped in,
+    and the next run starts at another entry.
     ``strays=False`` walks the four folders only: the prompt-time runner stamps a root stray into
     ``ttl-24h`` instead, so ctime never decides a removal there. A ``ttl-24h`` entry shaped
     ``<unix>-s-<YYYYMMDD>-<session id>`` is spared while its id is in ``live_session_ids``.
@@ -333,6 +434,7 @@ def sweep_scratch(
         budget_seconds,
         strays,
         live_session_ids,
+        mount_points if mount_points is not None else collect_mount_points,
     )
     return sweep.report(sweep.run())
 
@@ -422,7 +524,7 @@ def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
 
 @dataclass(frozen=True)
 class MigrationReport:
-    """The one-off migration: each ``(from, to)`` it renamed, and each ``(entry, reason)`` it left."""
+    """One move into ``ttl-24h``: each ``(from, to)`` renamed, each ``(entry, reason)`` left."""
 
     moved: tuple[tuple[Path, Path], ...] = ()
     skipped: tuple[tuple[Path, str], ...] = ()
@@ -437,17 +539,21 @@ def migrate_scratch(
     device_of: Callable[[Path], int] | None = None,
     rename: Callable[[Path, Path], None] | None = None,
     live_session_ids: tuple[str, ...] = (),
+    written_at: Callable[[Path], float] | None = None,
 ) -> MigrationReport:
     """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest.
 
     The sources are ``main_scratch`` then each of ``worktree_scratches``; an entry already in a TTL
-    folder is left as it is, so a second run moves nothing. Nothing is ever deleted: an entry holding
-    a ``.git`` (anywhere, links not followed), one with a process cwd inside, one on another
-    filesystem, or one whose rename fails is left in place and named. A session directory whose
-    session is in ``live_session_ids`` is left until that session ends.
+    folder is left as it is. Nothing is ever deleted: an entry holding a git repository (anywhere,
+    links not followed), one with a process cwd inside, one on another filesystem, or one whose
+    rename fails is left in place and named. The runner calls this at each cleanup, and a move
+    takes the path away from whoever uses it, so an entry anything in which was written within
+    :data:`QUIET_SECONDS` (``written_at``, the change time by default) waits, and a session
+    directory whose session is in ``live_session_ids`` waits until that session ends.
     """
     device = device_of or _real_device
     do_rename = rename or _real_rename
+    written = written_at or _real_ctime
     moved: list[tuple[Path, Path]] = []
     skipped: list[tuple[Path, str]] = []
     for source in (main_scratch, *worktree_scratches):
@@ -459,7 +565,14 @@ def migrate_scratch(
         for entry in children:
             if entry.name in TTL_FOLDERS or entry.name in _NOT_ENTRIES:
                 continue
-            reason = _why_not_migrated(entry, main_scratch, process_cwds, device, live_session_ids)
+            reason = _why_not_migrated(
+                entry,
+                main_scratch,
+                process_cwds,
+                device,
+                live_session_ids,
+                lambda path: now - written(path) <= QUIET_SECONDS,
+            )
             if reason is not None:
                 skipped.append((entry, reason))
                 continue
@@ -509,17 +622,29 @@ def _why_not_migrated(
     process_cwds: tuple[Path, ...],
     device: Callable[[Path], int],
     live_session_ids: tuple[str, ...],
+    just_written: Callable[[Path], bool],
 ) -> str | None:
     """Why ``entry`` stays where it is, or None when it moves."""
+
+    def refuse_if_just_written(path: Path) -> None:
+        if just_written(path):
+            raise _JustWritten
+
     session = _OLD_SESSION_DIR.fullmatch(entry.name)
     if session and any(live.startswith(session.group(1)) for live in live_session_ids):
         return "its session is still live: moved once it ends"
     try:
         is_dir = entry.is_dir() and not entry.is_symlink()
-        if is_dir and _holds_a_git(_walk_bottom_up(entry, _no_budget)):
-            return "holds a .git: left for the worktree rule"
+        if is_dir:
+            _walk_bottom_up(entry, _no_budget, refuse_if_just_written)
+        else:
+            refuse_if_just_written(entry)
         if device(entry) != device(main_scratch if main_scratch.exists() else main_scratch.parent):
             return "on another filesystem"
+    except _HoldsRepository:
+        return "holds a git repository: left for the worktree rule"
+    except _JustWritten:
+        return f"written to in the last {int(QUIET_SECONDS // 60)} minutes"
     except OSError as exc:
         return f"could not be read: {type(exc).__name__}"
     # A process cwd is a real path (the kernel's /proc/<pid>/cwd) while the entry may be reached
@@ -534,7 +659,7 @@ def _why_not_migrated(
 
 
 def _no_budget() -> None:
-    """The migration runs once, to the end; it has no budget."""
+    """The move has no budget: its walk ends at the first path that keeps the entry."""
 
 
 def _claim(folder: Path, base: str, entry: Path) -> Path:
@@ -688,9 +813,12 @@ def migration_notice(stamped_at: float) -> str:
 
     return (
         "Scratch is now removed by its declared time limit: make each entry with "
-        "`hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>`. Everything already in scratch "
-        f"was stamped at {utc(stamped_at)} and is removed at "
-        f"{utc(stamped_at + TTL_FOLDERS['ttl-24h'])}. There is no keep: file anything worth "
+        "`hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>`. What was already in scratch and "
+        f"not in use was moved into ttl-24h at {utc(stamped_at)} and is removed at "
+        f"{utc(stamped_at + TTL_FOLDERS['ttl-24h'])}. Anything else outside the four folders is "
+        "moved there at the next cleanup once it has been quiet for 60 minutes, and removed 24 "
+        "hours after that; a script should make its directory as "
+        "untracked/scratch/ttl-24h/<unix time>-<name>. There is no keep: file anything worth "
         "keeping where git carries it."
     )
 

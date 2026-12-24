@@ -7,12 +7,19 @@ Every existing entry, in the main checkout's scratch and in each worktree's, is 
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.scratch_ttl import migrate_scratch, migration_notice
+from claude_code_hooks_daemon.core import scratch_ttl
+from claude_code_hooks_daemon.core.scratch_ttl import migration_notice
 
 _NOW = 1_800_000_000
+
+#: Every path here was last written a month ago; the quiet rule has its own tests.
+migrate_scratch = functools.partial(
+    scratch_ttl.migrate_scratch, written_at=lambda _path: float(_NOW - 30 * 86_400)
+)
 
 
 def _write(path: Path, text: str = "x\n") -> Path:
@@ -150,7 +157,7 @@ class TestWhatIsSkippedAndNamed:
         report = migrate_scratch(main, (), now=float(_NOW), process_cwds=())
 
         assert clone.is_dir()
-        assert report.skipped == ((clone, "holds a .git: left for the worktree rule"),)
+        assert report.skipped == ((clone, "holds a git repository: left for the worktree rule"),)
 
     def test_an_entry_with_a_process_inside_is_left_in_place_and_named(
         self, tmp_path: Path
@@ -267,6 +274,12 @@ class TestTheNotice:
         assert "2027-01-16T08:00:00Z" in notice
         assert "declared time limit" in notice
         assert "scratch new <name> --ttl" in notice
+
+    def test_it_says_what_happens_to_what_is_made_straight_in_scratch_later(self) -> None:
+        notice = migration_notice(float(_NOW))
+
+        assert "quiet for 60 minutes" in notice
+        assert "untracked/scratch/ttl-24h/<unix time>-<name>" in notice
 
     def test_it_says_there_is_no_keep(self) -> None:
         notice = migration_notice(float(_NOW))

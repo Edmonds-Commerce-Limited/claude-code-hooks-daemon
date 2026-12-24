@@ -20,13 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
-from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.scratch_ttl import (
     SessionError,
     check_session_id,
+    linked_component,
     scratch_root_for,
     session_dir,
 )
@@ -43,19 +43,6 @@ from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 logger = logging.getLogger(__name__)
 
 _ICON = "🗒️"
-
-
-def _linked_component(checkout: Path) -> str | None:
-    """The first of ``untracked/`` and ``untracked/scratch/`` that is a symlink, else None.
-
-    The sweep refuses a root that leaves ``untracked/`` once links resolve, so
-    a session directory made through a link would sit where nothing ever
-    sweeps it. It is not created, and the reason is said instead.
-    """
-    for relative in (DaemonPath.UNTRACKED_DIR, ProjectPath.SCRATCH_DIR):
-        if (checkout / relative).is_symlink():
-            return str(relative)
-    return None
 
 
 class ScratchSweepHandler(SessionStartHandlerBase):
@@ -107,7 +94,7 @@ class ScratchSweepHandler(SessionStartHandlerBase):
         checkout = self._checkout(hook_input)
         now = time.time()
         try:
-            linked = _linked_component(checkout)
+            linked = linked_component(checkout)
             if linked is not None:
                 raise SessionError(f"{linked} is a symlink, which the sweep never follows")
             root, fallback = scratch_root_for(checkout)

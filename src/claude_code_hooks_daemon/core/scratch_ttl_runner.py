@@ -281,9 +281,9 @@ def schedule_line(schedule: MigrationSchedule, now: float) -> str | None:
 def _schedule_text(schedule: MigrationSchedule, now: float) -> str | None:
     if schedule.done_at is None:
         return (
-            f"Scratch migration is set for {_utc(schedule.due_at)}: every entry outside the four "
-            "time-limit folders then moves into ttl-24h, stamped with that time, and is removed "
-            "24 hours later. Make each new entry with "
+            f"Scratch migration is set for {_utc(schedule.due_at)}: from then on every entry outside "
+            "the four time-limit folders moves into ttl-24h once it has been quiet for 60 minutes, "
+            "stamped with that time, and is removed 24 hours later. Make each new entry with "
             "`hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>`."
         )
     if now < schedule.done_at + TTL_FOLDERS["ttl-24h"]:
@@ -356,6 +356,7 @@ def run_ttl_scratch(
             now=now,
             process_cwds=process_cwds().cwds,
             live_session_ids=live,
+            written_at=ctime_of,
         )
         migrated = len(report.moved)
         skipped = report.skipped

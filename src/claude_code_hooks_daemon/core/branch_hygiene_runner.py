@@ -42,7 +42,7 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     drop_owned,
     read_owned,
 )
-from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
+from claude_code_hooks_daemon.core.scratch_ttl import linked_component, scratch_root_for
 from claude_code_hooks_daemon.core.scratch_ttl_runner import (
     RECORD_NAME,
     SIGHTINGS_NAME,
@@ -128,7 +128,8 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
 def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
     """Each live worktree's own ``untracked/scratch`` on this side, for the migration to empty.
 
-    A foreign-side or unverifiable record is never touched (section 7). None when the records
+    A foreign-side or unverifiable record is never touched (section 7), nor a scratch reached
+    through a link, which may be another checkout's. None when the records
     cannot be read: the migration then empties the main scratch alone, and the next run retries.
     """
     try:
@@ -142,8 +143,11 @@ def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
     for item in items:
         if item.side is not WorktreeSide.LIVE:
             continue
-        scratch = Path(item.record.path) / "untracked" / "scratch"
-        if scratch != main_scratch and scratch.is_dir() and not scratch.is_symlink():
+        checkout = Path(item.record.path)
+        if linked_component(checkout) is not None:
+            continue
+        scratch = checkout / "untracked" / "scratch"
+        if scratch != main_scratch and scratch.is_dir():
             found.append(scratch)
     return tuple(found)
 

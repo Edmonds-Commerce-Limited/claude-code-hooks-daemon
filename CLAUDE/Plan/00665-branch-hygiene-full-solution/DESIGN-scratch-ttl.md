@@ -44,8 +44,15 @@ DESIGN-done-worktree-reap.md: sections 4 and 6, 11 (S2, S3, S4, S7), 12 and 13 (
   - This deviates from the first text, which had the sweep delete such an entry as 24h by ctime. A ctime
     sweep would delete a live session's old directory that the migration had skipped. Reviewed and
     approved on that ground.
-  - The move skips what the migration skips: an entry holding a `.git`, one with a process cwd inside,
-    and the old directory of any session seen in the last 24 hours. Each skip is named.
+  - The move skips what the migration skips: an entry holding a git repository (a bare one too), one
+    with a process cwd inside, and the old directory of any session seen in the last 24 hours. Each
+    skip is named.
+  - An entry waits while anything in it was written in the last 60 minutes, on the first run too: a
+    move takes the path away from a script that is still using it. It moves at a later run, stamped
+    with that time. An entry that cannot be read stays. What remains: a script that only reads its
+    directory for longer than that, with no cwd inside, can still lose the path.
+  - A worktree's scratch reached through a link (`untracked` or `untracked/scratch`) is never a
+    source: it may be another checkout's.
 
 ## 5. What is kept, and why that is not scratch judging
 
@@ -59,9 +66,9 @@ These are the worktree rule, not scratch:
 - The removal also keeps the reap lock (A5), never touches a foreign-side worktree (section 7) and keeps
   the filesystem checks (section 2).
 
-## 6. Migration, once
+## 6. Migration
 
-On the first run after the upgrade:
+From the announced date (8.07), at each run, for what section 4 does not make wait:
 
 1. Every existing top-level entry under the main checkout's `untracked/scratch/`, and under each
    worktree's `untracked/scratch/`, is moved into the main checkout's `ttl-24h/` as
