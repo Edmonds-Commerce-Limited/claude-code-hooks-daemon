@@ -1498,6 +1498,21 @@ def brace_expansion_view(command: str) -> BraceExpansionView:
     )
 
 
+def python_programs(command: str) -> tuple[tuple[int, int, bool], ...]:
+    """``(start, end, writes_a_file)`` of each Python program in ``command`` no shell can read.
+
+    The programs :func:`brace_expansion_view` exempts, on the same conditions; none when the
+    command could not be parsed with confidence.
+    """
+    scanner = _BraceViewScanner(command)
+    try:
+        scanner.scan(0, closer=None, top=True, depth=0)
+        programs = scanner.exempt_programs()
+    except _ViewParseError:
+        programs = []
+    return tuple((program.start, program.end, program.writes_a_file) for program in programs)
+
+
 def python_string_literals(source: str) -> tuple[str, ...] | None:
     """Every string literal and comment in the Python program ``source``,
     or ``None`` when it does not tokenise or parse (Plan 00466 N101 round 3).

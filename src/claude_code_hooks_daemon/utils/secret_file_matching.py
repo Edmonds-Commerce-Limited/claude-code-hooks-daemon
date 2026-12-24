@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
+from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
@@ -1766,6 +1767,24 @@ def _glob_intersection_mention(
     return None
 
 
+def _shares_text_around_its_star(token_basename: str, pattern: str) -> bool:
+    """Whether a token with a ``*`` inside shares more than one character with ``pattern``.
+
+    ``.*\\n`` meets ``.name*`` on its dot alone: the pattern's open end takes the rest,
+    whatever it says (GitHub #842). A bare ``.*`` is below the same floor. A protected file such
+    a glob does reach is found by the index of files, not by comparing spellings.
+    """
+    if "*" not in token_basename or "?" in token_basename or "[" in token_basename:
+        return True
+    pattern_text = _token_literal_residue(pattern)
+    pieces = token_basename.split("*")
+    return any(
+        piece[at : at + _MIN_GLOB_OVERLAP_CHARS] in pattern_text
+        for piece in pieces
+        for at in range(len(piece) - _MIN_GLOB_OVERLAP_CHARS + 1)
+    )
+
+
 def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
     """False when a DP call for this pair is a DEGENERATE always-true case
     rather than a genuine constraint (M2a follow-up, own live finding: not
@@ -1821,7 +1840,7 @@ def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
     token_leading = _has_leading_wildcard(token_basename)
     token_trailing = _has_trailing_wildcard(token_basename)
     if not (token_leading or token_trailing):
-        return True  # a fully literal token is never degenerate.
+        return _shares_text_around_its_star(token_basename, pattern)
     if token_leading and token_trailing:
         return False  # both-edges token vs any edge-open pattern: always intersects.
     return token_leading == pattern_leading
@@ -2003,7 +2022,7 @@ _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
 )
 #: An awk program containing one of these can hand its text to a shell or read
 #: a file it names, so it is not merely a pattern.
-_AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline", "|")
+_AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 #: An awk program given by file, or one that includes or loads a file, is not shown.
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
@@ -2032,6 +2051,18 @@ _SEGMENT_SEPARATORS: Final[tuple[str, ...]] = ("&&", "||", ";", "|", "&", "\n")
 #: Unquoted, any of these makes bash compute the word: a glob, a variable or
 #: substitution, a brace list, a tilde.
 _WORD_EXPANDING_CHARACTERS: Final[frozenset[str]] = frozenset("*?[$`{~")
+
+
+def _awk_runs_or_reads(text: str) -> bool:
+    """Whether an ``awk`` program in ``text`` may run a command or read a file it names.
+
+    A ``|`` pipes only what a ``print`` before it gives, or into ``getline``; one before the
+    first ``print`` separates the alternatives of a regular expression (GitHub #842).
+    """
+    prints = text.find("print")
+    return any(marker in text for marker in _AWK_RUNNING_MARKERS) or (
+        prints >= 0 and text.find("|", prints) >= 0
+    )
 
 
 def _is_literal_quoted_word(word: str) -> bool:
@@ -2072,7 +2103,7 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     if head == _RG_HEAD:
         return not (previous.startswith("-") and previous.endswith("g"))
     if head in _AWK_HEADS:
-        return not any(marker in word for marker in _AWK_RUNNING_MARKERS)
+        return not _awk_runs_or_reads(word)
     return head in _GREP_HEADS
 
 
@@ -2125,7 +2156,7 @@ def _awk_hands_text_on(command: str) -> bool:
     prints = command.find("print")
     return (
         (prints >= 0 and command.find(">", prints) >= 0)
-        or any(marker in command for marker in _AWK_RUNNING_MARKERS)
+        or _awk_runs_or_reads(command)
         or _AWK_HIDDEN_PROGRAM.search(command) is not None
     )
 
@@ -2311,7 +2342,7 @@ def _only_text_consumers_follow(
         head = segment_command_word(stage)
         if head not in _PIPE_TEXT_CONSUMERS:
             return False
-        if head in _AWK_HEADS and any(marker in stage for marker in _AWK_RUNNING_MARKERS):
+        if head in _AWK_HEADS and _awk_runs_or_reads(stage):
             return False
     return True
 
@@ -2676,7 +2707,8 @@ def unexpanded_globs_masked(command: str) -> str:
     A ``case`` item and the words inside ``[[ ]]`` are matched against a string by
     whichever shell reads them (GitHub #842), so they are masked in either case.
     A quoted value the command only prints or compares (:func:`printed_value_spans`)
-    is text while no second shell is named.
+    is text while no second shell is named, and so is what only Python reads in a
+    Python program (:func:`literal_glob_offsets`).
     """
     out = list(command)
     if not _names_a_second_shell(command):
@@ -2698,6 +2730,8 @@ def unexpanded_globs_masked(command: str) -> str:
             for position in range(start, end):
                 if command[position] in _GLOB_CHARACTERS:
                     out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for position in literal_glob_offsets(command):
+            out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
@@ -7708,7 +7742,7 @@ def _output_may_be_run(segments: list[str], separators: list[str], position: int
         head = segment_command_word(stage)
         if head not in _PIPE_TEXT_CONSUMERS:
             return True
-        if head in _AWK_HEADS and any(marker in stage for marker in _AWK_RUNNING_MARKERS):
+        if head in _AWK_HEADS and _awk_runs_or_reads(stage):
             return True
     return False
 
