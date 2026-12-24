@@ -17,14 +17,16 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import IO, Final
 
 from claude_code_hooks_daemon.core.disposal_events import append_event
 from claude_code_hooks_daemon.core.scratch_ttl import (
+    LOCKED_WORKTREE,
     TTL_FOLDERS,
     ensure_session_dir,
     migrate_scratch,
@@ -291,6 +293,21 @@ def _schedule_text(schedule: MigrationSchedule, now: float) -> str | None:
     return None
 
 
+def locked_line(skipped: tuple[tuple[Path, str], ...]) -> str | None:
+    """The one line naming each locked worktree whose scratch the migration left; None without one."""
+    trees = [str(path.parent.parent) for path, why in skipped if why == LOCKED_WORKTREE]
+    if not trees:
+        return None
+    return (
+        f"Scratch left where it is, because git has locked the worktree: {', '.join(trees)}. It "
+        "moves into ttl-24h at the next cleanup after `git worktree unlock`."
+    )
+
+
+def _joined(*lines: str | None) -> str | None:
+    return " ".join(line for line in lines if line) or None
+
+
 def session_scratch_step(root: Path, session_id: str, *, now: float) -> str | None:
     """The cheap every-prompt step: record the sighting, make today's directory, say if it is new.
 
@@ -332,12 +349,14 @@ def run_ttl_scratch(
     process_cwds: Callable[[], CwdCollection] = collect_process_cwds,
     ctime_of: Callable[[Path], float] | None = None,
     budget_seconds: float | None = None,
+    held: Mapping[Path, str] = MappingProxyType({}),
 ) -> TtlRunResult:
     """Migrate once the date is due, then sweep the four folders and log each entry acted on.
 
     ``session_id`` is the prompting session. With ``sightings`` it is recorded as seen, and the
     old-shape directory of every session seen within :data:`LIVE_SESSION_SECONDS` waits; without
-    it, only the prompting session's does.
+    it, only the prompting session's does. A scratch in ``held`` is not migrated, for the reason
+    given there, and the notice names each locked worktree.
     """
     live: tuple[str, ...] = (session_id,) if session_id else ()
     if sightings is not None:
@@ -357,6 +376,7 @@ def run_ttl_scratch(
             process_cwds=process_cwds().cwds,
             live_session_ids=live,
             written_at=ctime_of,
+            held=held,
         )
         migrated = len(report.moved)
         skipped = report.skipped
@@ -388,5 +408,5 @@ def run_ttl_scratch(
         skipped=skipped,
         failed=sweep.failed,
         incomplete=sweep.incomplete,
-        notice=schedule_line(schedule, now),
+        notice=_joined(schedule_line(schedule, now), locked_line(skipped)),
     )

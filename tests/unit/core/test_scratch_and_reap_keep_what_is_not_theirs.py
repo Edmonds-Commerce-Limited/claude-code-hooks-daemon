@@ -366,13 +366,13 @@ class TestAnotherCheckoutBehindALink:
     def test_the_move_into_ttl_24h_does_not_take_it_as_a_source(
         self, repo: Path, linked: tuple[Path, Path]
     ) -> None:
-        assert _worktree_scratches(repo, repo / "untracked" / "scratch") == ()
+        assert _worktree_scratches(repo, repo / "untracked" / "scratch").beside == ()
 
     def test_a_worktrees_own_plain_scratch_is_still_a_source(self, repo: Path) -> None:
         tree = add_done_worktree(repo, "feature-2", tracked="feature-2.txt")
         _file(tree / "untracked" / "scratch" / "note")
 
-        assert _worktree_scratches(repo, repo / "untracked" / "scratch") == (
+        assert _worktree_scratches(repo, repo / "untracked" / "scratch").beside == (
             tree / "untracked" / "scratch",
         )
 

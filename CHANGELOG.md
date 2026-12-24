@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.81.1] - 2026-12-24
+
+_Patch release: the move of old scratch entries that came with v3.81.0 no longer empties the scratch of a git-locked worktree (#1145). Anyone who ran v3.81.0 with a locked worktree that holds something in `untracked/scratch` should read the release notes._
+
+### Fixed
+
+- The move into `ttl-24h/` leaves the `untracked/scratch` of a worktree locked with `git worktree lock` where it is. While there is something in it to move, a prompt line names the worktree and says why, and the first cleanup after `git worktree unlock` moves the entries. In v3.81.0 they were moved, and deleted 24 hours later. Entries that v3.81.0 has already moved are not put back (#1145).
+
 ## [3.81.0] - 2026-12-24
 
 _Minor release: every scratch entry has a declared time limit and is deleted once it has passed (Plan 00665); a worktree whose work has landed is removed whole, git-ignored files included (#1117); removing a worktree no longer drops commits only its reflog holds (#1118). The old scratch verbs, three handlers and the config keys that tuned them are removed; a config that still sets them loads with one warning per key. Move anything worth keeping out of scratch before upgrading._
