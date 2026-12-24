@@ -31,11 +31,9 @@ _TITLES = {
     "issue-edit": f'gh issue edit 12 {_REPO} --title "Guard denies {_AMEND} in a title"',
 }
 
-#: Shapes of the field report that are RED today. The plain forms above are PASS now:
-#: the title is already read as data when ``gh`` is the first word of its own segment.
-#: Behind a wrapper (``timeout``, which the field seats use) or fed from a variable the
-#: same words are denied as if an amending commit were run.
-_RED_TITLES = {
+#: Shapes of the field report: ``gh`` behind a wrapper (``timeout``, which the field
+#: seats use), and a title fed from a variable.
+_WRAPPED_TITLES = {
     "behind-timeout": f'timeout 30 gh issue create {_REPO} --title "Guard denies {_AMEND}" --body-file b.md',
     "behind-env": f'env GH_PAGER= gh issue create {_REPO} --title "Guard denies {_AMEND}" --body-file b.md',
     "title-held-in-a-variable": (
@@ -60,18 +58,18 @@ def _decision(command: str, cwd: Path) -> tuple[Decision, str]:
 class TestAGhTitleIsPublishedTextNotACommand:
     @pytest.mark.parametrize("command", _TITLES.values(), ids=_TITLES.keys())
     def test_it_is_allowed(self, command: str, tmp_path: Path) -> None:
-        """Regression, PASS now: a title is allowed when `gh` starts its own segment."""
+        """A title is allowed when `gh` starts its own segment."""
         decision, reason = _decision(command, tmp_path)
         assert decision == Decision.ALLOW, reason
 
-    @pytest.mark.parametrize("command", _RED_TITLES.values(), ids=_RED_TITLES.keys())
+    @pytest.mark.parametrize("command", _WRAPPED_TITLES.values(), ids=_WRAPPED_TITLES.keys())
     def test_a_wrapped_or_variable_fed_title_is_allowed(self, command: str, tmp_path: Path) -> None:
-        """RED now: denied under R-GIT-COMMIT-AMEND on words `gh` publishes and never runs."""
+        """The words are published by `gh`, which never runs them."""
         decision, reason = _decision(command, tmp_path)
         assert decision == Decision.ALLOW, reason
 
     def test_the_same_words_in_a_body_file_are_not_judged(self, tmp_path: Path) -> None:
-        """Regression, PASS now: the body route the title route must match."""
+        """The body route the title route must match."""
         command = (
             f'printf "%s" "{_AMEND}" > b.md && gh issue create {_REPO} --title t --body-file b.md'
         )
@@ -80,7 +78,7 @@ class TestAGhTitleIsPublishedTextNotACommand:
 
 
 class TestARealAmendIsStillDenied:
-    """Inverse safety, PASS now."""
+    """Inverse safety."""
 
     def test_a_real_amend_alone_is_denied(self, tmp_path: Path) -> None:
         decision, reason = _decision(_AMEND, tmp_path)
@@ -88,7 +86,7 @@ class TestARealAmendIsStillDenied:
         assert _RULE in reason, reason
 
     @pytest.mark.parametrize(
-        "command", [*_TITLES.values(), *_RED_TITLES.values()], ids=[*_TITLES, *_RED_TITLES]
+        "command", [*_TITLES.values(), *_WRAPPED_TITLES.values()], ids=[*_TITLES, *_WRAPPED_TITLES]
     )
     def test_a_real_amend_beside_the_title_is_denied(self, command: str, tmp_path: Path) -> None:
         decision, reason = _decision(f"{command} && {_AMEND} --no-edit", tmp_path)
