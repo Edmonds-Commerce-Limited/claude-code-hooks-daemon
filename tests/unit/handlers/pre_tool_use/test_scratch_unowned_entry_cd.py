@@ -211,6 +211,25 @@ class TestASettledMove:
 
         assert _judge(command, project / "src", project) == (Decision.ALLOW, "", [])
 
+    def test_a_folder_that_cannot_be_looked_at_is_not_settled(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = Path.is_dir
+
+        def closed(path: Path, **kwargs: Any) -> bool:
+            if path == project:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(Path, "is_dir", closed)
+
+        decision, _reason, context = _judge(
+            f"cd {{ROOT}}; echo x > {_VALID}", project / "src", project
+        )
+
+        assert decision == Decision.ALLOW
+        assert any("could not tell where" in line for line in context)
+
 
 class TestNothingDisappears:
     def test_a_nested_shell_is_read_after_the_cd(self, project: Path) -> None:

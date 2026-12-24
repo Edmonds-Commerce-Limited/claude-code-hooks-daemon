@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import SimpleCommand, simple_commands
 from claude_code_hooks_daemon.utils.git_facts import landing_directories
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
+from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.scratch_dir import project_dir_path
 from claude_code_hooks_daemon.utils.scratch_dir_creation import directory_creating_targets
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -212,7 +213,7 @@ def _read_steps(command: str, steps: list[SimpleCommand], start: Path) -> _Readi
             if _NOWHERE in places and len(paths) > 1:
                 unplaced = True
             else:
-                writes.append(_Write(paths, places[0].is_dir()))
+                writes.append(_Write(paths, path_is_dir(places[0], unreadable_means=False)))
     named = {written for _path, written in whole.written_as} | set(whole.unresolved)
     lost = not (named | {Path(folder).name for folder in whole_folders}) <= seen
     return _Reading(writes, unplaced or lost)
