@@ -67,8 +67,8 @@ _KEPT_BY_BASH: Final = re.compile(
 _LITERAL: Final = re.compile(r"[A-Za-z0-9._/+@%,:=-]+")
 
 _WORD_ENDS: Final = " \t\n;&|()<>"
-_OPERATOR: Final = re.compile(r"&&|\|\||\|&|&>>?|>&|<&|>>|>\||[;&|()<>\n]")
-_REDIRECTIONS: Final = frozenset({"&>", "&>>", ">&", "<&", ">>", ">|", "<", ">"})
+_OPERATOR: Final = re.compile(r"&&|\|\||\|&|&>>?|>&|<&|<>|>>|>\||[;&|()<>\n]")
+_REDIRECTIONS: Final = frozenset({"&>", "&>>", ">&", "<&", "<>", ">>", ">|", "<", ">"})
 _SEQUENCE: Final = frozenset({";", "\n"})
 _LOOPS: Final = frozenset({"while", "until"})
 _OPENS_A_BRANCH: Final = frozenset({"if", "{"})
@@ -214,6 +214,8 @@ class _Reader:
             index += 1
             if not token.is_word:
                 if token.text in _REDIRECTIONS:
+                    if index >= len(tokens) or not tokens[index].is_word:
+                        raise _NotReadError
                     index += 1  # its target
                     continue
                 if token.text == "(":
