@@ -1,28 +1,46 @@
 """The glob words a shell text's variables hand to pathname expansion (GitHub #842).
 
 Quotes keep a glob from the assignment only: after ``x='*'`` an unquoted ``$x`` is expanded
-like a typed ``*``. :func:`expanded_glob_words` returns the glob words of every value that
-reaches such a use, through other variables and loop words too, so a caller judging globs can
-judge them as if they stood at the use.
+like a typed ``*``. Bash expands the whole word the variable stands in, so ``g='*.txt'; cat
+sub/$g`` reads ``sub/*.txt``. :func:`expanded_glob_words` returns those words with the values
+written in, so a caller judging globs can judge them as if they had been typed. A part whose
+value the text does not show is left as a variable, which the caller reads as any text.
 
-Not followed: a value that arrives by ``read``, ``printf -v``, ``mapfile`` or a function's
-arguments. The words returned are only ever judged in addition to the text's own.
+Every value a name is given anywhere counts, through other variables, lists, loop words and
+defaults. Not followed: a value that arrives by ``read``, ``printf -v``, ``mapfile`` or a
+function's arguments. The words returned are only ever judged in addition to the text's own.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
-from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_operators import (
+    Heredoc,
+    scan_heredocs,
+    substitution_end,
+)
 from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 _NAME: Final = r"[A-Za-z_][A-Za-z0-9_]*"
-_ASSIGNMENT: Final = re.compile(rf"({_NAME})(?:\[[^\]\s]*\])?\+?=")
-_LOOP: Final = re.compile(rf"(?:for|select)[ \t]+({_NAME})[ \t\n]+in(?=[ \t])")
+_ASSIGNMENT: Final = re.compile(rf"({_NAME})(?:\[[^\]\s]*\])?(\+?)=")
+#: Commands that read a quoted ``name=value`` word as an assignment.
+_DECLARES: Final = frozenset({"export", "declare", "typeset", "local", "readonly"})
+#: Commands that print their words.
+_PRINTS: Final = frozenset({"echo", "printf"})
+_LOOPS: Final = frozenset({"for", "select"})
+_CASE: Final = "case"
+_IN: Final = "in"
+#: Reserved words another command follows.
+_BEFORE_COMMAND: Final = frozenset(
+    {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"}
+)
 #: Holds what the left side of the last ``=~`` matched.
 _MATCHED: Final = "BASH_REMATCH"
 _MATCH_OPERATOR: Final = "=~"
@@ -33,183 +51,275 @@ _LONGEST_LEFT_SIDE: Final = 2_000
 _NAME_REFERENCE: Final = re.compile(r"\b(?:declare|typeset|local)[ \t]+-[A-Za-z]*n")
 _USE: Final = re.compile(rf"\$(?:({_NAME})|\{{([!#]?)({_NAME}))")
 #: ``$?``, ``$*``, ``$1``: their text is known only when the script runs.
-_SPECIAL_PARAMETER: Final = re.compile(r"\$(?:[?*@#$!0-9-]|(?P<braced>\{(?:[0-9]+|[@*])))")
-_SUBSCRIPT: Final = r"(?:\[[^\]\s$`'\"]*\])?"
-#: What follows the name in ``${name}``: a subscript, then a default or any other operator.
-_BRACE_REST: Final = re.compile(_SUBSCRIPT + r"(?::?[-=+](?P<default>[^}'\"\\$`]*)|[^}'\"\\$`]*)\}")
-_BRACE_HEAD: Final = re.compile(_SUBSCRIPT + r"(?::?[-=+])?")
+_SPECIAL_PARAMETER: Final = re.compile(r"\$(?:[?*@#$!0-9-]|(?P<braced>\{[!#]?(?:[0-9]+|[@*?$-])))")
+_SUBSCRIPT: Final = re.compile(r"\[[^\]\s$`'\"]*\]")
+_BRACE_OPERATOR: Final = re.compile(r":?[-=+?]|//?|[%#^,@:]")
 _ANSI_C: Final = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
 #: Characters with no meaning to the scan, in shell code and inside double quotes.
-_PLAIN_CODE: Final = re.compile(r"[^\s;&|<>()#'\"\\$`]+")
-_PLAIN_QUOTED: Final = re.compile(r"[^\"\\$`]+")
+_PLAIN_CODE: Final = re.compile(r"[^\s;&|<>()#'\"\\$`}]+")
+_PLAIN_QUOTED: Final = re.compile(r"[^\"\\$`}]+")
 _WORD_ENDS: Final = frozenset(" \t\n;&|<>()")
-_LIST_ENDS: Final = frozenset(";\n")
+_COMMAND_ENDS: Final = frozenset("\n;&|()")
+_HERE_STRING: Final = "<<<"
 
-#: Stands for a substitution's output inside a value: a variable nobody can resolve.
-_UNKNOWN: Final = "$_"
+#: A part nobody can resolve: a variable without a value.
+_UNKNOWN: Final = "${_}"
+#: Text is not read again as shell code: what would mean something there is any one character.
+_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#!", "?"))
+#: The same for quoted text of a word, whose blanks and globs are characters too.
+_QUOTED_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#! \t\n*[]", "?"))
 _WITHOUT_QUOTES: Final = str.maketrans("", "", "'\"\\")
-#: A value is not read again as shell code: what would mean something there is any one character.
-_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`;&|<>(){}#!", "?"))
+
+#: Ways to write one word out before its variables are varied one at a time.
+_MAX_COMBINATIONS: Final = 64
+#: Words and values written out for one text; past it every value is reported as it stands.
+_MAX_SPELLINGS: Final = 20_000
+_MAX_CHAIN: Final = 50
+#: How many shells deep a quoted body is read.
+_MAX_SHELL_DEPTH: Final = 3
+
+
+class _TooManyError(Exception):
+    """Writing the words out would pass a bound."""
+
+
+@dataclass(frozen=True)
+class _Text:
+    """Literal text of a word."""
+
+    text: str
+    quoted: bool
 
 
 @dataclass
-class _Target:
-    """The variable the text being read is assigned to."""
+class _Reference:
+    """A variable in a word."""
 
     name: str
-    #: A scalar's value is not expanded where it is assigned; the words of a list are.
-    is_list: bool = False
-    #: The parenthesis depth an array closes at; ``None`` for a scalar or a loop's words.
-    closes_at: int | None = None
+    #: Whether bash splits and expands its value here.
+    expands: bool
+    #: ``${!name}``: the value of any variable.
+    any_name: bool = False
+    #: It stands before every value the text gives it, so it may still be empty.
+    maybe_empty: bool = False
+    #: The operator of ``${name op text}``, and the text.
+    operator: str = ""
+    text: list[_Part] = field(default_factory=list)
+
+
+_Part = _Text | _Reference
+_UNKNOWN_PART: Final = _Reference("", expands=False)
 
 
 @dataclass
 class _Frame:
-    """One nesting level: shell code, or a double-quoted string (``quoted``)."""
+    """One nesting level: shell code, a double-quoted string, or the inside of ``${ }``."""
 
-    quoted: bool = False
-    backtick: bool = False
+    kind: str
+    #: The word being read, or the text of the braces.
+    parts: list[_Part] | None = None
+    reference: _Reference | None = None
+    #: Inside ``${ }``: whether that is in double quotes, where a single quote is a character.
+    in_quotes: bool = False
+    #: The first word of the command being read, and how many words followed it.
+    command: str | None = None
+    arguments: int = 0
+    #: The variable a list or a loop gives its words to; the depth a list closes at.
+    collects: str | None = None
+    closes_at: int | None = None
     depth: int = 0
-    word_start: bool = True
-    target: _Target | None = None
+    here_string: bool = False
+    loop_name: str = ""
+    #: A substitution whose output bash splits and expands.
+    output_expands: bool = False
 
 
-@dataclass
-class _Scan:
-    """What one pass over the text found."""
-
-    values: dict[str, list[str]] = field(default_factory=dict)
-    copied_from: dict[str, set[str]] = field(default_factory=dict)
-    used: set[str] = field(default_factory=set)
-    #: A ``${!name}`` was expanded, which may be any variable.
-    any_used: bool = False
+_CODE: Final = "code"
+_BACKTICK: Final = "backtick"
+_QUOTES: Final = "quotes"
+_BRACES: Final = "braces"
 
 
-def _blanked(text: str) -> str:
-    """``text`` with every heredoc body replaced by spaces: bash expands no pathname there."""
+def _outside_substitutions_blanked(text: str, heredoc: Heredoc) -> str:
+    """The body of ``heredoc`` with only its command substitutions left: bash runs those."""
+    kept: list[str] = []
+    index = copied = heredoc.body_start
+    end = heredoc.closer_start
+    while index < end:
+        char = text[index]
+        past: int | None = None
+        if char == "\\":
+            index += 2
+            continue
+        if text.startswith("$((", index):
+            index += 3
+            continue
+        if text.startswith("$(", index):
+            past = substitution_end(text, index + 1) or end
+        elif char == "`":
+            closing = text.find("`", index + 1)
+            past = closing + 1 if closing >= 0 else end
+        if past is None:
+            index += 1
+            continue
+        past = min(past, end)
+        kept += (" " * (index - copied), text[index:past])
+        index = copied = past
+    kept.append(" " * (heredoc.closer_end - copied))
+    return "".join(kept)
+
+
+def _without_heredoc_text(text: str) -> tuple[str, list[str]]:
+    """``text`` with what bash does not expand in heredoc bodies blanked, and the bodies."""
     pieces: list[str] = []
+    bodies: list[str] = []
     copied = 0
     for heredoc in scan_heredocs(text).heredocs:
         if heredoc.body_start < copied:
             continue
+        body = heredoc.body(text)
+        bodies.append(body if heredoc.operator.quoted else body.replace("\\$", "$"))
         pieces.append(text[copied : heredoc.body_start])
-        pieces.append(" " * (heredoc.closer_end - heredoc.body_start))
+        if heredoc.operator.quoted:
+            pieces.append(" " * (heredoc.closer_end - heredoc.body_start))
+        else:
+            pieces.append(_outside_substitutions_blanked(text, heredoc))
         copied = heredoc.closer_end
     pieces.append(text[copied:])
-    return "".join(pieces)
+    return "".join(pieces), bodies
 
 
 class _Reader:
-    """Reads a shell text once from the left."""
+    """Reads a shell text once from the left, collecting its values and its words."""
 
     def __init__(self, text: str) -> None:
-        self.text = _blanked(text)
-        self.scan = _Scan()
-        self._frames = [_Frame()]
+        self.text, self.bodies = _without_heredoc_text(text)
+        self.values: dict[str, list[list[_Part]]] = {}
+        #: Words holding a variable whose value bash expands there.
+        self.words: list[list[_Part]] = []
+        #: Quoted text a second shell may read.
+        self.quoted: list[str] = []
+        self._frames = [_Frame(_CODE)]
         self._unexpanded = string_pattern_spans(text)
         self._next_span = 0
 
-    def run(self) -> _Scan:
+    def run(self) -> None:
         """Read the whole text."""
         index = 0
         while index < len(self.text):
             check_evaluation_deadline()
             frame = self._frames[-1]
-            index = self._quoted(index) if frame.quoted else self._code(index, frame)
-        return self.scan
+            if frame.kind == _QUOTES:
+                index = self._quoted(index)
+            elif frame.kind == _BRACES:
+                index = self._in_braces(index, frame)
+            else:
+                index = self._code(index, frame)
+        while self._frames:
+            frame = self._frames.pop()
+            if frame.kind in (_CODE, _BACKTICK):
+                self._end_word(frame)
 
     # ── One step ────────────────────────────────────────────────────────────
 
     def _quoted(self, index: int) -> int:
         """Read one piece of a double-quoted string."""
         text = self.text
-        plain = _PLAIN_QUOTED.match(text, index)
-        if plain is not None:
-            self._add(plain.group())
-            return plain.end()
         if text[index] == '"':
             self._frames.pop()
             return index + 1
-        return self._expansion(index, quoted=True)
+        plain = _PLAIN_QUOTED.match(text, index)
+        if plain is None and text[index] != "}":
+            return self._expansion(index, quoted=True)
+        piece = plain.group() if plain is not None else "}"
+        self._add(_Text(piece, quoted=True))
+        return index + len(piece)
+
+    def _in_braces(self, index: int, frame: _Frame) -> int:
+        """Read one piece of the text in ``${name op text}``."""
+        text = self.text
+        char = text[index]
+        if char == "}":
+            self._frames.pop()
+            return index + 1
+        if char == '"':
+            self._frames.append(_Frame(_QUOTES))
+            return index + 1
+        if char == "'" and not frame.in_quotes:
+            return self._single_quoted(index)
+        if char in "\\$`":
+            return self._expansion(index, quoted=frame.in_quotes)
+        plain = _PLAIN_CODE.match(text, index)
+        piece = plain.group() if plain is not None else char
+        self._add(_Text(piece, quoted=frame.in_quotes))
+        return index + len(piece)
 
     def _code(self, index: int, frame: _Frame) -> int:
         """Read one piece of shell code."""
         text = self.text
-        if frame.word_start:
-            begun = self._begin_target(index, frame)
-            if begun is not None:
-                return begun
-            if text[index] == "#":
-                end = text.find("\n", index)
-                return len(text) if end < 0 else end
-        plain = _PLAIN_CODE.match(text, index)
-        if plain is not None:
-            self._add(plain.group())
-            frame.word_start = False
-            return plain.end()
         char = text[index]
+        if frame.parts is None and char == "#":
+            end = text.find("\n", index)
+            return len(text) if end < 0 else end
         if char in _WORD_ENDS or char.isspace():
             return self._word_end(index, frame)
-        frame.word_start = False
         if char == '"':
-            self._frames.append(_Frame(quoted=True))
+            self._add(_Text("", quoted=True))
+            self._frames.append(_Frame(_QUOTES))
             return index + 1
         if char == "'":
-            end = text.find("'", index + 1)
-            end = len(text) if end < 0 else end
-            self._add(text[index + 1 : end])
-            return end + 1
-        if char == "#":
-            self._add(char)
-            return index + 1
-        return self._expansion(index, quoted=False)
+            return self._single_quoted(index)
+        plain = _PLAIN_CODE.match(text, index)
+        if plain is None and char not in "#}":
+            return self._expansion(index, quoted=False)
+        piece = plain.group() if plain is not None else char
+        self._add(_Text(piece, quoted=False))
+        return index + len(piece)
 
-    def _begin_target(self, index: int, frame: _Frame) -> int | None:
-        """Start an assignment or a loop's word list at ``index``; the offset of its value."""
-        text = self.text
-        if frame.target is not None:
-            return None
-        loop = _LOOP.match(text, index)
-        if loop is not None:
-            frame.target = _Target(loop.group(1), is_list=True)
-            return loop.end()
-        assignment = _ASSIGNMENT.match(text, index)
-        if assignment is None:
-            return None
-        end = assignment.end()
-        frame.target = _Target(assignment.group(1))
-        self.scan.values.setdefault(frame.target.name, []).append(" ")
-        if text.startswith("(", end):
-            frame.target.is_list = True
-            frame.target.closes_at = frame.depth
-            frame.depth += 1
-            return end + 1
-        frame.word_start = False
-        return end
+    def _single_quoted(self, index: int) -> int:
+        """Read ``'...'``; the offset past it."""
+        end = self.text.find("'", index + 1)
+        end = len(self.text) if end < 0 else end
+        self._add(_Text(self.text[index + 1 : end], quoted=True))
+        return end + 1
 
     def _word_end(self, index: int, frame: _Frame) -> int:
         """Read one character that ends a word."""
-        char = self.text[index]
-        frame.word_start = True
+        text = self.text
+        char = text[index]
+        if char == "(" and self._opens_a_list(frame):
+            return index + 1
+        self._end_word(frame)
+        if text.startswith(_HERE_STRING, index):
+            frame.here_string = True
+            return index + len(_HERE_STRING)
         if char == "(":
             frame.depth += 1
         elif char == ")":
             frame.depth -= 1
-            if frame.depth < 0 and len(self._frames) > 1:
+            if frame.closes_at is not None and frame.depth <= frame.closes_at:
+                frame.collects = frame.closes_at = None
+                return index + 1
+            if frame.depth < 0 and frame.kind == _CODE and len(self._frames) > 1:
                 self._frames.pop()
                 return index + 1
             frame.depth = max(frame.depth, 0)
-        target = frame.target
-        if target is None:
-            return index + 1
-        self._add(" ")
-        if target.closes_at is not None:
-            ended = char == ")" and frame.depth <= target.closes_at
-        else:
-            ended = not target.is_list or char in _LIST_ENDS
-        if ended:
-            frame.target = None
+        if char in _COMMAND_ENDS and frame.closes_at is None:
+            frame.command, frame.arguments, frame.collects = None, 0, None
         return index + 1
+
+    def _opens_a_list(self, frame: _Frame) -> bool:
+        """Begin the list of ``name=(`` when that is what the word before ``(`` says."""
+        parts = frame.parts
+        if parts is None or len(parts) != 1 or not isinstance(parts[0], _Text):
+            return False
+        assignment = _ASSIGNMENT.fullmatch(parts[0].text)
+        if assignment is None or parts[0].quoted:
+            return False
+        frame.parts = None
+        frame.collects, frame.closes_at = assignment.group(1), frame.depth
+        frame.depth += 1
+        return True
 
     def _expansion(self, index: int, *, quoted: bool) -> int:
         """Read an escape, a substitution or a variable at ``index``."""
@@ -217,81 +327,148 @@ class _Reader:
         char = text[index]
         if char == "\\":
             if not text.startswith("\\\n", index):
-                self._add(text[index + 1 : index + 2])
+                self._add(_Text(text[index + 1 : index + 2], quoted=True))
             return index + 2
         if char == "`":
-            return self._backtick(index)
+            return self._backtick(index, quoted=quoted)
         if text.startswith("$(", index):
-            self._add(_UNKNOWN)
-            self._frames.append(_Frame())
+            self._add(_UNKNOWN_PART)
+            self._frames.append(_Frame(_CODE, output_expands=self._output_expands(quoted=quoted)))
             return index + 2
         if not quoted:
             ansi_c = _ANSI_C.match(text, index)
             if ansi_c is not None:
-                self._add(ansi_c.group(1))
+                self._add(_Text(ansi_c.group(1), quoted=True))
                 return ansi_c.end()
         special = _SPECIAL_PARAMETER.match(text, index)
         if special is not None:
-            self._add(_UNKNOWN)
-            end = special.end()
-            return self._rest_of_braces(end) if special.group("braced") else end
+            reference = _Reference("", expands=False)
+            self._add(reference)
+            if special.group("braced"):
+                return self._open_braces(special.end(), reference, quoted=quoted)
+            return special.end()
         use = _USE.match(text, index)
         if use is None:
-            self._add(char)
+            self._add(_Text(char, quoted=True))
             return index + 1
-        self._use(use, quoted=quoted)
-        self._add(use.group() if use.group(1) else _UNKNOWN)
-        return self._rest_of_braces(use.end()) if use.group(3) else use.end()
+        name, prefix = use.group(1) or use.group(3), use.group(2)
+        expands = not quoted and prefix != "#" and not self._is_pattern(index)
+        reference = _Reference(
+            "" if prefix == "#" else name,
+            expands=expands,
+            any_name=prefix == "!",
+            maybe_empty=name not in self.values,
+        )
+        self._add(reference)
+        return self._open_braces(use.end(), reference, quoted=quoted) if use.group(3) else use.end()
 
-    def _rest_of_braces(self, index: int) -> int:
-        """The offset past ``${name...}``, from past the name, when its rest is plain text.
+    def _open_braces(self, index: int, reference: _Reference, *, quoted: bool) -> int:
+        """Begin the rest of ``${name...}``; the offset of its text."""
+        subscript = _SUBSCRIPT.match(self.text, index)
+        if subscript is not None:
+            index = subscript.end()
+        operator = _BRACE_OPERATOR.match(self.text, index)
+        if operator is not None:
+            reference.operator = operator.group()
+            index = operator.end()
+        self._frames.append(
+            _Frame(_BRACES, parts=reference.text, reference=reference, in_quotes=quoted)
+        )
+        return index
 
-        A default (``:-*``) can be the value; any other operator's text is a pattern or an
-        offset. A rest holding quotes or expansions is read like the text around it.
+    def _output_expands(self, *, quoted: bool) -> bool:
+        """Whether bash expands what a substitution opened here prints.
+
+        Not in quotes, nor in a value, where it is only expanded once that is used.
         """
-        rest = _BRACE_REST.match(self.text, index)
-        if rest is not None:
-            self._add(rest.group("default") or "")
-            return rest.end()
-        head = _BRACE_HEAD.match(self.text, index)
-        return index if head is None else head.end()
+        if quoted or self._frames[-1].kind == _BRACES:
+            return False
+        parts = self._frames[-1].parts
+        first = parts[0] if parts else None
+        return not isinstance(first, _Text) or _ASSIGNMENT.match(first.text) is None
 
-    def _backtick(self, index: int) -> int:
+    def _backtick(self, index: int, *, quoted: bool) -> int:
         """Open a backtick substitution, or close the one being read."""
-        for position in range(len(self._frames) - 1, max(len(self._frames) - 3, 0), -1):
-            if self._frames[position].backtick:
+        for position in range(len(self._frames) - 1, max(len(self._frames) - 4, 0), -1):
+            if self._frames[position].kind == _BACKTICK:
+                self._end_word(self._frames[position])
                 del self._frames[position:]
                 return index + 1
-        self._add(_UNKNOWN)
-        self._frames.append(_Frame(backtick=True))
+        output_expands = self._output_expands(quoted=quoted)
+        self._add(_UNKNOWN_PART)
+        self._frames.append(_Frame(_BACKTICK, output_expands=output_expands))
         return index + 1
 
     # ── What was found ──────────────────────────────────────────────────────
 
-    def _target(self) -> _Target | None:
-        """The variable the text at the current place is assigned to."""
-        frame = self._frames[-1]
-        return self._frames[-2].target if frame.quoted else frame.target
+    def _add(self, part: _Part) -> None:
+        """Add ``part`` to the word, or the braces, being read."""
+        for frame in reversed(self._frames):
+            if frame.kind != _QUOTES:
+                if frame.parts is None:
+                    frame.parts = []
+                frame.parts.append(part)
+                return
 
-    def _add(self, piece: str) -> None:
-        """Add ``piece``, its quoting removed, to the value being read."""
-        target = self._target()
-        if target is not None:
-            self.scan.values.setdefault(target.name, []).append(piece)
+    def _end_word(self, frame: _Frame) -> None:
+        """Record the word that ends here: a value, a use, or a name bash reads."""
+        parts, frame.parts = frame.parts, None
+        if parts is None:
+            return
+        here_string, frame.here_string = frame.here_string, False
+        if len(parts) > 1 or (isinstance(parts[0], _Text) and parts[0].quoted):
+            self.quoted.append(_as_typed(parts))
+        if frame.collects is not None:
+            self.values.setdefault(frame.collects, []).append(parts)
+            self._use(parts)
+            return
+        if self._assigns(parts, frame):
+            return
+        if frame.command is None:
+            word = _as_typed(parts)
+            if word not in _BEFORE_COMMAND:
+                frame.command = word
+        else:
+            frame.arguments += 1
+            if frame.command in _LOOPS and frame.arguments <= 2:
+                if frame.arguments == 1:
+                    frame.loop_name = _as_typed(parts)
+                elif _as_typed(parts) == _IN:
+                    frame.collects = frame.loop_name
+                return
+            if frame.command == _CASE and frame.arguments == 1:
+                return
+        if frame.output_expands and frame.command in _PRINTS:
+            parts = [
+                replace(part, expands=True) if isinstance(part, _Reference) and part.name else part
+                for part in parts
+            ]
+        if not here_string:
+            self._use(parts)
 
-    def _use(self, use: re.Match[str], *, quoted: bool) -> None:
-        """Record a variable used at ``use``: expanded there, or copied into another."""
-        prefix, name = use.group(2), use.group(1) or use.group(3)
-        if prefix == "#":
-            return
-        target = self._target()
-        if target is not None:
-            self.scan.copied_from.setdefault(target.name, set()).add(name)
-        if quoted or (target is not None and not target.is_list) or self._is_pattern(use.start()):
-            return
-        self.scan.used.add(name)
-        if prefix == "!":
-            self.scan.any_used = True
+    def _assigns(self, parts: list[_Part], frame: _Frame) -> bool:
+        """Whether the word is an assignment, whose value is then recorded."""
+        first = next((part for part in parts if part != _Text("", quoted=True)), None)
+        if not isinstance(first, _Text):
+            return False
+        if first.quoted and frame.command not in _DECLARES:
+            return False
+        assignment = _ASSIGNMENT.match(first.text)
+        if assignment is None:
+            return False
+        name = assignment.group(1)
+        given = self.values.setdefault(name, [])
+        value: list[_Part] = [_Text(first.text[assignment.end() :], quoted=first.quoted)]
+        value += parts[parts.index(first) + 1 :]
+        if assignment.group(2) and given:
+            before = given[-1] if len(given[-1]) <= _MAX_COMBINATIONS else [_UNKNOWN_PART]
+            value = [*before, *value]
+        given.append(value)
+        return True
+
+    def _use(self, parts: list[_Part]) -> None:
+        if any(isinstance(part, _Reference) and part.expands for part in parts):
+            self.words.append(parts)
 
     def _is_pattern(self, index: int) -> bool:
         """Whether ``index`` is where bash matches a string and expands no pathname."""
@@ -301,40 +478,205 @@ class _Reader:
         return self._next_span < len(spans) and spans[self._next_span][0] <= index
 
 
-def _add_matched_text(text: str, scan: _Scan) -> None:
+def _as_typed(parts: Iterable[_Part]) -> str:
+    """A word with its quotes removed and its variables as they are."""
+    return "".join(
+        part.text if isinstance(part, _Text) else f"${{{part.name or '_'}}}" for part in parts
+    )
+
+
+def _has_glob(text: str) -> bool:
+    return not _GLOB_CHARACTERS.isdisjoint(text)
+
+
+def _add_matched_text(text: str, values: dict[str, list[list[_Part]]]) -> None:
     """Give ``BASH_REMATCH`` the left side of every ``=~`` in ``text`` as its value."""
     at = text.find(_MATCH_OPERATOR)
     while at >= 0:
         check_evaluation_deadline()
         window = text[max(0, at - _LONGEST_LEFT_SIDE) : at]
         begin = max(window.rfind(end) + len(end) if end in window else 0 for end in _TERM_ENDS)
-        left = window[begin:]
-        scan.values.setdefault(_MATCHED, []).append(left.translate(_WITHOUT_QUOTES) + " ")
-        names = {use.group(1) or use.group(3) for use in _USE.finditer(left)}
-        scan.copied_from.setdefault(_MATCHED, set()).update(names)
+        left = window[begin:].translate(_WITHOUT_QUOTES).strip()
+        value: list[_Part] = []
+        copied = 0
+        for use in _USE.finditer(left):
+            value.append(_Text(left[copied : use.start()], quoted=False))
+            value.append(_Reference(use.group(1) or use.group(3), expands=False))
+            copied = use.end()
+        value.append(_Text(left[copied:], quoted=False))
+        values.setdefault(_MATCHED, []).append(value)
         at = text.find(_MATCH_OPERATOR, at + len(_MATCH_OPERATOR))
 
 
-def expanded_glob_words(text: str) -> list[str]:
-    """The words holding a glob character that ``text``'s variables hand to pathname expansion."""
-    if "$" not in text or _GLOB_CHARACTERS.isdisjoint(text):
-        return []
-    scan = _Reader(text).run()
-    if _MATCHED in text:
-        _add_matched_text(text, scan)
-    any_used = scan.any_used or _NAME_REFERENCE.search(text) is not None
-    reached = set(scan.values) if any_used else set(scan.used)
-    waiting = list(reached)
+class _Speller:
+    """Writes values into words."""
+
+    def __init__(self, values: dict[str, list[list[_Part]]], *, any_name: bool) -> None:
+        self._values = values
+        self._any_name = any_name
+        self._known: dict[str, list[str]] = {}
+        self._open: list[str] = []
+        #: How often a name was met while its own values were being written out.
+        self._cycles = 0
+        #: How many variables deep the writing is, through values and defaults.
+        self._depth = 0
+        self._spelled = 0
+
+    def _count(self, number: int) -> None:
+        self._spelled += number
+        if self._spelled > _MAX_SPELLINGS:
+            raise _TooManyError
+
+    def values_of(self, name: str) -> list[str]:
+        """Every text the variable ``name`` may hold, as far as the text shows it."""
+        known = self._known.get(name)
+        if known is not None:
+            return known
+        given = self._values.get(name, [])
+        if name in self._open:
+            # A value built from the name itself (`x=$x/*`): the ones it began with.
+            self._cycles += 1
+            given = [value for value in given if all(isinstance(part, _Text) for part in value)]
+        cycles = self._cycles
+        self._open.append(name)
+        found: dict[str, None] = {}
+        for value in given:
+            found.update(dict.fromkeys(self._texts(value, as_value=True)))
+        self._open.pop()
+        if cycles == self._cycles and name not in self._open:
+            self._known[name] = list(found)  # else it depends on where the reading began
+        return list(found)
+
+    def word(self, parts: list[_Part]) -> list[str]:
+        """The glob words bash makes of a word whose variables hold a glob."""
+        if not any(
+            isinstance(part, _Reference)
+            and part.expands
+            and any(map(_has_glob, self._options(part, as_value=False)))
+            for part in parts
+        ):
+            return []
+        return [
+            word
+            for text in self._texts(parts, as_value=False)
+            for word in text.split()
+            if _has_glob(word)
+        ]
+
+    def _texts(self, parts: Sequence[_Part], *, as_value: bool) -> list[str]:
+        """Every way ``parts`` read; past a bound, with one variable varied at a time."""
+        options = [self._options(part, as_value=as_value) for part in parts]
+        combinations = 1
+        for option in options:
+            combinations *= len(option)
+            if combinations > _MAX_COMBINATIONS:
+                break
+        else:
+            self._count(combinations)
+            return ["".join(chosen) for chosen in itertools.product(*options)]
+        found: list[str] = []
+        others = [option[0] if len(option) == 1 else _UNKNOWN for option in options]
+        for index, option in enumerate(options):
+            if len(option) > 1:
+                self._count(len(option))
+                before, after = "".join(others[:index]), "".join(others[index + 1 :])
+                found += [f"{before}{text}{after}" for text in option]
+        return found
+
+    def _options(self, part: _Part, *, as_value: bool) -> list[str]:
+        """What ``part`` may be, as text of a value or of a word bash expands."""
+        if isinstance(part, _Text):
+            as_text = part.quoted and not as_value
+            return [part.text.translate(_QUOTED_AS_ONE_CHARACTER if as_text else _AS_ONE_CHARACTER)]
+        self._depth += 1
+        if self._depth > _MAX_CHAIN:
+            raise _TooManyError
+        found = self._reference(part, as_value=as_value)
+        self._depth -= 1
+        if as_value or part.expands:
+            return found
+        quoted = [
+            text if "$" in text else text.translate(_QUOTED_AS_ONE_CHARACTER) for text in found
+        ]
+        return list(dict.fromkeys(quoted))
+
+    def _reference(self, part: _Reference, *, as_value: bool) -> list[str]:
+        """The texts of a variable, its operator applied."""
+        unknown = f"${{{part.name}}}" if part.name else _UNKNOWN
+        if part.any_name or (self._any_name and part.name):
+            names = list(self._values)
+        else:
+            names = [part.name] if part.name else []
+        held = list(dict.fromkeys(itertools.chain(*map(self.values_of, names))))
+        if held and part.maybe_empty and "" not in held:
+            held.append("")
+        operator = part.operator.lstrip(":") or part.operator
+        if operator in ("", "?"):
+            return held or [unknown]
+        if operator in ("-", "=", "+"):
+            given = self._texts(part.text, as_value=as_value)
+            if operator == "+":
+                return list(dict.fromkeys(["", *given]))
+            return list(dict.fromkeys([*(held or [unknown]), *given]))
+        # Cut or replaced text: which part is left is not known, only whether it can hold a glob.
+        written = _as_typed(part.text) if operator in ("/", "//") else ""
+        replacement = written.partition("/")[2]
+        if _has_glob(replacement) or any(map(_has_glob, held)):
+            return ["*"]
+        return [unknown]
+
+
+def _values_given_by_defaults(parts: Iterable[_Part], values: dict[str, list[list[_Part]]]) -> None:
+    """Add the value each ``${name:=text}`` in ``parts`` assigns."""
+    waiting = list(parts)
     while waiting:
-        for source in scan.copied_from.get(waiting.pop(), ()):
-            if source not in reached:
-                reached.add(source)
-                waiting.append(source)
+        part = waiting.pop()
+        if isinstance(part, _Reference):
+            if part.name and part.operator.endswith("="):
+                values.setdefault(part.name, []).append(part.text)
+            waiting.extend(part.text)
+
+
+def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 0) -> list[str]:
+    """The words holding a glob character that ``text``'s variables hand to pathname expansion.
+
+    With ``second_shell`` some shell may read quoted text of ``text`` again, so each quoted
+    word and heredoc body is read as a text of its own as well.
+    """
+    if "$" not in text or not _has_glob(text):
+        return []
+    reader = _Reader(text)
+    reader.run()
+    values = reader.values
+    for parts in [*reader.words, *itertools.chain(*values.values())]:
+        _values_given_by_defaults(parts, values)
+    if _MATCHED in text:
+        _add_matched_text(text, values)
     words: dict[str, None] = {}
-    for name, pieces in scan.values.items():
-        if name not in reached:
-            continue
-        for word in "".join(pieces).split():
-            if not _GLOB_CHARACTERS.isdisjoint(word):
-                words[word.translate(_AS_ONE_CHARACTER)] = None
+    try:
+        speller = _Speller(values, any_name=_NAME_REFERENCE.search(text) is not None)
+        for parts in reader.words:
+            check_evaluation_deadline()
+            words.update(dict.fromkeys(speller.word(parts)))
+    except _TooManyError:
+        words = dict.fromkeys(_glob_words_of(values))
+    if second_shell and _depth < _MAX_SHELL_DEPTH:
+        for body in [*reader.bodies, *reader.quoted]:
+            if "=" in body or "=" in text:
+                words.update(
+                    dict.fromkeys(expanded_glob_words(body, second_shell=True, _depth=_depth + 1))
+                )
     return list(words)
+
+
+def _glob_words_of(values: dict[str, list[list[_Part]]]) -> list[str]:
+    """Every glob word of every value, as it stands."""
+    return [
+        word
+        for value in itertools.chain(*values.values())
+        for word in "".join(
+            part.text.translate(_AS_ONE_CHARACTER) if isinstance(part, _Text) else _UNKNOWN
+            for part in value
+        ).split()
+        if _has_glob(word)
+    ]

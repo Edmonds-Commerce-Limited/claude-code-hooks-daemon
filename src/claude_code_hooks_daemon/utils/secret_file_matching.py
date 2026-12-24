@@ -3937,7 +3937,10 @@ def iter_protected_mentions(
         normalised_words=normalised_words,
     )
     # GitHub #842: a glob quoted into a variable is expanded where the variable is unquoted.
-    expanded_values = " ".join(expanded_glob_words(command)) if context == "bash" else ""
+    expanded_values = ""
+    if context == "bash":
+        nested = _names_a_second_shell(command)
+        expanded_values = " ".join(expanded_glob_words(command, second_shell=nested))
     expanded_words: frozenset[str] = frozenset()
     if expanded_values:
         expanded_words = frozenset(

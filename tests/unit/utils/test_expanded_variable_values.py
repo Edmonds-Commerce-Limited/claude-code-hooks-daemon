@@ -17,10 +17,39 @@ CASES = {
     "joined parts": ("x=a'*'\"b\"; cat $x", ["a*b"]),
     "several words": ("x='a b* c?'; cat $x", ["b*", "c?"]),
     "unquoted value": ("x=*; cat $x", ["*"]),
-    "variable in the value": ('x="$d/*"; cat $x', ["$d/*"]),
-    "substitution in the value": ('x="$(pwd)/*"; cat $x', ["$_/*"]),
-    "default in the value": ("x=${y:-*}; cat $x", ["$_*"]),
-    "text after a cut variable": ('x="${y%.*}/*"; cat $x', ["$_/*"]),
+    "variable in the value": ('x="$d/*"; cat $x', ["${d}/*"]),
+    "substitution in the value": ('x="$(pwd)/*"; cat $x', ["${_}/*"]),
+    "default in the value": ("x=${y:-*}; cat $x", ["*"]),
+    "text after a cut variable": ('x="${y%.*}/*"; cat $x', ["${y}/*"]),
+    # Bash expands the whole word the variable stands in.
+    "folder before": ("g='*.txt'; cat sub/$g", ["sub/*.txt"]),
+    "name before": ("x='e*'; cat afil$x", ["afile*"]),
+    "two parts": ("a='afi'; b='le*'; cat $a$b", ["afile*"]),
+    "text after": ("d='*'; cat $d/a \"$d\"", ["*/a"]),
+    "assigned later": ("g='*'; cat $d/$g; d=a", ["a/*", "/*"]),
+    "printed by a substitution": ("x='*'; cat a/$(echo \"$x\")", ["*"]),
+    "printed in backticks": ("x='a*'; cat `printf '%s' \"$x\"`", ["a*"]),
+    "unknown before": ("g='/*'; cat $y$g", ["${y}/*"]),
+    "argument before": ("g='/*'; cat ${1}$g", ["${_}/*"]),
+    "substitution before": ("g='/*'; cat $(pwd)$g", ["${_}/*"]),
+    "quoted folder before": ("g='*'; cat \"$d/a b\"/$g", ["${d}/a?b/*"]),
+    "value of a value": ('d=a; g="$d/*"; cat $g', ["a/*"]),
+    "every value": ("d=a; d=b; g='*'; cat $d/$g", ["a/*", "b/*"]),
+    "words at both ends": ("x='a* b c*'; cat d/$x.e", ["d/a*", "c*.e"]),
+    "appended": ("x=a; x+='*'; cat $x", ["a*"]),
+    "built from itself": ('x=a; x="$x/*"; cat $x', ["a/*"]),
+    "built from each other": ('x=a; y="$x/*"; x=$y; cat $x', ["a/*"]),
+    "quoted glob beside it": ("x='*'; y='?'; cat \"$x\"'*'$y", ["???"]),
+    "in a heredoc's substitution": ("x='*'; cat <<E\nit's $x $(cat $x)\nE", ["*"]),
+    "in a heredoc's backticks": ("x='*'; cat <<E\n\\$(cat) `cat $x`\nE", ["*"]),
+    "assigned as a quoted word": ('export "x=*"; cat $x', ["*"]),
+    "declared as a quoted word": ("declare -r 'x=*'; cat $x", ["*"]),
+    "assigned by a default": (": ${x:='*'}; cat $x", ["*", "?"]),
+    "alternative": ("cat a${x:+*}", ["a*"]),
+    "replacement": ("cat ${x//QQ/*}", ["*"]),
+    "cut value": ("x='*.a'; cat ${x%.a}", ["*"]),
+    "array beside text": ("x=('*' b); cat a/${x[@]}", ["a/*"]),
+    "inside a subshell": ("x='*'; (cat $x)", ["*"]),
     "metacharacters": ("x='(a|b).*'; cat $x", ["?a?b?.*"]),
     "use before the assignment": ("f() { cat $x; }; x='*'; f", ["*"]),
     "array": ("x=(a '*' \"b?\"); cat ${x[@]}", ["*", "b?"]),
@@ -59,6 +88,14 @@ NOTHING = {
     "test": "x='*'; [[ a == $x ]]",
     "regex of a match": "[[ $y =~ .* ]]; echo $BASH_REMATCH",
     "matched text unused": "[[ '*' =~ .+ ]]; echo \"$BASH_REMATCH\"",
+    "printed by a quoted substitution": 'x=\'*\'; cat "$(echo "$x")"',
+    "searched for in a substitution": "x='a.*'; cat $(grep -l \"$x\" f)",
+    "case subject": "x='*'; case $x in a) :;; esac",
+    "case subject in a branch": "x='*'; if a; then case $x in a) :;; esac; fi",
+    "here-string": "x='*'; cat <<< $x",
+    "own glob beside a plain value": "x=a; cat $x/*",
+    "substitution in a quoted heredoc": "x='*'; cat <<'E'\n$(cat $x)\nE",
+    "shell body nobody runs": "echo 'x=\"*\"; cat $x'",
     "case pattern": "x='*'; case a in $x) :;; esac",
     "single quotes": "x='*'; awk '{ print $x }'",
     "longer name": "x='*'; cat $xy",
@@ -83,6 +120,34 @@ class TestExpandedGlobWords:
         assert expanded_glob_words(text) == []
 
 
+#: ``(shell text, the words)`` where a second shell reads quoted text again.
+SECOND_SHELL = {
+    "single-quoted body": ("bash -c 'x=\"*\"; cat a/$x'", ["a/*"]),
+    "double-quoted body": ("bash -c \"x='*'; cat \\$x\"", ["*"]),
+    "body in a body": ("bash -c 'eval \"x=*; cat \\$x\"'", ["*"]),
+    "quoted heredoc": ("bash <<'E'\nx='*'; cat $x\nE", ["*"]),
+    "unquoted heredoc": ("bash <<E\nx='*'; cat \\$x\nE", ["*"]),
+}
+
+
+class TestASecondShell:
+    @pytest.mark.parametrize(("text", "words"), SECOND_SHELL.values(), ids=SECOND_SHELL.keys())
+    def test_its_text_is_read_as_well(self, text: str, words: list[str]) -> None:
+        assert expanded_glob_words(text, second_shell=True) == words
+
+
+class TestTooManyValues:
+    def test_every_glob_word_is_reported_as_it_stands(self) -> None:
+        text = "".join(f"x='a{number}*'\n" for number in range(30_000)) + "cat d/$x"
+        assert "a29999*" in expanded_glob_words(text)
+
+    def test_a_word_of_many_variables_varies_one_at_a_time(self) -> None:
+        text = (
+            "".join(f"{name}='1*'; {name}='2*'\n" for name in "abcdefgh") + "cat $a$b$c$d$e$f$g$h"
+        )
+        assert "1*" + "${_}" * 7 in expanded_glob_words(text)
+
+
 class TestCost:
     @pytest.mark.parametrize(
         "text",
@@ -91,8 +156,23 @@ class TestCost:
             "x='*'; " + 'echo "$(' * 60_000 + "$x",
             "x=(" + "'*' " * 60_000 + "); cat $x",
             "".join(f'x{n + 1}="$x{n}"\n' for n in range(20_000)) + "x0='*'; cat $x20000",
+            "x+='*'\n" * 20_000 + "cat $x",
+            "x='*'; cat " + "${x:-" * 60_000,
+            "x='*'; cat " + "$x" * 60_000,
+            "x='*'\n" + "cat <<E\n$(cat $x)\nE\n" * 5_000,
+            "".join(f'x{n}="$x{(n + 1) % 60}$x{(n + 7) % 60}*"\n' for n in range(60)) + "cat $x0",
         ],
-        ids=["many", "nested", "long array", "long chain"],
+        ids=[
+            "many",
+            "nested",
+            "long array",
+            "long chain",
+            "appends",
+            "nested defaults",
+            "wide word",
+            "heredocs",
+            "cycles",
+        ],
     )
     def test_a_long_text_is_read_in_linear_time(self, text: str) -> None:
         started = time.monotonic()
