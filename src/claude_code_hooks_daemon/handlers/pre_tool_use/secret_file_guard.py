@@ -96,6 +96,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline_passed,
 )
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
+from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
@@ -2270,21 +2271,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # is neither judged nor glob-walked (Plan 00474 N256). Only the
             # body is blanked; the command part of the line is still judged.
             command = _judged_bash_command(str(tool_input.get(_FIELD_COMMAND, "")))
-            found = self._judge_bash_with_views(hook_input, command, patterns, cwd)
-            if found is not None and found[2] != _ADVISORY_ROUTE:
-                return found
-            # GitHub #484: a name split across variables the command assigns
-            # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
-            # Only a spelling that names a protected path is judged in place,
-            # so a counter assigned many times costs one cheap test per value.
-            views = assigned_variable_views(
-                command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
-            )
-            for view in views:
-                in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
-                if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
-                    return in_view
-            return found
+            # GitHub #1128: where the command shows every value its variables can have, it is
+            # judged as it reads with each of them; as written, `./$d/*` names the folder above.
+            advisory: tuple[str, str, str] | None = None
+            for spelled_out in literal_value_views(command) or [command]:
+                found = self._judge_bash_and_assigned_names(hook_input, spelled_out, patterns, cwd)
+                if found is not None and found[2] != _ADVISORY_ROUTE:
+                    return found
+                advisory = advisory or found
+            return advisory
 
         if tool_name == ToolName.REPL:
             index_unavailable: list[str] = []
@@ -2334,6 +2329,30 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return _identifier_not_fully_judged(unavailable)
             return (script_mention[0], script_mention[1], "script")
         return None
+
+    def _judge_bash_and_assigned_names(
+        self,
+        hook_input: dict[str, Any],
+        command: str,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str, str] | None:
+        """The verdict on ``command``, and on it with each protected name it assembles joined."""
+        found = self._judge_bash_with_views(hook_input, command, patterns, cwd)
+        if found is not None and found[2] != _ADVISORY_ROUTE:
+            return found
+        # GitHub #484: a name split across variables the command assigns
+        # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
+        # Only a spelling that names a protected path is judged in place,
+        # so a counter assigned many times costs one cheap test per value.
+        views = assigned_variable_views(
+            command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
+        )
+        for view in views:
+            in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
+            if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
+                return in_view
+        return found
 
     def _judge_bash_with_views(
         self,
