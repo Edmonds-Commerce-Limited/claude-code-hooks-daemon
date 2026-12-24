@@ -700,7 +700,8 @@ def test_a_glob_past_the_cap_is_denied_on_bash_and_warns_on_write(
     _bash_denied_write_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
 
 
-def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project) -> None:
+def test_a_glob_past_the_cap_beside_an_unlistable_directory_denies(project: Project) -> None:
+    """The glob reaches a protected file from a directory that can be listed."""
     _add_suite(project)
     real_scandir = os.scandir
     refused = str(project.root / "tests")
@@ -716,8 +717,8 @@ def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project)
         assert _bash(f"{_CD} {_REPO} && cat *", project.root) is Decision.DENY
 
 
-def test_an_unlistable_directory_still_denies(project: Project) -> None:
-    """A directory the walk cannot list may hold a link: still a finding past the cap."""
+def test_an_unlistable_directory_warns(project: Project) -> None:
+    """A directory the walk cannot list may hold a link: a doubt past the cap too (#965)."""
     real_scandir = os.scandir
     refused = str(project.root / "shellscripts")
 
@@ -730,4 +731,4 @@ def test_an_unlistable_directory_still_denies(project: Project) -> None:
     if not cwds.overflowed:
         pytest.skip("only the past-the-cap walk lists directories")
     with patch.object(os, "scandir", side_effect=refuse):
-        assert _bash(f"{_CD} {_REPO} && cat late", project.root) is Decision.DENY
+        assert _bash(f"{_CD} {_REPO} && cat late", project.root) is Decision.ALLOW

@@ -242,7 +242,7 @@ class TestStillDenied:
         assert _bash(looped, f"cat {named}") is Decision.DENY
         assert _write(looped, f"{_bootstrap()}cat {named}\n") is Decision.DENY
 
-    def test_a_directory_that_cannot_be_listed_still_counts_for_every_word(
+    def test_a_directory_that_cannot_be_listed_is_a_doubt_and_is_named(
         self, looped: Project
     ) -> None:
         real_scandir = os.scandir
@@ -256,8 +256,9 @@ class TestStillDenied:
         with patch.object(os, "scandir", side_effect=scandir):
             cwds = sfm.effective_cwds(_MOVE, str(looped.root))
             assert cwds._listing(refused) is None
-            assert cwds.could_be_link("r.md")
-            assert _bash(looped, f"{_MOVE} && cat r.md") is Decision.DENY
+            assert cwds.unlisted == refused
+            assert not cwds.could_be_link("r.md")
+            assert _bash(looped, f"{_MOVE} && cat r.md") is Decision.ALLOW
 
     def test_an_entry_that_cannot_be_classified_counts_for_its_own_name(
         self, looped: Project

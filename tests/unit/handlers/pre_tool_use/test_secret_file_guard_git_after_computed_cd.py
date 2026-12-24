@@ -168,9 +168,8 @@ def test_a_git_command_that_reads_no_tree_is_allowed_after_a_computed_cd(
 def test_a_git_command_that_reads_no_tree_is_no_search_while_the_scan_is_unfinished(
     unscanned: Project, command: str
 ) -> None:
-    # The search walk does not fail closed on it. The guard as a whole still
-    # denies here: the word scan judges each relative word through the links an
-    # unfinished scan cannot list, which is a separate, deliberate fail-closed.
+    # The search walk does not fail closed on it. The word scan is separate: it
+    # warns about each relative word that may pass through a link.
     assert recursive_search.search_reads(command, str(unscanned.root)) == []
 
 
@@ -229,9 +228,10 @@ def test_a_possible_reader_is_warned_about_while_the_scan_is_stopped_on_its_cap(
 
 
 @pytest.mark.parametrize("command", READERS)
-def test_a_possible_reader_is_still_denied_while_a_directory_cannot_be_listed(
+def test_a_possible_reader_is_denied_only_for_a_protected_name_while_a_directory_is_unlisted(
     project: Project, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """A stop that is not time or size still denies (a follow-up issue tracks it)."""
+    """GitHub #965: an unlistable directory is a doubt too, so the reader itself warns."""
     stop_on_unlisted(monkeypatch)
-    assert _decision(project, command) is Decision.DENY
+    expected = Decision.DENY if _PROTECTED in command else Decision.ALLOW
+    assert _decision(project, command) is expected
