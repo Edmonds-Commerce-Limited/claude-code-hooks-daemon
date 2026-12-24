@@ -239,3 +239,25 @@ class TestAValueBuiltFromAnother:
 
     def test_one_built_from_an_unknown_value_is_left(self) -> None:
         assert literal_value_views("w=$s/x; ls $w/q") == []
+
+    @pytest.mark.parametrize(
+        ("command", "named", "never_named"),
+        [
+            ("s=a; w=$s/x; s=keys; cat $w/k", ["cat a/x/k"], []),
+            ("s=a; w=$s; s=keys; w=$s; cat $w/k", ["cat keys/k"], []),
+            ("s=a; w='$s/x'; cat $w", [], ["cat a/x"]),
+            ("w=$s/x; s=keys; cat $w/k", [], ["cat a/x/k"]),
+        ],
+    )
+    def test_the_value_it_had_is_the_one_written_out(
+        self, command: str, named: list[str], never_named: list[str]
+    ) -> None:
+        views = literal_value_views(command)
+        assert all(any(text in view for view in views) for text in named) or views == [], views
+        assert not any(text in view for view in views for text in never_named), views
+
+    def test_a_value_doubled_past_the_bounds_is_left_as_a_variable(self) -> None:
+        command = "s=a; w=$s; " + "w=$w/$w; " * 6 + "cat $w/k"
+        views = literal_value_views(command)
+        assert len(views) <= MAX_VIEWS
+        assert all("cat $w/k" in view or "cat a" in view for view in views), views

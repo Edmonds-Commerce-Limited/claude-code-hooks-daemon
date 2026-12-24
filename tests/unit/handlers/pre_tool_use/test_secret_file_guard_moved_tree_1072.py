@@ -22,7 +22,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    moved_tree,
+    path_exclusion,
+    protected_file_index,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
@@ -183,3 +188,51 @@ class TestAMovedDirectoryThatMayLeadElsewhere:
         decision, said = _said(command, project)
         assert decision == Decision.DENY, said
         assert "Matched protected-path class" in said, said
+
+
+class TestAMovedDirectoryThatHoldsTheProtectedFile:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "mv keys new/ && cat new/keys/{K}",
+            "mv keys new && cat new/{K}",
+            "mv keys gone && cat gone/{K}",
+            "mv keys gone/ && cat gone/keys/{K}",
+            "mv -t new/ keys && cat new/keys/{K}",
+            "mv -T keys gone && cat gone/{K}",
+            "git mv keys gone && cat gone/{K}",
+            "mv keys new/ && grep -r x new",
+            "mv keys gone && grep -r x gone",
+            "mv keys gone && cat gone/*",
+            "mv -T keys gone && grep -r x gone",
+            "mv absolute gone && mv gone other/ && cat other/gone/l/*",
+            "mv absolute gone && mv gone last && grep -R x last",
+        ],
+    )
+    def test_denied(self, project: Path, command: str) -> None:
+        decision, said = _said(command, project)
+        assert decision == Decision.DENY, said
+
+
+class TestAMoveIsNeverSilentWhereItMayLeadElsewhere:
+    def test_a_link_that_leads_there_only_from_the_new_place(self, project: Path) -> None:
+        (project / "late").mkdir()
+        (project / "late" / "l").symlink_to("../../keys")
+        decision, said = _said("mv late other/ && cat other/late/l/*", project)
+        assert decision == Decision.DENY or "`mv late other/`" in said, said
+
+    def test_a_destination_that_is_a_link_to_a_folder_elsewhere(self, project: Path) -> None:
+        (project / "late").mkdir()
+        (project / "late" / "l").symlink_to("../../keys")
+        (project / "away").symlink_to(project / "deep")
+        decision, said = _said("mv late away/ && cat away/late/l/*", project)
+        assert decision == Decision.DENY or "`mv late away/`" in said, said
+
+    @pytest.mark.parametrize("bound", ["MAX_ENTRIES", "WALK_SECONDS"])
+    def test_a_walk_cut_short_warns(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, bound: str
+    ) -> None:
+        monkeypatch.setattr(moved_tree, bound, 0)
+        decision, said = _said("mv new deep/er/ && cat deep/er/new/log.txt", project)
+        assert decision == Decision.ALLOW, said
+        assert "`mv new deep/er/`" in said, said
