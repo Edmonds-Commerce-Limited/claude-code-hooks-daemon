@@ -83,6 +83,34 @@ EXPANDED = {
     "escaped-case-is-a-command": "(\\case x in *)\n",
     "aliased-case": "shopt -s expand_aliases\nalias case=cat\n(case x in *)\n",
     "text-of-a-heredoc-shell": "bash <<'EOF'\ncat *\nEOF\n",
+    # A command inside the pattern's own text.
+    "in-arithmetic": "[[ $(( $(cat * | wc -c) )) -gt 0 ]]\n",
+    "in-quoted-arithmetic": '[[ "$(( $(cat * | wc -c) ))" -gt 0 ]]\n',
+    "in-arithmetic-backticks": "[[ $(( `cat * | wc -c` )) -gt 0 ]]\n",
+    "in-an-offset": "[[ ${x:$(( $(cat * | wc -c) ))} ]]\n",
+    "in-arithmetic-of-a-case-pattern": "case 1 in $(( $(cat * | wc -c) ))) :;; esac\n",
+    "in-a-quoted-group": '[[ a == +("$(cat *)") ]]\n',
+    "in-a-brace-command": "[[ -n ${ cat *; } ]]\n",
+    "in-a-brace-pipe-command": "[[ -n ${| cat *; } ]]\n",
+    # The pattern's text is kept, and expanded after it.
+    "assigned-by-default": "[[ -n ${y:=*} ]]; cat $y\n",
+    "assigned-by-default-in-quotes": '[[ -n "${y:=*}" ]]; cat $y\n',
+    "assigned-by-default-in-a-case": "case a in ${y=*}) :;; esac; cat $y\n",
+    "matched-text": "[[ * =~ .+ ]]; cat $BASH_REMATCH\n",
+    # Bash reads the quoted text of an arithmetic operand as an expression.
+    "quoted-subscript": "[[ 'a[$(cat * | wc -c)]' -eq 0 ]]\n",
+    "escaped-subscript": '[[ "a[\\$(cat * | wc -c)]" -eq 0 ]]\n',
+    # Bash joins a line continuation before it reads the word.
+    "joined-end-of-test": "[[ a == b ]\\\n]\ncat *\n[[ a ]]\n",
+    "joined-end-of-case": "(case x in x) echo;; es\\\nac|{cat,*})\nesac\n",
+    "joined-substitution": '[[ a == "$\\\n(cat *)" ]]\n',
+    # The heredoc ends where bash ends it.
+    "heredoc-with-a-joined-line": "cat <<E >/dev/null\nfoo\\\nE\n[[ a ==\nE\ncat * ]]\n",
+    "heredoc-with-a-backslash-delimiter": "cat <<'E\\E'\nEE\n[[ a ==\nE\\E\ncat * ]]\n",
+    # A shell without `[[` runs these commands.
+    "command-after-or-in-a-test": "[[ a == b || cat == * ]]\n",
+    "command-after-a-pipe-in-a-test": "[[ a == b | cat * ]]\n",
+    "command-on-the-next-line-of-a-test": "[[ a\ncat * ]]\n",
 }
 
 
