@@ -49,14 +49,17 @@ SCRATCH_IGNORE_CONTENT = "*\n!.gitignore\n"
 
 #: The three things every place that tells an agent where to write scratch
 #: says (Plan 00627 DESIGN section 12, merged with Plan 00560 Task 2.1): write
-#: inside your session directory; it is consumed, short-lived and swept after
-#: its TTL; anything worth keeping is filed where git carries it. One constant
-#: so the handlers that print it cannot drift apart.
+#: inside your session directory or an entry ``scratch new`` made; it is
+#: consumed, short-lived and removed when its limit is up; anything worth
+#: keeping is filed where git carries it. One constant so the handlers that
+#: print it cannot drift apart. The path and the command are ones the scratch
+#: entry guard accepts.
 SCRATCH_LIFECYCLE_GUIDANCE = (
     f"Write scratch inside your session directory "
-    f"(`{ProjectPath.SCRATCH_DIR}/s-<UTC time>-<session id>/`, announced at SessionStart; "
-    "`hooks-daemon scratch new <name>` makes an entry there). Scratch is for consumed, "
-    "short-lived files: it is swept after 24 hours by default. Anything worth keeping is "
+    f"(`{ProjectPath.SCRATCH_DIR}/ttl-24h/<unix time>-s-<date>-<session id>/`, announced at "
+    "SessionStart), or inside the path that "
+    "`hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>` prints. Scratch is for consumed, "
+    "short-lived files: an entry is removed once its limit is up. Anything worth keeping is "
     "filed where git carries it: a plan folder, a plan journal, a pushed commit or an issue."
 )
 

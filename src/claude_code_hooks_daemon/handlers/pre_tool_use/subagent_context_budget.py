@@ -39,6 +39,7 @@ import fnmatch
 import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,6 +58,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.core.rule import Rule
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.utils.agent_dispatch_registry import (
     UNNAMED_AGENT_ID,
     dispatch_budget,
@@ -117,7 +119,7 @@ STATE_HANDOFF_SENT: Final[str] = "handoff_sent"
 _BAND_SOFT: Final[str] = "soft"
 _HANDOFF_SUFFIX: Final[str] = "-handoff.md"
 _REPORTS_DIR: Final[str] = "subagent-reports"
-_SCRATCH_DIR: Final[tuple[str, ...]] = ("untracked", "scratch")
+_SCRATCH_FOLDER: Final[str] = "ttl-24h"
 _PLAN_ROOT: Final[tuple[str, ...]] = ("CLAUDE", "Plan")
 _LABEL_UNSAFE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -178,8 +180,8 @@ def handoff_path(project_root: Path, cwd: str, label: str, plan_key: str) -> Pat
 
     ``<plan>/subagent-reports/<yymmdd>-<label>-handoff.md`` in the checkout the
     agent runs in (its ``cwd`` when that holds a plan folder for its plan key),
-    else ``untracked/scratch/`` of that checkout, where the scratch sweep removes
-    it after the TTL, so the lead must consume it first.
+    else ``ttl-24h/<unix time>-<label>-handoff.md`` in the scratch root that checkout
+    resolves to, removed after 24 hours, so the lead must consume it first.
     """
     safe_label = _LABEL_UNSAFE.sub("-", label) or "agent"
     stamp = datetime.now(UTC).strftime("%y%m%d")
@@ -196,7 +198,8 @@ def handoff_path(project_root: Path, cwd: str, label: str, plan_key: str) -> Pat
             )
             if matches:
                 return matches[0] / _REPORTS_DIR / name
-    return bases[0].joinpath(*_SCRATCH_DIR, name)
+    scratch_name = f"{int(time.time())}-{safe_label}{_HANDOFF_SUFFIX}"
+    return scratch_root_for(bases[0])[0] / _SCRATCH_FOLDER / scratch_name
 
 
 def _bash_segments(command: str) -> list[list[str]]:
@@ -401,13 +404,13 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
         state = read_state(state_file)
 
         if bands.hard is not None and context >= bands.hard:
-            target = self._handoff_target(hook_input)
+            target = self._handoff_target(hook_input, state)
             return self._hard(hook_input, state_file, state, context, bands.hard, target)
         if bands.soft is not None and context >= bands.soft:
             advised = state.get(STATE_ADVISED)
             advised = advised if isinstance(advised, list) else []
             if _BAND_SOFT not in advised:
-                target = self._handoff_target(hook_input)
+                target = self._handoff_target(hook_input, state)
                 state[STATE_ADVISED] = [*advised, _BAND_SOFT]
                 state[STATE_HANDOFF_PATH] = str(target)
                 write_state(state_file, state)
@@ -417,7 +420,11 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
                 )
         return GatingResult(decision=Decision.ALLOW)
 
-    def _handoff_target(self, hook_input: Mapping[str, Any]) -> Path:
+    def _handoff_target(self, hook_input: Mapping[str, Any], state: Mapping[str, Any]) -> Path:
+        """The path this agent was already given, else a new one (its name carries the time)."""
+        given = state.get(STATE_HANDOFF_PATH)
+        if isinstance(given, str) and given:
+            return Path(given)
         cwd = str(hook_input.get(HookInputField.CWD) or "")
         label = self.agent_label(hook_input)
         return handoff_path(self._root(), cwd, label, plan_key_from(label, cwd))
@@ -579,10 +586,10 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
             "off; past `hard_tokens` (off unless configured) every tool is DENIED except "
             "the handoff: Write/Edit/Read under `handoff_globs` (`**/subagent-reports/**`, "
             "`untracked/scratch/**`), Bash made only of `git status|diff|add|commit|log` "
-            "(no `$(...)`, so write a long commit message to `untracked/scratch/` and "
+            "(no `$(...)`, so write a long commit message to your scratch session directory and "
             "`git commit -F` it), SendMessage and ToolSearch. The handoff is a file at the "
             "path the message names (`<plan>/subagent-reports/<yymmdd>-<agent>-handoff.md`; "
-            "plan work hands off there, because scratch is swept after 24 hours by default "
+            "plan work hands off there, because a scratch entry is removed once its limit is up "
             "and a handoff left in `untracked/scratch/` for work with no plan must be "
             "consumed before then), "
             "a WIP commit, and a SendMessage to the lead; an agent that cannot Write sends "

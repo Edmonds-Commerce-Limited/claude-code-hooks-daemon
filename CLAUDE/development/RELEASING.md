@@ -463,7 +463,7 @@ item, with any direct commit on the line named by its sha.
 `scripts/upgrade.sh`:
 
 ```bash
-RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --purpose 'install rc/X.Y.Z')"
+RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --ttl 60m)"
 curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$RC_DIR/upgrade.sh"
 HOOKS_DAEMON_UNSAFE_TRACK_REF=rc/X.Y.Z \
 HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
@@ -1345,7 +1345,7 @@ again on it in a fresh clone: a pass on an earlier head does not carry over.
 git fetch --quiet origin release/X.Y.Z \
   && HEAD_SHA="$(git rev-parse origin/release/X.Y.Z)" \
   && CI_SHA="$(gh run view <ci-run-id> --json headSha --jq .headSha)" \
-  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')" \
+  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --ttl 24h)" \
   && git clone --quiet --single-branch --branch release/X.Y.Z "$(git remote get-url origin)" "$GATE/c" \
   && [ "$(git -C "$GATE/c" rev-parse HEAD)" = "$HEAD_SHA" ] \
   && [ "$CI_SHA" = "$HEAD_SHA" ] \
@@ -1369,7 +1369,8 @@ source scripts/lib/resolve_venv.sh \
   && HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
 # Expected: 0 failed, 0 skipped. The pass COUNT is deliberately not stated —
 # see below.
-# Stop the clone's daemon when the gate is done; the scratch sweep removes the clone.
+# Stop the clone's daemon when the gate is done, then remove the clone yourself: a git
+# repository in scratch is never removed automatically.
 ./bin/hooks-daemon stop
 ```
 
@@ -1672,7 +1673,7 @@ Confirm the run passed and the release lists the five assets:
 gh run list --workflow release-assets.yml --branch vX.Y.Z --limit 1
 gh release view vX.Y.Z --json assets --jq '.assets[].name' \
   | grep -E '^(hooks-relay-|hooks-screen-)(x86_64|aarch64)-unknown-linux-musl$|^SHA256SUMS$'
-ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --purpose 'verify vX.Y.Z relay attestation')"
+ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --ttl 60m)"
 gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir "$ASSET_DIR" --clobber
 gh attestation verify "$ASSET_DIR/hooks-relay-aarch64-unknown-linux-musl" \
   --repo Edmonds-Commerce-Limited/claude-code-hooks-daemon
@@ -1690,7 +1691,7 @@ asset as an advisory and never fails the install.
 # self-bootstrap stanza uses, and every script's published sha must match
 # its manifest entry. ABORT release if any curl fails or any sha mismatches.
 BASE="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/releases/latest/download"
-CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --purpose 'verify vX.Y.Z bootstrap checksums')"
+CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --ttl 60m)"
 curl -fsSL -o "$CHECK_DIR/checksums.txt" "$BASE/bootstrap-checksums.txt"
 for script in upgrade.sh daemon-cli.sh health-check.sh init-handlers.sh; do
     PUBLISHED_SHA="$(curl -fsSL "$BASE/$script" | sha256sum | awk '{print $1}')"

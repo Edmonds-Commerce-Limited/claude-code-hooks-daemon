@@ -1124,8 +1124,8 @@ class PipeBlockerHandler(
         """
         source = source_segment or "command"
         return (
-            f"  mkdir -p {ProjectPath.SCRATCH_DIR}\n"
-            f'  TEMP_FILE="{ProjectPath.SCRATCH_DIR}/output_$$.txt"\n'
+            f"  mkdir -p {ProjectPath.SCRATCH_DIR}/ttl-24h\n"
+            f'  TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt"\n'
             f'  {source} > "$TEMP_FILE" 2>&1\n'
             f"  EXIT_CODE=$?\n"
             f'  if [ $EXIT_CODE -eq 0 ]; then echo "Completed OK"; '
@@ -1174,8 +1174,8 @@ class PipeBlockerHandler(
         source = source_segment or "command"
         if helper is None:
             return (
-                f"Redirect to a capture file: mkdir -p {ProjectPath.SCRATCH_DIR}; "
-                f'TEMP_FILE="{ProjectPath.SCRATCH_DIR}/output_$$.txt"; '
+                f"Redirect to a capture file: mkdir -p {ProjectPath.SCRATCH_DIR}/ttl-24h/; "
+                f'TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt"; '
                 f'{source} > "$TEMP_FILE" 2>&1\n'
             )
         return (
@@ -1319,7 +1319,10 @@ class PipeBlockerHandler(
         capture = (
             f"<the whole compound command> 2>&1 | {helper} {_ECHD_CAPTURE_DEFAULT_LINES}"
             if helper is not None
-            else f'<the whole compound command> > "{ProjectPath.SCRATCH_DIR}/output_$$.txt" 2>&1'
+            else (
+                f"<the whole compound command> > "
+                f'"{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt" 2>&1'
+            )
         )
         if not verbose:
             return (
@@ -1566,8 +1569,8 @@ class PipeBlockerHandler(
         and the helper is not mentioned at all.
         """
         redirect = (
-            f"`pytest tests/ > {ProjectPath.SCRATCH_DIR}/out.txt 2>&1` then read the "
-            "file selectively. Keep the capture IN-REPO — `project_containment` "
+            f"`pytest tests/ > {ProjectPath.SCRATCH_DIR}/ttl-24h/<your session directory>/out.txt "
+            "2>&1` then read the file selectively. Keep the capture IN-REPO — `project_containment` "
             "denies a redirect to a path outside the repository, and a capture "
             "written outside it is gone on the next container restart. "
             f"{SCRATCH_LIFECYCLE_GUIDANCE}\n\n"

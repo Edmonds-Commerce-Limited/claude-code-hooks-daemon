@@ -56,7 +56,7 @@ pytest tests/ 2>&1 | bin/echd-capture 20
 # Use --head N for the first N lines. pipefail keeps pytest's exit code visible.
 ```
 
-**Always-works alternative** (no helper, no pipe): `pytest tests/ > untracked/scratch/out.txt 2>&1` then read the file selectively. Keep the capture IN-REPO — `project_containment` denies a redirect to a path outside the repository, and a capture written outside it is gone on the next container restart. Write scratch inside your session directory (`untracked/scratch/s-<UTC time>-<session id>/`, announced at SessionStart; `hooks-daemon scratch new <name>` makes an entry there). Scratch is for consumed, short-lived files: it is swept after 24 hours by default. Anything worth keeping is filed where git carries it: a plan folder, a plan journal, a pushed commit or an issue.
+**Always-works alternative** (no helper, no pipe): `pytest tests/ > untracked/scratch/ttl-24h/<your session directory>/out.txt 2>&1` then read the file selectively. Keep the capture IN-REPO — `project_containment` denies a redirect to a path outside the repository, and a capture written outside it is gone on the next container restart. Write scratch inside your session directory (`untracked/scratch/ttl-24h/<unix time>-s-<date>-<session id>/`, announced at SessionStart), or inside the path that `hooks-daemon scratch new <name> --ttl <1m|5m|60m|24h>` prints. Scratch is for consumed, short-lived files: an entry is removed once its limit is up. Anything worth keeping is filed where git carries it: a plan folder, a plan journal, a pushed commit or an issue.
 
 **Allowed** (whitelisted): `grep`, `rg`, `awk`, `sed`, `jq`, `ls`, `cat`, `git log`, `git tag`, `git branch`, and other cheap filtering commands.
 
@@ -381,7 +381,7 @@ R-SECRET-READ: Read/Write/Edit/NotebookEdit/Grep targeting a protected path - Us
 R-GH-PR-VIEW-NO-COMMENTS: `gh pr view` without `--json …comments` - Use --json with body and comments (--comments alone omits the body)
 R-SUBAGENT-CROSS-WORKTREE-WRITE: a subagent's Write/Edit/NotebookEdit into another checkout of its repository - Write only inside your own worktree; report any cross-branch need to the coordinator
 R-SUBAGENT-FULL-QA: a full-suite QA run inside a sub-agent (a declared `full_qa_patterns` command) - Run targeted QA on what you changed, commit, and hand the commit to the coordinator
-R-WRITE-OUTSIDE-PROJECT-ROOT: a write whose target is outside the repository root - Write it inside the repository — your session directory under `untracked/scratch/` for consumed, short-lived files; file anything worth keeping where git carries it
+R-WRITE-OUTSIDE-PROJECT-ROOT: a write whose target is outside the repository root - Write it inside the repository — your session directory under `untracked/scratch/ttl-24h/` for consumed, short-lived files; file anything worth keeping where git carries it
 </hot-rules>
 
 <enforced-handlers>

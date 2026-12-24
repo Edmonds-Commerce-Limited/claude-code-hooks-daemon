@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -170,7 +172,26 @@ class TestSoftBand:
         hook_input = event(tmp_path, project, agent_id="ax-0123456789abcdef", agent_type="helper")
         write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 160_000)
         advice = "\n".join(handler.handle(hook_input).context)
-        assert "untracked/scratch/" in advice
+        # Outside the four folders the scratch guard refuses the write it asks for.
+        assert re.search(
+            re.escape(str(project)) + r"/untracked/scratch/ttl-24h/\d{10}-\S+-handoff\.md", advice
+        )
+
+    def test_the_scratch_handoff_path_is_the_same_on_every_later_call(
+        self, handler, tmp_path, project, transcript, monkeypatch
+    ) -> None:
+        """Its name carries the time it was made; the stop gate looks for the one given."""
+        hook_input = event(tmp_path, project, agent_id="ax-0123456789abcdef", agent_type="helper")
+        write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 160_000)
+        advice = "\n".join(handler.handle(hook_input).context)
+        given = re.search(r"\S+-handoff\.md", advice)
+        assert given is not None
+        later = time.time() + 5_000
+        monkeypatch.setattr("time.time", lambda: later)
+        write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 900_000)
+        handler._hard_tokens = 200_000
+        denied = handler.handle(hook_input).reason or ""
+        assert given.group(0) in denied
 
     def test_small_fresh_agent_with_no_usage_is_silent_and_not_unmeasured(
         self, handler, tmp_path, project, transcript

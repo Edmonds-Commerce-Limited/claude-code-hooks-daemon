@@ -208,7 +208,7 @@ _RULE = Rule(
         "is scoped to the repo so none of them judges it"
     ),
     fix=(
-        f"Write it inside the repository — your session directory under `{SCRATCH_DIR}/` "
+        f"Write it inside the repository — your session directory under `{SCRATCH_DIR}/ttl-24h/` "
         "for consumed, short-lived files; file anything worth keeping where git carries it"
     ),
     verbose=(

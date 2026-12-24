@@ -63,8 +63,9 @@ EXISTING_JOURNAL = (
 
 NEW_ENTRY = "\n## 14:05 · finding · T1.1 — hand-typed\n\nThe clock was guessed.\n"
 
-#: `<checkout>/untracked/scratch/journal-<N>-<yymmdd>-<hhmmss>-<4 hex>.md`
-BODY_FILE_RE = r"untracked/scratch/journal-{number}-\d{{6}}-\d{{6}}-[0-9a-f]{{4}}\.md"
+#: `<checkout>/untracked/scratch/ttl-60m/<unix>-journal-<N>-<4 hex>.md`: outside the four
+#: folders the scratch guard refuses the very file this guard asks for.
+BODY_FILE_RE = r"untracked/scratch/ttl-60m/\d{{10}}-journal-{number}-[0-9a-f]{{4}}\.md"
 
 
 @pytest.fixture(autouse=True)

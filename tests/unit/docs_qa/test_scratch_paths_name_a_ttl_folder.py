@@ -17,6 +17,7 @@ import pytest
 _REPO = Path(__file__).resolve().parents[3]
 
 _SCANNED = (
+    (".", "CLAUDE.md"),
     ("CLAUDE", "*.md"),
     ("docs", "*.md"),
     (".claude/agents", "*.md"),
@@ -33,13 +34,20 @@ _SCANNED = (
 _NOT_GUIDANCE = ("CLAUDE/Plan/", "CLAUDE/Routine/", "/tests/fixtures/", "CLAUDE/UPGRADES/")
 _STILL_GUIDANCE = ("CLAUDE/UPGRADES/upgrade-template/", "CLAUDE/UPGRADES/UNRELEASED/")
 
-_A_SCRATCH_PATH = re.compile(r"untracked/scratch/(?P<rest>[^\s`'\")\]]+)")
+#: Also the f-string spelling the handlers build the same text with.
+_A_SCRATCH_PATH = re.compile(
+    r"(?:untracked/scratch|\{(?:ProjectPath\.)?SCRATCH_DIR\})/(?P<rest>[^\s`'\")\]\\]+)"
+)
+#: ``scratch new`` refuses a call with no ``--ttl``, so advice that leaves it out fails when followed.
+_NEW_WITHOUT_A_LIMIT = re.compile(r"scratch new <name>(?! --ttl)")
 #: A named folder, or the placeholder that stands for one of them, alone or with a path below.
 _A_TTL_FOLDER = re.compile(r"ttl-(?:1m|5m|60m|24h|<limit>)(?:/|$)")
 #: The root itself followed by punctuation or a glob of everything under it: a name, not a path.
 _THE_BARE_ROOT = re.compile(r"(?:\*\*|[,;:.])")
 
-_CALLOUT = _REPO / "CLAUDE/UPGRADES/UNRELEASED/release-notes/scratch-by-declared-time-limit.md"
+_CALLOUT = (
+    _REPO / "CLAUDE/UPGRADES/v3/v3.80.17-to-v3.81.0/release-notes/scratch-by-declared-time-limit.md"
+)
 
 
 def _is_guidance(relative: str) -> bool:
@@ -53,7 +61,7 @@ def _guidance_files() -> list[Path]:
     for base, pattern in _SCANNED:
         root = _REPO / base
         if root.is_dir():
-            found.update(root.rglob(pattern))
+            found.update(root.glob(pattern) if base == "." else root.rglob(pattern))
     return sorted(
         path
         for path in found
@@ -91,6 +99,34 @@ def test_no_shipped_guidance_names_a_scratch_path_outside_a_ttl_folder() -> None
     assert offenders == [], f"{len(offenders)} scratch paths name no ttl folder:\n" + "\n".join(
         offenders[:40]
     )
+
+
+def test_no_shipped_guidance_gives_scratch_new_without_its_limit() -> None:
+    offenders = [
+        f"{path.relative_to(_REPO).as_posix()}:{number}"
+        for path in _guidance_files()
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+        )
+        if _NEW_WITHOUT_A_LIMIT.search(line)
+    ]
+
+    assert offenders == []
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ('f"{ProjectPath.SCRATCH_DIR}/out.txt"', "out.txt"),
+        ('f"{SCRATCH_DIR}/s-<id>/"', "s-<id>/"),
+        ("untracked/scratch/notes.txt", "notes.txt"),
+    ],
+)
+def test_the_scan_sees_both_spellings_of_a_scratch_path(line: str, found: str) -> None:
+    match = _A_SCRATCH_PATH.search(line)
+
+    assert match is not None
+    assert match.group("rest") == found
 
 
 @pytest.mark.parametrize(
