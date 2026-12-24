@@ -114,6 +114,14 @@ class TestClean:
         assert "would delete done" in capsys.readouterr().out
         assert "done" in _heads(project)
 
+    def test_only_the_preview_names_the_list_of_done_worktrees(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cmd_branch_sweep(_args(project, clean=True, dry_run=True))
+        assert "worktree-reap --whole" in capsys.readouterr().out
+        cmd_branch_sweep(_args(project, clean=True, apply=True))
+        assert "worktree-reap --whole" not in capsys.readouterr().out
+
     def test_clean_alone_previews_and_names_the_apply_command(
         self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
