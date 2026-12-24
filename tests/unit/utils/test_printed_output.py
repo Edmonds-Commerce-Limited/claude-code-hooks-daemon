@@ -7,7 +7,10 @@ import time
 import pytest
 
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
-from claude_code_hooks_daemon.utils.secret_file_matching import substitution_inner_spans
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    UnplaceableSubstitutionError,
+    substitution_inner_spans,
+)
 
 FILTERS = frozenset({"grep", "head"})
 
@@ -38,6 +41,29 @@ HANDED_ON = {
     "coprocess": "coproc { echo @; }",
     "named coprocess": "coproc n { echo @; }",
     "end of a loop it does not see open": "echo @; done | x",
+    "function called in quotes": 'f() { echo @; }; "f" | x',
+    "function called in quotes with an empty word": 'f() { echo @; }; "f"""  | x',
+    "function called with a backslash": "f() { echo @; }; \\f | x",
+    "function called by a variable": "f() { echo @; }; F=f; $F | x",
+    "function called by a variable in a substitution": "f() { echo @; }; F=f; x $($F)",
+    "function called in quotes in a substitution": "f() { echo @; }; x $(y; 'f')",
+    "function called after an assignment": "f() { echo @; }; a=b 'f' | x",
+    "function called after a redirection": "f() { echo @; }; 2>&1 'f' | x",
+    "function called in a piped group": "f() { echo @; }; { y; 'f'; } | x",
+    "function called in quotes through another": "f() { echo @; }; g() { 'f'; }; g | x",
+    "function in an eval": "f() { echo @; }; eval 'f' | x",
+    "function in a shell given by its path": "f() { echo @; }; f; /bin/sh -c 'f' | x",
+    "function in a trap": "f() { echo @; }; x $(trap 'f' EXIT)",
+    "exported function": "f() { echo @; }; export -f f; bash -c 'f' | x",
+    "function exported by an option": "set -a; f() { echo @; }; ./y | x",
+    "function exported by a declaration": "f() { echo @; }; declare -fx f; ./y | x",
+    "brace in a comment": "f() { # ; }\n:; echo @\n}; x $(f)",
+    "quote in a comment": "f() { # don't\n:; echo @\n}; x $(f)",
+    "quote in a comment of a group": "{ # don't\necho @\n} | x",
+    "brace in a default value": "f() { : ${y:-a;}; echo @; }; x $(f)",
+    "brace in a nested default value": "f() { : ${y:-${z:-;};}; echo @; }; x $(f)",
+    "brace in a here-document": "f() { y <<E\n}\nE\necho @; }; x $(f)",
+    "braces in a here-document": "f() { y <<E\n}\n{\nE\necho @; }; x $(f)",
 }
 
 SHOWN = {
@@ -58,12 +84,24 @@ SHOWN = {
     "word like an end": "{ z done; echo @; }",
     "descriptor": "{ echo @ >&2; }",
     "calls itself": "f() { echo @; f; }; f",
+    "beside a call in quotes": "f() { echo @; }; f; 'y' a",
+    "beside a piped plain command": "f() { echo @; }; f; a=b y 'c' | x",
+    "beside a piped path": "f() { echo @; }; f; /usr/bin/y 'c' | x",
+    "beside a comment": "f() { echo @; } # a }\nf",
+    "length of a variable": "f() { echo @; y ${#a} $#; }; f",
+    "quote in a comment and no group": "echo @ # don't",
 }
 
 
 def _reused(text: str) -> bool:
-    output = PrintedOutput(text, substitution_inner_spans(text), FILTERS)
-    return output.is_reused(text.index("@"))
+    return PrintedOutput(text, _regions(text), FILTERS).is_reused(text.index("@"))
+
+
+def _regions(text: str) -> list[tuple[int, int]] | None:
+    try:
+        return substitution_inner_spans(text)
+    except UnplaceableSubstitutionError:
+        return None
 
 
 @pytest.mark.parametrize("text", HANDED_ON.values(), ids=HANDED_ON.keys())
@@ -82,8 +120,20 @@ def test_output_that_is_only_shown(text: str) -> None:
         "{ " * 30_000 + "echo @" + "; }" * 30_000 + " | x",
         "echo @; " + "y | " * 60_000 + "x",
         "".join(f"f{n}() {{ f{n + 1}; }}; " for n in range(15_000)) + "echo @; f0 | x",
+        "".join(f"f{n}() {{ 'y'; }}; " for n in range(15_000)) + "echo @; f0 | x",
+        "f() { echo @; }; " + "${a:-" * 40_000,
+        "f() { echo @; }; x $(" + "a=b " * 40_000 + "y)",
+        "f() { echo @; }; " + "export " * 40_000,
     ],
-    ids=["nested groups", "long pipe", "chain of functions"],
+    ids=[
+        "nested groups",
+        "long pipe",
+        "chain of functions",
+        "functions with quoted calls",
+        "nested default values",
+        "many assignments",
+        "many exports",
+    ],
 )
 def test_a_long_text_costs_little(text: str) -> None:
     started = time.monotonic()

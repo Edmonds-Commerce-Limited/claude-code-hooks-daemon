@@ -32,6 +32,20 @@ READ_AGAIN = {
     "second-shell-in-a-substitution": "cat $(bash -c 'echo \"*.sec*\"')",
 }
 
+# Without the `:;` the text is refused for its place alone, whatever the function's use.
+_F = "f() { :; echo '*.sec*'; }; "
+READ_AGAIN |= {
+    "function-in-quotes": _F + f'"f" | {_LOOP}',
+    "function-with-a-backslash": _F + f"\\f | {_LOOP}",
+    "function-in-a-variable": _F + "F=f; cat $($F)",
+    "function-in-an-eval": _F + f"eval 'f' | {_LOOP}",
+    "function-exported": _F + f"export -f f; bash -c 'f' | {_LOOP}",
+    "function-with-a-comment": "f() { # ; }\n:; echo '*.sec*'\n}; cat $(f)",
+    "function-with-a-default": "f() { : ${y:-a;}; echo '*.sec*'; }; cat $(f)",
+    "function-with-a-here-document": "f() { cat <<E\n}\nE\n:; echo '*.sec*'; }; cat $(f)",
+    "second-shell-into-a-file": "bash -c ':; echo \"*.sec*\"' > g; cat $(<g)",
+}
+
 ONLY_SHOWN = {
     "plain": "echo '*.sec*'",
     "printf": "printf '*.sec*\\n'",
