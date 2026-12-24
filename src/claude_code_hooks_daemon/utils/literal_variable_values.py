@@ -25,6 +25,8 @@ from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_dea
 
 #: Views made for one command; one needing more gives none.
 MAX_VIEWS: Final = 16
+#: How many times values are written out: one may be built from another (``w=$s/x``).
+_MAX_ROUNDS: Final = 4
 
 _NAME: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 _QUOTING: Final = str.maketrans("", "", "'\"")
@@ -499,7 +501,19 @@ def literal_value_views(command: str) -> list[str]:
     """Every way ``command`` reads with its literally assigned variables written out.
 
     Empty when no variable can be written out, or when that takes over :data:`MAX_VIEWS` views.
+    A value built from another variable is written out once that one is.
     """
+    views = _views_once(command)
+    for _round in range(_MAX_ROUNDS - 1):
+        deeper = [each for view in views for each in _views_once(view) or [view]]
+        if deeper == views or len(deeper) > MAX_VIEWS:
+            break
+        views = deeper
+    return views
+
+
+def _views_once(command: str) -> list[str]:
+    """:func:`literal_value_views` for the values written as plain text in ``command`` itself."""
     if "$" not in command or _UNCERTAIN.search(command.translate(_QUOTING)) is not None:
         return []
     if _UNCERTAIN.search(command) is not None:

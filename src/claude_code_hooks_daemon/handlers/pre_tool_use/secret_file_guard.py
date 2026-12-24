@@ -348,6 +348,13 @@ _UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
     "protected pattern matched it. Rephrase with a plain path: plain or simply quoted "
     "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
 )
+#: Advisory text for a read of what the same command moved, where that leads to a place
+#: that could not be told (GitHub #1072).
+_UNPLACED_MOVE_REASON: Final[str] = (
+    "what a read reaches through the links in what `{statement}` moved, because they may lead "
+    "elsewhere from its new place, it could not be listed in full, or an earlier part of the "
+    "command may have changed it. Moved in one call and read in the next, it is judged"
+)
 #: The token of a finding for a scan that gave up beside a search or glob (review 614c P2).
 _GAVE_UP_TOKEN: Final[str] = "<gave-up>"
 _GAVE_UP_CAUSE: Final[str] = (
@@ -400,6 +407,15 @@ _CAUSE_BY_TOKEN: Final[dict[str, str]] = {
 _MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]|\$'")
 #: Where a search is placed from when the hook gave no cwd: only whether one exists is asked.
 _PLACEHOLDER_CWD: Final[str] = "/"
+
+
+def _reach_finding(reached: recursive_search.Reach) -> tuple[str, str, str]:
+    """The finding for a recursive read that reached a protected file, or could not be followed."""
+    if reached.led_by:
+        reason = _UNPLACED_MOVE_REASON.format(statement=_quoted(reached.led_by))
+        return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+    route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
+    return (reached.pattern, reached.root, route)
 
 
 def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
@@ -2660,8 +2676,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     _ADVISORY_ROUTE,
                 )
             return _unknown_root_advisory(unknown_roots)
-        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
-        return (reached.pattern, reached.root, route)
+        return _reach_finding(reached)
 
     def _budget_stopped_reach(
         self, reads: list[recursive_search.Read], patterns: tuple[str, ...]
@@ -2679,10 +2694,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         reached = recursive_search.protected_reach(
             reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
         )
-        if reached is None:
-            return None
-        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
-        return (reached.pattern, reached.root, route)
+        return None if reached is None else _reach_finding(reached)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""

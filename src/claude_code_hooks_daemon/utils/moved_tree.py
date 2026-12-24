@@ -1,0 +1,136 @@
+"""Whether a directory an ``mv`` relocates still leads where it did before (GitHub #1072).
+
+The directory exists when the command is judged, so a bounded walk can tell whether it
+holds a link that its new place changes. That answer holds only while no earlier part of
+the command may have put a link into it: :func:`operands_written` names the operands a
+known statement may write to, and gives None for any statement not known.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import posixpath
+import re
+import time
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
+logger = logging.getLogger(__name__)
+
+#: The most entries one walk looks at, and the longest it may take.
+MAX_ENTRIES: Final[int] = 10_000
+WALK_SECONDS: Final[float] = 0.1
+
+_PARENT: Final[str] = ".."
+_HERE: Final[frozenset[str]] = frozenset({"", "."})
+
+
+def links_unmoved(tree: str, *, absolute: bool) -> bool | None:
+    """Does every link in directory ``tree``, or link ``tree`` itself, lead on as before a move?
+
+    A relative link does when its target stays inside ``tree``; an absolute one is taken
+    only where the caller says so with ``absolute``. None when that cannot be told: the
+    walk was cut short, or ``tree`` is no directory that can be listed.
+    """
+    unmoved: bool | None = None
+    try:
+        unmoved = _walked(tree, absolute=absolute)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="what a moved directory holds could not be listed, so where its links lead "
+            "is reported as not known",
+            level=logging.DEBUG,
+        )
+    return unmoved
+
+
+def _walked(tree: str, *, absolute: bool) -> bool | None:
+    """:func:`links_unmoved` by a bounded walk; raises OSError for what cannot be listed."""
+    if Path(tree).is_symlink():
+        return absolute and posixpath.isabs(str(Path(tree).readlink()))
+    deadline = time.monotonic() + WALK_SECONDS
+    seen = 0
+    pending = [(tree, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > MAX_ENTRIES or time.monotonic() > deadline:
+                    return None
+                if entry.is_symlink():
+                    target = str(Path(entry.path).readlink())
+                    if posixpath.isabs(target):
+                        if not absolute:
+                            return False
+                    elif not _stays_inside(target, depth):
+                        return False
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append((entry.path, depth + 1))
+    return True
+
+
+def _stays_inside(target: str, depth: int) -> bool:
+    """Does relative ``target``, read ``depth`` directories below the tree, stay in the tree?"""
+    return target.split("/").count(_PARENT) <= depth and not climbs_after_a_name(target)
+
+
+def climbs_after_a_name(path: str) -> bool:
+    """Does ``path`` hold a ``..`` after a name? If the name is a link, it steps out of that."""
+    named = False
+    for part in path.split("/"):
+        if part == _PARENT and named:
+            return True
+        named = named or part not in (*_HERE, _PARENT)
+    return False
+
+
+#: Commands that put no link anywhere: they read, print, or make plain files and folders.
+#: ``ln``, ``link`` and ``mv`` are here because each link they place is recorded itself.
+_NO_LINK_MADE: Final[frozenset[str]] = frozenset(
+    {
+        "[", "[[", "basename", "cat", "cd", "chmod", "cut", "date", "df", "diff", "dirname",
+        "du", "echo", "false", "fi", "file", "grep", "head", "link", "ln", "ls", "mkdir", "mv",
+        "printf", "pwd", "rg", "rm", "rmdir", "set", "sleep", "sort", "stat", "tail", "test",
+        "touch", "true", "uniq", "wc",
+    }
+)  # fmt: skip
+_COPY: Final[str] = "cp"
+_WORKTREE_ADD: Final[list[str]] = ["git", "worktree", "add"]
+#: ``cp -t DIR``, alone, in a cluster or with the directory attached, and its long form.
+_COPY_TARGET_OPTION: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*t|--t")
+#: What hides another command in a statement, repeats it or changes what its name runs.
+_NOT_ONE_KNOWN_COMMAND: Final[re.Pattern[str]] = re.compile(
+    r"\$\(|`|[<>]\(|\(\s*\)|\bPATH\b"
+    r"|(?<![\w-])(?:while|until|for|select|function|coproc)(?![\w-])"
+)
+_BACKGROUND: Final[str] = "&"
+
+
+def operands_written(words: list[str], segment: str) -> list[str] | None:
+    """The operands the statement ``words``, spelled ``segment``, may place a link under.
+
+    None when it may place one anywhere: a program not known here, a statement run more
+    than once, in the background or beside another command it holds.
+    """
+    if _BACKGROUND in words or _NOT_ONE_KNOWN_COMMAND.search(segment) is not None:
+        return None
+    if not words:
+        return []
+    head = posixpath.basename(words[0])
+    if head in _NO_LINK_MADE:
+        return []
+    if head == _COPY:
+        arguments = words[1:]
+        if any(_COPY_TARGET_OPTION.match(word) for word in arguments):
+            return None
+    elif words[: len(_WORKTREE_ADD)] == _WORKTREE_ADD:
+        arguments = words[len(_WORKTREE_ADD) :]
+    else:
+        return None
+    return [word for word in arguments if not word.startswith("-")]

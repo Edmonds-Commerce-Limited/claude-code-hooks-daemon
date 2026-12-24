@@ -61,6 +61,11 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
 )
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
+from claude_code_hooks_daemon.utils.moved_tree import (
+    climbs_after_a_name,
+    links_unmoved,
+    operands_written,
+)
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import (
     ExemptHook,
@@ -631,6 +636,9 @@ class Read:
     follows: LinkFollow = LinkFollow.ALL
     #: ``root`` is where a ``link/..`` root really points; outside the project nothing is indexed.
     physical: bool = False
+    #: The ``mv`` that placed what this read passes, when where that leads could not be told
+    #: and ``root`` only stands for it (GitHub #1072).
+    led_by: str = ""
 
 
 #: How long the whole recursive-read evaluation of one command may run, well under the
@@ -838,11 +846,13 @@ class Reach:
 
     ``through_link`` is True when the file lies behind a link below the root, or the
     root stepped out of a link to a place the project's index never listed (#927).
+    ``led_by`` names the statement whose link could not be followed: no file was found.
     """
 
     pattern: str
     root: str
     through_link: bool
+    led_by: str = ""
 
 
 def protected_reach(
@@ -853,12 +863,18 @@ def protected_reach(
     on_stopped: Callable[[str], None] | None = None,
     on_fail_closed: Callable[[str], None] | None = None,
 ) -> Reach | None:
-    """:func:`protected_reached`, saying also whether a link was followed to the file."""
-    for read in reads:
+    """:func:`protected_reached`, saying also whether a link was followed to the file.
+
+    A read that only stands for a link nobody could follow comes last, so a file that is
+    really reached is the one named.
+    """
+    for read in sorted(reads, key=lambda each: bool(each.led_by)):
         if read.physical and _outside_project(read.root, index):
             # `link/..` stepped out of a link to a place the project's index never listed
             # (a worktree-root daemon, the main checkout): no file there is vouched for.
-            return Reach(index.patterns[0], read.root, True) if index.patterns else None
+            if not index.patterns:
+                return None
+            return Reach(index.patterns[0], read.root, True, read.led_by)
         for searched in _directories_read(read, index):
             hit = index.find_under(
                 searched.root, view=searched.view, skip=searched.skip, is_exempt=is_exempt
@@ -1683,6 +1699,11 @@ class _MadeLink:
     destinations: tuple[str, ...] | None
     origin: tuple[str, ...]
 
+    @property
+    def moved(self) -> bool:
+        """Did an ``mv`` place it, rather than a command that makes a new link?"""
+        return posixpath.basename(self.origin[0]) == _MOVE
+
 
 @dataclass
 class _SearchCwds:
@@ -1708,6 +1729,8 @@ class _SearchCwds:
     computed_links: list[str] = field(default_factory=list)
     # Links earlier statements of the command create: the filesystem the hook sees lacks them.
     made_links: list[_MadeLink] = field(default_factory=list)
+    # Where earlier statements may have put a link nothing records; None: anywhere (#1072).
+    written: list[tuple[str, ...] | None] = field(default_factory=list)
     # A `cd` may resolve physically (`set -P`, or a mode the hook cannot rule out).
     physical_possible: bool = False
     # Where a physical move landed apart from the lexical place: a read below one is physical.
@@ -2114,6 +2137,13 @@ def _command_reads(
         # text, so the segment is judged with each `$'...'` decoded, or denied.
         segment = _decoded_or_denied(segment)
         words = _command_words(segment)
+    if not words or _shell_body(words) is None or operands_written([], segment) is None:
+        # The statements of a plain `bash -c` body are noted one by one as they are judged.
+        written = operands_written(words, segment)
+        if written is None or (not words and not _only_assigns(segment)):
+            tracker.written.append(None)
+        elif written:
+            tracker.written.append(_places(written, current))
     if not words:
         # `$(<file)` runs no command word and still reads its redirect (re-review R4).
         yield from _reads_through_made_links(words, segment, current, tracker)
@@ -2194,7 +2224,7 @@ def _command_reads(
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
             yield from _reads(program, here, depth + 1, tracker)
-    made = _made_link(words, here, segment)
+    made = _made_link(words, here, segment, tracker)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
     fed = producer if piped_in else None
@@ -2581,7 +2611,17 @@ _INTERPRETER_LINK_CALL: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def _made_link(words: list[str], here: tuple[str, ...], segment: str) -> _MadeLink | None:
+def _only_assigns(segment: str) -> bool:
+    """Does ``segment``, which runs no command word, hold nothing but assignments?"""
+    try:
+        return all(_ASSIGNMENT.match(word) for word in _split_words(segment))
+    except ValueError:
+        return False  # the splitter cannot read it, so what it does is not known
+
+
+def _made_link(
+    words: list[str], here: tuple[str, ...], segment: str, tracker: _SearchCwds
+) -> _MadeLink | None:
     """The link a statement creates or relocates, or None.
 
     ``ln``/``link`` (any flags), ``cp -s``, ``install -l``, ``mv`` of what may be a
@@ -2602,7 +2642,7 @@ def _made_link(words: list[str], here: tuple[str, ...], segment: str) -> _MadeLi
     if _INTERPRETER.fullmatch(head) and _INTERPRETER_LINK_CALL.search(segment):
         return _MadeLink((_EVERYTHING,), None, tuple(words))
     if head == _MOVE:
-        return _moved_link(words, here)
+        return _moved_link(words, here, segment, tracker)
     if not _makes_a_link(head, words[1:]):
         return None
     valued = frozenset({_INSTALL_LINK_OPTION}) if head == _INSTALL else frozenset()
@@ -2683,13 +2723,17 @@ def _makes_a_link(head: str, arguments: list[str]) -> bool:
     return False
 
 
-def _moved_link(words: list[str], here: tuple[str, ...]) -> _MadeLink | None:
+def _moved_link(
+    words: list[str], here: tuple[str, ...], segment: str, tracker: _SearchCwds
+) -> _MadeLink | None:
     """What an ``mv`` relocates, judged as a link made where it lands.
 
     A renamed link keeps its target text, and a relative target is then read
-    from the new directory; a moved directory may hold such links. A link or a
-    directory that changes directory is judged as leading anywhere; one renamed
-    in place, or a plain file, leads where the source does now.
+    from the new directory; a moved directory may hold such links. A link that
+    changes directory is judged as leading anywhere, and so is a directory unless
+    :func:`_moves_unchanged`; one renamed in place, or a plain file, leads where the
+    source does now. A source moved into a directory beside it does too, unless a link
+    in it is seen to lead elsewhere from there, or the command itself made one in it.
     """
     operands, target_directory = _link_operands(words[1:])
     if target_directory is not None:
@@ -2707,16 +2751,52 @@ def _moved_link(words: list[str], here: tuple[str, ...]) -> _MadeLink | None:
             if place is None:
                 placed[_EVERYTHING] = None
                 continue
-            same_parent = (
+            beside = (
                 stays
                 and destinations is not None
                 and all(
                     posixpath.dirname(landed) == posixpath.dirname(place) for landed in destinations
                 )
             )
-            relocates = _may_hold_links(place) and not same_parent
+            if beside:
+                lands_inside = any(
+                    path_is_dir(landed, unreadable_means=True) for landed in destinations or ()
+                )
+                relocates = _link_made_below(place, tracker) or (
+                    lands_inside and links_unmoved(place, absolute=True) is False
+                )
+            else:
+                relocates = climbs_after_a_name(source) or (
+                    _may_hold_links(place) and not _moves_unchanged(place, words, segment, tracker)
+                )
             placed[_EVERYTHING if relocates else place] = None
     return _MadeLink(tuple(placed), destinations, tuple(words))
+
+
+def _link_made_below(place: str, tracker: _SearchCwds) -> bool:
+    """Does an earlier statement make a link inside ``place``? A plain ``mv`` makes none."""
+    return any(
+        landed.startswith(place.rstrip("/") + "/")
+        for link in tracker.made_links
+        if not link.moved
+        for landed in link.destinations or ()
+    )
+
+
+def _moves_unchanged(place: str, words: list[str], segment: str, tracker: _SearchCwds) -> bool:
+    """Does a move leave what is now at ``place`` leading where it does now?
+
+    The hook sees it as it is before the command runs, so nothing earlier in the command
+    may have put a link into it, and no loop may repeat what comes later (GitHub #1072).
+    """
+    if operands_written(words, segment) is None:
+        return False
+    earlier = [link.destinations for link in tracker.made_links]
+    for places in (*tracker.written, *earlier):
+        if places is None or any(_overlaps(place, written) for written in places):
+            return False
+    # An absolute link may lead to what an earlier statement made or moved.
+    return links_unmoved(place, absolute=not earlier) is True
 
 
 def _may_hold_links(path: str) -> bool:
@@ -2811,7 +2891,8 @@ def _reads_through_made_links(
             for place in named
         ):
             for source in link.sources:
-                yield Read(source, view=TreeView.ALL, physical=True)
+                led_by = " ".join(link.origin) if link.moved and source == _EVERYTHING else ""
+                yield Read(source, view=TreeView.ALL, physical=True, led_by=led_by)
 
 
 #: The value-taking global option that only moves where git starts.
