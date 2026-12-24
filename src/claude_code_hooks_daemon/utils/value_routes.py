@@ -6,7 +6,11 @@ loop and function as it opens and closes; this module answers with ``name`` and 
 a list of the reader's own word parts, never looked into here.
 
 A group's texts are handed on under one made-up name, so each step costs the same however many
-there are. Not followed: what a command makes of a file, and ``coproc``.
+there are. What a group, a function or the whole text reads has a name too, because the text may
+only come after the readers (``done <<< x``). Not followed: what a command makes of a file or of
+its input, ``coproc``, a command or a name that is itself in a variable, text that ``eval``,
+``trap``, ``getopts`` or ``xargs`` puts in a variable, and escapes that ``printf`` or ``echo -e``
+turn into a glob.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ _NOT_A_NAME: Final = re.compile(r"[^A-Za-z0-9_]")
 _ARGUMENTS: Final = "__arguments_of_"
 _OUTPUT: Final = "__output_of_"
 _TEXTS: Final = "__texts_"
+_INPUT: Final = "__input_"
+_INPUT_OF: Final = "__input_of_"
 
 _WRAPPERS: Final = frozenset({"builtin", "command"})
 _PRINTS: Final = frozenset({"echo", "printf"})
@@ -37,6 +43,11 @@ _SHELLS: Final = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 _EVAL: Final = "eval"
 #: ``-c``, ``-lc``, ``-euc``: the next word is a program.
 _PROGRAM_OPTION: Final = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+#: ``-s``: the program is read, and the words are its arguments.
+_INPUT_OPTION: Final = re.compile(r"-[A-Za-z]*s[A-Za-z]*")
+_EXEC: Final = "exec"
+_WITHOUT_QUOTES: Final = str.maketrans("", "", "'\"\\")
+_BETWEEN_WORDS: Final = re.compile(r"[\s;&|()<>]+")
 _LOOPS: Final = frozenset({"for", "select"})
 #: Options of ``read`` and ``mapfile`` that take a value, and the variable used without a name.
 _READ_VALUES: Final = "dinNptu"
@@ -46,13 +57,14 @@ _LINES_DEFAULT: Final = "MAPFILE"
 
 _SUBSHELL: Final = "("
 _PROCESS: Final = "<("
+_INTO_PROCESS: Final = ">("
 _SUBSTITUTION: Final = "$("
 _CLOSERS: Final[dict[str, frozenset[str]]] = {
     "}": frozenset({"{"}),
     "fi": frozenset({"if"}),
     "esac": frozenset({"case"}),
     "done": frozenset({"while", "until", "for", "select"}),
-    ")": frozenset({_SUBSHELL, _PROCESS, _SUBSTITUTION}),
+    ")": frozenset({_SUBSHELL, _PROCESS, _INTO_PROCESS, _SUBSTITUTION}),
 }
 #: The words that open and close what this module follows.
 OPENERS: Final = frozenset({"{", "if", "case", "while", "until", "for", "select"})
@@ -65,15 +77,17 @@ class _Level(Generic[_Part]):
 
     opener: str
     scope: str
+    #: The name that holds what is read in it.
+    input: str
     #: The function whose body this is.
     function: str | None = None
-    #: What the pipe into it carries.
-    given: list[list[_Part]] = field(default_factory=list)
     #: What the pipe into the command being read carries.
     piped: list[list[_Part]] = field(default_factory=list)
     printed: list[list[_Part]] = field(default_factory=list)
     #: What the group that has just closed printed.
     closed: list[list[_Part]] = field(default_factory=list)
+    #: The name of what that group reads, whose redirections still follow.
+    closed_input: str | None = None
 
 
 @dataclass
@@ -97,24 +111,32 @@ class ValueRoutes(Generic[_Part]):
         give: Callable[[str, list[_Part]], None],
         refer: Callable[[str], _Part],
         form: Callable[[list[_Part], list[_Part]], list[_Part]],
+        quote: Callable[[str], _Part],
     ) -> None:
         self._give = give
         self._refer = refer
         self._form = form
+        self._quote = quote
         self._functions = {one or other for one, other in _FUNCTION.findall(text)}
-        self._levels: list[_Level[_Part]] = [_Level("", "")]
+        self._levels: list[_Level[_Part]] = [_Level("", "", _made_up(_INPUT_OF, ""))]
         #: Programs handed to another shell, or to ``eval``, which know this one's variables.
         self.programs: list[str] = []
         self._defined: str | None = None
         self._bundles = 0
-        #: Variables read from no text seen so far, and what process substitutions print.
-        self._waiting: list[str] = []
-        self._processes: list[list[_Part]] = []
+        self._inputs = 0
+        #: What ``echo`` and ``printf`` are given, and whether a shell runs a piped text.
+        self._texts: list[str] = []
+        self._runs_texts = False
 
     @property
     def arguments(self) -> str:
         """The name that holds what ``$1`` and ``$@`` may be here."""
         return _made_up(_ARGUMENTS, self._levels[-1].scope)
+
+    @property
+    def shell_arguments(self) -> str:
+        """The name that holds what ``$0`` may be, and ``$1`` outside every function."""
+        return _made_up(_ARGUMENTS, "")
 
     def defines(self, function: str) -> None:
         """The next group is the body of ``function``."""
@@ -124,14 +146,14 @@ class ValueRoutes(Generic[_Part]):
         """A group, loop or substitution begins."""
         level = self._levels[-1]
         function, self._defined = self._defined, None
-        self._levels.append(
-            _Level(
-                opener,
-                level.scope if function is None else function,
-                function,
-                [] if opener in (_PROCESS, _SUBSTITUTION) else level.piped or level.given,
-            )
-        )
+        if function is not None:
+            reads = _made_up(_INPUT_OF, function)
+            self._levels.append(_Level(opener, function, reads, function))
+            return
+        self._inputs += 1
+        reads = f"{_INPUT}{self._inputs}"
+        self._give_each(reads, level.piped or [[self._refer(level.input)]])
+        self._levels.append(_Level(opener, level.scope, reads))
 
     def closed(self, closer: str) -> list[list[_Part]]:
         """What ``closer`` ends is over: the texts of a substitution, else nothing.
@@ -145,28 +167,34 @@ class ValueRoutes(Generic[_Part]):
         if level.function is not None:
             for value in texts:
                 self._give(_made_up(_OUTPUT, level.function), value)
-        elif level.opener == _PROCESS:
-            self._processes += texts
-        elif level.opener == _SUBSTITUTION:
+        elif level.opener in (_PROCESS, _SUBSTITUTION):
             return texts
-        else:
+        elif level.opener != _INTO_PROCESS:
             self._levels[-1].closed = texts
+            self._levels[-1].closed_input = level.input
         return []
 
     def ended(self, command: Command[_Part], *, pipes: bool) -> None:
         """A command is over, and its output goes into the next one when it ``pipes``."""
         level = self._levels[-1]
         name, skipped = command.name, 0
-        while name in _WRAPPERS and skipped < len(command.texts):
+        wrapped = False
+        while skipped < len(command.texts) and (
+            name in _WRAPPERS or (wrapped and str(name).startswith("-"))
+        ):
+            wrapped = True
             name = command.texts[skipped]
             skipped += 1
-        if name is None and not command.words and not level.closed:
+        if name is None and not command.words and level.closed_input is None:
             return  # a line end after a pipe, or the first half of an operator
         texts, words = command.texts[skipped:], command.words[skipped:]
-        self._start_shell([name or "", *texts], words, command.input_texts)
-        given = [*command.input] or level.piped or level.given
+        known = [*command.input] or level.piped
+        self._start_shell([name or "", *texts], words, command.input_texts, known)
+        given = known or [[self._refer(level.input)]]
         output = level.closed
-        level.closed = []
+        if level.closed_input is not None:
+            self._give_each(level.closed_input, command.input)
+        level.closed, level.closed_input = [], None
         if name == _READ:
             self._receive(_read_names(texts), given)
         elif name in _READS_LINES:
@@ -177,7 +205,11 @@ class ValueRoutes(Generic[_Part]):
             self._give_each(target, self._printed(name, values))
         elif name in _PRINTS:
             output = self._printed(name, words)
+            self._texts += texts
+        elif name == _EXEC and command.input:
+            self._give_each(level.input, command.input)
         elif name is not None and name in self._functions:
+            self._give_each(_made_up(_INPUT_OF, name), self._bundle(given))
             self._give_each(_made_up(_ARGUMENTS, name), words)
             output = [[self._refer(_made_up(_OUTPUT, name))]]
         elif name == _SET:
@@ -192,14 +224,27 @@ class ValueRoutes(Generic[_Part]):
             level.printed += output
 
     def finish(self) -> None:
-        """Give what process substitutions print to the variables read from an unseen text."""
-        texts = self._bundle(self._processes)
-        for name in self._waiting:
-            for value in texts:
-                self._give(name, value)
+        """The whole text is read: settle which programs there are and what they call."""
+        if self._runs_texts:
+            self.programs += self._texts
+        self.programs = list(dict.fromkeys(self.programs))
+        if not self._functions:
+            return
+        for program in self.programs:
+            words = [*filter(None, _BETWEEN_WORDS.split(program.translate(_WITHOUT_QUOTES)))]
+            called = self._functions.intersection(words)
+            if not called:
+                continue
+            arguments = self._bundle([[self._quote(word)] for word in dict.fromkeys(words)])
+            for name in called:
+                self._give_each(_made_up(_ARGUMENTS, name), arguments)
 
     def _start_shell(
-        self, texts: Sequence[str], words: Sequence[list[_Part]], input_texts: Sequence[str]
+        self,
+        texts: Sequence[str],
+        words: Sequence[list[_Part]],
+        input_texts: Sequence[str],
+        given: list[list[_Part]],
     ) -> None:
         """Note the program a command hands to a shell, and the arguments it gives with it."""
         if texts[0] == _EVAL:
@@ -210,6 +255,7 @@ class ValueRoutes(Generic[_Part]):
         )
         if shell is None:
             return
+        self._give_each(_made_up(_INPUT_OF, ""), self._bundle(given))
         option = next(
             (
                 at
@@ -220,15 +266,15 @@ class ValueRoutes(Generic[_Part]):
         )
         if option is None:
             self.programs += input_texts
+            self._runs_texts |= bool(given)
+            if any(map(_INPUT_OPTION.fullmatch, texts[shell + 1 :])):
+                self._give_each(self.shell_arguments, words[shell:])
             return
         self.programs += texts[option + 1 : option + 2]
         # Its `$1` stands in no function: it is read as a text of its own. `words` has no name.
-        self._give_each(_made_up(_ARGUMENTS, ""), words[option + 1 :])
+        self._give_each(self.shell_arguments, words[option + 1 :])
 
     def _receive(self, names: Sequence[str], values: list[list[_Part]]) -> None:
-        if not values:
-            self._waiting += [name for name in names if _NAME.fullmatch(name)]
-            return
         bundle = self._bundle(values)
         for name in names:
             self._give_each(name, bundle)
@@ -269,7 +315,7 @@ class ValueRoutes(Generic[_Part]):
 
 def is_made_up(name: str) -> bool:
     """Whether this module invented ``name``, so that no message should show it."""
-    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS))
+    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS, _INPUT))
 
 
 def _made_up(kind: str, name: str) -> str:

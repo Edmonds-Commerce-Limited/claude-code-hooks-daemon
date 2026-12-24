@@ -75,6 +75,14 @@ _USE: Final = re.compile(rf"\$(?:({_NAME})|\{{([!#]?)({_NAME}))")
 _SPECIAL_PARAMETER: Final = re.compile(r"\$(?:[?*@#$!0-9-]|(?P<braced>\{[!#]?(?:[0-9]+|[@*?$-])))")
 #: What a function or the script is called with.
 _ARGUMENT: Final = re.compile(r"\$\{?(?:[1-9][0-9]*|[@*])")
+_FIRST_ARGUMENT: Final = re.compile(r"\$\{?0")
+#: The name of an element in a list: ``([name]=text)``.
+#: ``$((...))``, and ``((...))`` that begins with a number: a shell without the second runs what
+#: is in it as a command.
+_ARITHMETIC: Final = re.compile(r"(?<!\\)\$\(\(|(?<![^\s;&|])\(\((?=\s*[0-9]++(?![\w./:-]))")
+#: What arithmetic is not followed past: it may hold a command, or end otherwise.
+_ARITHMETIC_EDGE: Final = re.compile(r"[()'\"`\\\n]")
+_ELEMENT: Final = re.compile(r"\[[^\]\s]*\]\+?=")
 _SUBSCRIPT: Final = re.compile(r"\[[^\]\s$`'\"]*\]")
 _BRACE_OPERATOR: Final = re.compile(r":?[-=+?]|//?|[%#^,@:]")
 _ANSI_C_OPEN: Final = "$'"
@@ -87,6 +95,7 @@ _HERE_STRING: Final = "<<<"
 _HEREDOC: Final = "<<"
 _PROCESS: Final = "<("
 _SUBSTITUTION: Final = "$("
+_REDIRECTIONS: Final = frozenset("<>")
 
 #: A part nobody can resolve: a variable without a value.
 _UNKNOWN: Final = "${_}"
@@ -146,6 +155,16 @@ _UNKNOWN_PART: Final = _Reference("", expands=False)
 
 
 @dataclass
+class _Unfinished:
+    """A command whose reading goes on behind the substitution in it."""
+
+    command: str | None
+    words: list[list[_Part]]
+    input: list[list[_Part]]
+    collects: str | None
+
+
+@dataclass
 class _Frame:
     """One nesting level: shell code, a double-quoted string, or the inside of ``${ }``."""
 
@@ -164,6 +183,10 @@ class _Frame:
     closes_at: int | None = None
     depth: int = 0
     here_string: bool = False
+    #: The next word is the target of a redirection.
+    redirects: bool = False
+    #: For each open parenthesis, the command that a process substitution is a word of.
+    outer: list[_Unfinished | None] = field(default_factory=list)
     loop_name: str = ""
     #: The variable that stands for what a substitution prints.
     prints_to: str | None = None
@@ -227,7 +250,9 @@ def _without_heredoc_text(text: str) -> tuple[str, list[str]]:
 class _Reader:
     """Reads a shell text once from the left, collecting its values and its words."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, routes: bool) -> None:
+        #: Whether a value counts that a name gets by other ways than an assignment.
+        self._follows = routes
         self.text, self.bodies = _without_heredoc_text(text)
         self.values: dict[str, list[list[_Part]]] = {}
         #: Words holding a variable whose value bash expands there.
@@ -235,7 +260,7 @@ class _Reader:
         #: Quoted text a second shell may read.
         self.quoted: list[str] = []
         self._frames = [_Frame(_CODE)]
-        self._unexpanded = string_pattern_spans(text)
+        self._unexpanded = _joined([*string_pattern_spans(text), *_arithmetic_spans(self.text)])
         self._next_span = 0
         #: Names that hold one of their values by now, whichever branches ran.
         self._certain: set[str] = set()
@@ -256,6 +281,7 @@ class _Reader:
             give=self._give,
             refer=lambda name: _Reference(name, expands=False),
             form=_formatted,
+            quote=lambda word: _Text(word, quoted=True),
         )
 
     def run(self) -> None:
@@ -274,6 +300,7 @@ class _Reader:
             frame = self._frames.pop()
             if frame.kind in (_CODE, _BACKTICK):
                 self._end_word(frame)
+                frame.outer.clear()
                 self._close_substitution(frame)
         self._routes.finish()
         self.programs = self._routes.programs
@@ -347,6 +374,8 @@ class _Reader:
         char = text[index]
         if char == "(" and self._opens_a_list(frame):
             return index + 1
+        if char in _REDIRECTIONS and _is_a_descriptor(frame.parts):
+            frame.parts = None
         self._end_word(frame)
         if text.startswith(_HERE_STRING, index):
             frame.here_string = True
@@ -355,7 +384,13 @@ class _Reader:
             body = next(self._heredocs, None)
             if body is not None:
                 frame.input.append([_Text(body, quoted=True)])
+            frame.redirects = True
             return index + len(_HEREDOC)
+        if char in _REDIRECTIONS and text[index + 1 : index + 2] != "(":
+            frame.redirects = True
+            return index + 1
+        if char == "|" and text[index - 1 : index] == ">":
+            return index + 1
         if char == "&" and (
             text[index - 1 : index] in ("<", ">") or text[index + 1 : index + 2] == ">"
         ):
@@ -365,15 +400,15 @@ class _Reader:
             self._routes.defines(frame.command)
             frame.command, frame.input = None, []
             return marks.end()
+        resumed: _Unfinished | None = None
         if char == "(":
             frame.depth += 1
             if frame.closes_at is None:
-                self._report(frame, char)
-                self._routes.opened(_PROCESS if text[index - 1 : index] in ("<", ">") else char)
+                self._open_parenthesis(index, frame)
         elif char == ")":
             frame.depth -= 1
             if frame.closes_at is None:
-                self._close_substitution(frame)
+                resumed = self._close_substitution(frame)
             if frame.closes_at is not None and frame.depth <= frame.closes_at:
                 frame.collects = frame.closes_at = None
                 return index + 1
@@ -386,7 +421,22 @@ class _Reader:
             if char not in "()":
                 self._report(frame, char if text[index : index + 2] != "||" else "")
             frame.command, frame.words, frame.input, frame.collects = None, [], [], None
+            frame.redirects = False
+        if resumed is not None:
+            frame.command, frame.words = resumed.command, resumed.words
+            frame.input, frame.collects = resumed.input, resumed.collects
         return index + 1
+
+    def _open_parenthesis(self, index: int, frame: _Frame) -> None:
+        """Begin a subshell, or a process substitution inside a command that goes on after it."""
+        before = self.text[index - 1 : index]
+        if before not in _REDIRECTIONS:
+            frame.outer.append(None)
+            self._report(frame, "(")
+            self._routes.opened("(")
+            return
+        frame.outer.append(_Unfinished(frame.command, frame.words, frame.input, frame.collects))
+        self._routes.opened(before + "(")
 
     def _report(self, frame: _Frame, separator: str) -> None:
         """Tell the routes about the command that ends here, once."""
@@ -452,9 +502,13 @@ class _Reader:
         special = _SPECIAL_PARAMETER.match(text, index)
         if special is not None:
             reference = _Reference("", expands=False)
-            if _ARGUMENT.match(text, index) is not None:
+            routes = self._routes
+            holder = routes.arguments if _ARGUMENT.match(text, index) is not None else ""
+            if _FIRST_ARGUMENT.match(text, index) is not None:
+                holder = routes.shell_arguments
+            if holder:
                 expands = not quoted and not self._is_pattern(index)
-                reference = _Reference(self._routes.arguments, expands=expands)
+                reference = _Reference(holder, expands=expands)
             self._add(reference)
             if special.group("braced"):
                 return self._open_braces(special.end(), reference, quoted=quoted)
@@ -498,17 +552,25 @@ class _Reader:
         self._routes.opened(_SUBSTITUTION)
         self._frames.append(_Frame(kind, prints_to=name))
 
-    def _close_substitution(self, frame: _Frame) -> None:
+    def _close_substitution(self, frame: _Frame) -> _Unfinished | None:
+        """End a substitution or a subshell; the command that goes on, with what it now reads."""
         self._report(frame, "")
         texts = self._routes.closed(")")
-        if frame.prints_to is not None:
+        if frame.outer:
+            resumed = frame.outer.pop()
+            if resumed is not None:
+                resumed.input = [*resumed.input, *texts]
+            return resumed
+        if frame.prints_to is not None and self._follows:
             self.values[frame.prints_to] += texts
+        return None
 
     def _backtick(self, index: int, *, quoted: bool) -> int:
         """Open a backtick substitution, or close the one being read."""
         for position in range(len(self._frames) - 1, max(len(self._frames) - 4, 0), -1):
             if self._frames[position].kind == _BACKTICK:
                 self._end_word(self._frames[position])
+                self._frames[position].outer.clear()
                 self._close_substitution(self._frames[position])
                 del self._frames[position:]
                 return index + 1
@@ -534,7 +596,16 @@ class _Reader:
         here_string, frame.here_string = frame.here_string, False
         if len(parts) > 1 or (isinstance(parts[0], _Text) and parts[0].quoted):
             self.quoted.append(_as_typed(parts))
+        if here_string:
+            frame.input.append(parts)
+            return
+        if frame.redirects:
+            frame.redirects = False
+            self._use(parts)
+            return
         if frame.collects is not None:
+            if isinstance(parts[0], _Text) and not parts[0].quoted:
+                parts[0] = _Text(_ELEMENT.sub("", parts[0].text, count=1), quoted=False)
             self.values.setdefault(frame.collects, []).append(parts)
             self._hold(frame.collects, [parts])
             self._use(parts)
@@ -553,8 +624,6 @@ class _Reader:
                 self._nesting = max(self._nesting - 1, 0)
             if word not in _BEFORE_COMMAND:
                 frame.command = word
-        elif here_string:
-            frame.input.append(parts)
         else:
             frame.words.append(parts)
             if frame.command == _FUNCTION:
@@ -571,8 +640,7 @@ class _Reader:
                 return
             if frame.command == _CASE and len(frame.words) == 1:
                 return
-        if not here_string:
-            self._use(parts)
+        self._use(parts)
 
     def _assigns(self, parts: list[_Part], frame: _Frame) -> bool:
         """Whether the word is an assignment, whose value is then recorded."""
@@ -603,6 +671,8 @@ class _Reader:
 
     def _give(self, name: str, value: list[_Part]) -> None:
         """Record a value ``name`` gets by another route than an assignment."""
+        if not self._follows:
+            return
         self.values.setdefault(name, []).append(value)
         self._hold(name, [value])
 
@@ -625,6 +695,48 @@ class _Reader:
         while self._next_span < len(spans) and spans[self._next_span][1] <= index:
             self._next_span += 1
         return self._next_span < len(spans) and spans[self._next_span][0] <= index
+
+
+def _arithmetic_spans(text: str) -> list[tuple[int, int]]:
+    """Where arithmetic with no command in it stands, whose variables name no path."""
+    spans: list[tuple[int, int]] = []
+    found = _ARITHMETIC.search(text)
+    while found is not None:
+        check_evaluation_deadline()
+        depth, past = 0, found.end()
+        for edge in _ARITHMETIC_EDGE.finditer(text, found.end()):
+            past = edge.end()
+            if edge.group() == "(" and (
+                text[edge.start() - 1] != "$" or text[past : past + 1] == "("
+            ):
+                depth += 1
+            elif edge.group() == ")" and depth:
+                depth -= 1
+            else:
+                if edge.group() == ")" and text[past : past + 1] == ")":
+                    past += 1
+                    spans.append((found.start(), past))
+                break
+        found = _ARITHMETIC.search(text, past)
+    return spans
+
+
+def _joined(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """``spans`` in order, those that overlap made one."""
+    joined: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if joined and start <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def _is_a_descriptor(parts: list[_Part] | None) -> bool:
+    """Whether the word right before a redirection is its number (``2>``)."""
+    if parts is None or len(parts) != 1 or not isinstance(parts[0], _Text):
+        return False
+    return parts[0].text.isdigit() and not parts[0].quoted
 
 
 def _formatted(parts: list[_Part], printed: list[_Part]) -> list[_Part]:
@@ -844,35 +956,27 @@ def expanded_glob_words(
     word and heredoc body is read as a text of its own as well.
     """
     inherited = ChainMap({}) if _inherited is None else _inherited
-    if "$" not in text or not (inherited or _has_glob(text) or _ANSI_C_OPEN in text):
+    if "$" not in text and "`" not in text:
         return []
-    reader = _Reader(text)
-    reader.run()
+    if not (inherited or _has_glob(text) or _ANSI_C_OPEN in text):
+        return []
+    for routes in (True, False):
+        reader = _read(text, routes=routes)
+        try:
+            words = _spelled(reader, inherited)
+            break
+        except _TooManyError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the values make more words than are written out, so they are written "
+                "without the routes of ValueRoutes, and if there are still too many, every value "
+                "holding a glob is reported as it stands and stays judged",
+                level=logging.DEBUG,
+            )
+    else:
+        words = dict.fromkeys(_glob_words_of(reader.values))
     values = reader.values
-    for parts in [*reader.words, *itertools.chain(*values.values())]:
-        _values_given_by_defaults(parts, values)
-    if _MATCHED in text:
-        _add_matched_text(text, values)
-    words: dict[str, None] = {}
-    try:
-        speller = _Speller(values, inherited, any_name=_NAME_REFERENCE.search(text) is not None)
-        splits = str.maketrans(dict.fromkeys(speller.separators(), " "))
-        for parts in reader.words:
-            check_evaluation_deadline()
-            found = speller.word(parts)
-            words.update(dict.fromkeys(found))
-            if splits:
-                split = " ".join(found).translate(splits).split()
-                words.update(dict.fromkeys(filter(_has_glob, split)))
-    except _TooManyError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="the values make more words than are written out, so every value holding a "
-            "glob is reported as it stands and stays judged",
-            level=logging.DEBUG,
-        )
-        words = dict.fromkeys(_glob_words_of(values))
     if second_shell and _depth < _MAX_SHELL_DEPTH:
         for body in [*reader.bodies, *reader.quoted]:
             if "=" in body or "=" in text:
@@ -886,6 +990,33 @@ def expanded_glob_words(
             )
             words.update(dict.fromkeys(inner))
     return list(dict.fromkeys(word.replace(_LITERAL_CHARACTER, "?") for word in words))
+
+
+def _read(text: str, *, routes: bool) -> _Reader:
+    """``text`` read, with the values that defaults and matches give."""
+    reader = _Reader(text, routes=routes)
+    reader.run()
+    for parts in [*reader.words, *itertools.chain(*reader.values.values())]:
+        _values_given_by_defaults(parts, reader.values)
+    if _MATCHED in text:
+        _add_matched_text(text, reader.values)
+    return reader
+
+
+def _spelled(reader: _Reader, inherited: ChainMap[str, list[list[_Part]]]) -> dict[str, None]:
+    """The glob words of what was read, with the values written in."""
+    any_name = _NAME_REFERENCE.search(reader.text) is not None
+    speller = _Speller(reader.values, inherited, any_name=any_name)
+    splits = str.maketrans(dict.fromkeys(speller.separators(), " "))
+    words: dict[str, None] = {}
+    for parts in reader.words:
+        check_evaluation_deadline()
+        found = speller.word(parts)
+        words.update(dict.fromkeys(found))
+        if splits:
+            split = " ".join(found).translate(splits).split()
+            words.update(dict.fromkeys(filter(_has_glob, split)))
+    return words
 
 
 def _glob_words_of(values: dict[str, list[list[_Part]]]) -> list[str]:
