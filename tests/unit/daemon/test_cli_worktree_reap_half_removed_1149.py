@@ -233,6 +233,27 @@ class TestAnIgnoredFolderWithItsOwnRules:
         assert "untracked file: .venv/lib/big.py" in line_for(capsys.readouterr().out)
         assert (with_venv / ".venv" / "lib" / "big.py").is_file()
 
+    @pytest.mark.parametrize("deleted", [".venv", "*"])
+    def test_deleting_what_the_line_names_but_not_the_folder_lets_the_next_run_finish(
+        self, repo: Path, with_venv: Path, capsys: pytest.CaptureFixture[str], deleted: str
+    ) -> None:
+        """The route the release note gives; a commit only the reflog holds is pinned on it."""
+        tip = git(with_venv, "rev-parse", "HEAD").strip()
+        git(with_venv, "commit", "--allow-empty", "-m", "Only in the reflog")
+        lost = git(with_venv, "rev-parse", "HEAD").strip()
+        git(with_venv, "reset", "--soft", tip)
+        _cut(with_venv, ".git", ".gitignore", self.RULES)
+        assert run_reap(repo) == 1
+        assert "untracked file" in line_for(capsys.readouterr().out)
+
+        entries = [str(entry) for entry in with_venv.glob(deleted)]
+        subprocess.run(["rm", "-r", *entries], check=True)
+
+        assert run_reap(repo) == 0, capsys.readouterr().out
+        assert not with_venv.exists()
+        assert not _admin(repo).exists()
+        assert git(repo, "for-each-ref", "--format=%(objectname)", "refs/reaped").strip() == lost
+
     @pytest.mark.parametrize("name", ["notes.txt", ".venv/notes.txt"])
     def test_a_file_that_came_after_the_cut_keeps_it(
         self, repo: Path, with_venv: Path, capsys: pytest.CaptureFixture[str], name: str
