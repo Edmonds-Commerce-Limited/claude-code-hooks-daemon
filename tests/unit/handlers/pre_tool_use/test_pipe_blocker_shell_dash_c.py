@@ -10,6 +10,8 @@ region, exactly like a substitution.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from claude_code_hooks_daemon.core import Decision
@@ -124,3 +126,43 @@ class TestShellAtACommandPosition:
     def test_double_quoted_body_is_unchanged(self) -> None:
         assert _matches(f'bash -c "grep x f | sort | {_TAIL} -n 2"') is False
         assert _matches(f'bash -c "pytest tests | {_TAIL} -3"') is True
+
+
+class TestALongRunOfWrappers:
+    """A wrapper's name can also be the word of an option (``env -a env``), so both readings are open.
+
+    Trying them one by one doubles the work with every repeat: 24 repeats took over ten seconds in a
+    hook that runs before every command. The bound is wide because a test host is busy.
+    """
+
+    @pytest.mark.parametrize("wrapper", ["env -a ", "sudo -u env ", "time -p x/env -a "])
+    def test_it_is_judged_at_once(self, wrapper: str) -> None:
+        started = time.perf_counter()
+        PipeBlockerHandler._is_shell_c_program(wrapper * 24 + "!")
+
+        assert time.perf_counter() - started < 5
+
+    @pytest.mark.parametrize(
+        ("before_quote", "shell"),
+        [
+            ("bash -c ", True),
+            ("bash -l -c ", True),
+            ("A=1 B= env -i -u HOME /bin/sh -ec ", True),
+            ("sudo -u env bash -c ", True),
+            ("env -a env -a bash -c ", True),
+            ("time nohup exec command zsh -c ", True),
+            ("bash -c", False),
+            ("bash ", False),
+            ("bash x -c ", False),
+            ("bash -c x ", False),
+            ("echo bash -c ", False),
+            ("env echo bash -c ", False),
+            ("fish -c ", False),
+            ("-c ", False),
+            ("", False),
+        ],
+    )
+    def test_a_shell_at_a_command_position_is_still_told_apart(
+        self, before_quote: str, shell: bool
+    ) -> None:
+        assert PipeBlockerHandler._is_shell_c_program(before_quote) is shell

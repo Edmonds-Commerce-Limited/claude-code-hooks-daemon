@@ -274,10 +274,50 @@ _SHELL_STRING_OPENER = "'"
 # before the quote starts with optional assignments, wrappers (`sudo`, `env`)
 # and a path, then the shell. `echo bash -c '...'` passes the words to echo as
 # data, so it is not a shell program.
-_SHELL_C_BEFORE_QUOTE = re.compile(
-    r"\A(?:\w+=\S*\s+)*(?:(?:\S*/)?(?:sudo|env|exec|command|nohup|time)(?:\s+-\S+(?:\s+\w+)?)*\s+)*"
-    r"(?:\S*/)?(?:ba|da|z|k)?sh\s+(?:-\S+\s+)*-[A-Za-z]*c\s+\Z",
-)
+#
+# Read word by word, once: a wrapper's name can also be the word of an option
+# (`env -a env`), and one expression trying both readings doubles its work at
+# every repeat, inside a hook that runs before every command.
+_SHELL_WRAPPERS = frozenset({"sudo", "env", "exec", "command", "nohup", "time"})
+_SHELLS_WITH_C = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+_ASSIGNMENT_WORD = re.compile(r"\w+=.*", re.DOTALL)
+_OPTION_ARGUMENT = re.compile(r"\w+")
+_CLUSTER_WITH_C = re.compile(r"-[A-Za-z]*c")
+
+
+def _is_option(word: str) -> bool:
+    return word.startswith("-") and len(word) > 1
+
+
+def _ends_in_shell_c(head: str) -> bool:
+    """Is ``head`` a shell run up to and including its ``-c`` and the blank after it?"""
+    words = head.split()
+    if not words or not head[-1].isspace() or not _CLUSTER_WITH_C.fullmatch(words[-1]):
+        return False
+    names = [word.rpartition("/")[2] for word in words]
+    # Where a command may start, and where a wrapper's option may stand.
+    command = [False] * (len(words) + 2)
+    option = [False] * (len(words) + 2)
+    command[0] = True
+    only_assignments = True
+    for index, word in enumerate(words):
+        only_assignments = only_assignments and bool(_ASSIGNMENT_WORD.fullmatch(word))
+        if only_assignments:
+            command[index + 1] = True
+        if command[index] and names[index] in _SHELL_WRAPPERS:
+            command[index + 1] = option[index + 1] = True
+        if option[index] and _is_option(word):
+            command[index + 1] = option[index + 1] = True
+            if index + 1 < len(words) and _OPTION_ARGUMENT.fullmatch(words[index + 1]):
+                command[index + 2] = option[index + 2] = True
+    # The shell is followed by options alone, so it is the last word that is none, or a later one.
+    for index in range(len(words) - 2, -1, -1):
+        if command[index] and names[index] in _SHELLS_WITH_C:
+            return True
+        if not _is_option(words[index]):
+            return False
+    return False
+
 
 # Returned when the pipe is not inside any substitution: scan from the start
 # of the command, which is the pre-existing top-level behaviour.
@@ -846,7 +886,7 @@ class PipeBlockerHandler(
         # Keep the trailing blank the pattern requires; strip only the front.
         trailing = last_command[len(last_command.rstrip()) :]
         head = cls._command_inside(last_command.strip()) + trailing
-        return _SHELL_C_BEFORE_QUOTE.search(head) is not None
+        return _ends_in_shell_c(head)
 
     @staticmethod
     def _substitution_content_start(command: str, pipe_index: int) -> int:

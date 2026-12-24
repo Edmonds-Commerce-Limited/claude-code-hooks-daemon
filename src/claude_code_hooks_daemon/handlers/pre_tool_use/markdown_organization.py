@@ -201,7 +201,9 @@ _PLUGIN_MARKDOWN_COMPONENT_DIRS: Final[frozenset[str]] = frozenset(
 # Redirect (> / >>) and tee targets are WRITES; reads (cat/grep/less path) have no
 # such operator and are intentionally NOT matched (reads stay allowed for migration).
 _BASH_REDIRECT_TARGET_RE: Final[re.Pattern[str]] = re.compile(r">>?\s*([^\s|&;<>]+)")
-_BASH_TEE_TARGET_RE: Final[re.Pattern[str]] = re.compile(r"\btee\b(?:\s+-[^\s]+)*\s+([^\s|&;<>]+)")
+_BASH_TEE_TARGET_RE: Final[re.Pattern[str]] = re.compile(
+    r"\btee\b(?:[ \t\n]+-[^ \t\n]+)*[ \t\n]+([^ \t\n|&;<>]+)"
+)
 
 # Industry-standard markdown files that live at the project root.
 # These are exact filenames (no path components) — subdirectory copies are blocked.

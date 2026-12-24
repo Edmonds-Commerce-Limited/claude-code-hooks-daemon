@@ -57,6 +57,8 @@ _Minor release: every scratch entry has a declared time limit and is deleted onc
 
 - `git worktree remove` and `rm -r` of a worktree are refused under R-GIT-WORKTREE-REMOVE-FORCE while only the worktree's own reflog holds a commit, for example one made on a detached HEAD or replaced by an amend or a rebase. The refusal names the commit and two ways on (#1118).
 
+- `pipe_blocker` no longer hangs on a command that repeats a wrapper with an option many times before a quoted program (`env -a env -a … '…'`). Its check doubled its work at every repeat, so about 30 repeats held the hook for minutes; it now reads the words once.
+
 ## [3.80.17] - 2026-12-23
 
 _Patch release, the hygiene release: the `delete-branch` batch proof shares its time fairly across branches and resumes across runs (Plan 00671, #1039); `scratch retire --worktree <path> <entry>...` removes only the named plain entries in a retired worktree, and `--worktree-manifest <file>` does that for many worktrees in one run (#1091). By class, in the maintainers' own 64-worktree measurement (posted on #596): the plain-content class (#1091) held 33 worktrees and was the only blocker in 5, and #1039 addresses the time-limit class; a session-named directory in a retired worktree (#1073) remains the only blocker in 8. One config key added under `branches.delete`; none removed or renamed; no handlers removed or renamed._
