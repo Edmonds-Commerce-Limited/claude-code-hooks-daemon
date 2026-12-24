@@ -6,7 +6,11 @@ import time
 
 import pytest
 
-from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    EvaluationDeadlineError,
+    evaluation_deadline,
+)
+from claude_code_hooks_daemon.utils.printed_values import printed_value_spans, values_put_to_use
 
 #: Every use prints the value to the terminal or compares it as a string.
 CLEARED = {
@@ -15,6 +19,9 @@ CLEARED = {
     "braces": "x='a *'; echo \"${x}\"",
     "beside other text": "x='a *'; echo \"it is $x, $1\" done",
     "printf": 'x="a *"; printf \'%s\\r\\n\' "$x"',
+    "printf in double quotes": 'x="a *"; printf "%s\\n" "$x"',
+    "printf without quotes": 'x="a *"; printf %s "$x"',
+    "after a list": "y=(a b)\nx='a *'\necho \"$x\"",
     "to stderr": "x='a *'; echo \"$x\" >&2",
     "own lines": "x='a *'\necho \"$x\"\n",
     "indented": "if a; then\n  x='a *'\n  echo \"$x\"\nfi\n",
@@ -65,6 +72,16 @@ KEPT = {
     "in a process substitution": "x='a *'; . <(echo \"$x\")",
     "printf into a variable": "x='a *'; printf -v y \"$x\"",
     "printf into a variable by a quoted option": "x='a *'; printf '-v' y \"$x\"",
+    "printf with an option in a variable": 'x=\'a *\'\ny=-vz\nprintf "$y" "$x"\n$z',
+    "printf with an option in pieces": "x='a *'; printf ''-vz \"$x\"",
+    "argument on a continued line": "x='b *'\nf \\\nx='a *'\necho \"$x\"",
+    "only an argument on a continued line": "f \\\nx='a *'\necho \"$x\"",
+    "item of a list": "y=(\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item of a list with a comment": "y=( # )\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item of a list after a substitution": "y=( $(b)\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item appended to a list": "y+=(\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "alias without the word": "BASH_ALIASES[echo]='printf -vz %s'\nx='a *'\necho \"$x\"\n$z",
+    "aliases switched on": "shopt -s expand_aliases\nx='a *'\necho \"$x\"",
     "indirect": "x='a *'; echo \"$x\"; ${!n}",
     "a name reference": "x='a *'; echo \"$x\"; declare -n n=x; $n",
     "listed": "x='a *'; echo \"$x\"; declare -p",
@@ -109,7 +126,32 @@ class TestEachVariableOnItsOwn:
         assert _cleared("x='a *'; y='b *'; echo \"$x\"; $y") == ["a *"]
 
 
+class TestAnEditThatPutsAValueToUse:
+    BEFORE = "x='a *'\ny='b *'\necho \"$x\" \"$y\"\n"
+
+    @pytest.mark.parametrize("added", ["cat $x\n", "export x\n", './run "${x}"\n'])
+    def test_the_value_is_given_with_its_name(self, added: str) -> None:
+        after = self.BEFORE + added
+        assert values_put_to_use(self.BEFORE, after, added) == "x='a *'\n"
+
+    @pytest.mark.parametrize("added", ['echo "$x"\n', "cat f\n", "set -a\n"])
+    def test_an_edit_that_uses_none_gives_nothing(self, added: str) -> None:
+        assert values_put_to_use(self.BEFORE, self.BEFORE + added, added) == ""
+
+    def test_a_value_the_edit_takes_away_is_not_given(self) -> None:
+        after = "x=a\ny='b *'\necho \"$y\"\ncat $x\n"
+        assert values_put_to_use(self.BEFORE, after, after) == ""
+
+    def test_a_value_that_was_judged_before_is_not_given(self) -> None:
+        before = "x='a *'\ncat $x\n"
+        assert values_put_to_use(before, before + "b $x\n", "b $x\n") == ""
+
+
 class TestCost:
+    def test_the_evaluation_deadline_ends_the_reading(self) -> None:
+        with evaluation_deadline(time.monotonic() - 1.0), pytest.raises(EvaluationDeadlineError):
+            printed_value_spans("x='a *'; echo \"$x\"")
+
     @pytest.mark.parametrize(
         "text",
         [

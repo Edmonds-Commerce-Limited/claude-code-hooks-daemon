@@ -57,6 +57,12 @@ HARMFUL = {
     "handed-to-a-function": "x='cat *'; run() { $1; }; run \"$x\"\n",
     "echo-is-a-function": "x='cat *'; echo() { $1; }; echo \"$x\"\n",
     "echo-is-an-alias": "x='cat *'; alias echo=eval; echo \"$x\"\n",
+    "printed-by-an-option-in-a-variable": 'x=\'cat *\'\ny=-vz\nprintf "$y" "$x"\n$z\n',
+    "argument-on-a-continued-line": "f() { $1; }\nf \\\nx='a;cat *'\necho \"$x\"\n",
+    "item-of-a-list": "y=(\nx='a cat *'\n)\n${y[0]}\necho \"$x\"\n",
+    "echo-is-an-alias-by-its-list": (
+        "shopt -s expand_aliases\nBASH_ALIASES[echo]='printf -vz %s'\nx='cat *'\necho \"$x\"\n$z\n"
+    ),
     "in-a-trap": "x='cat *'; echo \"$x\"; trap '$x' EXIT\n",
 }
 
@@ -129,6 +135,18 @@ class TestAnEditIsReadInItsFile:
     def test_an_arm_of_a_case_is_read_as_a_pattern(self, project: Path) -> None:
         before = 'case "$1" in\n' + _ANCHOR + "esac\n"
         assert _edit_of(project, before, _ANCHOR, "*x*) echo a ;;\n") == Decision.ALLOW
+
+    @pytest.mark.parametrize("use", ["$greeting\n", "cat $greeting\n", "export greeting\n"])
+    def test_a_later_edit_that_puts_a_printed_value_to_use_is_refused(
+        self, project: Path, use: str
+    ) -> None:
+        before = "greeting='cat *'\n" + _USE + _ANCHOR
+        assert _edit_of(project, before, _ANCHOR, use) == Decision.DENY
+
+    @pytest.mark.parametrize("use", [_USE, "echo a\n", "cat $name\n"])
+    def test_a_later_edit_that_does_not_is_allowed(self, project: Path, use: str) -> None:
+        before = "greeting='cat *'\n" + _USE + _ANCHOR
+        assert _edit_of(project, before, _ANCHOR, use) == Decision.ALLOW
 
     def test_an_unrelated_edit_is_not_refused_for_the_rest_of_the_file(self, project: Path) -> None:
         assert _edit_of(project, _ANCHOR + "cat *\n", _ANCHOR, "echo a\n") == Decision.ALLOW

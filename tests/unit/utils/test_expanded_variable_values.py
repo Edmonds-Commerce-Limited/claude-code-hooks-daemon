@@ -26,6 +26,8 @@ CASES = {
     "name before": ("x='e*'; cat afil$x", ["afile*"]),
     "two parts": ("a='afi'; b='le*'; cat $a$b", ["afile*"]),
     "text after": ("d='*'; cat $d/a \"$d\"", ["*/a"]),
+    "beside a quoted character that is no glob": ("g='*'; x='10%&'; y='?'; ls $g $x\"$y\"", ["*"]),
+    "a quoted character in a glob": ("g='*'; ls $g\"&\"", ["*?"]),
     "appended to a branch's value": ("if a; then x=b; fi; x+='*'; cat $x", ["*", "b*"]),
     "appended to either branch's value": (
         "if a; then x=b; else x=c; fi; x+='*'; cat $x",
@@ -50,11 +52,11 @@ CASES = {
     "declared at the top": ("export d=a; g='*'; cat $d/$g", ["a/*"]),
     "old value in its own list": (
         "z=(a $z'*'); cat $z",
-        ["a?", "a*?", "*?", "?", "a*", "*"],
+        ["a*?", "*?", "a*", "*"],
     ),
     "old value in its own loop": (
         "for y in a $y'*'; do cat $y; done",
-        ["a?", "a*?", "*?", "?", "a*", "*"],
+        ["a*?", "*?", "a*", "*"],
     ),
     "assigned later": ("g='*'; cat $d/$g; d=a", ["a/*", "/*"]),
     "printed by a substitution": ("x='*'; cat a/$(echo \"$x\")", ["*"]),
@@ -74,7 +76,7 @@ CASES = {
     "in a heredoc's backticks": ("x='*'; cat <<E\n\\$(cat) `cat $x`\nE", ["*"]),
     "assigned as a quoted word": ('export "x=*"; cat $x', ["*"]),
     "declared as a quoted word": ("declare -r 'x=*'; cat $x", ["*"]),
-    "assigned by a default": (": ${x:='*'}; cat $x", ["*", "?"]),
+    "assigned by a default": (": ${x:='*'}; cat $x", ["*"]),
     "alternative": ("cat a${x:+*}", ["a*"]),
     "replacement": ("cat ${x//QQ/*}", ["*"]),
     "cut value": ("x='*.a'; cat ${x%.a}", ["*"]),
