@@ -26,6 +26,17 @@ CASES = {
     "name before": ("x='e*'; cat afil$x", ["afile*"]),
     "two parts": ("a='afi'; b='le*'; cat $a$b", ["afile*"]),
     "text after": ("d='*'; cat $d/a \"$d\"", ["*/a"]),
+    "appended to a branch's value": ("if a; then x=b; fi; x+='*'; cat $x", ["*", "b*"]),
+    "appended to either branch's value": (
+        "if a; then x=b; else x=c; fi; x+='*'; cat $x",
+        ["*", "b*", "c*"],
+    ),
+    "appended to a sure value": ("x=a; x=b; x+='*'; cat $x", ["b*"]),
+    "built from an unknown value": ('y=$z; y="$y*"; cat a$y', ["a${z}*"]),
+    "built from a copy that may be empty": (
+        'if a; then x=b; fi; y=$x; y="$y*"; cat a$y',
+        ["ab*", "a*"],
+    ),
     "assigned on a branch": ("if a; then d=a; fi; g='*'; cat $d/$g", ["a/*", "/*"]),
     "assigned in a function": ("f() { d=a; }; g='*'; cat $d/$g", ["a/*", "/*"]),
     "assigned in a subshell": ("(d=a); g='*'; cat $d/$g", ["a/*", "/*"]),
@@ -159,6 +170,12 @@ class TestTooManyValues:
     def test_every_glob_word_is_reported_as_it_stands(self) -> None:
         text = "".join(f"x='a{number}*'\n" for number in range(30_000)) + "cat d/$x"
         assert "a29999*" in expanded_glob_words(text)
+
+    def test_a_value_built_from_too_many_is_also_built_from_an_unknown_one(self) -> None:
+        branches = "".join(f"if a; then x=b{number}; fi; " for number in range(20))
+        words = expanded_glob_words(f"{branches}x+='/*'; cat $x")
+        assert {"b19/*", "${_}/*", "/*"} <= set(words)
+        assert "b0/*" not in words
 
     def test_a_word_of_many_variables_varies_one_at_a_time(self) -> None:
         text = (
