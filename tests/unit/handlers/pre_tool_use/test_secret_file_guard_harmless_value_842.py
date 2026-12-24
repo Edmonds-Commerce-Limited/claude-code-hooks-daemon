@@ -143,6 +143,19 @@ class TestAnEditIsReadInItsFile:
         before = "greeting='cat *'\n" + _USE + _ANCHOR
         assert _edit_of(project, before, _ANCHOR, use) == Decision.DENY
 
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("echo", "eval"),
+            ("echo", "bash -c"),
+            ('greeting"\n', 'greeting" | while read y; do cat $y; done\n'),
+        ],
+    )
+    def test_a_later_edit_beside_the_name_is_refused(
+        self, project: Path, old: str, new: str
+    ) -> None:
+        assert _edit_of(project, "greeting='cat *'\n" + _USE, old, new) == Decision.DENY
+
     @pytest.mark.parametrize("use", [_USE, "echo a\n", "cat $name\n"])
     def test_a_later_edit_that_does_not_is_allowed(self, project: Path, use: str) -> None:
         before = "greeting='cat *'\n" + _USE + _ANCHOR

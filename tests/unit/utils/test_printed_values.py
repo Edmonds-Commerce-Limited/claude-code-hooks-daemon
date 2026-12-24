@@ -132,19 +132,33 @@ class TestAnEditThatPutsAValueToUse:
     @pytest.mark.parametrize("added", ["cat $x\n", "export x\n", './run "${x}"\n'])
     def test_the_value_is_given_with_its_name(self, added: str) -> None:
         after = self.BEFORE + added
-        assert values_put_to_use(self.BEFORE, after, added) == "x='a *'\n"
+        assert values_put_to_use(self.BEFORE, after) == "x='a *'\n"
 
-    @pytest.mark.parametrize("added", ['echo "$x"\n', "cat f\n", "set -a\n"])
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("echo", "eval"),
+            ("echo", "bash -c"),
+            ('"$y"', '"$y" | while read z; do cat $z; done'),
+            ("echo", "set -a; echo"),
+            ("echo", ". ./f; echo"),
+        ],
+    )
+    def test_an_edit_beside_the_name_gives_it_too(self, old: str, new: str) -> None:
+        after = self.BEFORE.replace(old, new)
+        assert values_put_to_use(self.BEFORE, after) == "x='a *'\ny='b *'\n"
+
+    @pytest.mark.parametrize("added", ['echo "$x"\n', "cat f\n", "cat $z\n"])
     def test_an_edit_that_uses_none_gives_nothing(self, added: str) -> None:
-        assert values_put_to_use(self.BEFORE, self.BEFORE + added, added) == ""
+        assert values_put_to_use(self.BEFORE, self.BEFORE + added) == ""
 
     def test_a_value_the_edit_takes_away_is_not_given(self) -> None:
         after = "x=a\ny='b *'\necho \"$y\"\ncat $x\n"
-        assert values_put_to_use(self.BEFORE, after, after) == ""
+        assert values_put_to_use(self.BEFORE, after) == ""
 
     def test_a_value_that_was_judged_before_is_not_given(self) -> None:
         before = "x='a *'\ncat $x\n"
-        assert values_put_to_use(before, before + "b $x\n", "b $x\n") == ""
+        assert values_put_to_use(before, before + "b $x\n") == ""
 
 
 class TestCost:
