@@ -62,7 +62,9 @@ _NOTHING: Final = re.compile(r"\s*(?:$|[;&|(){}\n`#])")
 #: Commands that run a text, which may call a function.
 _RUNS_TEXT: Final = SHELL_NAMES | {"eval", "trap", "source", ".", "mapfile", "readarray"}
 #: What lets a program that is started call the functions, or a word stand for another.
-_EXPORT_WORDS: Final = re.compile(r"\b(?:export|declare|typeset|allexport|alias)\b|\bset\s+-\w*a")
+_EXPORT_WORDS: Final = re.compile(
+    r"\b(?:export|declare|typeset|allexport|alias)\b|\bset(?:\s+(?!set\b)[^\s;]+)*?\s+-\w*a"
+)
 #: In place of a function's name: any of them.
 _ANY: Final = "*"
 

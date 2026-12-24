@@ -56,6 +56,7 @@ HANDED_ON = {
     "function in a trap": "f() { echo @; }; x $(trap 'f' EXIT)",
     "exported function": "f() { echo @; }; export -f f; bash -c 'f' | x",
     "function exported by an option": "set -a; f() { echo @; }; ./y | x",
+    "function exported by a later option": "set -e -a; f() { echo @; }; env y | x",
     "function exported by a declaration": "f() { echo @; }; declare -fx f; ./y | x",
     "brace in a comment": "f() { # ; }\n:; echo @\n}; x $(f)",
     "quote in a comment": "f() { # don't\n:; echo @\n}; x $(f)",
@@ -124,6 +125,7 @@ def test_output_that_is_only_shown(text: str) -> None:
         "f() { echo @; }; " + "${a:-" * 40_000,
         "f() { echo @; }; x $(" + "a=b " * 40_000 + "y)",
         "f() { echo @; }; " + "export " * 40_000,
+        "f() { echo @; }; " + "set " * 40_000,
     ],
     ids=[
         "nested groups",
@@ -133,6 +135,7 @@ def test_output_that_is_only_shown(text: str) -> None:
         "nested default values",
         "many assignments",
         "many exports",
+        "many sets",
     ],
 )
 def test_a_long_text_costs_little(text: str) -> None:
