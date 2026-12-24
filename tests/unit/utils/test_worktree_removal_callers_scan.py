@@ -27,7 +27,9 @@ _GATE = frozenset({"removal_blockers", "removal_regenerable"})
 #: Calls that delete a path: a tree, a file, or an entry through a directory descriptor.
 _DELETERS = frozenset({"rmtree", "unlink", "delete_unarchived"})
 #: Helpers that run the removal and leave the content check to their caller.
-_HELPERS = frozenset({"_remove_worktree", "reap_worktree"})
+_HELPERS = frozenset(
+    {"_remove_worktree", "reap_worktree", "_delete_judged", "_drop_worktree", "delete_tree"}
+)
 #: The modules that define the gate and the helper that re-reads it before the removal.
 _KNOWN_ROUTES = frozenset(
     {
@@ -58,6 +60,16 @@ EXEMPT: dict[str, str] = {
         "removes the registration of a worktree whose directory is already gone, so there is "
         "no content for the gate to read; its HEAD passed the landed check and its reflog "
         "was pinned first"
+    ),
+    "core/whole_worktree_reap.py::_delete_judged": (
+        "the last step of _reap, its only caller: the walk and the re-read above cover it. A "
+        "half-removed worktree's folder is deleted here, judged by the same walk"
+    ),
+    "core/whole_worktree_reap.py::_drop_worktree": (
+        "the removal helper itself; its callers _delete_judged and _reap_gone are sites"
+    ),
+    "core/half_removed_worktree.py::clear_removal_mark": (
+        "unlinks its own note in the admin entry; no worktree content"
     ),
     "utils/git_repo.py::worktree_remove_argv": (
         "builds the argv of an automatic removal and runs nothing; each caller is a site"

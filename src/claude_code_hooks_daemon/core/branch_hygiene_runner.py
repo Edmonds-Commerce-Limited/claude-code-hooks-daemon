@@ -35,7 +35,10 @@ from claude_code_hooks_daemon.core.branch_handover import (
 from claude_code_hooks_daemon.core.branch_open_pr_record import record_open_prs_default
 from claude_code_hooks_daemon.core.disposal_events import EVENTS_FILE_NAME
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
-from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
+from claude_code_hooks_daemon.core.idle_agent_worktrees import (
+    finish_cut_off_removals,
+    reap_idle_agent_worktrees,
+)
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
 from claude_code_hooks_daemon.core.owner_merge_record import (
     OwnedMerge,
@@ -325,7 +328,8 @@ def sweep_handed_over(
     # Refresh the copies of the remote's configured non-branch holders, if any; a failed
     # fetch only leaves them as they were, since every delete checks the live remote.
     fetch_holder_refs(repo, config)
-    idle = reap_idle_agent_worktrees(repo, config, default, keep=open_prs)
+    cut_off = finish_cut_off_removals(repo, config, default, keep=open_prs)
+    idle = _combined(cut_off, reap_idle_agent_worktrees(repo, config, default, keep=open_prs))
     found = handed_over(repo, config, default, keep=open_prs)
     removal = remove_handed_over(repo, config, default, found, live_check=live_check)
     return replace(
