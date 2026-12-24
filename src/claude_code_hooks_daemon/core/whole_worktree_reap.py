@@ -93,6 +93,8 @@ QUIET_MINUTES: Final[int] = 60
 DEFAULT_WALK_BUDGET_SECONDS: Final[float] = 60.0
 #: The walk budget of the prompt-time dry count: a walk past it is simply not counted.
 COUNT_WALK_BUDGET_SECONDS: Final[float] = 5.0
+#: The budget of that count for all worktrees together: past it, it says what it found (#1142).
+COUNT_BUDGET_SECONDS: Final[float] = 20.0
 _DAY: Final[float] = 86400.0
 _SHORT: Final[int] = 12
 _UNTRACKED_CODE: Final[str] = "??"
@@ -274,8 +276,12 @@ class WholeReap:
         only: tuple[str, ...] = (),
         say: Callable[[str], None] = print,
         delete_branches: bool = True,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._say = say
+        self._clock = clock
+        #: When :meth:`count` stops judging; None in any other run.
+        self._count_until: float | None = None
         self._delete_branches = delete_branches
         #: Why the one fetch of :meth:`one` failed ("" when it worked); None before it.
         self._fetched: str | None = None
@@ -467,8 +473,10 @@ class WholeReap:
         """How many worktrees a run would reap now: judged dry, nothing fetched, moved or removed.
 
         The prompt-time hygiene count. It takes no lock and expires no pin; a worktree whose
-        judging cannot finish is not counted.
+        judging cannot finish is not counted. Past :data:`COUNT_BUDGET_SECONDS` the rest are not
+        judged, so the answer is then a least number.
         """
+        self._count_until = self._clock() + COUNT_BUDGET_SECONDS
         code, common_text = self._git(
             self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
         )
@@ -478,7 +486,14 @@ class WholeReap:
         self._common = Path(common_text.strip())
         every = self._classified(listing)
         reapable = 0
-        for item in every:
+        for judged, item in enumerate(every):
+            if self.walk_budget_seconds() <= 0:
+                logger.info(
+                    "the count of done worktrees stopped after %d of %d: its time is up",
+                    judged,
+                    len(every),
+                )
+                break
             try:
                 self._refuse_by_side(item, self._name_of(item))
                 self._judge(item, every)
@@ -494,6 +509,13 @@ class WholeReap:
                 continue
             reapable += 1
         return reapable
+
+    def walk_budget_seconds(self) -> float:
+        """How long the walk of the next worktree may take: its own limit, within the count's."""
+        own = self._seams.walk_budget_seconds
+        if self._count_until is None:
+            return own
+        return min(own, self._count_until - self._clock())
 
     def _fetch(self) -> str | None:
         """None when the remote was fetched; else why no remote ref may be trusted."""
@@ -941,14 +963,15 @@ class WholeReap:
             ) from exc
         if mount is not None:
             raise _Refusal(f"a mount at or inside it: {mount}")
-        deadline = time.monotonic() + self._seams.walk_budget_seconds
+        budget = self.walk_budget_seconds()
+        deadline = time.monotonic() + budget
         walk = _Walk()
         scratch = path / _SCRATCH
         try:
             self._walk(path, path, scratch, self._seams.device_of_fn(path), deadline, walk)
         except _WalkBudgetSpent:
             raise _Refusal(
-                f"its walk did not finish in {self._seams.walk_budget_seconds:g}s, "
+                f"its walk did not finish in {budget:.3g}s, "
                 "so its quiet period and filesystem are unknown",
                 skipped=True,
             ) from None
@@ -1254,7 +1277,11 @@ def _no_open_files() -> OpenFiles:
 
 
 def count_reapable(
-    repo_root: Path, config: BranchesConfig, *, now_fn: Callable[[], float] = time.time
+    repo_root: Path,
+    config: BranchesConfig,
+    *,
+    now_fn: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """How many done worktrees ``worktree-reap --reap --whole`` would reap now (a dry judging).
 
@@ -1275,5 +1302,5 @@ def count_reapable(
         open_files_fn=_no_open_files,
     )
     return WholeReap(
-        repo_root, seams, remote=config.remote, base_branch=base, branches=config
+        repo_root, seams, remote=config.remote, base_branch=base, branches=config, clock=clock
     ).count()

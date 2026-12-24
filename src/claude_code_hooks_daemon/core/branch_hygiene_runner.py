@@ -550,6 +550,9 @@ class HygieneRunner:
                     "guard keeps every finding",
                     level=logging.WARNING,
                 )
+            scratch = _scratch_outcome(self._scratch, repo, session_id)
+            pruned = _pruned_registrations(self._prune, repo)
+            # Last: it walks worktrees only to name a number, so nothing may wait for it (#1142).
             try:
                 reapable = self._reapable(repo, config)
             except Exception as exc:  # a courtesy count must never stop the run
@@ -560,7 +563,6 @@ class HygieneRunner:
                     level=logging.WARNING,
                 )
                 reapable = 0
-            scratch = _scratch_outcome(self._scratch, repo, session_id)
             stuck = tuple(path.name for path in scratch.failed)
             with self._lock:
                 # Only a changed, non-empty set is news; a clearing is silence.
@@ -573,7 +575,7 @@ class HygieneRunner:
             line = run_summary(
                 removal,
                 scratch.removed,
-                _pruned_registrations(self._prune, repo),
+                pruned,
                 news,
                 notice,
                 reapable,
