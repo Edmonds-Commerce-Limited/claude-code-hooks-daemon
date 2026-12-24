@@ -64,7 +64,7 @@ class TestWhichIsHalfRemoved:
     def test_a_missing_tracked_file_after_a_begun_removal_is(
         self, repo: Path, tree: Path, admin: Path
     ) -> None:
-        begin_removal(admin, repo)
+        begin_removal(admin, repo, ())
         assert find_half_removed(tree, admin, run_git) is None
         (tree / "work.txt").unlink()
         assert find_half_removed(tree, admin, run_git) is not None
@@ -72,7 +72,7 @@ class TestWhichIsHalfRemoved:
     def test_the_note_of_a_begun_removal_ends_with_a_new_commit(
         self, repo: Path, tree: Path, admin: Path
     ) -> None:
-        begin_removal(admin, repo)
+        begin_removal(admin, repo, ())
         write(tree / "more.txt")
         git(tree, "add", "more.txt")
         git(tree, "commit", "-m", "Work went on")
@@ -89,26 +89,35 @@ class TestWhichIsHalfRemoved:
         assert find_half_removed(tree, admin, run_git) is None
 
     def test_a_cleared_note_counts_for_nothing(self, repo: Path, tree: Path, admin: Path) -> None:
-        begin_removal(admin, repo)
+        begin_removal(admin, repo, ())
         clear_removal_mark(admin)
         (tree / "work.txt").unlink()
         assert find_half_removed(tree, admin, run_git) is None
 
 
 class TestTheNote:
+    def test_a_noted_ignored_file_that_is_gone_is_a_cut_too(
+        self, repo: Path, tree: Path, admin: Path
+    ) -> None:
+        cache = write(tree / ".ansible" / "x")
+        begin_removal(admin, repo, (".ansible/x",))
+        assert find_half_removed(tree, admin, run_git) is None
+        cache.unlink()
+        assert find_half_removed(tree, admin, run_git) is not None
+
     def test_it_also_records_whose_worktree_it_is(self, repo: Path, admin: Path) -> None:
-        begin_removal(admin, repo)
+        begin_removal(admin, repo, ())
         assert read_origin_marker(repo / ".git", NAME) == repo
 
     def test_an_existing_record_of_that_is_left(self, repo: Path, admin: Path) -> None:
         write_origin_marker(repo / ".git", NAME, Path("/other-side-root/repo"))
-        begin_removal(admin, repo)
+        begin_removal(admin, repo, ())
         assert read_origin_marker(repo / ".git", NAME) == Path("/other-side-root/repo")
 
     def test_a_folder_that_cannot_be_written_does_not_stop_the_removal(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        begin_removal(tmp_path / "no-such-entry", repo)
+        begin_removal(tmp_path / "no-such-entry", repo, ())
         clear_removal_mark(tmp_path / "no-such-entry")
 
 
@@ -146,7 +155,7 @@ class TestTheFilesLeft:
         write(tree / ".ansible" / "two\nlines")
         half = find_half_removed(tree, admin, run_git)
         assert half is not None
-        assert half.files_left(run_git) == (None, 1)
+        assert half.files_left(run_git) == (None, (".ansible/two\nlines",))
 
     def test_nested_ignore_rules_count_after_their_file_is_gone(
         self, repo: Path, tree: Path, admin: Path
@@ -159,7 +168,7 @@ class TestTheFilesLeft:
             (tree / gone).unlink()
         half = find_half_removed(tree, admin, run_git)
         assert half is not None
-        assert half.files_left(run_git) == (None, 1)
+        assert half.files_left(run_git) == (None, ("part/x.made",))
 
 
 class TestTheCutOffOnesOfARepository:
@@ -167,7 +176,7 @@ class TestTheCutOffOnesOfARepository:
         assert cut_off_worktrees(repo) == ()
         second = add_done_worktree(repo, "agent-two", tracked="two.txt")
         (tree / ".git").unlink()
-        begin_removal(repo / ".git" / "worktrees" / "agent-two", repo)
+        begin_removal(repo / ".git" / "worktrees" / "agent-two", repo, ())
         assert {record.path for record in cut_off_worktrees(repo)} == {tree}
         (second / "two.txt").unlink()
         assert {record.path for record in cut_off_worktrees(repo)} == {tree, second}

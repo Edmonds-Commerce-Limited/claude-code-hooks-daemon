@@ -168,6 +168,86 @@ class TestALimitHitMidRemoval:
         assert "uncommitted change: work.txt" in line
 
 
+class TestAnIgnoredFolderWithItsOwnRules:
+    """``.venv``, ``.pytest_cache`` and the like carry a ``.gitignore`` with ``*`` in it.
+
+    The file is not in the index, and the cut may have taken it before the files it covers.
+    """
+
+    RULES = ".venv/.gitignore"
+
+    @pytest.fixture
+    def with_venv(self, worktree: Path) -> Path:
+        write(worktree / self.RULES, "*\n")
+        write(worktree / ".venv" / "lib" / "big.py")
+        return worktree
+
+    def test_with_its_rules_still_there_it_is_finished(
+        self, repo: Path, with_venv: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _cut(with_venv, ".git", ".gitignore")
+
+        assert run_reap(repo) == 0, capsys.readouterr().out
+        assert not with_venv.exists()
+
+    @pytest.mark.parametrize("others", [(), (".git",), (".git", ".gitignore", "work.txt")])
+    def test_with_its_rules_deleted_by_our_own_cut_it_is_finished(
+        self,
+        repo: Path,
+        with_venv: Path,
+        capsys: pytest.CaptureFixture[str],
+        others: tuple[str, ...],
+    ) -> None:
+        run_reap(repo, run_fn=_cutting(with_venv, self.RULES, *others))
+        assert "half deleted" in line_for(capsys.readouterr().out)
+
+        assert run_reap(repo) == 0, capsys.readouterr().out
+        assert not with_venv.exists()
+
+    def test_a_second_cut_is_finished_too(
+        self,
+        repo: Path,
+        with_venv: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _cut(with_venv, ".git")
+
+        def stops(path: Path) -> None:
+            _cut(path, self.RULES)
+            raise PermissionError(13, "Permission denied", str(path))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(whole_worktree_reap, "delete_tree", stops)
+            assert run_reap(repo) == 1
+
+        assert run_reap(repo) == 0, capsys.readouterr().out
+        assert not with_venv.exists()
+
+    def test_with_its_rules_gone_and_nothing_noted_it_is_kept(
+        self, repo: Path, with_venv: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _cut(with_venv, ".git", self.RULES)
+
+        assert run_reap(repo) == 1
+        assert "untracked file: .venv/lib/big.py" in line_for(capsys.readouterr().out)
+        assert (with_venv / ".venv" / "lib" / "big.py").is_file()
+
+    @pytest.mark.parametrize("name", ["notes.txt", ".venv/notes.txt"])
+    def test_a_file_that_came_after_the_cut_keeps_it(
+        self, repo: Path, with_venv: Path, capsys: pytest.CaptureFixture[str], name: str
+    ) -> None:
+        run_reap(repo, run_fn=_cutting(with_venv, ".git", self.RULES))
+        capsys.readouterr()
+        # An old file moved in keeps its old times, so only its name can tell.
+        added = write(with_venv / name)
+        os.utime(added, (1.0, 1.0))
+
+        assert run_reap(repo) == 1
+        assert f"untracked file: {name}" in line_for(capsys.readouterr().out)
+        assert added.is_file()
+
+
 class TestALeftoverFoundOnTheNextRun:
     """One that an earlier version left: no note of the cut, only the missing ``.git``."""
 
