@@ -382,8 +382,8 @@ _CAUSE_BY_TOKEN: Final[dict[str, str]] = {
     _UNRESOLVED_TOKEN: _UNRESOLVED_CAUSE,
     _GAVE_UP_TOKEN: _GAVE_UP_CAUSE,
 }
-#: A command with none of these has no glob for the index to judge.
-_MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+#: A command with none of these has no glob for the index to judge: ``$'...'`` can spell one.
+_MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]|\$'")
 #: Where a search is placed from when the hook gave no cwd: only whether one exists is asked.
 _PLACEHOLDER_CWD: Final[str] = "/"
 

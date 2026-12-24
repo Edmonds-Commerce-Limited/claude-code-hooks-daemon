@@ -10012,6 +10012,10 @@ def is_grep_pattern_only_mention(
         # GitHub #464: each statement below is judged alone, so one statement's file test
         # would be exempted without the alias or function that rebinds `test` in another.
         return False
+    if expanded_glob_words(normalised, second_shell=_names_a_second_shell(normalised)):
+        # GitHub #1130: each statement below is judged alone, and a glob one statement puts in
+        # a variable is expanded in another (`export x='*'; bash -c 'cat $x'`).
+        return False
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))
     if not mentions:

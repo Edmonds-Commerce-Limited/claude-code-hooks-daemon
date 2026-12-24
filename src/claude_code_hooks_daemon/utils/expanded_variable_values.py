@@ -7,8 +7,8 @@ written in, so a caller judging globs can judge them as if they had been typed. 
 value the text does not show is left as a variable, which the caller reads as any text.
 
 Every value a name is given anywhere counts, through other variables, lists, loop words and
-defaults. Not followed: a value that arrives by ``read``, ``printf -v``, ``mapfile`` or a
-function's arguments. The words returned are only ever judged in addition to the text's own.
+defaults, and by the routes of :class:`ValueRoutes` (``read``, ``printf -v``, ``mapfile``,
+arguments). The words returned are only ever judged in addition to the text's own.
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from collections import ChainMap
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Final
 
+from claude_code_hooks_daemon.utils.ansi_c import ansi_c_string
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import (
@@ -28,6 +30,13 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     substitution_end,
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
+from claude_code_hooks_daemon.utils.value_routes import (
+    CLOSERS,
+    OPENERS,
+    Command,
+    ValueRoutes,
+    is_made_up,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +45,6 @@ _NAME: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 _ASSIGNMENT: Final = re.compile(rf"({_NAME})(?:\[[^\]\s]*\])?(\+?)=")
 #: Commands that read a quoted ``name=value`` word as an assignment.
 _DECLARES: Final = frozenset({"export", "declare", "typeset", "local", "readonly"})
-#: Commands that print their words.
-_PRINTS: Final = frozenset({"echo", "printf"})
 _LOOPS: Final = frozenset({"for", "select"})
 _CASE: Final = "case"
 _IN: Final = "in"
@@ -49,6 +56,11 @@ _BEFORE_COMMAND: Final = frozenset(
 _OPENS: Final = frozenset({"if", "case", "do", "{"})
 _CLOSES: Final = frozenset({"fi", "esac", "done", "}"})
 _UNSET: Final = "unset"
+_FUNCTION: Final = "function"
+_PRINTED: Final = "__printed_by_"
+_SEPARATORS: Final = "IFS"
+#: A conversion of ``printf``, which stands for text that is not known here.
+_CONVERSION: Final = re.compile(r"%[^%A-Za-z]*[A-Za-z]|%%")
 _CONDITIONS: Final = ("&&", "||")
 #: Holds what the left side of the last ``=~`` matched.
 _MATCHED: Final = "BASH_REMATCH"
@@ -61,15 +73,20 @@ _NAME_REFERENCE: Final = re.compile(r"\b(?:declare|typeset|local)[ \t]+-[A-Za-z]
 _USE: Final = re.compile(rf"\$(?:({_NAME})|\{{([!#]?)({_NAME}))")
 #: ``$?``, ``$*``, ``$1``: their text is known only when the script runs.
 _SPECIAL_PARAMETER: Final = re.compile(r"\$(?:[?*@#$!0-9-]|(?P<braced>\{[!#]?(?:[0-9]+|[@*?$-])))")
+#: What a function or the script is called with.
+_ARGUMENT: Final = re.compile(r"\$\{?(?:[1-9][0-9]*|[@*])")
 _SUBSCRIPT: Final = re.compile(r"\[[^\]\s$`'\"]*\]")
 _BRACE_OPERATOR: Final = re.compile(r":?[-=+?]|//?|[%#^,@:]")
-_ANSI_C: Final = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_ANSI_C_OPEN: Final = "$'"
 #: Characters with no meaning to the scan, in shell code and inside double quotes.
 _PLAIN_CODE: Final = re.compile(r"[^\s;&|<>()#'\"\\$`}]+")
 _PLAIN_QUOTED: Final = re.compile(r"[^\"\\$`}]+")
 _WORD_ENDS: Final = frozenset(" \t\n;&|<>()")
 _COMMAND_ENDS: Final = frozenset("\n;&|()")
 _HERE_STRING: Final = "<<<"
+_HEREDOC: Final = "<<"
+_PROCESS: Final = "<("
+_SUBSTITUTION: Final = "$("
 
 #: A part nobody can resolve: a variable without a value.
 _UNKNOWN: Final = "${_}"
@@ -82,6 +99,8 @@ _QUOTED_AS_ONE_CHARACTER: Final = str.maketrans(
     dict.fromkeys("'\"\\`$;&|<>(){}#! \t\n*?[]", _LITERAL_CHARACTER)
 )
 _WITHOUT_QUOTES: Final = str.maketrans("", "", "'\"\\")
+#: What makes the word before it the name of a function.
+_MARKS: Final = re.compile(r"\([ \t]*\)")
 
 #: Ways to write one word out before its variables are varied one at a time.
 _MAX_COMBINATIONS: Final = 64
@@ -136,17 +155,18 @@ class _Frame:
     reference: _Reference | None = None
     #: Inside ``${ }``: whether that is in double quotes, where a single quote is a character.
     in_quotes: bool = False
-    #: The first word of the command being read, and how many words followed it.
+    #: The first word of the command being read, the words that followed it, and what it reads.
     command: str | None = None
-    arguments: int = 0
+    words: list[list[_Part]] = field(default_factory=list)
+    input: list[list[_Part]] = field(default_factory=list)
     #: The variable a list or a loop gives its words to; the depth a list closes at.
     collects: str | None = None
     closes_at: int | None = None
     depth: int = 0
     here_string: bool = False
     loop_name: str = ""
-    #: A substitution whose output bash splits and expands.
-    output_expands: bool = False
+    #: The variable that stands for what a substitution prints.
+    prints_to: str | None = None
 
 
 _CODE: Final = "code"
@@ -227,6 +247,16 @@ class _Reader:
         self._nesting = 0
         #: The command being read follows ``&&``, ``||`` or ``|``.
         self._conditional = False
+        self._substitutions = 0
+        self._heredocs = iter(self.bodies)
+        #: Texts a second shell reads that knows this one's variables.
+        self.programs: list[str] = []
+        self._routes: ValueRoutes[_Part] = ValueRoutes(
+            self.text,
+            give=self._give,
+            refer=lambda name: _Reference(name, expands=False),
+            form=_formatted,
+        )
 
     def run(self) -> None:
         """Read the whole text."""
@@ -244,6 +274,9 @@ class _Reader:
             frame = self._frames.pop()
             if frame.kind in (_CODE, _BACKTICK):
                 self._end_word(frame)
+                self._close_substitution(frame)
+        self._routes.finish()
+        self.programs = self._routes.programs
 
     # ── One step ────────────────────────────────────────────────────────────
 
@@ -318,10 +351,29 @@ class _Reader:
         if text.startswith(_HERE_STRING, index):
             frame.here_string = True
             return index + len(_HERE_STRING)
+        if text.startswith(_HEREDOC, index):
+            body = next(self._heredocs, None)
+            if body is not None:
+                frame.input.append([_Text(body, quoted=True)])
+            return index + len(_HEREDOC)
+        if char == "&" and (
+            text[index - 1 : index] in ("<", ">") or text[index + 1 : index + 2] == ">"
+        ):
+            return index + 1  # part of a redirection
+        marks = _MARKS.match(text, index) if char == "(" and not frame.words else None
+        if marks is not None and frame.command is not None:
+            self._routes.defines(frame.command)
+            frame.command, frame.input = None, []
+            return marks.end()
         if char == "(":
             frame.depth += 1
+            if frame.closes_at is None:
+                self._report(frame, char)
+                self._routes.opened(_PROCESS if text[index - 1 : index] in ("<", ">") else char)
         elif char == ")":
             frame.depth -= 1
+            if frame.closes_at is None:
+                self._close_substitution(frame)
             if frame.closes_at is not None and frame.depth <= frame.closes_at:
                 frame.collects = frame.closes_at = None
                 return index + 1
@@ -331,8 +383,19 @@ class _Reader:
             frame.depth = max(frame.depth, 0)
         if char in _COMMAND_ENDS and frame.closes_at is None:
             self._end_command(index, frame)
-            frame.command, frame.arguments, frame.collects = None, 0, None
+            if char not in "()":
+                self._report(frame, char if text[index : index + 2] != "||" else "")
+            frame.command, frame.words, frame.input, frame.collects = None, [], [], None
         return index + 1
+
+    def _report(self, frame: _Frame, separator: str) -> None:
+        """Tell the routes about the command that ends here, once."""
+        texts = [_as_typed(word) for word in frame.words]
+        self._routes.ended(
+            Command(frame.command, texts, frame.words, frame.input, [*map(_as_typed, frame.input)]),
+            pipes=separator == "|",
+        )
+        frame.command, frame.words, frame.input = None, [], []
 
     def _end_command(self, index: int, frame: _Frame) -> None:
         """Settle which names the command ending at ``index`` has assigned for certain."""
@@ -377,18 +440,21 @@ class _Reader:
             return index + 2
         if char == "`":
             return self._backtick(index, quoted=quoted)
-        if text.startswith("$(", index):
-            self._add(_UNKNOWN_PART)
-            self._frames.append(_Frame(_CODE, output_expands=self._output_expands(quoted=quoted)))
+        if text.startswith(_SUBSTITUTION, index):
+            self._open_substitution(index, _CODE, quoted=quoted)
             return index + 2
         if not quoted:
-            ansi_c = _ANSI_C.match(text, index)
+            opens = text.startswith(_ANSI_C_OPEN, index)
+            ansi_c = ansi_c_string(text, index + len(_ANSI_C_OPEN)) if opens else None
             if ansi_c is not None:
-                self._add(_Text(ansi_c.group(1), quoted=True))
-                return ansi_c.end()
+                self._add(_Text(ansi_c[0], quoted=True))
+                return ansi_c[1]
         special = _SPECIAL_PARAMETER.match(text, index)
         if special is not None:
             reference = _Reference("", expands=False)
+            if _ARGUMENT.match(text, index) is not None:
+                expands = not quoted and not self._is_pattern(index)
+                reference = _Reference(self._routes.arguments, expands=expands)
             self._add(reference)
             if special.group("braced"):
                 return self._open_braces(special.end(), reference, quoted=quoted)
@@ -422,27 +488,31 @@ class _Reader:
         )
         return index
 
-    def _output_expands(self, *, quoted: bool) -> bool:
-        """Whether bash expands what a substitution opened here prints.
+    def _open_substitution(self, index: int, kind: str, *, quoted: bool) -> None:
+        """Begin a substitution: a variable that holds what it prints, as far as that is shown."""
+        self._substitutions += 1
+        name = f"{_PRINTED}{self._substitutions}"
+        expands = not quoted and not self._is_pattern(index)
+        self._add(_Reference(name, expands=expands))
+        self.values[name] = [[_UNKNOWN_PART]]
+        self._routes.opened(_SUBSTITUTION)
+        self._frames.append(_Frame(kind, prints_to=name))
 
-        Not in quotes, nor in a value, where it is only expanded once that is used.
-        """
-        if quoted or self._frames[-1].kind == _BRACES:
-            return False
-        parts = self._frames[-1].parts
-        first = parts[0] if parts else None
-        return not isinstance(first, _Text) or _ASSIGNMENT.match(first.text) is None
+    def _close_substitution(self, frame: _Frame) -> None:
+        self._report(frame, "")
+        texts = self._routes.closed(")")
+        if frame.prints_to is not None:
+            self.values[frame.prints_to] += texts
 
     def _backtick(self, index: int, *, quoted: bool) -> int:
         """Open a backtick substitution, or close the one being read."""
         for position in range(len(self._frames) - 1, max(len(self._frames) - 4, 0), -1):
             if self._frames[position].kind == _BACKTICK:
                 self._end_word(self._frames[position])
+                self._close_substitution(self._frames[position])
                 del self._frames[position:]
                 return index + 1
-        output_expands = self._output_expands(quoted=quoted)
-        self._add(_UNKNOWN_PART)
-        self._frames.append(_Frame(_BACKTICK, output_expands=output_expands))
+        self._open_substitution(index, _BACKTICK, quoted=quoted)
         return index + 1
 
     # ── What was found ──────────────────────────────────────────────────────
@@ -473,29 +543,34 @@ class _Reader:
             return
         if frame.command is None:
             word = _as_typed(parts)
+            if word in OPENERS:
+                self._routes.opened(word)
+            elif word in CLOSERS:
+                self._routes.closed(word)
             if word in _OPENS:
                 self._nesting += 1
             elif word in _CLOSES:
                 self._nesting = max(self._nesting - 1, 0)
             if word not in _BEFORE_COMMAND:
                 frame.command = word
+        elif here_string:
+            frame.input.append(parts)
         else:
-            frame.arguments += 1
+            frame.words.append(parts)
+            if frame.command == _FUNCTION:
+                self._routes.defines(_as_typed(parts))
+                frame.command, frame.words = None, []
+                return
             if frame.command == _UNSET:
                 self._certain.discard(_as_typed(parts))
-            if frame.command in _LOOPS and frame.arguments <= 2:
-                if frame.arguments == 1:
+            if frame.command in _LOOPS and len(frame.words) <= 2:
+                if len(frame.words) == 1:
                     frame.loop_name = _as_typed(parts)
                 elif _as_typed(parts) == _IN:
                     frame.collects = frame.loop_name
                 return
-            if frame.command == _CASE and frame.arguments == 1:
+            if frame.command == _CASE and len(frame.words) == 1:
                 return
-        if frame.output_expands and frame.command in _PRINTS:
-            parts = [
-                replace(part, expands=True) if isinstance(part, _Reference) and part.name else part
-                for part in parts
-            ]
         if not here_string:
             self._use(parts)
 
@@ -526,6 +601,11 @@ class _Reader:
         self._hold(name, written)
         return True
 
+    def _give(self, name: str, value: list[_Part]) -> None:
+        """Record a value ``name`` gets by another route than an assignment."""
+        self.values.setdefault(name, []).append(value)
+        self._hold(name, [value])
+
     def _hold(self, name: str, values: list[list[_Part]]) -> None:
         """Note that ``name`` may hold ``values`` from here on, besides what it held."""
         held = [*self._held.get(name, [[]]), *values]
@@ -545,6 +625,22 @@ class _Reader:
         while self._next_span < len(spans) and spans[self._next_span][1] <= index:
             self._next_span += 1
         return self._next_span < len(spans) and spans[self._next_span][0] <= index
+
+
+def _formatted(parts: list[_Part], printed: list[_Part]) -> list[_Part]:
+    """A format of ``printf`` with ``printed`` for each conversion."""
+    written: list[_Part] = []
+    for part in parts:
+        if not isinstance(part, _Text):
+            written.append(part)
+            continue
+        copied = 0
+        for found in _CONVERSION.finditer(part.text):
+            written.append(_Text(part.text[copied : found.start()], quoted=part.quoted))
+            written += printed or [_UNKNOWN_PART]
+            copied = found.end()
+        written.append(_Text(part.text[copied:], quoted=part.quoted))
+    return written
 
 
 def _is_plain_use(part: _Part, name: str) -> bool:
@@ -595,8 +691,16 @@ def _add_matched_text(text: str, values: dict[str, list[list[_Part]]]) -> None:
 class _Speller:
     """Writes values into words."""
 
-    def __init__(self, values: dict[str, list[list[_Part]]], *, any_name: bool) -> None:
+    def __init__(
+        self,
+        values: Mapping[str, list[list[_Part]]],
+        inherited: Mapping[str, list[list[_Part]]],
+        *,
+        any_name: bool,
+    ) -> None:
         self._values = values
+        #: What the variables of the shell that starts this one hold.
+        self._inherited = inherited
         self._any_name = any_name
         self._known: dict[str, list[str]] = {}
         self._open: list[str] = []
@@ -616,7 +720,7 @@ class _Speller:
         known = self._known.get(name)
         if known is not None:
             return known
-        given = self._values.get(name, [])
+        given = [*self._values.get(name, []), *self._inherited.get(name, [])]
         if name in self._open:
             # A value built from the name itself (`x=$x/*`): the ones it began with.
             self._cycles += 1
@@ -630,6 +734,11 @@ class _Speller:
         if cycles == self._cycles and name not in self._open:
             self._known[name] = list(found)  # else it depends on where the reading began
         return list(found)
+
+    def separators(self) -> str:
+        """The characters ``IFS`` is given that are blanks nowhere else."""
+        given = "".join(self.values_of(_SEPARATORS)) if _SEPARATORS in self._values else ""
+        return "".join(char for char in set(given) if not char.isspace() and char not in "*?[")
 
     def word(self, parts: list[_Part]) -> list[str]:
         """The glob words bash makes of a word whose variables hold a glob."""
@@ -686,7 +795,8 @@ class _Speller:
 
     def _reference(self, part: _Reference, *, as_value: bool) -> list[str]:
         """The texts of a variable, its operator applied."""
-        unknown = f"${{{part.name}}}" if part.name else _UNKNOWN
+        invented = is_made_up(part.name) or part.name.startswith(_PRINTED)
+        unknown = f"${{{part.name}}}" if part.name and not invented else _UNKNOWN
         if part.any_name or (self._any_name and part.name):
             names = list(self._values)
         else:
@@ -721,13 +831,20 @@ def _values_given_by_defaults(parts: Iterable[_Part], values: dict[str, list[lis
             waiting.extend(part.text)
 
 
-def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 0) -> list[str]:
+def expanded_glob_words(
+    text: str,
+    *,
+    second_shell: bool = False,
+    _depth: int = 0,
+    _inherited: ChainMap[str, list[list[_Part]]] | None = None,
+) -> list[str]:
     """The words holding a glob character that ``text``'s variables hand to pathname expansion.
 
     With ``second_shell`` some shell may read quoted text of ``text`` again, so each quoted
     word and heredoc body is read as a text of its own as well.
     """
-    if "$" not in text or not _has_glob(text):
+    inherited = ChainMap({}) if _inherited is None else _inherited
+    if "$" not in text or not (inherited or _has_glob(text) or _ANSI_C_OPEN in text):
         return []
     reader = _Reader(text)
     reader.run()
@@ -738,10 +855,15 @@ def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 
         _add_matched_text(text, values)
     words: dict[str, None] = {}
     try:
-        speller = _Speller(values, any_name=_NAME_REFERENCE.search(text) is not None)
+        speller = _Speller(values, inherited, any_name=_NAME_REFERENCE.search(text) is not None)
+        splits = str.maketrans(dict.fromkeys(speller.separators(), " "))
         for parts in reader.words:
             check_evaluation_deadline()
-            words.update(dict.fromkeys(speller.word(parts)))
+            found = speller.word(parts)
+            words.update(dict.fromkeys(found))
+            if splits:
+                split = " ".join(found).translate(splits).split()
+                words.update(dict.fromkeys(filter(_has_glob, split)))
     except _TooManyError as exc:
         log_and_continue(
             logger,
@@ -757,6 +879,12 @@ def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 
                 words.update(
                     dict.fromkeys(expanded_glob_words(body, second_shell=True, _depth=_depth + 1))
                 )
+        known = inherited.new_child(values)
+        for body in dict.fromkeys(reader.programs):
+            inner = expanded_glob_words(
+                body, second_shell=True, _depth=_depth + 1, _inherited=known
+            )
+            words.update(dict.fromkeys(inner))
     return list(dict.fromkeys(word.replace(_LITERAL_CHARACTER, "?") for word in words))
 
 
