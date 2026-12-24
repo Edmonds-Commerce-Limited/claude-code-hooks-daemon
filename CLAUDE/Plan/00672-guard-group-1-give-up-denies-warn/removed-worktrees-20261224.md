@@ -34,40 +34,40 @@ removed one at a time with `worktree-reap --reap --whole --only <path>`, which i
 open file or a write in the last 60 minutes. All were detached. No pin was made. After each removal every commit of
 its reflog was still held by a ref, where one had held it before.
 
-| Worktree | Tip | Proof | Pin |
-| --- | --- | --- | --- |
-| 478-pattern | `af14a5a094f8` | in main | none |
-| 799-footprint | `17b2115459ca` | in main | none |
+| Worktree                | Tip            | Proof   | Pin  |
+| ----------------------- | -------------- | ------- | ---- |
+| 478-pattern             | `af14a5a094f8` | in main | none |
+| 799-footprint           | `17b2115459ca` | in main | none |
 | a1-merged-delete-report | `b71f18d67c05` | in main | none |
-| fix-1050 | `a362edc414f1` | in main | none |
-| fix-516 | `2f78b5d44581` | in main | none |
-| fix-728 | `96d0457227fa` | in main | none |
-| fix-739 | `de7abd429ebc` | in main | none |
-| fix-751 | `f472bfb056c1` | in main | none |
-| fix-760 | `b8b1661cf0ea` | in main | none |
-| fix-780 | `cd645d0e81c6` | in main | none |
-| fix-784 | `9a863ff4ba05` | in main | none |
-| fix-790 | `9d84e32fea20` | in main | none |
-| fix-791 | `e68cba4a1546` | in main | none |
-| fix-793 | `123fc2ea175a` | in main | none |
-| fix-797 | `af51702c9461` | in main | none |
-| fix-816 | `961380d379db` | in main | none |
-| fix-821 | `be6a6e0bd673` | in main | none |
-| fix-868-869 | `20dfee55ee90` | in main | none |
-| fix-895 | `6605314209b3` | in main | none |
-| fix-cherry | `c462462fe1de` | in main | none |
-| fix-routes | `5227533288a3` | in main | none |
-| fix-sides | `a1ad04cd464a` | in main | none |
-| guard-certain-roots | `24c71a0deb59` | in main | none |
-| plan-00649-build | `8768f408d0b5` | in main | none |
-| plan-00653-ci-batching | `ae98d6960df6` | in main | none |
-| plan-00671 | `3ae0212b8363` | in main | none |
-| release-3.80.16 | `115e0583cd76` | in main | none |
-| release-3.80.9 | `d7914d9dac31` | in main | none |
-| release-practice | `a9638d5b8629` | in main | none |
-| s2-gql | `10a085b00092` | in main | none |
-| s2-group-c | `ab35f5f269df` | in main | none |
-| s2-group-d | `8688619eb39c` | in main | none |
+| fix-1050                | `a362edc414f1` | in main | none |
+| fix-516                 | `2f78b5d44581` | in main | none |
+| fix-728                 | `96d0457227fa` | in main | none |
+| fix-739                 | `de7abd429ebc` | in main | none |
+| fix-751                 | `f472bfb056c1` | in main | none |
+| fix-760                 | `b8b1661cf0ea` | in main | none |
+| fix-780                 | `cd645d0e81c6` | in main | none |
+| fix-784                 | `9a863ff4ba05` | in main | none |
+| fix-790                 | `9d84e32fea20` | in main | none |
+| fix-791                 | `e68cba4a1546` | in main | none |
+| fix-793                 | `123fc2ea175a` | in main | none |
+| fix-797                 | `af51702c9461` | in main | none |
+| fix-816                 | `961380d379db` | in main | none |
+| fix-821                 | `be6a6e0bd673` | in main | none |
+| fix-868-869             | `20dfee55ee90` | in main | none |
+| fix-895                 | `6605314209b3` | in main | none |
+| fix-cherry              | `c462462fe1de` | in main | none |
+| fix-routes              | `5227533288a3` | in main | none |
+| fix-sides               | `a1ad04cd464a` | in main | none |
+| guard-certain-roots     | `24c71a0deb59` | in main | none |
+| plan-00649-build        | `8768f408d0b5` | in main | none |
+| plan-00653-ci-batching  | `ae98d6960df6` | in main | none |
+| plan-00671              | `3ae0212b8363` | in main | none |
+| release-3.80.16         | `115e0583cd76` | in main | none |
+| release-3.80.9          | `d7914d9dac31` | in main | none |
+| release-practice        | `a9638d5b8629` | in main | none |
+| s2-gql                  | `10a085b00092` | in main | none |
+| s2-group-c              | `ab35f5f269df` | in main | none |
+| s2-group-d              | `8688619eb39c` | in main | none |
 
 Kept by the command:
 
@@ -78,3 +78,28 @@ Kept by the command:
 - `s2-accept`: scratch entry holds a .git: rewalk
 - `s2-c8`: scratch entry holds a .git: accept
 - `s2-misc`: removal failed after its scratch was moved (23 entries moved)
+
+What was left of `s2-misc` (tip `b3e49801d51f`, in main) was a part of its `.venv` and one tracked file, byte-identical
+to the tip. That folder was deleted by hand. git still lists the worktree as prunable: `worktree-prune` spares it, as it
+may be live on the other side.
+
+## The repositories inside the six kept worktrees
+
+None is a clone of this repository. Checked for each: every commit object in its store, reachable or not, so branches,
+reflogs and stashes are covered; the comparison is with every commit on GitHub's branches and tags. No commit is shared,
+so `git cherry` has nothing to compare. No repository was unreadable.
+
+| Worktree                     | Repositories | Commits | What they are                                         | Verdict         |
+| ---------------------------- | ------------ | ------- | ----------------------------------------------------- | --------------- |
+| `guard-certain-roots-r2`     | 79           | 0       | empty `git init` test projects                        | nothing to keep |
+| `guard-read-root-resolution` | 9            | 0       | empty `git init` test projects                        | nothing to keep |
+| `plugin-system-design`       | 3            | 3       | one-commit snapshots of this repository, for a timing | nothing to keep |
+| `relay-direct`               | 18           | 0       | empty `git init` test projects                        | nothing to keep |
+| `s2-accept`                  | 60           | 186     | small fixtures (`root`, `merged-one`, `foreign root`) | nothing to keep |
+| `s2-c8`                      | 33           | 105     | small fixtures (`base`, `feat 1`, `work agent-...`)   | nothing to keep |
+
+- The three snapshots hold about 9,100 file versions each. All are on GitHub but two, both made for the timing: a line
+  `BENCH_STAGED = True` in `version.py` and a three-line `web/sample.ts`.
+- The verdict is about the repositories. Beside them lie test outputs, review diffs and a few notes. Three notes were
+  looked up by content: `relay-direct/hs3/measurements.md` is in git; `s2-c8/acceptance-report.md` (a walk of
+  Plan 00665 against an earlier tip) and `s2-c8/a3b-handoff.md` are not. The diffs were not looked up.
