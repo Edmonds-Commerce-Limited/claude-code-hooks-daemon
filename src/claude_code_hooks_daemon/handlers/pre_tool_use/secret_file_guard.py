@@ -129,6 +129,7 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     stdin_file_redirects,
     stdin_is_judged,
 )
+from claude_code_hooks_daemon.utils.string_pattern_spans import marked_for_an_unknown_shell
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
     WHY_GIT_MESSAGE,
@@ -653,7 +654,8 @@ _SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (
 # glob-shaped heuristics), not `context="content"`. A `.py`/`.js`/`.rb` file
 # is source in some OTHER language; nothing here glob-expands its text the
 # way a shell would, so it stays scanned literal-only.
-_SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", ".bash")
+_BASH_EXTENSION: Final[str] = ".bash"
+_SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", _BASH_EXTENSION)
 
 # review 5 MAJOR-2 (further scoping): shell text also shows up with no
 # `.sh`/`.bash` extension at all -- a Makefile recipe line, a CI workflow's
@@ -2521,7 +2523,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         content = self._read_stdin_file(candidates)
         if content is None:
             return unjudged
-        found = self._judge_bash(content, patterns, cwd, stdin_depth + 1)
+        text = marked_for_an_unknown_shell(content)
+        found = self._judge_bash(text, patterns, cwd, stdin_depth + 1)
         return None if found is None or found[2] == _ADVISORY_ROUTE else found
 
     @staticmethod
@@ -2754,6 +2757,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
             # directory. A whole file only: an Edit's fragment may land in a nested body.
             content = place_own_directory(content, path)
+        if context == "bash" and not path.endswith(_BASH_EXTENSION):
+            content = marked_for_an_unknown_shell(content)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
         return self._authored_text_mention(path, content, context, patterns, cwd, index_unavailable)
@@ -2848,7 +2853,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return whole_file_mention
         if context != "content":
             return None
-        for literal in _shell_exec_call_literals(path, content):
+        for argument in _shell_exec_call_literals(path, content):
+            literal = marked_for_an_unknown_shell(argument)
             mention = sfm.find_protected_mention_detail(
                 literal, patterns, deadline=deadline, cwd=cwd, context="bash"
             ) or self._indexed_glob_mention(literal, patterns, deadline, cwd)

@@ -15,7 +15,10 @@ neither is text bash uses again: an assigning default (``${x:=*}``), what ``=~``
 (``BASH_REMATCH``), or a quoted ``$(`` an arithmetic operand would run.
 
 A shell without ``[[`` runs what follows ``||`` or a newline in it as a command, so each term
-of a test must begin as a test does, not with a plain word.
+of a test must begin as a test does, not with a plain word. Where such a shell may read the
+text, a test with a term that begins with a quote or an expansion has no span either: the
+shell is named in the text, an interpreter line gives the text to it, or the caller says so
+with :func:`marked_for_an_unknown_shell`.
 """
 
 from __future__ import annotations
@@ -43,6 +46,13 @@ _RESERVED_BEFORE_COMMAND: Final = frozenset(
 #: ``BASH_COMMAND`` holds the text of a test for a trap to use.
 _UNCERTAIN: Final = re.compile(r"alias|BASH_COMMAND")
 _QUOTING: Final = str.maketrans("", "", "'\"\\")
+#: A sign that a shell other than bash may read the text: it is named, or an interpreter
+#: line gives the text to something else.
+_ANOTHER_SHELL: Final = re.compile(
+    r"^#!(?!.*\bbash\b)|(?<![\w.-])(?:da|a|pda|m?k|ya|po|z)?sh(?![\w.-])|\bbusybox\b", re.MULTILINE
+)
+_INTERPRETER_LINE: Final = "#!"
+_UNKNOWN_SHELL_LINE: Final = "#!/bin/sh\n"
 
 _BLANKS: Final = " \t"
 _BLANK_OR_NOTHING: Final = frozenset({"", " ", "\t", "\n"})
@@ -61,6 +71,10 @@ _REDIRECTION: Final = re.compile(r"<<<|<<-?|[<>][&|<>]?")
 _ARM_END: Final = re.compile(r";;&?|;&")
 #: What a term of a test may begin with: an expansion, a quote, an operator or a grouping.
 _TERM_START: Final = frozenset("$\"'-!(")
+#: Of these, what names a command where a shell without ``[[`` reads the term.
+_NAMES_A_COMMAND: Final = "$\"'"
+#: A ``$`` before one of these is itself, and may meet a ``(`` once the quotes are gone.
+_QUOTE_AFTER_DOLLAR: Final = ('"', "\\")
 #: ``${ cmd; }`` and ``${| cmd; }`` run a command (bash 5.3).
 _BRACE_COMMAND_START: Final = frozenset(" \t\n|")
 #: Quoted text that is a command once something evaluates it.
@@ -82,6 +96,7 @@ class _Reader:
 
     def __init__(self, text: str) -> None:
         self.text = text
+        self._only_bash = _ANOTHER_SHELL.search(text.translate(_QUOTING)) is None
         self.spans: list[tuple[int, int]] = []
         self._heredocs: list[Heredoc] = []
         self._known_heredocs: dict[int, Heredoc] | None = None
@@ -247,6 +262,7 @@ class _Reader:
         own: list[tuple[int, int]] = []
         before_word = 0  # how many spans there were before the last word
         term_starts = False
+        runs_elsewhere = False  # may a shell without `[[` run a term of it as a command?
         outer_holds_command_text = self._holds_command_text  # this test may be in a word
         in_regex, regex_depth = False, 0  # a regex holds its own `(` and `|`
         while True:
@@ -275,11 +291,14 @@ class _Reader:
             word = text[index:end]
             if word == _TEST_CLOSE:
                 own.pop()
-                self.spans.extend(own)
+                if not runs_elsewhere:
+                    self.spans.extend(own)
                 self._holds_command_text = outer_holds_command_text
                 return end
             if term_starts and char not in _TERM_START:
                 raise _NotReadError
+            if term_starts and char in _NAMES_A_COMMAND and not self._only_bash:
+                runs_elsewhere = True
             if self._holds_command_text:
                 del own[spans_before:]
             if word == _MATCHES:
@@ -373,6 +392,8 @@ class _Reader:
             return end, end
         if text.startswith("$'", index):
             end = self._ansi_c(index + 2)
+            if not self._only_bash and "'" in text[index + 2 : end - 1]:
+                raise _NotReadError  # elsewhere the string ends at its first quote
             if "$" in text[index + 2 : end] or "\\" in text[index + 2 : end]:
                 self._holds_command_text = True
             return end, kept
@@ -384,6 +405,8 @@ class _Reader:
             return end, end
         if text.startswith("${", index):
             return self._braces(index + 2, own, kept)
+        if text.startswith(_QUOTE_AFTER_DOLLAR, index + 1):
+            self._holds_command_text = True
         return index + 1, kept
 
     def _double_quoted(
@@ -576,6 +599,17 @@ class _Reader:
                 index += 1  # the newline after the closing line
         self._heredocs.clear()
         return index
+
+
+def marked_for_an_unknown_shell(text: str) -> str:
+    """``text`` with an interpreter line for ``sh`` when nothing in it says which shell reads it.
+
+    For a script's text, which any shell may be given; a Bash command is read by bash. Text
+    with an interpreter line, or without a pattern position, is returned as it is.
+    """
+    if text.startswith(_INTERPRETER_LINE) or (_CASE not in text and _TEST_OPEN not in text):
+        return text
+    return _UNKNOWN_SHELL_LINE + text
 
 
 def string_pattern_spans(text: str) -> list[tuple[int, int]]:
