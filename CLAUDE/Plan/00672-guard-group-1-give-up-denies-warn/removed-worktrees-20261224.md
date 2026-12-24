@@ -103,3 +103,33 @@ so `git cherry` has nothing to compare. No repository was unreadable.
 - The verdict is about the repositories. Beside them lie test outputs, review diffs and a few notes. Three notes were
   looked up by content: `relay-direct/hs3/measurements.md` is in git; `s2-c8/acceptance-report.md` (a walk of
   Plan 00665 against an earlier tip) and `s2-c8/a3b-handoff.md` are not. The diffs were not looked up.
+
+## The repositories are deleted
+
+All 202 repositories in the six worktrees were deleted by hand, as 194 outermost folders: 58 in
+`guard-read-root-resolution`, `plugin-system-design`, `relay-direct` and `s2-c8`, and 136 in `s2-accept` and
+`guard-certain-roots-r2`. Only the repositories were deleted; the outputs and diffs beside them are left to the reaper.
+
+Notes kept first:
+
+- `s2-c8/acceptance-report.md` and `s2-c8/a3b-handoff.md` are in `subagent-reports/` here, byte-identical.
+- The reports and probes of `s2-accept` and `guard-certain-roots-r2` are filed privately, byte-identical, before the
+  deletion.
+
+The deletion counts as a write, so the reaper keeps each of the six until 60 quiet minutes have passed.
+
+## The six are reaped
+
+16:48Z to 16:51Z, one at a time with `worktree-reap --reap --whole --only <path>`, no test running. Proof for each:
+the tip is in origin/main (c99525cd9). There is still no ref under `refs/reaped/`.
+
+| Worktree                     | Tip            | Scratch entries moved |
+| ---------------------------- | -------------- | --------------------- |
+| `guard-certain-roots-r2`     | `86f5c0f28ec4` | 12                    |
+| `guard-read-root-resolution` | `fc53c32d73a3` | 8                     |
+| `plugin-system-design`       | `b4a1b2232521` | 5                     |
+| `relay-direct`               | `6c1e23389412` | 7                     |
+| `s2-accept`                  | `5180f41d9ca2` | 49                    |
+| `s2-c8`                      | `4399418d3ad6` | 16                    |
+
+The moved entries lie in `untracked/scratch/ttl-24h/` and are removed from 2026-12-25T16:48Z on.
