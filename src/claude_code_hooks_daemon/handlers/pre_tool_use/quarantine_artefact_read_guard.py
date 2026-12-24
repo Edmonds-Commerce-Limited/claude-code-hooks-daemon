@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
+from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.named_file_reads import SegmentReading, read_segment
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
@@ -206,6 +207,21 @@ class _UnplacedOperandsError(Exception):
         self.reason = (
             f"a script or program was handed {named}, which only the running shell can "
             "place, so whether it reaches a quarantined artefact is not known"
+        )
+
+
+class _UnplacedReadError(Exception):
+    """A recursive read whose tree only the running shell can place (GitHub #1075).
+
+    Raised once every placed read is judged and none reaches an artefact; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, word: str, why: str) -> None:
+        super().__init__(word)
+        self.reason = (
+            f"what `{word}` reads, because {why}, so whether it reaches a quarantined "
+            "artefact is not known"
         )
 
 
@@ -356,7 +372,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
-        except (_UnplacedOperandsError, _ScanStoppedError, _UnknownDirectoryError) as doubt:
+        except (
+            _UnplacedOperandsError,
+            _UnplacedReadError,
+            _ScanStoppedError,
+            _UnknownDirectoryError,
+        ) as doubt:
             return _Matched(_NOT_JUDGED_PATTERN, doubt.reason)
         except _LinkWalkFailedClosedError as closed:
             return _give_up(self._effective_globs(), closed.reason, closed.cause)
@@ -647,12 +668,24 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
         # script or program run counts too (GitHub #911): its text is never read.
         unplaced: list[str] = []
-        reads = recursive_search.search_reads(
-            command, cwd, program_operands=True, unplaced=unplaced
-        )
+        unplaced_reads: list[tuple[str, str]] = []
+        # Where the command shows every value of its variables, it is read with each.
+        reads = [
+            read
+            for view in literal_value_views(command) or [command]
+            for read in recursive_search.search_reads(
+                view,
+                cwd,
+                program_operands=True,
+                unplaced=unplaced,
+                unplaced_reads=unplaced_reads,
+            )
+        ]
         if not reads:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
+            if unplaced_reads:
+                raise _UnplacedReadError(*unplaced_reads[0])
             if unknown_directories:
                 raise _UnknownDirectoryError(unknown_directories)
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
@@ -675,6 +708,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if unplaced:
             # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
             raise _UnplacedOperandsError(unplaced)
+        if unplaced_reads:
+            raise _UnplacedReadError(*unplaced_reads[0])
         if unknown_directories:
             raise _UnknownDirectoryError(unknown_directories)
         return None

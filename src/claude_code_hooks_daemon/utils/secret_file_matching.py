@@ -2410,6 +2410,12 @@ _REDIRECTION_CHARS: Final[str] = "<>"
 _SENT_TEXT_FILTERS: Final[frozenset[str]] = _GREP_HEADS | frozenset(
     {"head", "tail", "cut", "tr", "wc"}
 )
+#: ``sort`` or ``uniq`` with only unquoted short options that write no file and run no
+#: program (never ``-o``, ``-T`` or a long option) and with no file operand.
+_PLAIN_SORT_STAGE: Final[re.Pattern[str]] = re.compile(
+    r"sort(?:[ ]+-(?:[bdfghiMnRrsuVz]+|[bdfghiMnRrsuVz]*k[ ]?[0-9][0-9.,bdfghiMnRrV]*|t[,:;.]))*"
+    r"|uniq(?:[ ]+-[cdiuz]+)*"
+)
 _SENT_TEXT_PLACEHOLDER: Final[str] = "SENT_TEXT"
 
 
@@ -2478,13 +2484,18 @@ def _redirects_to_a_file(text: str) -> bool:
 def _only_sent_text_filters_follow(
     region: str, segments: Sequence[tuple[int, int]], position: int
 ) -> bool:
-    """Whether every pipe stage after ``segments[position]`` is a :data:`_SENT_TEXT_FILTERS` head."""
+    """Whether every pipe stage after ``segments[position]`` only passes text on.
+
+    Such a stage is a :data:`_SENT_TEXT_FILTERS` head or a :data:`_PLAIN_SORT_STAGE`.
+    """
     for later in range(position + 1, len(segments)):
         separator = region[segments[later - 1][1] : segments[later][0]]
         if "|" not in separator or "||" in separator:
             return True
-        if segment_command_word(region[segments[later][0] : segments[later][1]]) not in (
-            _SENT_TEXT_FILTERS
+        stage = region[segments[later][0] : segments[later][1]]
+        if (
+            segment_command_word(stage) not in _SENT_TEXT_FILTERS
+            and _PLAIN_SORT_STAGE.fullmatch(stage.strip()) is None
         ):
             return False
     return True
@@ -5251,6 +5262,19 @@ def find_protected_mention_strict(
     :class:`TimeoutError` is raised, never an answer from a check that did not
     finish.
     """
+    found = find_protected_mention_strict_detail(command, patterns, cwd, index, deadline=deadline)
+    return None if found is None else found[0]
+
+
+def find_protected_mention_strict_detail(
+    command: str,
+    patterns: tuple[str, ...],
+    cwd: str | None = None,
+    index: "ProtectedFileIndex | None" = None,
+    *,
+    deadline: float | None = None,
+) -> tuple[str, str] | None:
+    """:func:`find_protected_mention_strict`, with the word of ``command`` that matched."""
     if not command or not patterns:
         return None
     if deadline is None:
@@ -5264,7 +5288,7 @@ def _find_protected_mention_strict(
     patterns: tuple[str, ...],
     cwd: str | None,
     index: "ProtectedFileIndex | None",
-) -> str | None:
+) -> tuple[str, str] | None:
     """:func:`find_protected_mention_strict` within whatever deadline is bound."""
     check_evaluation_deadline()
     project_root = resolve_project_root()
@@ -5276,7 +5300,7 @@ def _find_protected_mention_strict(
         for form in _normalised_token_forms(token):
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
-                return matched
+                return matched, token
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():
         return _strict_link_mention(command, tokens, patterns, project_root, cwd, index)
@@ -5289,7 +5313,7 @@ def _strict_link_mention(
     project_root: str | None,
     cwd: str | None,
     index: "ProtectedFileIndex | None",
-) -> str | None:
+) -> tuple[str, str] | None:
     """:func:`find_protected_mention_strict` past the spellings: what each word reaches."""
     unquoted = mask_quoted(command, keep_double=False)
     expandable = unexpanded_globs_masked(command)
@@ -5307,7 +5331,7 @@ def _strict_link_mention(
             if index is not None and has_glob_character and _is_glob_shaped(form):
                 match = index.glob_matches(form, bases, default_expansion=default_globs())
                 if match is not None:
-                    return match
+                    return match, token
         matched = _link_mention(token, bases, patterns, project_root)
         if matched is None and globbed:
             # Ledger 00474 N710: a glob in any part reaches what each match reaches.
@@ -5315,7 +5339,7 @@ def _strict_link_mention(
                 token, bases, patterns, project_root, default_semantics=default_globs()
             )
         if matched is not None:
-            return matched
+            return matched, token
     return None
 
 
@@ -6722,7 +6746,7 @@ def expand_word_glob(
             reason="a globbed word whose expansion cannot finish is judged as reaching a link (fail closed)",
             level=logging.DEBUG,
         )
-        return stopped([], str(stop))
+        return stopped([], f"{stop} (`{pattern}`)")
     return finished([reached.path for reached in current if reached.via_link])
 
 

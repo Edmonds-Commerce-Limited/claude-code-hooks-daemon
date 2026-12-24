@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanWithCauseError,
     ReadRootDeadlineError,
     ShellPlacedRootError,
+    UncertainProgramOperandError,
     UncertainReadRootError,
     fails_closed,
 )
@@ -99,16 +100,13 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     expand_braces,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    UnplaceableSubstitutionError,
     iter_shell_words,
     peel_command_wrappers,
     split_unquoted_spans,
+    substitution_inner_spans,
 )
 from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
-from claude_code_hooks_daemon.utils.unknown_output_names import (
-    is_unknown_output,
-    root_without_output,
-    unknown_output_names,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -139,10 +137,10 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 _unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
     contextvars.ContextVar("unplaced_program_operands", default=None)
 )
-# The variables that hold only what a command prints, and where a root that is one of them
-# is set aside (GitHub #965): a doubt the caller warns on. With none, such a root raises.
-_unknown_output_roots: Final[contextvars.ContextVar[tuple[frozenset[str], list[str]] | None]] = (
-    contextvars.ContextVar("unknown_output_roots", default=None)
+# Where a read only the running shell can place is set aside, as its word and why it could
+# not be placed (GitHub #1075): a doubt the caller warns on. With no list, it raises.
+_unplaced_reads: Final[contextvars.ContextVar[list[tuple[str, str]] | None]] = (
+    contextvars.ContextVar("unplaced_reads", default=None)
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
@@ -720,7 +718,7 @@ def search_reads(
     *,
     program_operands: bool = False,
     unplaced: list[str] | None = None,
-    unknown_roots: list[str] | None = None,
+    unplaced_reads: list[tuple[str, str]] | None = None,
 ) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
@@ -733,20 +731,17 @@ def search_reads(
     (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
     text is never read, so a directory it is handed may be searched. A program operand only
     the running shell can place is appended to ``unplaced`` when a list is given (GitHub
-    #988), so the caller can warn on the doubt; with none it raises. A root that only
-    holds what a command prints (:func:`unknown_output_names`) is appended to
-    ``unknown_roots`` in the same way (GitHub #965).
+    #988), so the caller can warn on the doubt; with none it raises. With a list for
+    ``unplaced_reads``, any root or statement that cannot be placed is appended to it, as
+    its word and the reason, and the rest of the command is still read (GitHub #1075).
     """
-    unknown = None
-    if unknown_roots is not None and (names := unknown_output_names(command)):
-        unknown = (names, unknown_roots)
-    unknown_reset = _unknown_output_roots.set(unknown)
+    reads_reset = _unplaced_reads.set(unplaced_reads)
     operands_reset = _program_operands_read.set(program_operands)
     unplaced_reset = _unplaced_program_operands.set(unplaced)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
-        _unknown_output_roots.reset(unknown_reset)
+        _unplaced_reads.reset(reads_reset)
         _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
@@ -761,6 +756,11 @@ def _operand_bound_search_reads(command: str, cwd: str | None) -> list[Read]:
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
     pwd_reset = _unmoved_pwd.set(_hook_pwd(command, cwd))
+    followed_reset = _pwd_followed.set(
+        cwd is not None
+        and _SHELL_SAFE_PATH.fullmatch(cwd) is not None
+        and _PWD_REBINDERS.search(command) is None
+    )
     home_reset = _home_rebound.set(_HOME_REBINDING.search(command) is not None)
     tracker = _SearchCwds(
         cwd,
@@ -775,6 +775,7 @@ def _operand_bound_search_reads(command: str, cwd: str | None) -> list[Read]:
             reads = list(dict.fromkeys(_reads(command, bases, 0, tracker)))
     finally:
         _home_rebound.reset(home_reset)
+        _pwd_followed.reset(followed_reset)
         _unmoved_pwd.reset(pwd_reset)
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
@@ -1031,7 +1032,37 @@ def _unwrapped(segment: str) -> tuple[str, int, int]:
 
 
 def _substitution_bodies(segment: str) -> list[str]:
-    """The command text inside a ``$( )`` or backtick pair a segment holds whole (quoted)."""
+    """The command text inside each outermost ``$( )`` or backtick pair of a segment.
+
+    Each one is a command of its own (#1075). Where one cannot be placed, or stands in
+    single quotes that another shell may still read, the widest text is read as well.
+    """
+    if not any(opener in segment for opener, _ in _QUOTED_SUBSTITUTION):
+        return []
+    try:
+        spans = substitution_inner_spans(segment)
+    except UnplaceableSubstitutionError:
+        return _widest_substitution_bodies(segment)
+    ticks = {edge for start, end in spans if segment[start - 1] == "`" for edge in (start - 1, end)}
+    dollars = {start - 2 for start, _ in spans if segment.startswith("$(", start - 2)}
+    bodies: list[str] = []
+    past = 0
+    for start, end in sorted(spans):
+        if start >= past and (start - 1 in ticks or start - 2 in dollars):
+            bodies.append(segment[start:end])
+            past = end
+    if ticks != _found_at(segment, "`") or dollars != _found_at(segment, "$("):
+        bodies.extend(_widest_substitution_bodies(segment))
+    return [body for body in dict.fromkeys(bodies) if " " in body]
+
+
+def _found_at(text: str, mark: str) -> set[int]:
+    """Every offset at which ``mark`` stands in ``text``."""
+    return {found.start() for found in re.finditer(re.escape(mark), text)}
+
+
+def _widest_substitution_bodies(segment: str) -> list[str]:
+    """The text from the first opener to the last closer: too much where there are several."""
     bodies: list[str] = []
     for opener, closer in _QUOTED_SUBSTITUTION:
         start = segment.find(opener)
@@ -1424,9 +1455,9 @@ def _ansi_c_decoded(segment: str) -> str | None:
     """``segment`` with each ``$'...'`` replaced by a single-quoted word of its decoded text.
 
     One linear scan that follows quoting: ``$'`` is decoded only outside quotes.
-    None where the text cannot be decoded exactly: locale quoting (``$"..."``),
-    a Unicode or control escape, a NUL (bash cuts the word there), or an
-    unclosed quote.
+    Locale quoting (``$"..."``) is read as double quotes, which it is with no message
+    catalogue. None where the text cannot be decoded exactly: a Unicode or control
+    escape, a NUL (bash cuts the word there), or an unclosed quote.
     """
     out: list[str] = []
     index, length = 0, len(segment)
@@ -1441,8 +1472,11 @@ def _ansi_c_decoded(segment: str) -> str | None:
                 return None
             out.append(segment[index:close])
             index = close
+        elif segment.startswith("$$", index):
+            out.append("$$")  # the process id: what follows is quoted as usual
+            index += 2
         elif segment.startswith('$"', index):
-            return None
+            index += 1  # a text no catalogue translates is the double-quoted one
         elif segment.startswith("$'", index):
             decoded = _ansi_c_body(segment, index + 2)
             if decoded is None:
@@ -1632,6 +1666,11 @@ def _physical_after_shopt(arguments: list[str], physical_possible: bool) -> bool
     return physical_possible
 
 
+#: The operand of `cd` that means the directory the shell was in before, and the tilde for it.
+_PREVIOUS_DIRECTORY: Final[str] = "-"
+_PREVIOUS_DIRECTORY_TILDE: Final[str] = "~-"
+
+
 def _directory_change(
     words: list[str], start: int, current: tuple[str, ...], cwds: "_SearchCwds"
 ) -> tuple[str, ...]:
@@ -1639,7 +1678,7 @@ def _directory_change(
     if _pushd_refused(words, start):
         return current
     operands = _operands(words[start:])
-    if not operands or operands[0] == "-":
+    if not operands or operands[0] == _PREVIOUS_DIRECTORY:
         return cwds.indeterminate()
     spelled = words[start:]
     while spelled and spelled[0].startswith("-"):
@@ -1741,8 +1780,8 @@ class _SearchCwds:
     aliases: dict[str, str] = field(default_factory=dict)
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
-    # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH, a
-    # `~` after HOME is reassigned): a later reader is denied naming it.
+    # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH or to
+    # an unknown variable, a `~` after HOME is reassigned): a later reader is a doubt naming it.
     unplaceable: str | None = None
 
     def indeterminate(self) -> tuple[str, ...]:
@@ -1805,6 +1844,10 @@ class _SearchCwds:
         ]
         result = tuple(dict.fromkeys(path for _base, path in placed if path is not None))
         if not result:
+            if _EXPANSION_MARK.search(target):
+                # Only the running shell knows the folder (GitHub #1075): a later reader of a
+                # relative root is a doubt, never a read of a stand-in for it.
+                self.unplaceable = target
             return self.indeterminate()
         self.targets.extend(result)
         # A cd to what is not a directory fails, and a command after `;` or `||`
@@ -1991,6 +2034,13 @@ def _stdin_source(previous: str | None, previous_source: str | None) -> str | No
     return previous_source
 
 
+def _plain_statements(text: str) -> list[str] | None:
+    """The statements of ``text`` when none holds an expansion, a group or a pipe; else None."""
+    if _EXPANSION_MARK.search(text) or any(char in text for char in "(){}|&"):
+        return None
+    return [statement for statement, _piped in command_segments(text)]
+
+
 def _segment_state(
     segment: str, fed_by: tuple[str, ...] | None, current: tuple[str, ...], tracker: _SearchCwds
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
@@ -1999,6 +2049,8 @@ def _segment_state(
     A stage that is not a ``find`` passes the producer's roots on
     (``find d | sort | xargs cat``).
     """
+    if _DECODED_QUOTING.search(segment):
+        segment = _ansi_c_decoded(segment) or segment
     words = _command_words(segment)
     if not words:
         return fed_by, current
@@ -2011,10 +2063,15 @@ def _segment_state(
     if head in _DIRECTORY_CHANGERS:
         # The shell may have moved: a later `$PWD` may differ from the hook cwd.
         _unmoved_pwd.set(None)
-        # A `cd ~-` (a tilde the hook cannot place) loses the directory: every later read fails closed.
+        # A `cd ~-` (a tilde the hook cannot place) loses the directory.
         tracker.lost = tracker.lost or any(unknown_tilde(word) for word in words[1:])
         operands = _operands(words[1:])
-        if operands and _home_tilde(operands[0]) and _home_rebound.get():
+        if operands and (
+            operands[0] == _PREVIOUS_DIRECTORY
+            or operands[0].partition("/")[0] == _PREVIOUS_DIRECTORY_TILDE
+            or (_home_tilde(operands[0]) and _home_rebound.get())
+        ):
+            # The previous directory is known to the running shell only, as `$D` is.
             tracker.unplaceable = operands[0]
         elif (
             operands and posixpath.isabs(operands[0]) and not _UNPLACEABLE_ROOT.search(operands[0])
@@ -2025,6 +2082,10 @@ def _segment_state(
             # Every later read is judged over every indexed file: the move is not followed.
             return fed_by, current
         return fed_by, _directory_change(words, 1, current, tracker)
+    if head == _EVAL:
+        for statement in _plain_statements(" ".join(words[1:])) or ():
+            _fed, current = _segment_state(statement, None, current, tracker)
+        return fed_by, current
     if head == _ALIAS:
         for word in words[1:]:
             name, equals, value = word.partition("=")
@@ -2103,6 +2164,14 @@ def _before_background(words: list[str]) -> list[str]:
     return words[: words.index(_BACKGROUND)] if _BACKGROUND in words else words
 
 
+def _set_aside(doubt: UncertainReadRootError) -> None:
+    """Keep ``doubt`` for the caller to warn on, or raise it where no list is bound for it."""
+    unplaced = _unplaced_reads.get()
+    if unplaced is None:
+        raise doubt
+    unplaced.append((doubt.token, str(doubt)))
+
+
 def _segment_reads(
     segment: str,
     piped_in: bool,
@@ -2111,11 +2180,27 @@ def _segment_reads(
     depth: int,
     tracker: _SearchCwds,
 ) -> Iterator[Read]:
-    """The trees the one command of ``segment`` reads, from each of ``current``."""
+    """The trees the one command of ``segment`` reads, from each of ``current``.
+
+    With a list bound for them, what cannot be placed is set aside there, so the
+    statements around it are still judged (GitHub #1075).
+    """
+    if _DECODED_QUOTING.search(segment):
+        segment = _ansi_c_decoded(segment) or segment
     pieces = _process_substitution_pieces.set(_pieces_of_process_substitutions(segment))
     raw = _raw_segment.set(segment)
     try:
         yield from _command_reads(segment, piped_in, fed_by, current, depth, tracker)
+    except (ReadRootDeadlineError, UncertainProgramOperandError):
+        raise
+    except UncertainReadRootError as exc:
+        _set_aside(exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason="the caller warns on what it was handed; the statements after it are still judged",
+            level=logging.INFO,
+        )
     finally:
         _raw_segment.reset(raw)
         _process_substitution_pieces.reset(pieces)
@@ -2187,6 +2272,7 @@ def _command_reads(
         here = ()
     if (
         tracker.computed_links
+        and tracker.unplaceable is None
         and not placed_only
         and head not in _DIRECTORY_CHANGERS
         and _reads_files(words, head)
@@ -2197,9 +2283,14 @@ def _command_reads(
             yield Read(link, view=TreeView.ALL)
     if tracker.unplaceable is not None and head not in _DIRECTORY_CHANGERS:
         if _reads_files(words, head):
-            raise UncertainReadRootError(
-                tracker.unplaceable, "a reader runs after a move the guard cannot place"
+            _set_aside(
+                UncertainReadRootError(
+                    tracker.unplaceable, "a reader runs after a move the guard cannot place"
+                )
             )
+            # An absolute root does not depend on the move, so it is still judged.
+            placed_only = True
+            here = ()
     if (
         tracker.lost
         and not placed_only
@@ -2233,6 +2324,7 @@ def _command_reads(
         substituted = _substituted_script(segment, body_flag.text, body_flag.invocation)
         if substituted is None or _DECODED_QUOTING.search(segment):
             # A decoded segment is split again below, which would lose the text found here.
+            yield from _reads(body_flag.text, here, depth + 1, tracker)
             raise UncertainReadRootError(
                 body_flag.invocation, "a -c body the outer shell expands before a shell runs it"
             )
@@ -2252,6 +2344,7 @@ def _command_reads(
         argument = words[1] if len(words) == 2 else None
         substituted = _substituted_script(segment, argument, _EVAL)
         if substituted is None:
+            yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
             raise UncertainReadRootError(
                 _EVAL, "eval text the outer shell expands before eval runs it"
             )
@@ -2292,8 +2385,10 @@ def _command_reads(
     elif head == _EVAL:
         evaluated = " ".join(words[1:])
         yield from _reads(evaluated, here, depth + 1, tracker)
-        # eval runs in this shell: a move inside it leaves later readers unplaceable.
-        _note_sourced_state(_EVAL, evaluated, tracker)
+        # eval runs in this shell: a move inside it that is not followed leaves later
+        # readers unplaceable.
+        if _plain_statements(evaluated) is None:
+            _note_sourced_state(_EVAL, evaluated, tracker)
     elif head in _FIND_COMMANDS:
         if _find_execs_a_reader(words):
             # find hands each link it lists to its command, which may follow it
@@ -2441,12 +2536,13 @@ def _shell_body_reads(
     """The trees a nested shell's body reads, started in the mode the shell's options set.
 
     A shell that may run a startup file first (which can set any option or move
-    anywhere) has no body read placed: a body the plain-shell judgement finds a
-    tree read in is not placeable. A body with no tree read is judged exactly as a
+    anywhere) may read other trees than its body shows: a body the plain-shell
+    judgement finds a tree read in is judged as shown, and is a doubt too. A body
+    with no tree read is judged exactly as a
     plain ``-c`` body is. The mode the options set lasts for the body only: the
     shell is a child process.
     """
-    _refuse_a_handed_reader(body)
+    yield from _handed_command_reads(body, here, depth, tracker)
     outer = tracker.physical_possible
     if body.physical is not None:
         tracker.physical_possible = body.physical
@@ -2460,8 +2556,10 @@ def _shell_body_reads(
     finally:
         tracker.physical_possible = outer
     if reads and (body.startup_files or tracker.startup_environment):
-        raise UncertainReadRootError(
-            body.invocation, "a shell that may run a startup file reads a tree"
+        _set_aside(
+            UncertainReadRootError(
+                body.invocation, "a shell that may run a startup file reads a tree"
+            )
         )
     yield from reads
 
@@ -2529,32 +2627,38 @@ _POSITIONAL_SHIFT: Final[re.Pattern[str]] = re.compile(
 #: A handed word that is a statement on its own line and nothing more: no quoting, escape,
 #: expansion, redirection, operator, group or comment that could reach the next line.
 _PLAIN_HANDED_WORD: Final[re.Pattern[str]] = re.compile(r"[\w ./:=,+%@^~*?\[\]-]*")
-#: Past this many handed words, a body that may shift them is denied rather than judged
-#: from every position (each position costs a judgement of the words after it).
+#: Past this many handed words, a body that may shift them is judged from its first two
+#: positions only (each position costs a judgement of the words after it).
 _HANDED_WORDS_CAP: Final[int] = 256
 
 
-def _refuse_a_handed_reader(body: _ShellBody) -> None:
-    """Raise when a body that runs its handed words as a command could be handed a reader.
+def _handed_command_reads(
+    body: _ShellBody, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Iterator[Read]:
+    """What the words handed to a body read when it runs them as a command: also a doubt.
 
     ``bash -c '"$@"' _ grep -r x d`` runs the words after ``$0``. A body that only
     names ``$0``, ``$1``, ``$@`` or ``$*`` runs them from the first or second
     position, so those two runs and each word on its own (``for w; do eval "$w"``)
     are judged: linear in the words. A body that may shift them is judged from
-    every position, up to :data:`_HANDED_WORDS_CAP` words, past which it is denied.
+    every position, up to :data:`_HANDED_WORDS_CAP` words. Which words the body really
+    runs is not worked out, so a reader among them is set aside besides.
     The evaluation deadline is checked before each judgement.
     """
     arguments = body.arguments
     if not arguments or not _POSITIONAL.search(body.text):
         return
+    starts = range(min(len(arguments), 2))
     if _POSITIONAL_SHIFT.search(body.text):
         if len(arguments) > _HANDED_WORDS_CAP:
-            raise UncertainReadRootError(
-                body.invocation, "a shell handed too many words to judge from every position"
+            _set_aside(
+                UncertainReadRootError(
+                    body.invocation,
+                    "a shell handed too many words to judge from every position",
+                )
             )
-        starts = range(len(arguments))
-    else:
-        starts = range(min(len(arguments), 2))
+        else:
+            starts = range(len(arguments))
     evaluation = _current_evaluation()
     runs = (" ".join(arguments[start:]) for start in starts)
     distinct = list(dict.fromkeys(arguments))
@@ -2567,9 +2671,12 @@ def _refuse_a_handed_reader(body: _ShellBody) -> None:
     for text in itertools.chain(runs, together, alone):
         evaluation.check_deadline(body.invocation)
         if _could_read(text):
-            raise UncertainReadRootError(
-                body.invocation, "a shell runs the words it is handed as a command"
+            _set_aside(
+                UncertainReadRootError(
+                    body.invocation, "a shell runs the words it is handed as a command"
+                )
             )
+            yield from _reads(text, here, depth + 1, tracker)
 
 
 # --- A link made earlier in the same command (Plan 00613 F-BYPS F5) ------------------------------
@@ -3453,39 +3560,50 @@ def _relocated_git_grep_reads(
     placed (an expansion, ``--git-dir``, ``core.worktree``, a relocating
     environment variable) fails closed: every indexed file is read.
     """
-    _refuse_git_parent_through_link(words, cwd)
+    behind_link = _git_directory_behind_link(words, cwd)
     placement = git_placement(words, cwd)
     if placement.unplaceable or relocating_env:
         yield Read(_EVERYTHING, view=TreeView.ALL)
+        return
+    if behind_link is not None:
+        yield from _git_grep_reads(words[start:], scan, behind_link, foreign=True)
         return
     yield from _git_grep_reads(words[start:], scan, placement.directory, foreign=placement.foreign)
     for tree in placement.work_trees:
         yield Read(tree, view=TreeView.ALL)
 
 
-def _refuse_git_parent_through_link(words: list[str], cwd: str | None) -> None:
-    """Raise when a ``-C``/``--work-tree`` value's ``..`` steps out of a link.
+def _git_directory_behind_link(words: list[str], cwd: str | None) -> str | None:
+    """Where the ``-C`` options leave git when a ``..`` in one steps out of a link, else None.
 
     :func:`git_placement` places each value lexically, as a logical ``cd`` does:
     ``-C a/link/..`` names the link's parent. git's own chdir steps out of the
-    link's TARGET instead, so where the two differ the search is not placed.
+    link's TARGET instead. A ``--work-tree`` that does so is not placed.
     """
     git_index = _running_git_index(words)
     if git_index is None:
-        return
+        return None
     here = cwd
+    behind_link = False
     for option, value in _git_global_options(words, git_index):
         name = option.partition("=")[0]
         if name not in (_GIT_DASH_C, _GIT_WORK_TREE):
             continue
+        physical = _physical_place(value, here)
         if _PARENT in value.split("/"):
             for base in dict.fromkeys((here, cwd)):
                 lexical = _place(value, base)
-                physical = _physical_place(value, base)
-                if lexical is not None and os.path.realpath(lexical) != physical:
-                    raise UncertainReadRootError(value, "a git directory whose `..` follows a link")
+                if lexical is not None and os.path.realpath(lexical) != _physical_place(
+                    value, base
+                ):
+                    if name == _GIT_WORK_TREE or physical is None:
+                        raise UncertainReadRootError(
+                            value, "a git directory whose `..` follows a link"
+                        )
+                    behind_link = True
         if name == _GIT_DASH_C and value:
-            here = _place(value, here)
+            here = physical
+    return here if behind_link else None
 
 
 def _git_grep_reads(
@@ -3518,16 +3636,9 @@ def _git_grep_reads(
         if _EXPANSION_MARK.search(word):
             # A pathspec (or a path that may be one) only the running shell can place.
             raise UncertainReadRootError(word, "a git grep path only the running shell can place")
-    climbing = next((word for word in named if _PARENT in word.split("/")), None)
-    if (
-        climbing is not None
-        and cwd is not None
-        and os.path.realpath(cwd) != posixpath.normpath(cwd)
-    ):
+    if cwd is not None and any(_PARENT in word.split("/") for word in named):
         # git runs from where the directory's links really lead, and resolves `..` from there.
-        raise UncertainReadRootError(
-            climbing, "a git pathspec that climbs from a directory reached through a link"
-        )
+        cwd = os.path.realpath(cwd)
     if _END_OF_OPTIONS in arguments:
         candidates = named
     else:
@@ -3879,7 +3990,11 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
     """
     head = posixpath.basename(words[0])
     arguments = words[1:]
-    if head in _DIFF_COMMANDS or head in _ARCHIVE_COMMANDS:
+    if head in _DIFF_COMMANDS:
+        # The value is a pattern of names to leave out, never a path that is read.
+        excluded = _EXCLUDE_OPTION + "="
+        return tuple(_path_operands([word for word in arguments if not word.startswith(excluded)]))
+    if head in _ARCHIVE_COMMANDS:
         return tuple(_path_operands(arguments))
     if head in _TAR_COMMANDS:
         if _tar_reads_only_its_archive(arguments):
@@ -3929,6 +4044,8 @@ def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
     operands are still judged. Any other failure (an extended glob, a dot glob, a rebound
     tilde, a ``/proc/self`` view, the search deadline) raises as before.
     """
+    # With no list for doubts bound, a word this module cannot model raises here.
+    unlisted = _unplaced_reads.set(None)
     try:
         return list(_reads_from_each((operand,), bases))
     except ShellPlacedRootError:
@@ -3937,6 +4054,12 @@ def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
             raise
         unplaced.append(operand)
         return []
+    except ReadRootDeadlineError:
+        raise
+    except UncertainReadRootError as exc:
+        raise UncertainProgramOperandError(exc.token, str(exc)) from exc
+    finally:
+        _unplaced_reads.reset(unlisted)
 
 
 def _without_output_redirections(arguments: list[str]) -> list[str]:
@@ -4473,10 +4596,9 @@ def _reads_of_roots(
     if unlistable:
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
         return
-    for root in roots:
-        _check_any_deadline(root)
-        _require_placeable_root(root, spelled_as.get(root, root), single_files)
-    roots = (*roots, *_roots_without_output(roots))
+    roots = tuple(
+        root for root in roots if _is_placeable_root(root, spelled_as.get(root, root), single_files)
+    )
     if any(unknown_tilde(root) for root in roots):
         # `~-`/`~N` is a real directory this hook cannot see: judge every indexed file.
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
@@ -4505,13 +4627,25 @@ def _reads_of_roots(
             )
 
 
-def _roots_without_output(roots: Sequence[str]) -> list[str]:
-    """Where each root set aside as a tool's folder leads when the tool prints nothing (#965)."""
-    unknown = _unknown_output_roots.get()
-    if unknown is None:
-        return []
-    below = [root_without_output(root) for root in roots if is_unknown_output(root, unknown[0])]
-    return [root for root in below if root is not None]
+#: A root whose expansion is a plain variable, whatever stands around it.
+_VARIABLE_ROOT: Final[re.Pattern[str]] = re.compile(r"\$(?:[A-Za-z_]|\{[A-Za-z_])")
+
+
+def _is_placeable_root(root: str, spelled: str, single_files: frozenset[str]) -> bool:
+    """Whether ``root`` can be placed; one that cannot is set aside where a list is bound."""
+    _check_any_deadline(root)
+    try:
+        _require_placeable_root(root, spelled, single_files)
+    except UncertainReadRootError as exc:
+        _set_aside(exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason="the caller warns on what it was handed; the roots beside it are still judged",
+            level=logging.INFO,
+        )
+        return False
+    return True
 
 
 def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str]) -> None:
@@ -4548,11 +4682,9 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
     if _EXPANSION_ROOT.search(root) and spelled not in single_files:
-        unknown = _unknown_output_roots.get()
-        if unknown is not None and is_unknown_output(root, unknown[0]):
-            unknown[1].append(root)
-            return
-        raise ShellPlacedRootError(root, "a root only the running shell can place")
+        if _VARIABLE_ROOT.search(root):
+            raise ShellPlacedRootError(root, "it is a variable root whose value is unknown")
+        raise ShellPlacedRootError(root, "only the running shell can place it")
 
 
 #: The raw text of the segment being judged, so a split word can be traced to its quoting.
@@ -4794,7 +4926,8 @@ def _scanned_process_substitutions(segment: str) -> list[tuple[int, int]] | None
             index = close
             continue
         if char == "#" and (index == 0 or segment[index - 1] in " \t;&|("):
-            return None
+            # The rest of the line is a comment; inside a group it may hide the closer.
+            return None if depth else spans
         if depth == 0 and segment.startswith(_PROCESS_SUBSTITUTION_OPENERS, index):
             start, depth, index = index, 1, index + 2
             continue
@@ -4857,6 +4990,12 @@ _BRACKET_CLASS_MARKERS: Final[tuple[str, ...]] = ("[:", "[.", "[=")
 _unmoved_pwd: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_unmoved_pwd", default=None
 )
+#: Whether ``$PWD`` still names the directory the search is in once the shell has moved.
+_pwd_followed: contextvars.ContextVar[bool] = contextvars.ContextVar("_pwd_followed", default=False)
+#: What may give ``PWD`` a value of the command's own, or run a word somewhere else.
+_PWD_REBINDERS: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:env|sudo|chdir)\b|--chdir|(?<![${])\bPWD\b"
+)
 #: Any word that may move the shell or rebind ``PWD``: ``$PWD`` is then not placed.
 _PWD_MOVERS: Final[re.Pattern[str]] = re.compile(
     r"\b(?:cd|pushd|popd|chdir|env|sudo)\b|--chdir|(?<![${])\bPWD\b"
@@ -4875,9 +5014,11 @@ def _hook_pwd(command: str, cwd: str | None) -> str | None:
 
 
 def _pwd_placed(root: str) -> str:
-    """``root`` with a leading ``$PWD`` replaced by the hook cwd, while no move preceded it."""
+    """``root`` with a leading ``$PWD`` replaced: by the hook cwd, or by ``.`` after a move."""
     pwd = _unmoved_pwd.get()
     match = _PWD_PREFIX.match(root)
+    if match is not None and pwd is None and _pwd_followed.get():
+        return "." + root[match.end() :]
     if pwd is None or match is None:
         return root
     return pwd + root[match.end() :]
