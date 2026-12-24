@@ -77,9 +77,8 @@ _CORRUPT: Final[str] = "the project link index is corrupt"
 _UNCLASSIFIED: Final[str] = "the project link index holds a link whose target cannot be told"
 _UNLISTED: Final[str] = "the project link index holds a directory that cannot be listed"
 
-#: The stops that are only time or size (GitHub #958): the secret guard warns on them.
-#: The rest (an unreadable root, a corrupt index, an unknown link target, an
-#: unlistable directory) say something is unknown about the tree itself.
+#: The stops that are only time or size (GitHub #958). The rest say something is unknown
+#: about the tree itself.
 BUDGET_STOP_REASONS: Final[frozenset[str]] = frozenset({_OVERFLOWED, _STALE, _DEADLINE})
 
 _Identity = tuple[int, int, int]
@@ -258,7 +257,7 @@ class LinkIndex:
         directory_links: list[str] = []
         links: list[str] = []
         unclassified = False
-        unlisted = False
+        unlisted: str | None = None
         relisted = 0
         seen: dict[str, _Listing] = {}
         queue: deque[str] = deque([self.root])
@@ -310,7 +309,8 @@ class LinkIndex:
                 holding.append(path)
             # What lies under a directory that cannot be listed is unknown, and bash
             # can still move through it (Plan 00623 review): the result is stopped.
-            unlisted = unlisted or current.unlistable
+            if current.unlistable and unlisted is None:
+                unlisted = path
             links.extend(current.links)
             for link in current.links:
                 kind = _link_kind(link)
@@ -321,8 +321,8 @@ class LinkIndex:
             queue.extend(current.children)
         self._listings = seen
         result = LinkScanResult(tuple(holding), tuple(directory_links), tuple(links))
-        if unlisted:
-            return stopped(result, _UNLISTED)
+        if unlisted is not None:
+            return stopped(result, f"{_UNLISTED}: `{unlisted}`")
         return stopped(result, _UNCLASSIFIED) if unclassified else finished(result)
 
     def age_for_tests(self, *, seconds: float) -> None:

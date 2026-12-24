@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
+from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import (
     ExemptHook,
@@ -75,7 +76,6 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     fails_closed,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
-    BUDGET_SCAN_STOPS,
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
     LINK_DIRECTORY_CAP,
@@ -99,6 +99,10 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     split_unquoted_spans,
 )
 from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
+from claude_code_hooks_daemon.utils.unknown_output_names import (
+    is_unknown_output,
+    unknown_output_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +132,11 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 # doubt, not a reach, so the caller warns on it. With no list, such an operand raises.
 _unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
     contextvars.ContextVar("unplaced_program_operands", default=None)
+)
+# The variables that hold only what a command prints, and where a root that is one of them
+# is set aside (GitHub #965): a doubt the caller warns on. With none, such a root raises.
+_unknown_output_roots: Final[contextvars.ContextVar[tuple[frozenset[str], list[str]] | None]] = (
+    contextvars.ContextVar("unknown_output_roots", default=None)
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
@@ -702,6 +711,7 @@ def search_reads(
     *,
     program_operands: bool = False,
     unplaced: list[str] | None = None,
+    unknown_roots: list[str] | None = None,
 ) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
@@ -714,13 +724,20 @@ def search_reads(
     (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
     text is never read, so a directory it is handed may be searched. A program operand only
     the running shell can place is appended to ``unplaced`` when a list is given (GitHub
-    #988), so the caller can warn on the doubt; with none it raises.
+    #988), so the caller can warn on the doubt; with none it raises. A root that only
+    holds what a command prints (:func:`unknown_output_names`) is appended to
+    ``unknown_roots`` in the same way (GitHub #965).
     """
+    unknown = None
+    if unknown_roots is not None and (names := unknown_output_names(command)):
+        unknown = (names, unknown_roots)
+    unknown_reset = _unknown_output_roots.set(unknown)
     operands_reset = _program_operands_read.set(program_operands)
     unplaced_reset = _unplaced_program_operands.set(unplaced)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
+        _unknown_output_roots.reset(unknown_reset)
         _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
@@ -2127,10 +2144,10 @@ def _command_reads(
         # Review D2: the reader may run from a directory the unfinished scan never reached.
         detail = "a computed directory change's link scan stopped before it finished"
         causes = tracker.unscanned_causes
-        if not (causes and all(cause in BUDGET_SCAN_STOPS for cause in causes)):
+        if not causes:
             raise IncompleteScanError(detail)
-        # GitHub #958: a scan stopped on time or size only is the guard unable to judge
-        # where this reader runs, so its relative roots and the stand-in roots for them
+        # GitHub #958, #965: a stopped scan is the guard unable to judge where this
+        # reader runs, so its relative roots and the stand-in roots for them
         # are left to the advisory. An absolute root does not depend on the move and is
         # still found, so a read of a protected tree is judged (guard-branch review).
         if tracker.budget_stop is None:
@@ -2403,7 +2420,12 @@ def _shell_body_reads(
     if body.physical is not None:
         tracker.physical_possible = body.physical
     try:
-        reads = list(_reads(body.text, here, depth + 1, tracker))
+        # GitHub #965: a body that shows every value of its own variables is read with each.
+        reads = [
+            read
+            for text in literal_value_views(body.text) or [body.text]
+            for read in _reads(text, here, depth + 1, tracker)
+        ]
     finally:
         tracker.physical_possible = outer
     if reads and (body.startup_files or tracker.startup_environment):
@@ -4432,6 +4454,10 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
     if _EXPANSION_ROOT.search(root) and spelled not in single_files:
+        unknown = _unknown_output_roots.get()
+        if unknown is not None and is_unknown_output(root, unknown[0]):
+            unknown[1].append(root)
+            return
         raise ShellPlacedRootError(root, "a root only the running shell can place")
 
 

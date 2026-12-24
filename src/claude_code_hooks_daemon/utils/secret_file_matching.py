@@ -6777,11 +6777,13 @@ _SCAN_UNLISTED: Final[str] = "the project link scan met a directory it cannot li
 #: Why a walk marked itself unscanned without a scan stopping.
 _MOVES_PAST_CAP: Final[str] = "the directories a move could land in passed their cap"
 _CDPATH_UNEXPANDED: Final[str] = "a CDPATH entry is only known to the shell"
-#: The unscanned causes that are only time or size (GitHub #958): the guard warns on them.
-BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
+#: The unscanned causes that are only time or size (GitHub #958).
+_BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
     _SCAN_PAST_CAP,
     _MOVES_PAST_CAP,
 }
+#: Why a word past the directory cap cannot be placed when a directory refuses its listing.
+_DIRECTORY_UNLISTED: Final[str] = "the directory `{directory}` cannot be listed"
 
 
 def scan_project_links(root: str) -> Bounded[LinkScan]:
@@ -6894,7 +6896,7 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
     queue = [os.path.normpath(root)]
     visited = 0
     unclassified = False
-    unlisted = False
+    unlisted: str | None = None
     while queue and visited < LINK_SCAN_DIRECTORY_CAP:
         directory = queue.pop(0)
         visited += 1
@@ -6930,7 +6932,7 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
             has_link = True
             # What lies under it is unknown too: bash can move through a directory
             # it cannot list, so the scan did not reach everything (Plan 00623 review).
-            unlisted = True
+            unlisted = unlisted or directory
         if has_link:
             holding.append(directory)
     kept_links = tuple(directory_links[:LINK_SCAN_DIRECTORY_CAP])
@@ -6940,8 +6942,8 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
     )
     if queue or len(directory_links) > LINK_SCAN_DIRECTORY_CAP:
         return stopped(found, _SCAN_PAST_CAP)
-    if unlisted:
-        return stopped(found, _SCAN_UNLISTED)
+    if unlisted is not None:
+        return stopped(found, f"{_SCAN_UNLISTED}: `{unlisted}`")
     if unclassified:
         return stopped(found, _SCAN_UNCLASSIFIED)
     return finished(found)
@@ -7014,9 +7016,9 @@ class CwdSet(tuple[str, ...]):
     link_dirs: tuple[str, ...]
     overflowed: bool
     unscanned: bool
-    #: When every cause of ``unscanned`` is only time or size, the first of them (GitHub
-    #: #958): the guard then warns instead of denying. None otherwise.
-    budget_stop: str | None
+    #: A cause of ``unscanned``, one that is not only time or size if there is any: the guard
+    #: warns, naming it (GitHub #958, #965).
+    scan_stop: str | None
     named: LinkNames | None
     #: Words every occurrence of which is a command's name or a ``cd`` operand
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
@@ -7052,10 +7054,8 @@ class CwdSet(tuple[str, ...]):
         instance.named = named
         # A computed move's link scan did not finish (review D2).
         instance.unscanned = unscanned
-        budget_only = bool(unscanned_causes) and all(
-            cause in BUDGET_SCAN_STOPS for cause in unscanned_causes
-        )
-        instance.budget_stop = unscanned_causes[0] if unscanned and budget_only else None
+        causes = sorted(unscanned_causes if unscanned else (), key=_BUDGET_SCAN_STOPS.__contains__)
+        instance.scan_stop = causes[0] if causes else None
         instance._by_name = {}
         for directory in scanned:
             instance._by_name.setdefault(Path(directory).name, []).append(directory)
@@ -7167,8 +7167,8 @@ class CwdSet(tuple[str, ...]):
         component that is ``..``, a link, or a glob matching a link counts; so does
         a deeper path whose real location differs from its spelling, a glob in a
         later part being expanded (:func:`expand_word_glob`). A directory
-        that cannot be listed counts for every word. Past the scan cap, a word
-        that :meth:`LinkNames.reaches` a link counts too.
+        that cannot be listed is passed over (:attr:`unlisted` names it). Past the
+        scan cap, a word that :meth:`LinkNames.reaches` a link counts too.
         """
         if not _may_be_relative_path(token):
             return False
@@ -7184,7 +7184,7 @@ class CwdSet(tuple[str, ...]):
         for directory in self._existing:
             listing = self._listing(directory)
             if listing is None:
-                return True
+                continue
             if globbed:
                 hits = [kind for name, kind in listing.items() if _component_spells(first, name)]
             else:
@@ -7203,6 +7203,11 @@ class CwdSet(tuple[str, ...]):
                         return True
         return False
 
+    @property
+    def unlisted(self) -> str | None:
+        """The first existing directory that cannot be listed: what a word meets there is unknown."""
+        return next((path for path in self._existing if self._listing(path) is None), None)
+
     def link_bases(self, token: str) -> tuple[str, ...] | None:
         """Every existing directory a relative ``token`` can be resolved from; None: cannot tell.
 
@@ -7211,10 +7216,11 @@ class CwdSet(tuple[str, ...]):
         spells, so the verdict is the one a smaller project gets rather than
         "could be a link". In a project judged by name only (GitHub #394), each
         directory an indexed link hangs from that the word reaches
-        (:meth:`LinkNames.bases`) is a base too. A ``..``, a directory that
-        cannot be listed, or a parameter expansion (a ``${X:-creds}`` default is
-        never substituted, so expanding its text literally would match nothing,
-        :func:`_resolvable_by_name`) is None, and the caller fails closed.
+        (:meth:`LinkNames.bases`) is a base too. A directory that cannot be
+        listed is none (:attr:`unlisted` names it). A ``..`` or a parameter
+        expansion (a ``${X:-creds}`` default is never substituted, so expanding its
+        text literally would match nothing, :func:`_resolvable_by_name`) is None,
+        and the caller fails closed.
         """
         if not _may_be_relative_path(token) or not _resolvable_by_name(token):
             return None
@@ -7227,7 +7233,7 @@ class CwdSet(tuple[str, ...]):
         for directory in self._existing:
             listing = self._listing(directory)
             if listing is None:
-                return None
+                continue
             if globbed:
                 held = any(_component_spells(first, name) for name in listing)
             else:
@@ -8919,10 +8925,11 @@ def _overflow_mention(
     directory holding its first component (:meth:`CwdSet.link_bases`) and is a
     finding only when it reaches a protected path, as in a smaller project; a
     glob is expanded from each of them (:func:`_overflow_glob_mention`). A
-    plain word that cannot be resolved that way (``..``, a directory that
-    cannot be listed, a link that does not resolve) raises
-    :class:`LinkUnresolvedError`, which the guard denies with its own reason
-    (GitHub #394): no protected pattern matched it, so none is claimed.
+    plain word that cannot be resolved that way (``..``, a link that does not
+    resolve) raises :class:`LinkUnresolvedError`, which the guard denies with its
+    own reason (GitHub #394): no protected pattern matched it, so none is claimed.
+    GitHub #965: when one of the directories cannot be listed, a word the others
+    clear raises :class:`UnscannedOnBudgetError` naming that directory.
 
     Review D2: after a computed move whose link scan did not finish, a
     relative word that could name a path reaching a protected file
@@ -8944,11 +8951,34 @@ def _overflow_mention(
         and _unscanned_word_may_reach(token, cwds, patterns)
     ):
         detail = "a computed directory change's link scan stopped before it finished"
-        if cwds.budget_stop is not None:
-            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
-            raise UnscannedOnBudgetError(token, detail, cwds.budget_stop)
+        if cwds.scan_stop is not None:
+            # GitHub #958, #965: a stopped scan is the guard unable to judge, so it warns.
+            raise UnscannedOnBudgetError(token, detail, cwds.scan_stop)
         raise UnscannedWordError(token, detail)
-    if not cwds.overflowed or not cwds.could_be_link(token):
+    if not cwds.overflowed:
+        return None
+    found = _listed_overflow_mention(token, cwds, patterns, project_root)
+    if (
+        found is None
+        and token not in cwds.not_read
+        and token not in cwds.moved_only
+        and _may_be_relative_path(token)
+        and (unlisted := cwds.unlisted) is not None
+        and _unscanned_word_may_reach(token, cwds, patterns)
+    ):
+        raise UnscannedOnBudgetError(
+            token,
+            "a word may pass through a link in a directory that cannot be listed",
+            _DIRECTORY_UNLISTED.format(directory=unlisted),
+        )
+    return found
+
+
+def _listed_overflow_mention(
+    token: str, cwds: CwdSet, patterns: tuple[str, ...], project_root: str | None
+) -> str | None:
+    """:func:`_overflow_mention` over the directories past the cap that can be listed."""
+    if not cwds.could_be_link(token):
         return None
     if token in cwds.moved_only:
         # GitHub #464: the operand of a `cd` (such as the `..` of a walk-up loop) is a move,
@@ -8958,7 +8988,7 @@ def _overflow_mention(
     if bases is None:
         raise LinkUnresolvedError(
             token,
-            "a word that may pass through a link holds a `..` or meets an unlistable directory",
+            "a word that may pass through a link holds a `..` or an expansion",
         )
     if any(_component_is_pattern(part) for part in _glob_components(token)):
         return _overflow_glob_mention(token, bases, patterns, project_root)
@@ -9171,15 +9201,27 @@ def _link_mention(
     project_root: str | None,
     reals: tuple[str, ...] | None = None,
 ) -> str | None:
-    """The protected glob ``token`` reaches through a link from one of ``cwds``, else None."""
-    overflow = _overflow_mention(token, cwds, patterns, project_root)
-    if overflow is not None:
-        return overflow
-    for real in _link_targets(token, cwds) if reals is None else reals:
-        matched = first_matching_glob(real, patterns, project_root=project_root)
-        if matched is not None:
-            return matched
-    return None
+    """The protected glob ``token`` reaches through a link from one of ``cwds``, else None.
+
+    GitHub #965: a link known although the scan met something unknown in the tree is judged
+    before that doubt is raised. A scan that ran out of time or size warns at once (#958).
+    """
+
+    def through_known_links() -> str | None:
+        for real in _link_targets(token, cwds) if reals is None else reals:
+            matched = first_matching_glob(real, patterns, project_root=project_root)
+            if matched is not None:
+                return matched
+        return None
+
+    try:
+        overflow = _overflow_mention(token, cwds, patterns, project_root)
+    except UnscannedOnBudgetError as doubt:
+        known = None if doubt.why in _BUDGET_SCAN_STOPS else through_known_links()
+        if known is None:
+            raise
+        return known
+    return overflow if overflow is not None else through_known_links()
 
 
 _CD_EXECUTABLE: Final[str] = "cd"

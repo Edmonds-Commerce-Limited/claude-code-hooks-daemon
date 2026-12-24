@@ -198,6 +198,19 @@ _QUOTE_MAX_CHARS: Final[int] = 80
 _QUOTE_ELLIPSIS: Final[str] = "..."
 
 
+def _unknown_root_advisory(roots: list[str]) -> tuple[str, str, str] | None:
+    """The advisory for a read root that only holds what a command prints (GitHub #965)."""
+    if not roots:
+        return None
+    reason = _UNKNOWN_ROOT_REASON.format(root=_quoted(roots[0]))
+    return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+
+def _redacted_line(text: str) -> str:
+    """The first line of ``text`` with every secret-list term redacted."""
+    return str(sr.redact_structure_active(text)).split("\n", 1)[0]
+
+
 def _quoted(text: str) -> str:
     """``text`` as a deny reason may quote it: no secret-list term, one line, short.
 
@@ -207,8 +220,7 @@ def _quoted(text: str) -> str:
     withholds the text instead), and only then is it cut, so a cut cannot leave
     half a term behind.
     """
-    redacted = str(sr.redact_structure_active(text))
-    first_line = redacted.split("\n", 1)[0]
+    first_line = _redacted_line(text)
     if len(first_line) <= _QUOTE_MAX_CHARS:
         return first_line
     return first_line[:_QUOTE_MAX_CHARS] + _QUOTE_ELLIPSIS
@@ -357,13 +369,15 @@ _STOPPED_WALK_REASON: Final[str] = (
 #: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
 _UNSCANNED_ON_BUDGET_REASON: Final[str] = (
     "whether `{word}` reaches a protected file through a link, because it is read after "
-    "a move the guard could not place and {why} (a project too large to scan for links "
-    "in full, or a slow evaluation)"
+    "a move the guard could not place and {why}"
 )
 _UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
     "where this read reaches through links, because it follows a move the guard could "
-    "not place and {why} (a project too large to scan for links in full, or a slow "
-    "evaluation)"
+    "not place and {why}"
+)
+_UNKNOWN_ROOT_REASON: Final[str] = (
+    "what the recursive read of `{root}` reaches, because only the running shell knows what "
+    "the command that gives it its value prints"
 )
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
@@ -1860,7 +1874,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     hook_input, "a word after a change of directory could not be placed"
                 )
             if isinstance(exc, UnscannedOnBudgetError):
-                # GitHub #958, owner's rule: a scan stopped on time or size warns; a
+                # GitHub #958, #965, owner's rule: a stopped scan warns; a
                 # literal protected path, or a recursive read the stop leaves placed
                 # (an absolute root), is still denied first.
                 searched = self._budget_stopped_search_finding(hook_input)
@@ -1869,7 +1883,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input,
                     # The word passes the redactor: no secret-list term enters an advisory.
-                    _UNSCANNED_ON_BUDGET_REASON.format(word=_quoted(exc.token), why=exc.why),
+                    _UNSCANNED_ON_BUDGET_REASON.format(
+                        word=_quoted(exc.token), why=_redacted_line(exc.why)
+                    ),
                     warn_on_doubt=True,
                 )
             return self._unresolved_link_finding(
@@ -1905,13 +1921,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "placing its words raised an error"
                 )
-            # GitHub #958, owner's rule: as for a word, a scan stopped on time or size warns.
+            # GitHub #958, #965, owner's rule: as for a word, a stopped scan warns.
             searched = self._budget_stopped_search_finding(hook_input)
             if searched is not None:
                 return searched
             return self._gave_up_finding_or_advisory(
                 hook_input,
-                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=exc.why),
+                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=_redacted_line(exc.why)),
                 warn_on_doubt=True,
             )
         except ResolutionFailedError:
@@ -2602,8 +2618,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         said, so a command with no search in it still gets the advisory.
         """
         started = time.monotonic()
+        unknown_roots: list[str] = []
         try:
-            reads = recursive_search.search_reads(command, cwd)
+            reads = recursive_search.search_reads(command, cwd, unknown_roots=unknown_roots)
         except recursive_search.BudgetStoppedSearchError as budget_stop:
             # GitHub #958 review: the stopped scan leaves a relative root unplaced, not an
             # absolute one. A read that still reaches a protected file denies; else warn.
@@ -2618,9 +2635,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 # deadline route (RR-10a), never an unplaceable root. Reads that
                 # WERE found are still judged below, so a late one can deny (F2).
                 raise TimeoutError(_TOO_SLOW_TOKEN)
-            return (
-                (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE) if glob_unjudged else None
-            )
+            if glob_unjudged:
+                return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
+            return _unknown_root_advisory(unknown_roots)
         index = self._index(patterns)
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
@@ -2642,7 +2659,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     _STOPPED_WALK_REASON.format(why=stopped[0]),
                     _ADVISORY_ROUTE,
                 )
-            return None
+            return _unknown_root_advisory(unknown_roots)
         route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
         return (reached.pattern, reached.root, route)
 

@@ -42,9 +42,9 @@ class IncompleteScanError(ResolutionFailedError):
 
 
 class IncompleteScanOnBudgetError(IncompleteScanError):
-    """An :class:`IncompleteScanError` from a scan that stopped only on time or size.
+    """An :class:`IncompleteScanError` whose scan says why it stopped (its budget or the tree).
 
-    GitHub #958 and the owner's rule for the secret guard: it warns, and never
+    GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never
     fails closed, on what it could not judge, so the guard allows with an
     advisory naming ``why``. A caller that only knows the base class still denies.
     """
@@ -110,12 +110,12 @@ class UnscannedWordError(LinkUnresolvedError):
 
 
 class UnscannedOnBudgetError(UnscannedWordError):
-    """An :class:`UnscannedWordError` whose link scan stopped only on time or size.
+    """An :class:`UnscannedWordError` whose link scan says why it stopped.
 
-    GitHub #958 and the owner's rule for the secret guard: it warns, and never
-    fails closed, on what it could not judge. A scan that ran out of its cap or
-    its deadline is such a case, so the guard allows the command with an
-    advisory naming ``token`` and ``why``. A caller that only knows
+    GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never
+    fails closed, on what it could not judge. A scan that ran out of its cap or its
+    deadline, or met a directory it cannot list, is such a case, so the guard allows
+    the command with an advisory naming ``token`` and ``why``. A caller that only knows
     :class:`UnscannedWordError` still denies.
     """
 
