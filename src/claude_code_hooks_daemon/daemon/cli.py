@@ -195,6 +195,7 @@ from claude_code_hooks_daemon.utils.claude_plugins import resolve_enabled_plugin
 from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
+    whole_plan_command,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -7621,6 +7622,8 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     lines = branch_cleanup.render(report)
     for line in lines or ["Nothing to clean: no merged local branch."]:
         print(line)
+    if not apply:
+        print(f"This lists branches. Done worktrees: {whole_plan_command()}")
     return 0
 
 
@@ -11739,9 +11742,6 @@ def cmd_worktree_reap(
         )
         return 2
     if getattr(args, "whole", False):
-        if not getattr(args, "reap", False):
-            print("ERROR: --whole acts only with --reap", file=sys.stderr)
-            return 2
         from claude_code_hooks_daemon.core.whole_worktree_reap import (
             DEFAULT_WALK_BUDGET_SECONDS,
             WholeReapSeams,
@@ -11774,6 +11774,7 @@ def cmd_worktree_reap(
             base_branch=base_branch,
             branches=reap_config,
             only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
+            act=bool(getattr(args, "reap", False)),
         )
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
@@ -15247,7 +15248,8 @@ def build_parser() -> argparse.ArgumentParser:
             "renamed into the main checkout's untracked/scratch/ttl-24h and the rest of "
             "its ignored files are removed with it, counted and never named. Commits only "
             "the worktree's reflog held are pinned under refs/reaped/<name>/<n>; a pin "
-            "expires 14 days after the reap and is cleared only at the start of a --whole run"
+            "expires 14 days after the reap and is cleared only at the start of a --whole run. "
+            "Without --reap: list what would go, stay, move and be pinned, and change nothing"
         ),
     )
     parser_worktree_reap.add_argument(

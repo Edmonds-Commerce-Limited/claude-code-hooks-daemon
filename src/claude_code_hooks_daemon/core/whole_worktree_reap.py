@@ -72,6 +72,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
 )
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_TIMED_OUT,
@@ -280,6 +281,8 @@ class WholeReap:
     ) -> None:
         self._say = say
         self._clock = clock
+        #: Whether this run only says what it would do.
+        self._planning = False
         #: When :meth:`count` stops judging; None in any other run.
         self._count_until: float | None = None
         self._delete_branches = delete_branches
@@ -338,6 +341,25 @@ class WholeReap:
                 print(f"worktree-reap: {busy}; nothing was changed")
                 return 1
             return self._run_locked()
+
+    def plan(self) -> int:
+        """Print what :meth:`run` would do with every selected worktree, and change none of it.
+
+        Each worktree passes the same checks, after the same fetch, so a KEEP line is the one the
+        run prints. No lock is taken and no pin expires. The exit code is the run's.
+        """
+        code, common_text = self._git(
+            self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        code_list, listing = self._git(self._repo, "worktree", "list", "--porcelain")
+        if code != 0 or code_list != 0 or not common_text.strip():
+            print("worktree-reap: the worktrees could not be listed")
+            return 1
+        self._common = Path(common_text.strip())
+        self._planning = True
+        kept = self._judge_and_print(self._classified(listing))
+        print(f"Nothing was changed. To do it: {whole_reap_command()}")
+        return kept
 
     @contextmanager
     def _reap_lock(self) -> Iterator[str | None]:
@@ -428,7 +450,10 @@ class WholeReap:
         if code != 0:
             print("worktree-reap: the worktrees could not be listed; nothing was changed")
             return 1
-        every = self._classified(listing)
+        return self._judge_and_print(self._classified(listing))
+
+    def _judge_and_print(self, every: list[ClassifiedWorktree]) -> int:
+        """One line for each selected worktree and the count; 1 when one of them is kept."""
         linked, ambiguous = self._selected(every)
         # The one fetch of the run, then the one read of the proof ref: every worktree is judged
         # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
@@ -566,7 +591,11 @@ class WholeReap:
             self._refuse_by_side(item, name)
             if fetch_failure is not None:
                 raise _Refusal(fetch_failure)
-            if item.side is WorktreeSide.TRULY_GONE:
+            gone = item.side is WorktreeSide.TRULY_GONE
+            if self._planning:
+                planned = self._plan_gone(item) if gone else self._plan_one(item, linked)
+                return "WOULD REAP", f"WOULD REAP {name}: " + "; ".join(planned)
+            if gone:
                 return "REAPED", self._reap_gone(item, name)
             return "REAPED", self._reap(item, linked, name)
         except _Refusal as refusal:
@@ -600,6 +629,39 @@ class WholeReap:
         finishing = self._half is not None
         self._delete_judged(path, moved, ignored)
         return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
+
+    def _plan_one(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree]) -> list[str]:
+        """What :meth:`_reap` would do with a worktree that passes every check, in parts."""
+        path = item.record.path
+        judged = self._judge(item, linked)
+        parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        if judged.scratch:
+            noun = "entry" if len(judged.scratch) == 1 else "entries"
+            parts.append(
+                f"{len(judged.scratch)} scratch {noun} would move to untracked/scratch/ttl-24h/"
+            )
+        noun = "file" if judged.ignored == 1 else "files"
+        parts.append(f"{judged.ignored} ignored {noun} would go with the worktree")
+        return parts + self._plan_pins(path, path)
+
+    def _plan_gone(self, item: ClassifiedWorktree) -> list[str]:
+        """What :meth:`_reap_gone` would do with a registration it accepts, in parts."""
+        admin, head, _remove = self._judge_gone(item)
+        parts = [f"directory gone; HEAD {head[:_SHORT]} merged", "its registration would go"]
+        return parts + self._plan_pins(admin, item.record.path, gone=True)
+
+    def _plan_pins(self, reads: Path, path: Path, *, gone: bool = False) -> list[str]:
+        """The commits the reap would pin first; with none, its last check for lone commits.
+
+        ``reads`` is where git reads the reflog. The last check comes after the pins, so with a
+        commit to pin only the run itself can make it.
+        """
+        tips = self._lone_tips(reads)
+        if not tips:
+            self._refuse_unpinned(path, gone=gone)
+            return []
+        named = ", ".join(f"commit {sha[:_SHORT]}" for sha in tips)
+        return [f"would pin {named} for {PIN_DAYS} days"]
 
     def _delete_judged(self, path: Path, moved: int, ignored: tuple[str, ...]) -> None:
         """Delete the judged worktree at ``path`` and its registration, or say how far it got.
@@ -659,6 +721,27 @@ class WholeReap:
         ``git worktree remove`` of this path alone drops it.
         """
         path = item.record.path
+        admin, head, remove = self._judge_gone(item)
+        pins = self._pin(admin, name)
+        self._refuse_unpinned(path, gone=True)
+        why = self._drop_worktree(path)
+        if why is not None:
+            raise _Refusal(
+                f"its directory is gone but its registration was not removed: {why}; {remove}"
+            )
+        parts = [
+            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
+            f"with {remove}",
+            f"proved against {self._proof_ref} {self._proof_sha}",
+        ]
+        if pins:
+            until = time.strftime("%Y-%m-%d", time.gmtime(self._seams.now_fn() + PIN_DAYS * _DAY))
+            parts.append(f"pinned {', '.join(pins)} until {until}")
+        return f"REAPED {name}: " + "; ".join(parts)
+
+    def _judge_gone(self, item: ClassifiedWorktree) -> tuple[Path, str, str]:
+        """``(admin entry, HEAD, command that drops it alone)`` of a gone worktree that landed."""
+        path = item.record.path
         remove = f"git worktree remove {shlex.quote(str(path))}"
         entries = self._admin_entries(path)
         if len(entries) != 1:
@@ -682,22 +765,7 @@ class WholeReap:
             )
         if code != 0:
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
-        pins = self._pin(admin, name)
-        self._refuse_unpinned(path, gone=True)
-        why = self._drop_worktree(path)
-        if why is not None:
-            raise _Refusal(
-                f"its directory is gone but its registration was not removed: {why}; {remove}"
-            )
-        parts = [
-            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
-            f"with {remove}",
-            f"proved against {self._proof_ref} {self._proof_sha}",
-        ]
-        if pins:
-            until = time.strftime("%Y-%m-%d", time.gmtime(self._seams.now_fn() + PIN_DAYS * _DAY))
-            parts.append(f"pinned {', '.join(pins)} until {until}")
-        return f"REAPED {name}: " + "; ".join(parts)
+        return admin, head, remove
 
     def _proof_line(
         self,
@@ -1157,14 +1225,10 @@ class WholeReap:
         if lost is not None:
             raise _Refusal(lost)
 
-    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
-        """Pin the tips of the commits only the reflog holds; each pin with its commit.
-
-        One this worktree's name already pins (a reap that was refused later) keeps its ref, and
-        its days start again.
-        """
+    def _lone_tips(self, path: Path) -> list[str]:
+        """The commits only the reflog holds, less those another of them already reaches."""
         unreachable = self._unreachable_reflog_commits(path)
-        tips = [
+        return [
             sha
             for sha in unreachable
             if not any(
@@ -1172,6 +1236,14 @@ class WholeReap:
                 for other in unreachable
             )
         ]
+
+    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
+        """Pin the tips of the commits only the reflog holds; each pin with its commit.
+
+        One this worktree's name already pins (a reap that was refused later) keeps its ref, and
+        its days start again.
+        """
+        tips = self._lone_tips(path)
         if not tips:
             return ()
         ledger = self._read_ledger()
@@ -1207,11 +1279,13 @@ def run_whole_reap(
     base_branch: str,
     branches: BranchesConfig,
     only: tuple[str, ...] = (),
+    act: bool = True,
 ) -> int:
-    """Run the whole-worktree reap; the exit code is 1 when a worktree was kept."""
-    return WholeReap(
+    """Run the whole-worktree reap, or print its plan; 1 when a worktree was kept."""
+    reap = WholeReap(
         repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
-    ).run()
+    )
+    return reap.run() if act else reap.plan()
 
 
 def _log_line(line: str) -> None:
