@@ -74,6 +74,9 @@ _NEWLINE = "\n"
 # listed separately because the same character opens and closes them.
 _SUBSTITUTION_OPENERS: tuple[str, ...] = ("$(", "<(", ">(")
 _BACKTICK = "`"
+#: What a backslash makes plain text of inside double quotes, among the characters that open
+#: a substitution; an escaped backslash is taken first, so it escapes nothing itself.
+_ESCAPED_OPENER: Final[re.Pattern[str]] = re.compile(r"\\[\\`$]")
 
 # ``"$(cat <<'EOF' ... EOF)"`` -- the canonical multi-line message idiom.
 #
@@ -1371,6 +1374,9 @@ def value_can_substitute(value: str) -> bool:
       ``"$(pytest ...)"`` runs pytest, and treating it as prose hides it.
     * SINGLE quotes stop substitution entirely, so a ``$(`` between them is
       literal text however executable it reads.
+    * A backslash inside double quotes makes a backtick or a ``$`` plain text (#735). Only a
+      value that is double-quoted as a whole is read so: an opening quote that is itself
+      escaped belongs to a nested shell, which sees the backtick without its backslash.
 
     What separates the cases is whether a substitution is present at all, which
     is why a rule phrased on quote class was tried and rejected: it re-breaks
@@ -1388,6 +1394,8 @@ def value_can_substitute(value: str) -> bool:
         return False
     if _is_message_heredoc_idiom(value):
         return False
+    if value.startswith(_DOUBLE_QUOTE) and value.endswith(_DOUBLE_QUOTE):
+        value = _ESCAPED_OPENER.sub("", value)
     return _BACKTICK in value or any(opener in value for opener in _SUBSTITUTION_OPENERS)
 
 
