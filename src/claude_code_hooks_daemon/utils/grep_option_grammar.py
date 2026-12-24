@@ -348,10 +348,12 @@ class ParsedArguments:
     ``operands`` are indexes into the parsed list (the pattern, when given as an
     operand, is the first of them). ``maybe_consumed`` counts words an unplaced
     option might have taken as its value, so up to that many operands may not be.
+    ``flags`` are the options given that take no value.
     """
 
     operands: list[int] = field(default_factory=list)
     values: list[tuple[str, str]] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
     pattern_supplied: bool = False
     uncertain: bool = False
     maybe_consumed: int = 0
@@ -392,6 +394,7 @@ def _read_long(grammar: ToolGrammar, word: str, parsed: ParsedArguments) -> str 
     if grammar.supplies_pattern(option.name):
         parsed.pattern_supplied = True
     if option.arity is not Arity.VALUE:
+        parsed.flags.append(option.name)
         return None
     if has_value:
         parsed.values.append((option.name, value))
@@ -420,4 +423,6 @@ def _read_cluster(grammar: ToolGrammar, cluster: str, parsed: ParsedArguments) -
         elif arity is Arity.OPTIONAL and not last:
             # ugrep reads the rest of the cluster as the value, GNU grep as more flags.
             parsed.uncertain = True
+        else:
+            parsed.flags.append(f"-{letter}")
     return None
