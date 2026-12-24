@@ -76,14 +76,23 @@ _SPECIAL_PARAMETER: Final = re.compile(r"\$(?:[?*@#$!0-9-]|(?P<braced>\{[!#]?(?:
 #: What a function or the script is called with.
 _ARGUMENT: Final = re.compile(r"\$\{?(?:[1-9][0-9]*|[@*])")
 _FIRST_ARGUMENT: Final = re.compile(r"\$\{?0")
-#: The name of an element in a list: ``([name]=text)``.
 #: ``$((...))``, and ``((...))`` that begins with a number: a shell without the second runs what
 #: is in it as a command.
 _ARITHMETIC: Final = re.compile(r"(?<!\\)\$\(\(|(?<![^\s;&|])\(\((?=\s*[0-9]++(?![\w./:-]))")
 #: What arithmetic is not followed past: it may hold a command, or end otherwise.
 _ARITHMETIC_EDGE: Final = re.compile(r"[()'\"`\\\n]")
-_ELEMENT: Final = re.compile(r"\[[^\]\s]*\]\+?=")
-_SUBSCRIPT: Final = re.compile(r"\[[^\]\s$`'\"]*\]")
+#: A variable in a key, with nothing in it that runs a command or gives a value.
+_KEY_VARIABLE: Final = rf"\$\{{[!#]?{_NAME}(?:\[[\w@*]*+\])?\}}|\$(?![({{'\"])"
+#: The key of an element, in brackets: bash expands no pathname in it. Its length is bounded, so
+#: that many open brackets cost no more than their number.
+_KEY: Final = (
+    rf"\[(?:{_KEY_VARIABLE}|\\.|'[^'\n]{{0,200}}+'"
+    rf"|\"(?:{_KEY_VARIABLE}|\\.|[^\"\\$`\n]){{0,200}}+\"|[^\]\"'\\$`\n]){{0,200}}+\]"
+)
+#: The key of an element in a list: ``([key]=text)``.
+_ELEMENT: Final = re.compile(rf"{_KEY}\+?=")
+_ELEMENT_ASSIGNMENT: Final = re.compile(rf"({_NAME}){_KEY}(\+?=)")
+_SUBSCRIPT: Final = re.compile(_KEY)
 _BRACE_OPERATOR: Final = re.compile(r":?[-=+?]|//?|[%#^,@:]")
 _ANSI_C_OPEN: Final = "$'"
 #: Characters with no meaning to the scan, in shell code and inside double quotes.
@@ -93,7 +102,6 @@ _WORD_ENDS: Final = frozenset(" \t\n;&|<>()")
 _COMMAND_ENDS: Final = frozenset("\n;&|()")
 _HERE_STRING: Final = "<<<"
 _HEREDOC: Final = "<<"
-_PROCESS: Final = "<("
 _SUBSTITUTION: Final = "$("
 _REDIRECTIONS: Final = frozenset("<>")
 
@@ -346,6 +354,10 @@ class _Reader:
         if frame.parts is None and char == "#":
             end = text.find("\n", index)
             return len(text) if end < 0 else end
+        if frame.parts is None:
+            past = self._element_key(index, frame)
+            if past is not None:
+                return past
         if char in _WORD_ENDS or char.isspace():
             return self._word_end(index, frame)
         if char == '"':
@@ -360,6 +372,22 @@ class _Reader:
         piece = plain.group() if plain is not None else char
         self._add(_Text(piece, quoted=False))
         return index + len(piece)
+
+    def _element_key(self, index: int, frame: _Frame) -> int | None:
+        """The offset past ``[key]=`` in a list or ``name[key]=`` before a command, if it is there."""
+        if frame.closes_at is not None:
+            element = _ELEMENT.match(self.text, index)
+            if element is None:
+                return None
+            self._add(_Text("", quoted=False))
+            return element.end()
+        if frame.command is not None and frame.command not in _DECLARES:
+            return None
+        assignment = _ELEMENT_ASSIGNMENT.match(self.text, index)
+        if assignment is None:
+            return None
+        self._add(_Text("[]".join(assignment.groups()), quoted=False))
+        return assignment.end()
 
     def _single_quoted(self, index: int) -> int:
         """Read ``'...'``; the offset past it."""
@@ -604,8 +632,6 @@ class _Reader:
             self._use(parts)
             return
         if frame.collects is not None:
-            if isinstance(parts[0], _Text) and not parts[0].quoted:
-                parts[0] = _Text(_ELEMENT.sub("", parts[0].text, count=1), quoted=False)
             self.values.setdefault(frame.collects, []).append(parts)
             self._hold(frame.collects, [parts])
             self._use(parts)
@@ -653,7 +679,10 @@ class _Reader:
         if assignment is None:
             return False
         name = assignment.group(1)
-        self._assigned.add(name)
+        #: The other elements of the list keep their values, and may have none.
+        element = first.text.startswith("[", assignment.end(1))
+        if not element:
+            self._assigned.add(name)
         given = self.values.setdefault(name, [])
         value: list[_Part] = [_Text(first.text[assignment.end() :], quoted=first.quoted)]
         value += parts[parts.index(first) + 1 :]
@@ -664,8 +693,11 @@ class _Reader:
             # The value is built from the name's own: from each it may hold by now.
             held = self._held.get(name, [[]])
             written = [_with_own_value(value, name, before) for before in held]
+            if element and [] not in held:
+                written.append(_with_own_value(value, name, []))
         given += written
-        self._written[name] = written
+        if not element:
+            self._written[name] = written
         self._hold(name, written)
         return True
 

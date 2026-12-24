@@ -9,8 +9,9 @@ A group's texts are handed on under one made-up name, so each step costs the sam
 there are. What a group, a function or the whole text reads has a name too, because the text may
 only come after the readers (``done <<< x``). Not followed: what a command makes of a file or of
 its input, ``coproc``, a command or a name that is itself in a variable, text that ``eval``,
-``trap``, ``getopts`` or ``xargs`` puts in a variable, and escapes that ``printf`` or ``echo -e``
-turn into a glob.
+``trap``, ``getopts`` or ``xargs`` puts in a variable, escapes that ``printf`` or ``echo -e``
+turn into a glob, what ``> >(...)`` reads, an argument that a second shell passes on to a function,
+and a command in a value that arithmetic runs.
 """
 
 from __future__ import annotations
