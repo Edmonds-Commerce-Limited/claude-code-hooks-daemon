@@ -2155,6 +2155,7 @@ def _text_operand_spans(
     """
     if names_earlier_text(mask_quoted(text, keep_double=True)):
         return set()
+    placed = True
     try:
         inner_regions = substitution_inner_spans(text)
     except UnplaceableSubstitutionError as exc:
@@ -2166,6 +2167,7 @@ def _text_operand_spans(
             level=logging.DEBUG,
         )
         inner_regions = []
+        placed = False
     operands: dict[tuple[int, int], str] = {}
     programs: list[tuple[int, int, bool]] = []
     rereads = OperandRereads(text, inner_regions)
@@ -2198,13 +2200,16 @@ def _text_operand_spans(
                 spans = []
             program = _shell_dash_c_program_span(segment, head)
             if (spans and head in _ECHO_HEADS) or program is not None:
-                output = output or PrintedOutput(text, inner_regions, _SENT_TEXT_FILTERS)
+                output = output or PrintedOutput(
+                    text, inner_regions if placed else None, _SENT_TEXT_FILTERS
+                )
                 # A segment begins before the `{` or `(` that opens its group.
                 at = region_start + start + program[0] if program else spans[0][0] - offset
                 goes_on = (
                     handed_on
                     or region_start > 0
                     or output.is_reused(at)
+                    or _redirects_to_a_file(region)
                     or not _only_sent_text_filters_follow(region, segments, position)
                 )
                 if goes_on and head in _ECHO_HEADS:
