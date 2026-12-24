@@ -64,6 +64,23 @@ def repo(tmp_path: Path, clock: _Clock) -> Path:
     return repo
 
 
+@pytest.fixture
+def own_root(tmp_path: Path, clock: _Clock) -> tuple[Path, Path, Path]:
+    """A bare repository, its one worktree (locked) and a note in that worktree's scratch.
+
+    With no main tree the worktree is its own scratch root, and its migration date has come.
+    """
+    source = make_repo(tmp_path)
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "--quiet", "--bare", str(source), str(bare))
+    tree = tmp_path / "tree"
+    git(bare, "worktree", "add", "-b", "side", str(tree))
+    note = write(tree / "untracked" / "scratch" / "note.md")
+    read_or_announce(tree / "untracked" / RECORD_NAME, clock.now - MIGRATION_NOTICE_SECONDS)
+    git(bare, "worktree", "lock", str(tree))
+    return bare, tree, note
+
+
 def _tree_with_note(repo: Path, name: str) -> tuple[Path, Path]:
     tree = add_done_worktree(repo, name, tracked=f"{name}.txt")
     return tree, write(tree / "untracked" / "scratch" / "notes" / f"{name}.md")
@@ -129,17 +146,9 @@ class TestTheMove:
         assert _moved(repo) == ["notes"]
 
     def test_a_locked_worktree_that_is_its_own_scratch_root_keeps_it(
-        self, tmp_path: Path, clock: _Clock
+        self, own_root: tuple[Path, Path, Path]
     ) -> None:
-        """A bare repository has no main tree, so each worktree is judged from its own root."""
-        source = make_repo(tmp_path)
-        bare = tmp_path / "bare.git"
-        git(tmp_path, "clone", "--quiet", "--bare", str(source), str(bare))
-        tree = tmp_path / "tree"
-        git(bare, "worktree", "add", "-b", "side", str(tree))
-        note = write(tree / "untracked" / "scratch" / "note.md")
-        read_or_announce(tree / "untracked" / RECORD_NAME, clock.now - MIGRATION_NOTICE_SECONDS)
-        git(bare, "worktree", "lock", str(tree))
+        bare, tree, note = own_root
 
         result = _run(tree)
 
@@ -148,6 +157,35 @@ class TestTheMove:
 
         git(bare, "worktree", "unlock", str(tree))
         assert _run(tree).migrated == 1
+
+
+class TestTheWorktreeRecordsCannotBeRead:
+    @pytest.fixture(autouse=True)
+    def _unreadable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(_repo: Path) -> None:
+            raise RuntimeError("git worktree list failed")
+
+        monkeypatch.setattr(branch_hygiene_runner, "classify_worktrees", refuse)
+
+    def test_a_root_that_may_be_a_locked_worktrees_own_keeps_everything(
+        self, own_root: tuple[Path, Path, Path]
+    ) -> None:
+        _bare, tree, note = own_root
+
+        result = _run(tree)
+
+        assert note.is_file()
+        assert result.migrated == 0
+        assert result.skipped == (
+            (tree / "untracked" / "scratch", "the worktree records could not be read"),
+        )
+        assert "locked" not in str(result.notice)
+
+    def test_the_main_checkouts_own_scratch_still_moves(self, repo: Path) -> None:
+        """git cannot lock a main checkout, so nothing about it is in doubt."""
+        write(repo / "untracked" / "scratch" / "root-note.txt")
+
+        assert _run(repo).migrated == 1
 
 
 class TestWhatItSays:
