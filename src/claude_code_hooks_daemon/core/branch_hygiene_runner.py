@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -125,8 +125,18 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
     return tuple(sorted(before - after))
 
 
-def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
+class WorktreeScratches(NamedTuple):
+    """The scratch folders beside the main one, and which of all of them git has locked."""
+
+    beside: tuple[Path, ...] = ()
+    locked: frozenset[Path] = frozenset()
+
+
+def _worktree_scratches(repo: Path, main_scratch: Path) -> WorktreeScratches:
     """Each live worktree's own ``untracked/scratch`` on this side, for the migration to empty.
+
+    ``locked`` holds the scratch of every worktree ``git worktree lock`` holds, ``main_scratch``
+    included where that is a worktree's own (a bare repository): the migration leaves those.
 
     A foreign-side or unverifiable record is never touched (section 7), nor a scratch reached
     through a link, which may be another checkout's. None when the records
@@ -138,8 +148,9 @@ def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
         log_and_continue(
             logger, exc, reason="branch hygiene: worktree scratches are migrated next run"
         )
-        return ()
+        return WorktreeScratches()
     found: list[Path] = []
+    locked: list[Path] = []
     for item in items:
         if item.side is not WorktreeSide.LIVE:
             continue
@@ -147,9 +158,11 @@ def _worktree_scratches(repo: Path, main_scratch: Path) -> tuple[Path, ...]:
         if linked_component(checkout) is not None:
             continue
         scratch = checkout / "untracked" / "scratch"
+        if item.record.locked:
+            locked.append(scratch)
         if scratch != main_scratch and scratch.is_dir():
             found.append(scratch)
-    return tuple(found)
+    return WorktreeScratches(tuple(found), frozenset(locked))
 
 
 def sweep_ttl_scratch_quietly(repo: Path, session_id: str | None) -> TtlRunResult:
@@ -165,15 +178,17 @@ def sweep_ttl_scratch_quietly(repo: Path, session_id: str | None) -> TtlRunResul
         logger.info("branch hygiene: scratch root %s is this checkout's own: %s", root, reason)
     if not root.is_dir():
         return TtlRunResult()
+    worktrees = _worktree_scratches(repo, root)
     return run_ttl_scratch(
         root,
-        _worktree_scratches(repo, root),
+        worktrees.beside,
         now=time.time(),
         session_id=session_id,
         record=root.parent / RECORD_NAME,
         events=root.parent / EVENTS_FILE_NAME,
         sightings=root.parent / SIGHTINGS_NAME,
         budget_seconds=TTL_SWEEP_BUDGET_SECONDS,
+        locked=worktrees.locked,
     )
 
 

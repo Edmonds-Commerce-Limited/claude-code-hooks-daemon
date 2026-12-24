@@ -521,6 +521,10 @@ def new_entry(root: Path, name: str, limit: str, *, now: float) -> Path:
     raise ValueError(f"{_MAX_CLASH_SUFFIX} entries named {base!r} already exist in {folder}")
 
 
+LOCKED_WORKTREE: Final[str] = "its worktree is locked: moved once `git worktree unlock` has run"
+"""Why the scratch of a locked worktree stays where it is."""
+
+
 @dataclass(frozen=True)
 class MigrationReport:
     """One move into ``ttl-24h``: each ``(from, to)`` renamed, each ``(entry, reason)`` left."""
@@ -539,6 +543,7 @@ def migrate_scratch(
     rename: Callable[[Path, Path], None] | None = None,
     live_session_ids: tuple[str, ...] = (),
     written_at: Callable[[Path], float] | None = None,
+    locked: frozenset[Path] = frozenset(),
 ) -> MigrationReport:
     """Rename every existing entry into ``main_scratch/ttl-24h/<now>-<name>``; skip and name the rest.
 
@@ -548,7 +553,9 @@ def migrate_scratch(
     rename fails is left in place and named. The runner calls this at each cleanup, and a move
     takes the path away from whoever uses it, so an entry anything in which was written within
     :data:`QUIET_SECONDS` (``written_at``, the change time by default) waits, and a session
-    directory whose session is in ``live_session_ids`` waits until that session ends.
+    directory whose session is in ``live_session_ids`` waits until that session ends. Nothing leaves
+    a source in ``locked`` (its worktree is locked by git, #1145): one with an entry to move is
+    skipped whole, and a call after the unlock moves it.
     """
     device = device_of or _real_device
     do_rename = rename or _real_rename
@@ -561,9 +568,12 @@ def migrate_scratch(
         except OSError as exc:
             skipped.append((source, f"could not be listed: {type(exc).__name__}"))
             continue
-        for entry in children:
-            if entry.name in TTL_FOLDERS or entry.name in _NOT_ENTRIES:
-                continue
+        entries = [e for e in children if e.name not in TTL_FOLDERS and e.name not in _NOT_ENTRIES]
+        if source in locked:
+            if entries:
+                skipped.append((source, LOCKED_WORKTREE))
+            continue
+        for entry in entries:
             reason = _why_not_migrated(
                 entry,
                 main_scratch,
