@@ -51,6 +51,7 @@ MATCHED_AGAINST_A_STRING = {
     "test-single-equal": '[[ "$b" = *"f"* ]] && echo y\n',
     "test-not-equal": '[[ "$b" != *"f"* ]] && echo y\n',
     "test-grouped": '[[ $a -ne 0 && ($b == *"f"* || $b == *"g ("*) ]] && echo y\n',
+    "test-after-or": '[[ $a || $b == *y* || "$c" == *z* ]] && echo y\n',
     "test-regex": "[[ $b =~ ^(a|b)*$ ]] && echo y\n",
     "test-in-an-if": "if [[ $b == * ]]; then echo y; fi\n",
     "test-negated": "if ! [[ $b == * ]]; then echo y; fi\n",
@@ -100,6 +101,8 @@ EXPANDED = {
     # Bash reads the quoted text of an arithmetic operand as an expression.
     "quoted-subscript": "[[ 'a[$(cat * | wc -c)]' -eq 0 ]]\n",
     "escaped-subscript": '[[ "a[\\$(cat * | wc -c)]" -eq 0 ]]\n',
+    "subscript-split-after-the-dollar": "[[ \"a[$\"'(cat * | wc -c)]' -eq 0 ]]\n",
+    "tested-subscript-split-after-the-dollar": "[[ -v 'a['\"$\"'(cat * | wc -c)]' ]]\n",
     # Bash joins a line continuation before it reads the word.
     "joined-end-of-test": "[[ a == b ]\\\n]\ncat *\n[[ a ]]\n",
     "joined-end-of-case": "(case x in x) echo;; es\\\nac|{cat,*})\nesac\n",
@@ -111,6 +114,15 @@ EXPANDED = {
     "command-after-or-in-a-test": "[[ a == b || cat == * ]]\n",
     "command-after-a-pipe-in-a-test": "[[ a == b | cat * ]]\n",
     "command-on-the-next-line-of-a-test": "[[ a\ncat * ]]\n",
+}
+
+#: Matched against a string in bash, but expanded by a shell without `[[` or `$'...'`.
+EXPANDED_BY_ANOTHER_SHELL = {
+    "quoted-word-after-or": '[[ $a || "cat" == * ]]\n',
+    "quoted-word-after-a-negation": '[[ a == b || ! "cat" == * ]]\n',
+    "variable-after-or": "c=cat; [[ a || $c == * ]]\n",
+    "substitution-after-or": "[[ a || $(echo cat) == * ]]\n",
+    "dollar-and-a-quoted-backslash": "case '$\\' in $'\\') cat *;; esac #'*) :;; esac\n",
 }
 
 
@@ -188,6 +200,32 @@ class TestAPatternMatchedAgainstAString:
     @_MATCHED
     def test_in_a_command_it_is_allowed(self, project: Path, text: str) -> None:
         assert _bash(project, text) == Decision.ALLOW
+
+
+_ANOTHER_SHELL = pytest.mark.parametrize(
+    "text", EXPANDED_BY_ANOTHER_SHELL.values(), ids=EXPANDED_BY_ANOTHER_SHELL.keys()
+)
+
+
+class TestAGlobAnotherShellExpands:
+    @_ANOTHER_SHELL
+    @pytest.mark.parametrize("shebang", ["#!/bin/sh\n", "#!/usr/bin/env dash\n", ""])
+    def test_in_a_script_no_line_gives_to_bash_it_is_refused(
+        self, project: Path, shebang: str, text: str
+    ) -> None:
+        path = str(project / "scripts" / "x.sh")
+        written = _judge(project, "Write", {"file_path": path, "content": shebang + text})
+        assert written == Decision.DENY
+
+    @_ANOTHER_SHELL
+    def test_in_a_file_fed_to_a_shell_it_is_refused(self, project: Path, text: str) -> None:
+        (project / "scripts" / "x.sh").write_text(text)
+        assert _bash(project, "sh < scripts/x.sh") == Decision.DENY
+
+    def test_in_the_argument_of_a_shell_call_it_is_refused(self, project: Path) -> None:
+        path = str(project / "scripts" / "x.py")
+        content = "import os\nos.system('c=cat; [[ a || $c == * ]]')\n"
+        assert _judge(project, "Write", {"file_path": path, "content": content}) == Decision.DENY
 
 
 class TestAGlobBashExpands:
