@@ -2083,6 +2083,13 @@ ccy:
 scratch:
   caps:
     mode: advise
+  # Plan 00665 S3: the expired-scratch apply deletes a file whose NAME matches a
+  # consumed shape (journal-*.md, commit-*.txt, *.log ...) without reading it, and
+  # archives nothing (probed on v3.80.17). Until the release that holds such files
+  # instead, the automatic step is off. Reverse by deleting these two lines once that
+  # release is installed.
+  sweep:
+    auto_apply: false
 
 # Plan 00474 R5: this repository runs teamchat seats, so the team-only
 # handlers' guidance stays in the generated CLAUDE.md block.

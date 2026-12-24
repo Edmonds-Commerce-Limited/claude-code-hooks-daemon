@@ -196,15 +196,15 @@ reads the real clock, normalises it to UTC and writes the heading itself, so
 the caller never supplies a time:
 
 ```bash
-# 1. Write the entry BODY (no heading) with the Write tool to a FRESH file, e.g.
-#    untracked/scratch/journal-190-260924-1405.md
+# 1. Make a scratch entry and write the entry BODY (no heading) with the Write
+#    tool to a FRESH file in it, e.g. "$dir/journal-190.md"
+dir=$(.claude/hooks-daemon/bin/hooks-daemon scratch new journal-190 --ttl 60m)
 # 2. Append it:
-CLAUDE/Plan/mkplan.bash --journal 190 finding untracked/scratch/journal-190-260924-1405.md --title "rate limit is per token"
+CLAUDE/Plan/mkplan.bash --journal 190 finding "$dir/journal-190.md" --title "rate limit is per token"
 ```
 
-The body file is scratch: write it inside your scratch session directory where
-you can, and know that the scratch sweep removes it after 24 hours by default.
-The journal entry is what git keeps.
+The body file is scratch, removed once its limit is up. The journal entry is
+what git keeps.
 
 Add `--ref T2.1` for a task reference. The script writes a new entry file
 `JOURNAL/YYYY-MM-DD/HHMMSSZ-<category>-<hex>.md` and never opens an existing
@@ -294,7 +294,7 @@ This keeps the log an honest record of what was believed when, and lets the
 daemon's `journal-append-only` check confirm each edit only adds.
 
 ```bash
-CLAUDE/Plan/mkplan.bash --journal 190 correction untracked/scratch/journal-190-fix.md --ref 09:00
+CLAUDE/Plan/mkplan.bash --journal 190 correction "$dir/journal-190-fix.md" --ref 09:00
 ```
 
 The `--ref` is `HH:MM` for an entry of today, or `YY-MM-DD/HH:MM` for one of an

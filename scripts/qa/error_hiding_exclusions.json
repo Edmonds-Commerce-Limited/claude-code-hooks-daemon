@@ -9,18 +9,6 @@
       "reason": "Plan 00647: None means 'no healthy daemon proven', which is the fail-closed answer for both callers. cmd_start then does not reuse the published socket and enforcement does not spare it, exactly as for a pid file that fails verification. An unreadable socket table (OSError) cannot prove the pid holds the published socket, and a reused pid could be an unrelated hooks-daemon server. Raising would abort a start over a probe. The failure is logged at info through log_and_continue with the pid and socket. Covered by the live_discovered_daemon tests in tests/unit/daemon/test_start_never_kills_healthy.py."
     },
     {
-      "file": "core/scratch_archive_claim.py",
-      "function": "_user_xattrs",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00627 Task 3.9 finding 3: None means 'xattrs unknown', and refuse_unrestorable refuses any entry holding such a node, so it is never archived and never removed (fail closed). Raising would abort the walk that restore and status also use, for a probe only packing needs. Covered by test_an_xattr_listing_that_fails_otherwise_is_unknown and the parametrised pack refusal test."
-    },
-    {
-      "file": "core/scratch_archive_claim.py",
-      "function": "_sparse",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00627 Task 3.9 finding 3: None means 'holes unknown', and refuse_unrestorable refuses any entry holding such a node, so it is never archived and never removed (fail closed). An unopenable or swapped file must not abort the walk restore and status also use. Covered by test_a_file_that_cannot_be_opened_for_the_hole_check_is_unknown and the parametrised pack refusal test."
-    },
-    {
       "file": "utils/encrypted_at_rest.py",
       "function": "_read_bounded",
       "rule": "return-none-on-error",

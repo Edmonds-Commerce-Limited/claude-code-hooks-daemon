@@ -62,8 +62,8 @@ import logging
 import os.path
 import re
 import secrets
+import time
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -80,6 +80,7 @@ from claude_code_hooks_daemon.core import GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.utils import expand_home, get_bash_command, get_file_path
 from claude_code_hooks_daemon.core.worktree_paths import enclosing_checkout
 from claude_code_hooks_daemon.handlers.utils.bash_file_writes import bash_file_writes
@@ -164,9 +165,10 @@ _STAMPED_ENTRY_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^\d{6}Z-[a-z][a-z-
 #: Shown in place of a number the command did not reveal.
 _PLAN_NUMBER_PLACEHOLDER: Final[str] = "<plan-number>"
 
-#: Fresh body-file name per deny (UTC stamp plus a random suffix), so a second
-#: entry is never written over the first one's file (ledger 00422 N29).
-_BODY_FILE_STAMP: Final[str] = "%y%m%d-%H%M%S"
+#: Fresh body-file name per deny (unix stamp plus a random suffix), so a second
+#: entry is never written over the first one's file (ledger 00422 N29). It lies in
+#: a time-limit folder: the scratch guard refuses a new file anywhere else.
+_BODY_FILE_FOLDER: Final[str] = "ttl-60m"
 _BODY_FILE_SUFFIX_BYTES: Final[int] = 2
 
 
@@ -207,7 +209,7 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
             why="Only `mkplan.bash --journal` stamps the real UTC time; hand-typed "
             "stamps have landed 40 minutes in the future",
             fix="Write the entry body to a fresh file in your scratch session directory "
-            "(under untracked/scratch/, swept after 24 hours by default), then run "
+            "(under untracked/scratch/ttl-24h/, removed after 24 hours), then run "
             "`mkplan.bash --journal <plan> <category> <body-file>`; the journal entry, "
             "not the body file, is what git keeps",
             verbose=(
@@ -642,10 +644,11 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
 
         number = _PLAN_NUMBER_PLACEHOLDER if target.plan_number is None else str(target.plan_number)
         script = target.checkout / plan_dir / MKPLAN_SCRIPT_NAME
-        stamp = datetime.now(UTC).strftime(_BODY_FILE_STAMP)
         suffix = secrets.token_hex(_BODY_FILE_SUFFIX_BYTES)
         body_file = (
-            target.checkout / ProjectPath.SCRATCH_DIR / f"journal-{number}-{stamp}-{suffix}.md"
+            scratch_root_for(target.checkout)[0]
+            / _BODY_FILE_FOLDER
+            / f"{int(time.time())}-journal-{number}-{suffix}.md"
         )
         message = self._render(hook_input)
         if target.destructive:
@@ -708,11 +711,11 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
             "until the clock passes it.\n\n"
             "```\n"
             "# 1. Write the entry BODY (no heading) with the Write tool to a FRESH file, e.g.\n"
-            f"#    {ProjectPath.SCRATCH_DIR}/journal-<plan-number>-<yymmdd-hhmmss>.md\n"
+            f"#    {ProjectPath.SCRATCH_DIR}/ttl-60m/<unix time>-journal-<plan-number>.md\n"
             "# 2. Append it (category: "
             f"{' | '.join(JOURNAL_CATEGORIES)}):\n"
             "CLAUDE/Plan/mkplan.bash --journal <plan-number> <category> "
-            f"{ProjectPath.SCRATCH_DIR}/journal-<plan-number>-<yymmdd-hhmmss>.md "
+            f"{ProjectPath.SCRATCH_DIR}/ttl-60m/<unix time>-journal-<plan-number>.md "
             '--title "short title"\n'
             "```\n\n"
             "(Use the project's configured plan directory if it is not `CLAUDE/Plan/`, "

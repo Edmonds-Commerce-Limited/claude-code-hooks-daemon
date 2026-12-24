@@ -10,6 +10,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import GatingResult
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.core.rule import Rule
+from claude_code_hooks_daemon.handlers.pre_tool_use import pipe_blocker
 from claude_code_hooks_daemon.handlers.pre_tool_use.pipe_blocker import PipeBlockerHandler
 from claude_code_hooks_daemon.handlers.pre_tool_use.project_containment import (
     ProjectContainmentHandler,
@@ -323,6 +324,13 @@ class TestEchdCaptureResolution:
         assert reason is not None
         assert "/tmp/" not in reason
         assert "untracked/scratch" in reason
+
+    def test_two_captures_in_one_second_do_not_share_a_file(self) -> None:
+        """The stamp is in whole seconds, so the shell's own number is in the name too."""
+        source = Path(pipe_blocker.__file__).read_text(encoding="utf-8")
+
+        assert source.count("$(date +%s)-output-$$.txt") == 3
+        assert "$(date +%s)-output.txt" not in source
 
 
 # ── Blacklisted path: verbose (first fire) ────────────────────────────────────

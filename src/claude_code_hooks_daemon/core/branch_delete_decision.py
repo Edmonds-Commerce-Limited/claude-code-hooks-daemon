@@ -386,7 +386,7 @@ def _process_live_check(branch: str, tree: Path | None) -> str | None:
     del branch
     if tree is None:
         return None
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+    from claude_code_hooks_daemon.core.merged_proof import live_refusal
 
     return live_refusal(tree, None)
 

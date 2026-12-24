@@ -34,8 +34,9 @@ Without introspection, you're guessing. With it, you're surgically precise.
 
 ### Output
 
-Logs are saved to `untracked/scratch/hook_debug_TIMESTAMP.log` and displayed in
-terminal — in-repo, so a capture survives a container restart.
+Logs are saved under `untracked/scratch/` and displayed in terminal; `stop`
+prints the log's path. They are in-repo, so a capture survives a container
+restart.
 
 Example output:
 
@@ -113,20 +114,15 @@ classifier lives in `src/claude_code_hooks_daemon/daemon/synthetic_traffic.py`.
 
 ```bash
 bin/hooks-daemon probe PreToolUse --json '{"tool_name":"Bash","tool_input":{"command":"ls -la"}}'
-bin/hooks-daemon probe PreToolUse --file untracked/scratch/payload.json
+bin/hooks-daemon probe PreToolUse --file "$dir/payload.json"   # dir=$(bin/hooks-daemon scratch new probe --ttl 5m)
 bin/hooks-daemon probe PreToolUse --as sub --json '{"tool_name":"CronDelete","tool_input":{"id":"x"}}'
 ```
 
 A fixture tree a probe or review harness generates goes in an entry made by
-`bin/hooks-daemon scratch new <name>` inside your scratch session directory,
-and the harness removes its own tree when it finishes (or you run
-`bin/hooks-daemon scratch retire <name>`: it removes only your own session's
-entries it can prove hold no value, now, and names the reason for each refusal;
-`--dry-run` only reports; `bin/hooks-daemon scratch retire --worktree <path>`
-disposes a finished linked worktree's own scratch, plus any plain entries
-named after the path, or many worktrees at once with `--worktree-manifest <file>`, so a plain
-`git worktree remove` and `delete-branch` can follow). Scratch is swept after 24
-hours by default; anything worth keeping is filed where git carries it.
+`bin/hooks-daemon scratch new <name> --ttl <limit>`, and the harness removes its own tree when it finishes (or you remove it with
+`rm`). Scratch is removed once its declared time limit is up; anything worth
+keeping is filed where git carries it. A finished linked worktree is removed
+by `bin/hooks-daemon worktree-reap --reap --whole`.
 
 It sends the payload through the project's own entry point
 (`.claude/hooks/<event>`) and prints the decision, the reason and the raw
@@ -520,18 +516,20 @@ Build a library of event flow logs for common scenarios.
 ## Advanced: Comparing Scenarios
 
 ```bash
+dir=$(bin/hooks-daemon scratch new compare --ttl 60m)
+
 # Scenario A: Normal git commit
 ./scripts/debug_hooks.sh start "Normal git commit"
 # git commit -m "message"
-./scripts/debug_hooks.sh stop > untracked/scratch/normal_commit.log
+./scripts/debug_hooks.sh stop > "$dir/normal_commit.log"
 
 # Scenario B: Git commit with pre-commit hook failure
 ./scripts/debug_hooks.sh start "Git commit with hook failure"
 # git commit (fails pre-commit hook)
-./scripts/debug_hooks.sh stop > untracked/scratch/failed_commit.log
+./scripts/debug_hooks.sh stop > "$dir/failed_commit.log"
 
 # Compare
-diff untracked/scratch/normal_commit.log untracked/scratch/failed_commit.log
+diff "$dir/normal_commit.log" "$dir/failed_commit.log"
 ```
 
 Differences reveal when/how to detect failures and respond.

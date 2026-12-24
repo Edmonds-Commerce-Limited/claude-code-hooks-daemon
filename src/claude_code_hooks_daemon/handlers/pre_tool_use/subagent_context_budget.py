@@ -39,6 +39,7 @@ import fnmatch
 import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,6 +58,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.core.rule import Rule
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.utils.agent_dispatch_registry import (
     UNNAMED_AGENT_ID,
     dispatch_budget,
@@ -111,13 +113,15 @@ STATE_ADVISED: Final[str] = "advised"
 STATE_DENIALS: Final[str] = "denials"
 STATE_HARD_ENGAGED: Final[str] = "hard_engaged"
 STATE_HANDOFF_PATH: Final[str] = "handoff_path"
+STATE_COMMIT_MESSAGE_PATH: Final[str] = "commit_message_path"
 STATE_HANDOFF_WRITTEN: Final[str] = "handoff_written"
 STATE_HANDOFF_SENT: Final[str] = "handoff_sent"
 
 _BAND_SOFT: Final[str] = "soft"
 _HANDOFF_SUFFIX: Final[str] = "-handoff.md"
+_COMMIT_MESSAGE_SUFFIX: Final[str] = "-commit-message.txt"
 _REPORTS_DIR: Final[str] = "subagent-reports"
-_SCRATCH_DIR: Final[tuple[str, ...]] = ("untracked", "scratch")
+_SCRATCH_FOLDER: Final[str] = "ttl-24h"
 _PLAN_ROOT: Final[tuple[str, ...]] = ("CLAUDE", "Plan")
 _LABEL_UNSAFE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -149,7 +153,7 @@ _RULE: Final[Rule] = Rule(
         "  1. Write the handoff file the message names (Write/Edit under the handoff\n"
         "     directories): what is done, what is left, where the state is.\n"
         "  2. git add and git commit your work in progress (git commit -F a message\n"
-        "     file under untracked/scratch/ for a message with several lines).\n"
+        "     file, at the path the message names, for one with several lines).\n"
         "  3. SendMessage the lead with the handoff path, then stop. If you cannot\n"
         "     Write, SendMessage the lead the handoff itself.\n\n"
         "A coordinator that needs a longer run dispatches the agent with a\n"
@@ -178,8 +182,8 @@ def handoff_path(project_root: Path, cwd: str, label: str, plan_key: str) -> Pat
 
     ``<plan>/subagent-reports/<yymmdd>-<label>-handoff.md`` in the checkout the
     agent runs in (its ``cwd`` when that holds a plan folder for its plan key),
-    else ``untracked/scratch/`` of that checkout, where the scratch sweep removes
-    it after the TTL, so the lead must consume it first.
+    else ``ttl-24h/<unix time>-<label>-handoff.md`` in the scratch root that checkout
+    resolves to, removed after 24 hours, so the lead must consume it first.
     """
     safe_label = _LABEL_UNSAFE.sub("-", label) or "agent"
     stamp = datetime.now(UTC).strftime("%y%m%d")
@@ -196,7 +200,14 @@ def handoff_path(project_root: Path, cwd: str, label: str, plan_key: str) -> Pat
             )
             if matches:
                 return matches[0] / _REPORTS_DIR / name
-    return bases[0].joinpath(*_SCRATCH_DIR, name)
+    return _scratch_file(bases[0], label, _HANDOFF_SUFFIX)
+
+
+def _scratch_file(checkout: Path, label: str, suffix: str) -> Path:
+    """A new ``ttl-24h/<unix time>-<label><suffix>`` in the scratch root of ``checkout``."""
+    safe_label = _LABEL_UNSAFE.sub("-", label) or "agent"
+    name = f"{int(time.time())}-{safe_label}{suffix}"
+    return scratch_root_for(checkout)[0] / _SCRATCH_FOLDER / name
 
 
 def _bash_segments(command: str) -> list[list[str]]:
@@ -401,13 +412,13 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
         state = read_state(state_file)
 
         if bands.hard is not None and context >= bands.hard:
-            target = self._handoff_target(hook_input)
+            target = self._handoff_target(hook_input, state)
             return self._hard(hook_input, state_file, state, context, bands.hard, target)
         if bands.soft is not None and context >= bands.soft:
             advised = state.get(STATE_ADVISED)
             advised = advised if isinstance(advised, list) else []
             if _BAND_SOFT not in advised:
-                target = self._handoff_target(hook_input)
+                target = self._handoff_target(hook_input, state)
                 state[STATE_ADVISED] = [*advised, _BAND_SOFT]
                 state[STATE_HANDOFF_PATH] = str(target)
                 write_state(state_file, state)
@@ -417,10 +428,28 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
                 )
         return GatingResult(decision=Decision.ALLOW)
 
-    def _handoff_target(self, hook_input: Mapping[str, Any]) -> Path:
+    def _handoff_target(self, hook_input: Mapping[str, Any], state: Mapping[str, Any]) -> Path:
+        """The path this agent was already given, else a new one (its name carries the time)."""
+        given = state.get(STATE_HANDOFF_PATH)
+        if isinstance(given, str) and given:
+            return Path(given)
         cwd = str(hook_input.get(HookInputField.CWD) or "")
         label = self.agent_label(hook_input)
         return handoff_path(self._root(), cwd, label, plan_key_from(label, cwd))
+
+    def _commit_message_target(
+        self, hook_input: Mapping[str, Any], state: Mapping[str, Any]
+    ) -> Path:
+        """The commit message file this agent was already given, else a new one.
+
+        The agent may not run ``date``, so the stamped name is made for it.
+        """
+        given = state.get(STATE_COMMIT_MESSAGE_PATH)
+        if isinstance(given, str) and given:
+            return Path(given)
+        cwd = str(hook_input.get(HookInputField.CWD) or "")
+        checkout = Path(cwd) if cwd else self._root()
+        return _scratch_file(checkout, self.agent_label(hook_input), _COMMIT_MESSAGE_SUFFIX)
 
     def _unmeasured(self, hook_input: Mapping[str, Any], reason: str) -> GatingResult:
         untracked = self._untracked_dir()
@@ -473,10 +502,12 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
     ) -> GatingResult:
         state[STATE_HARD_ENGAGED] = True
         state[STATE_HANDOFF_PATH] = str(target)
+        message = self._commit_message_target(hook_input, state)
+        state[STATE_COMMIT_MESSAGE_PATH] = str(message)
         allowed, written = self._allowlisted(hook_input)
         if allowed:
             state[STATE_DENIALS] = 0
-            if written:
+            if written and os.path.normpath(written) != str(message):
                 state[STATE_HANDOFF_WRITTEN] = written
             if hook_input.get(HookInputField.TOOL_NAME) == ToolName.SEND_MESSAGE:
                 # An agent with no Write tool hands off by message (review S3).
@@ -490,15 +521,17 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
         escalate = previous >= ESCALATE_AFTER_DENIALS
         return GatingResult(
             decision=Decision.DENY,
-            reason=self._deny_reason(context, hard, target, escalate=escalate),
+            reason=self._deny_reason(context, hard, target, message, escalate=escalate),
         ).under_rule(_RULE)
 
-    def _deny_reason(self, context: int, hard: int, target: Path, *, escalate: bool) -> str:
+    def _deny_reason(
+        self, context: int, hard: int, target: Path, message: Path, *, escalate: bool
+    ) -> str:
         steps = (
             f"  1. Write the handoff to {target}\n"
             "     (what is done, what is left, where the state is).\n"
             "  2. git add and git commit your work in progress. For a message with\n"
-            "     several lines, Write it under untracked/scratch/ and git commit -F it.\n"
+            f"     several lines, Write it to {message} and git commit -F it.\n"
             "  3. SendMessage the lead with the handoff path, then stop.\n"
             "  If you cannot Write, SendMessage the lead the handoff itself, then stop."
         )
@@ -579,10 +612,10 @@ class SubagentContextBudgetHandler(PreToolUseHandlerBase):
             "off; past `hard_tokens` (off unless configured) every tool is DENIED except "
             "the handoff: Write/Edit/Read under `handoff_globs` (`**/subagent-reports/**`, "
             "`untracked/scratch/**`), Bash made only of `git status|diff|add|commit|log` "
-            "(no `$(...)`, so write a long commit message to `untracked/scratch/` and "
+            "(no `$(...)`, so write a long commit message to the file the deny names and "
             "`git commit -F` it), SendMessage and ToolSearch. The handoff is a file at the "
             "path the message names (`<plan>/subagent-reports/<yymmdd>-<agent>-handoff.md`; "
-            "plan work hands off there, because scratch is swept after 24 hours by default "
+            "plan work hands off there, because a scratch entry is removed once its limit is up "
             "and a handoff left in `untracked/scratch/` for work with no plan must be "
             "consumed before then), "
             "a WIP commit, and a SendMessage to the lead; an agent that cannot Write sends "

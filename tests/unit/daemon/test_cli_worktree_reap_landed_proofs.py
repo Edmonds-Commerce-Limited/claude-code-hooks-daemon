@@ -12,13 +12,11 @@ real repository, a real bare remote and a real linked worktree.
 from __future__ import annotations
 
 import argparse
-import time
 from pathlib import Path
 
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project, commit_file, git
 
-from claude_code_hooks_daemon.core import merged_worktree_disposal
 from claude_code_hooks_daemon.core.worktree_reaping import proof_base_ref
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
@@ -33,8 +31,6 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test Author")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
     monkeypatch.setenv("HOME", str(tmp_path))
-    # Plan 00665 O10: scratch is disposed of only past its TTL, so the clock moves forward.
-    monkeypatch.setattr(merged_worktree_disposal, "_now", lambda: time.time() + 48 * 3600)
 
 
 @pytest.fixture
@@ -92,10 +88,10 @@ def _branch_exists(tree: ScratchTree) -> bool:
 
 
 class TestPatchEquivalentBranch:
-    def test_a_cherry_picked_branch_with_scratch_is_kept_not_disposed(
+    def test_a_cherry_picked_branch_with_scratch_is_kept(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Disposal needs the tip itself merged into the remote default (Plan 00665 O10)."""
+        """Scratch in the worktree keeps it; the cherry-pick alone is not a merge proof."""
         _cherry_pick_onto_main(tree)
         _write_scratch(tree)
 
@@ -148,7 +144,6 @@ class TestTheBaseIsTheRemoteDefault:
         git(project, "push", "-q", "origin", f"{_NAME}:main")
         git(project, "fetch", "-q", "origin")
         assert git(project, "rev-list", "--count", f"main..{_NAME}") == "1"
-        _write_scratch(tree)
 
         rc = _reap(tree)
 

@@ -44,6 +44,10 @@ Markers that report what the release's validator does after the models:
   accepts under every event (retired handlers), recorded once.
 - ``unknown_keys: degraded`` (model): a key the node does not model starts
   the daemon DEGRADED rather than being silently kept.
+- ``obsolete_keys`` (model): keys the release's validators accept, ignore and
+  warn about. They are not in ``fields``, but a config carrying one is inside
+  the surface (an ``IGNORED`` finding, never ``FATAL``). A surface without the
+  marker has no such keys.
 
 Those widenings come from ``mode="before"`` validators, which no annotation
 shows. Every such validator on a reachable model is listed in
@@ -129,9 +133,17 @@ REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
     ("DaemonConfig", "convert_path_to_str"): "Path to str; YAML cannot write a Path",
     ("ScratchConfig", "_keep_malformed_default"): "untracked_default_ttl is any",
     ("ScratchConfig", "_merge_untracked_ttl"): "untracked_ttl is any",
+    ("ScratchConfig", "_ignore_obsolete_keys"): (
+        "the keys of the removed scratch machinery are accepted and ignored; the surface lists "
+        "them as obsolete_keys, so a config carrying one is inside the surface"
+    ),
     ("BranchesConfig", "_ignore_removed_evacuation_quiet_minutes"): (
-        "the removed evacuation_quiet_minutes is accepted and ignored; the surface omits it, "
-        "so a judgement against it flags that one key as unknown (the loader does not)"
+        "the removed evacuation_quiet_minutes is accepted and ignored; the surface lists it "
+        "as an obsolete_keys entry, so a config carrying it is inside the surface"
+    ),
+    ("ScratchSweepConfig", "_ignore_obsolete_auto_apply"): (
+        "the obsolete scratch.sweep.auto_apply and max_listed are accepted and ignored; the "
+        "surface lists them as obsolete_keys, so a config carrying one is inside the surface"
     ),
     ("UsageCeilingConfig", "require_percent_in_range"): "narrows only",
     ("Config", "refuse_release_call_in_main_config"): "narrows only",
@@ -419,6 +431,10 @@ class _Walker:
             "open": cls.model_config.get("extra") != "forbid",
             "fields": fields,
         }
+        # Read by name from the class: a release older than the marker has none.
+        obsolete = getattr(cls, "OBSOLETE_KEYS", ())
+        if obsolete:
+            shape["obsolete_keys"] = sorted(obsolete)
         if cls.__name__ == _HANDLERS_MODEL and self._handler_names is not None:
             shape["unknown_keys"] = UNKNOWN_KEYS_DEGRADED
             shape["retired_handler_names"] = list(self._retired_handler_names)

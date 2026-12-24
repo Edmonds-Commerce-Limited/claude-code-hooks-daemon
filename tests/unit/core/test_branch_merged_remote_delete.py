@@ -20,7 +20,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import delete_remote_branches
 from claude_code_hooks_daemon.core.branch_handover import handed_over, remove_handed_over
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner, sweep_handed_over
 from claude_code_hooks_daemon.core.remote_branch_proof import RemoteProof
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
+from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -126,7 +126,7 @@ class TestRunnerReport:
         _merged_feature(repo)
         runner = HygieneRunner(
             sweep=lambda r, c: sweep_handed_over(r, c, pr_lookup=_no_prs),
-            scratch=lambda _r, _s: ScratchApplyResult(),
+            scratch=lambda _r, _s: TtlRunResult(),
             start=lambda job: job(),
             clock=lambda: 0.0,
         )

@@ -1,9 +1,10 @@
-"""Every automatic worktree removal judges content against the narrow disposal list.
+"""What every automatic worktree removal does with the ignored files of a done worktree.
 
-A merged branch in an idle worktree holding reports and evidence under ``untracked/``
-(listed by ``branches.cleanup_after_merge.regenerable``, not by the disposal list) must
-keep its worktree and every file on every automatic route. Environments and caches
-(the disposal list) still go, and a symlink inside a worktree is never followed.
+A done worktree goes with every ignored file it holds, reports and environments alike, but
+never within an hour of the last write to it: until then every file is there on every route.
+The routes that judge content alone (the ``WorktreeRemove`` hook, a plain ``worktree-reap
+--reap``) keep any worktree holding ignored files. A nested repository's commits survive
+everywhere, and a symlink inside a worktree is never followed.
 """
 
 from __future__ import annotations
@@ -65,6 +66,15 @@ def _write(root: Path, files: dict[str, str]) -> None:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+
+
+def _quiet(tree: Path) -> None:
+    """Nothing in ``tree`` was written for longer than any wait or grace."""
+    then = time.time() - 30 * 3600
+    for current, directories, names in os.walk(tree, topdown=False):
+        for name in (*names, *directories):
+            os.utime(Path(current) / name, (then, then), follow_symlinks=False)
+    os.utime(tree, (then, then))
 
 
 def _world(tmp_path: Path, files: dict[str, str]) -> tuple[Path, Path]:
@@ -163,27 +173,25 @@ _ROUTES: dict[str, Callable[[Path, Path], None]] = {
 
 
 @pytest.mark.parametrize("route", sorted(_ROUTES))
-class TestEvidenceKeepsTheWorktree:
-    def test_reports_and_evidence_outside_the_disposal_list_survive(
-        self, tmp_path: Path, route: str
-    ) -> None:
+class TestIgnoredFilesOfADoneWorktree:
+    def test_reports_written_within_the_hour_survive(self, tmp_path: Path, route: str) -> None:
         repo, wt = _world(tmp_path, _EVIDENCE)
         _ROUTES[route](repo, wt)
         assert wt.is_dir()
         for relative, text in _EVIDENCE.items():
             assert (wt / relative).read_text(encoding="utf-8") == text
 
-    def test_top_level_environment_and_cache_output_goes_with_the_worktree(
+    def test_every_ignored_file_goes_with_a_worktree_quiet_for_an_hour(
         self, tmp_path: Path, route: str
     ) -> None:
-        """Known regenerable top-level directories hold no repository, so the worktree goes.
+        """A done worktree is done, whatever ignored files it holds.
 
-        The clean sweep leaves a Claude-owned worktree alone and the removal hook has no
-        disposal step; both keep this one whatever it holds.
+        The clean sweep leaves a worktree under ``.claude/worktrees/`` to the idle route.
         """
-        repo, wt = _world(tmp_path, {".venv/lib/x.py": "x", "__pycache__/m.pyc": "c"})
+        repo, wt = _world(tmp_path, {".venv/lib/x.py": "x", **_EVIDENCE})
+        _quiet(wt)
         _ROUTES[route](repo, wt)
-        assert wt.exists() is (route in {"clean_sweep", "worktree_remove_hook"})
+        assert wt.exists() is (route in {"clean_sweep", "worktree_reap", "worktree_remove_hook"})
 
     def test_a_nested_repository_with_an_unpushed_commit_survives(
         self, tmp_path: Path, route: str
@@ -195,17 +203,18 @@ class TestEvidenceKeepsTheWorktree:
         (nested / "only-copy.txt").write_text("unpushed\n", encoding="utf-8")
         _git(nested, "add", "only-copy.txt")
         _git(nested, "commit", "-q", "-m", "unpushed work")
+        _quiet(wt)
         _ROUTES[route](repo, wt)
         assert (nested / "only-copy.txt").read_text(encoding="utf-8") == "unpushed\n"
         assert _git(nested, "log", "-1", "--format=%s") == "unpushed work"
 
-    def test_a_worktree_with_nothing_but_expired_scratch_is_still_removed(
+    def test_a_worktree_with_no_ignored_file_is_removed_at_once(
         self, tmp_path: Path, route: str
     ) -> None:
-        """The positive control: a worktree holding no ignored output at all goes."""
+        """The positive control; the clean sweep leaves ``.claude/worktrees/`` to the idle route."""
         repo, wt = _world(tmp_path, {})
         _ROUTES[route](repo, wt)
-        assert not wt.exists()
+        assert wt.exists() is (route == "clean_sweep")
 
     def test_a_symlink_is_never_followed_by_a_delete(self, tmp_path: Path, route: str) -> None:
         outside = tmp_path / "outside"
@@ -215,5 +224,6 @@ class TestEvidenceKeepsTheWorktree:
         (wt / ".venv" / "escape").symlink_to(outside, target_is_directory=True)
         (wt / "untracked").mkdir(exist_ok=True)
         (wt / "untracked" / "link").symlink_to(outside, target_is_directory=True)
+        _quiet(wt)
         _ROUTES[route](repo, wt)
         assert (outside / "precious.txt").read_text(encoding="utf-8") == "keep"

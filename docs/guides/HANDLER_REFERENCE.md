@@ -322,12 +322,12 @@ while `delete-branch` proves the branch against the live default, refusing by
 default and deleting only what it can prove is merged by ancestry, across these tiers,
 evaluated cheapest-first:
 
-| Tier              | Proof                                                                          |
-| ----------------- | ------------------------------------------------------------------------------ |
-| `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)          |
-| `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream           |
+| Tier              | Proof                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)                                                                                        |
+| `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream                                                                                         |
 | `remote-held`     | Another live remote branch holds the tip, or the branch's OWN remote copy is at EXACTLY the local tip in the live `ls-remote` listing (never a tracking ref) |
-| `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else |
+| `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else                                                                               |
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
 predicate** from the `merged` proof: *merged into its upstream if it has one*,
@@ -1485,50 +1485,22 @@ handlers:
 
 ---
 
-#### scratch_keep_marker_guard
-
-| Property       | Value                       |
-| -------------- | --------------------------- |
-| **Config key** | `scratch_keep_marker_guard` |
-| **Priority**   | 18                          |
-| **Type**       | Blocking                    |
-| **Event**      | PreToolUse                  |
-| **Rule**       | `R-SCRATCH-KEEP-MARKER`     |
-
-**Description:** Denies an agent creating, changing or removing a `.scratch-keep` file. A scratch entry holding that marker is KEPT by `hooks-daemon scratch-sweep` for ever, so the marker is a human's decision. Judged on the file name across every write route: `Write`/`Edit`, and a Bash redirect, `tee`, `cp`/`mv`/`install`/`dd`, `ln`, `touch` or `rm`. A destination built from a variable, or command text the scanner cannot read, is denied when it names the marker. Not covered: a recursive copy of a directory that already holds a marker.
-
-**Example trigger:**
-
-```
-touch untracked/scratch/my-session/probe/.scratch-keep
-```
-
-**Config example:**
-
-```yaml
-handlers:
-  pre_tool_use:
-    scratch_keep_marker_guard:
-      enabled: true
-      priority: 18
-```
-
 #### scratch_unowned_entry
 
 | Property       | Value                     |
 | -------------- | ------------------------- |
 | **Config key** | `scratch_unowned_entry`   |
 | **Priority**   | 46                        |
-| **Type**       | Advisory (configurable)   |
+| **Type**       | Blocking (configurable)   |
 | **Event**      | PreToolUse                |
 | **Rule**       | `R-SCRATCH-UNOWNED-ENTRY` |
 
-**Description:** A `Write`/`Edit` or Bash write that would create a new first-level entry directly in `untracked/scratch/` (outside the `s-*` session directory) gets an advisory naming `bin/hooks-daemon scratch new`, because such an entry has no recorded owner, birth or purpose. `scratch.sweep.unowned_entry` sets the answer: `advise` (default; never denies), `block` (denies under `R-SCRATCH-UNOWNED-ENTRY`) or `off`. An entry that already exists, a session directory and `.gitignore` never fire. Not seen: `mkdir` and `touch` (the Bash write scan does not report them), and a destination built from a variable.
+**Description:** Every scratch entry is `untracked/scratch/ttl-<limit>/<unix>-<name>`, where `<limit>` is `1m`, `5m`, `60m` or `24h` and `<unix>` is the ten-digit creation time; `bin/hooks-daemon scratch new <name> --ttl <limit>` makes one. A `Write`/`Edit` or Bash write (including `mkdir`) is refused when it would create a new entry outside those four folders, a new entry in one of them without a valid stamp, a new entry already past its limit, or a new entry in a worktree's own scratch when the main checkout's is the one in use. `scratch.sweep.unowned_entry` sets the answer: `block` (default; denies under `R-SCRATCH-UNOWNED-ENTRY`), `advise` (never denies) or `off`. A write inside an existing entry is never refused (it is advised when the entry is past its limit, or is an earlier day's session directory), and `.gitignore` never fires. A Bash command whose destination the scan cannot place is only advised.
 
-**Example trigger:**
+**Example trigger** (refused because `notes.txt` carries no `<unix>-` stamp):
 
 ```
-echo notes > untracked/scratch/notes.txt
+echo notes > untracked/scratch/ttl-60m/notes.txt
 ```
 
 **Config example:**
@@ -1539,36 +1511,6 @@ handlers:
     scratch_unowned_entry:
       enabled: true
       priority: 46
-```
-
----
-
-#### scratch_cap_guard
-
-| Property       | Value                   |
-| -------------- | ----------------------- |
-| **Config key** | `scratch_cap_guard`     |
-| **Priority**   | 19                      |
-| **Type**       | Blocking (configurable) |
-| **Event**      | PreToolUse              |
-| **Rule**       | `R-SCRATCH-CAP`         |
-
-**Description:** A Bash command that creates a directory under a scratch root (`untracked/scratch/` or the configured sweep root) is denied when the cached scratch inventory (`untracked/scratch-inventory.json`) is at the block cap. The deny names the over-cap measures, the five largest entries and `bin/hooks-daemon scratch-sweep --apply`. A file write never matches, and a missing or unreadable inventory allows. When only LIVE, KEPT, PROTECTED, UNCERTAIN or REFERENCED entries (the sweep deletes none of them) keep scratch over the block cap, the command is allowed with an advisory so nothing is stranded. `scratch.caps.mode: advise` turns the deny into an advisory.
-
-**Example trigger:**
-
-```
-mkdir -p untracked/scratch/s-abc/run-42
-```
-
-**Config example:**
-
-```yaml
-handlers:
-  pre_tool_use:
-    scratch_cap_guard:
-      enabled: true
-      priority: 19
 ```
 
 ---
@@ -4130,7 +4072,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, deletes the branch when it is proven merged and nothing is lost (`branches.cleanup_after_merge.mode: act`, the default), or names the merged branch's delete command (`advise`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, deletes the branch when it is proven merged and nothing is lost (`branches.cleanup_after_merge.mode: act`, the default), or names the merged branch's delete command (`advise`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --whole --only <name>` (`--only` may be repeated to name several worktrees), which moves the scratch into the main checkout's `untracked/scratch/ttl-24h/` and then removes the worktree whole. This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -4488,19 +4430,6 @@ handlers:
       options:
         tail_bytes: 1048576
 ```
-
----
-
-#### scratch_inventory_refresher
-
-| Property       | Value                         |
-| -------------- | ----------------------------- |
-| **Config key** | `scratch_inventory_refresher` |
-| **Priority**   | 42                            |
-| **Type**       | Sensor (silent)               |
-| **Event**      | PostToolUse                   |
-
-**Description:** After a Bash command that creates a directory tree under a scratch root (`mkdir`, `git clone`, `git init`, `git worktree add`, `cp -r`, `tar -x`, `mktemp -d`), starts a background refresh of the cached scratch inventory (`untracked/scratch-inventory.json`), one at a time. That inventory is what `scratch_cap_guard` reads, so a new tree is counted before the next command. It never blocks and adds no context; the inventory is also refreshed at SessionStart and after `scratch-sweep --apply`.
 
 ---
 
@@ -4908,7 +4837,7 @@ handlers:
 | **Type**       | Advisory        |
 | **Event**      | SessionStart    |
 
-**Description:** Creates this session's scratch directory, `untracked/scratch/s-<UTC>-<first 8 of the session id>/`, in the checkout the session starts in, with a daemon-written `.scratch-session.json` manifest (session id, birth, checkout, branch, entries), and announces it as "your scratch directory" with the `bin/hooks-daemon scratch new` command. Idempotent per session id and runs on every source, since compaction drops the earlier announcement. A failure to create it is one advisory line; it never blocks.
+**Description:** Creates this session's scratch directory, `untracked/scratch/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>/`, in the checkout the session starts in, with a daemon-written `.scratch-session.json` manifest (session id, birth, checkout, branch, entries), and announces it as "your scratch directory" with the `bin/hooks-daemon scratch new` command. Idempotent per session id and runs on every source, since compaction drops the earlier announcement. A failure to create it is one advisory line; it never blocks.
 
 #### plan_qa_sweep
 
@@ -5883,9 +5812,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `curl_pipe_shell`               | PreToolUse        | 10       | curl/wget piped to bash/sh                                                      |
 | `lock_file_edit_blocker`        | PreToolUse        | 10       | Direct editing of lock files                                                    |
 | `write_protected_paths`         | PreToolUse        | 18       | Agent writes to a configured read-only path                                     |
-| `scratch_keep_marker_guard`     | PreToolUse        | 18       | An agent writing or removing a `.scratch-keep` marker                           |
-| `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry outside the session directory (only when set to `block`)    |
-| `scratch_cap_guard`             | PreToolUse        | 19       | A new directory under scratch while the scratch inventory is at the block cap   |
+| `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry not stamped in a ttl folder (unless set to `advise`/`off`)  |
 | `pip_break_system`              | PreToolUse        | 10       | pip --break-system-packages                                                     |
 | `sudo_pip`                      | PreToolUse        | 10       | sudo pip install                                                                |
 | `host_command_guard`            | PreToolUse        | 10       | docker host-root mount, gh auth token, non-PyPI pip index, crontab -r           |

@@ -371,7 +371,10 @@ def payloads(project: Path, transcript: Path) -> dict[str, bytes]:
         "bash": ("Bash", {"command": "git status --short", "description": "Show status"}),
         "write16k": (
             "Write",
-            {"file_path": str(project / "untracked/scratch/bench_target.py"), "content": content},
+            {
+                "file_path": str(project / "untracked/perf-hotpath/bench_target.py"),
+                "content": content,
+            },
         ),
         "deny_control": ("Bash", {"command": "git reset --hard HEAD~1", "description": "Discard"}),
     }

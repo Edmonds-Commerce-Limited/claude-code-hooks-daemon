@@ -16,7 +16,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep, delete_if_merged
-from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
+from claude_code_hooks_daemon.core.merged_proof import default_merged_proof
 from claude_code_hooks_daemon.core.worktree_reaping import (
     LandedProof,
     decided_branch_delete,

@@ -80,8 +80,9 @@ The semantic half is live: this repo enables the `hooks-daemon-docs-qa` agent
 What Claude Code loads at session start is pinned in
 `contracts/claude-code-instructions/`; this repo measures it with
 `bin/hooks-daemon docs-qa --footprint` and drafts restructures with the
-`docs-optimise` skill, which proposes under `untracked/scratch/docs-optimise/`
-and never edits a tracked file. The core document's CLI section is the
+`docs-optimise` skill, which proposes under
+`untracked/scratch/ttl-24h/<unix>-docs-optimise/` and never edits a tracked
+file. The core document's CLI section is the
 reference.
 
 ## Running the checks

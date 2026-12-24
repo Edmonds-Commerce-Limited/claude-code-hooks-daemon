@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +14,12 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.handlers.pre_tool_use.subagent_context_budget import (
+    STATE_HANDOFF_WRITTEN,
+    STATE_KIND,
     SubagentContextBudgetHandler,
 )
 from claude_code_hooks_daemon.utils.agent_dispatch_registry import record_dispatch
-from claude_code_hooks_daemon.utils.spend_ledger import unmeasured_count
+from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, unmeasured_count
 
 AGENT_ID = "ap471-impl-0123456789abcdef"
 AGENT_NAME = "p471-impl"
@@ -170,7 +174,26 @@ class TestSoftBand:
         hook_input = event(tmp_path, project, agent_id="ax-0123456789abcdef", agent_type="helper")
         write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 160_000)
         advice = "\n".join(handler.handle(hook_input).context)
-        assert "untracked/scratch/" in advice
+        # Outside the four folders the scratch guard refuses the write it asks for.
+        assert re.search(
+            re.escape(str(project)) + r"/untracked/scratch/ttl-24h/\d{10}-\S+-handoff\.md", advice
+        )
+
+    def test_the_scratch_handoff_path_is_the_same_on_every_later_call(
+        self, handler, tmp_path, project, transcript, monkeypatch
+    ) -> None:
+        """Its name carries the time it was made; the stop gate looks for the one given."""
+        hook_input = event(tmp_path, project, agent_id="ax-0123456789abcdef", agent_type="helper")
+        write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 160_000)
+        advice = "\n".join(handler.handle(hook_input).context)
+        given = re.search(r"\S+-handoff\.md", advice)
+        assert given is not None
+        later = time.time() + 5_000
+        monkeypatch.setattr("time.time", lambda: later)
+        write_transcript(transcript.with_name("agent-ax-0123456789abcdef.jsonl"), 900_000)
+        handler._hard_tokens = 200_000
+        denied = handler.handle(hook_input).reason or ""
+        assert given.group(0) in denied
 
     def test_small_fresh_agent_with_no_usage_is_silent_and_not_unmeasured(
         self, handler, tmp_path, project, transcript
@@ -376,6 +399,43 @@ class TestHardBand:
         assert "git commit -F" in result.reason
         assert "SendMessage" in result.reason
         assert "cannot Write" in result.reason
+
+    def test_the_commit_message_file_is_a_ready_path_the_scratch_guard_accepts(
+        self, handler, tmp_path, project, monkeypatch
+    ) -> None:
+        """This agent may not run ``date``, so it is given the name, the same one each time."""
+        named = re.compile(
+            re.escape(str(project)) + r"/untracked/scratch/ttl-24h/\d{10}-\S+-commit-message\.txt"
+        )
+        first = named.search(handler.handle(event(tmp_path, project)).reason or "")
+        assert first is not None
+        later = time.time() + 5_000
+        monkeypatch.setattr("time.time", lambda: later)
+        second = named.search(handler.handle(event(tmp_path, project)).reason or "")
+        assert second is not None
+        assert second.group(0) == first.group(0)
+        write = {"file_path": first.group(0), "content": "WIP"}
+        assert handler.handle(event(tmp_path, project, "Write", write)).decision == Decision.ALLOW
+        commit = {"command": f"git commit -F {first.group(0)}"}
+        assert handler.handle(event(tmp_path, project, "Bash", commit)).decision == Decision.ALLOW
+
+    def test_the_commit_message_file_is_not_taken_for_the_handoff(
+        self, handler, tmp_path, project
+    ) -> None:
+        """The stop gate lets an agent go once its written handoff is on disk."""
+        reason = handler.handle(event(tmp_path, project)).reason or ""
+        named = re.search(r"\S+-commit-message\.txt", reason)
+        handoff = re.search(r"\S+-handoff\.md", reason)
+        assert named is not None and handoff is not None
+        state_file = state_path(tmp_path / "untracked", SESSION, STATE_KIND, AGENT_ID)
+
+        write = {"file_path": named.group(0), "content": "WIP"}
+        handler.handle(event(tmp_path, project, "Write", write))
+        assert STATE_HANDOFF_WRITTEN not in read_state(state_file)
+
+        write = {"file_path": handoff.group(0), "content": "done, left"}
+        handler.handle(event(tmp_path, project, "Write", write))
+        assert read_state(state_file)[STATE_HANDOFF_WRITTEN] == handoff.group(0)
 
     def test_escalates_after_three_consecutive_denials(self, handler, tmp_path, project) -> None:
         reasons = [handler.handle(event(tmp_path, project)).reason or "" for _ in range(4)]

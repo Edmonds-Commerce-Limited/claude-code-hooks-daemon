@@ -633,12 +633,13 @@ class CurlPipeShellHandler(PreToolUseHandlerBase):
             "(`curl -o x.sh URL && bash x.sh`) is not detected.\n\n"
             "**Safe alternative**: download first, inspect, then execute:\n"
             "```\n"
-            "curl -o untracked/scratch/script.sh URL\n"
-            "cat untracked/scratch/script.sh    # inspect\n"
-            "bash untracked/scratch/script.sh   # execute if safe\n"
+            "dir=$(hooks-daemon scratch new download --ttl 60m)\n"
+            'curl -o "$dir/script.sh" URL\n'
+            'cat "$dir/script.sh"    # inspect\n'
+            'bash "$dir/script.sh"   # execute if safe\n'
             "```\n\n"
-            "The download is consumed by the run; scratch is swept after 24 hours "
-            "by default, so do not leave anything there you need to keep.\n\n"
+            "The download is consumed by the run; the entry is removed once its 60 minutes "
+            "are up, so do not leave anything there you need to keep.\n\n"
             "**Writing ABOUT the pattern is allowed, but only into a "
             "recognised data sink.** A quoted-delimiter heredoc "
             "(`<<'EOF'`) is exempt when the command receiving it consumes "

@@ -191,6 +191,8 @@ def test_lifecycle_guidance_says_the_three_things() -> None:
     from claude_code_hooks_daemon.utils.scratch_dir import SCRATCH_LIFECYCLE_GUIDANCE
 
     assert "session directory" in SCRATCH_LIFECYCLE_GUIDANCE
-    assert "24 hours" in SCRATCH_LIFECYCLE_GUIDANCE
+    assert "ttl-24h/<unix time>-s-<date>-<session id>/" in SCRATCH_LIFECYCLE_GUIDANCE
+    assert "scratch new <name> --ttl <1m|5m|60m|24h>" in SCRATCH_LIFECYCLE_GUIDANCE
+    assert "24 hours by default" not in SCRATCH_LIFECYCLE_GUIDANCE
     assert "plan folder" in SCRATCH_LIFECYCLE_GUIDANCE
     assert "hooks-daemon scratch new" in SCRATCH_LIFECYCLE_GUIDANCE

@@ -1,8 +1,7 @@
-"""A merged worktree kept by fresh scratch is skipped naming the scratch, not its caches.
+"""A merged worktree the sweep keeps is skipped naming what really keeps it.
 
-The disposal refuses scratch inside its TTL by design; the skip line used to lead with the
-regenerable caches (which the disposal would delete) and hide the real keeper. Real
-repositories.
+Caches and scratch go with a done worktree, so a line that only listed them would hide the
+real keeper: the whole reap's own reason. Real repositories.
 """
 
 from __future__ import annotations
@@ -61,7 +60,8 @@ def _merged_worktree(repo: Path) -> Path:
     return worktree
 
 
-def test_fresh_scratch_is_named_before_any_cache(repo: Path) -> None:
+def test_the_whole_reaps_reason_is_named_beside_the_leftovers(repo: Path) -> None:
+    """This repository has no remote, so the default's own copy cannot be read."""
     worktree = _merged_worktree(repo)
     scratch = worktree / "untracked" / "scratch" / "s-now"
     scratch.mkdir(parents=True)
@@ -73,9 +73,7 @@ def test_fresh_scratch_is_named_before_any_cache(repo: Path) -> None:
     report = clean_sweep(repo, _CONFIG, dry_run=False)
 
     (line,) = [each for each in report.skipped if each.startswith(f"{_NAME}:")]
-    assert "scratch" in line
-    assert "TTL" in line
-    assert line.find("__pycache__") == -1 or line.index("scratch") < line.index("__pycache__")
-    assert line.index("scratch") < line.index("holds")
+    assert "untracked/scratch/" in line
+    assert "not removed whole: origin/main could not be read" in line
     assert (scratch / "notes.md").read_text(encoding="utf-8") == "fresh\n"
     assert worktree.is_dir()

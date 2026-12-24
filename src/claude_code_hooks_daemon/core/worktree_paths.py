@@ -100,7 +100,7 @@ def nested_git_checkout_root(abs_path: str, project_root: Path) -> Path | None:
     """The nearest ancestor of ``abs_path`` below ``project_root`` holding a ``.git`` entry.
 
     A linked worktree has a ``.git`` FILE and a nested clone a ``.git``
-    directory, wherever they sit under the project (``untracked/scratch/wt``
+    directory, wherever they sit under the project (``untracked/scratch/ttl-24h/<unix>-wt``
     as much as ``untracked/worktrees/<name>``). Unlike :func:`enclosing_checkout`
     this does not depend on the directory naming convention. ``project_root``
     itself is never returned: a path that is only in the main checkout, or

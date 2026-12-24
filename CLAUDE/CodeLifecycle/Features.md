@@ -270,8 +270,8 @@ def get_acceptance_tests(self) -> list[Any]:
 
 ```bash
 # Generate fresh playbook from code
-mkdir -p untracked/scratch
-./bin/hooks-daemon generate-playbook > untracked/scratch/playbook.md
+dir=$(./bin/hooks-daemon scratch new playbook --ttl 60m)
+./bin/hooks-daemon generate-playbook > "$dir/playbook.md"
 ```
 
 Execute tests in a real Claude Code session. See `CLAUDE/AcceptanceTests/GENERATING.md` for details.

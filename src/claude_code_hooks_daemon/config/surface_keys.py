@@ -132,6 +132,8 @@ class _KeyWalk:
             return found.pop() if len(found) == 1 else KeyStatus.OPAQUE
         if head in fields:
             return self.status(fields[head], rest)
+        if head in shape.get("obsolete_keys", ()):
+            return KeyStatus.IGNORED
         return KeyStatus.IGNORED if shape["open"] else KeyStatus.UNKNOWN
 
     def _map(self, shape: Mapping[str, Any], segments: list[str]) -> KeyStatus:

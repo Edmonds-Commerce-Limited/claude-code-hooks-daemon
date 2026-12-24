@@ -64,7 +64,11 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    WHOLE_REAP_DOES,
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -1366,9 +1370,10 @@ def _explain_worktree_refusal(
     the delete re-proves with the worktree gone. ``proof`` is the same classification
     made with ``ignore_worktree``; only a SAFE one earns a removal step, and never for
     the main checkout, which cannot be removed. The step is ``worktree-reap --reap
-    --only <name>``, not a bare ``git worktree remove``: the reaper accepts the same
-    proof, permanently deletes the worktree's ``untracked/scratch/`` (which the force-removal
-    guard blocks a bare remove on), and deletes the branch with the same engine (#596).
+    --whole --only <name>``, not a bare ``git worktree remove``: the reaper accepts the same
+    proof, moves the worktree's ``untracked/scratch/`` entries (which the force-removal guard
+    blocks a bare remove on) to the main checkout, and deletes the branch with the same
+    engine (#596).
     """
     if not proof.is_safe:
         return refused
@@ -1381,11 +1386,9 @@ def _explain_worktree_refusal(
     if is_main:
         step = f"switch the main checkout {path} to another branch, then run `{rerun}`"
     else:
-        reap = daemon_cli_command_for_docs(
-            "worktree-reap", "--reap", "--only", shlex.quote(path.name)
-        )
+        reap = whole_reap_command(path.name)
         step = (
-            f"run `{reap}`, which permanently deletes its untracked/scratch/, removes the worktree "
+            f"run `{reap}`, which {WHOLE_REAP_DOES} "
             f"and deletes the branch (if it keeps the branch, run `{rerun}`)"
         )
     return replace(refused, detail=f"{refused.detail} ({path}); {proven}; to delete it, {step}")

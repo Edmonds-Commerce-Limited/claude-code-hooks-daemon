@@ -50,7 +50,7 @@ def _reset_project_context() -> Any:
 
 @pytest.fixture
 def _scratch_in_a_throwaway_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ledger 00474 N769: the scratch-sweep verifier reads the project's live
+    """Ledger 00474 N769: the session-action verifier reads the project's live
     scratch inventory, so a workspace with a live scratch notice failed the
     baseline. Its root is pointed at an empty throwaway one; every other
     verifier still runs against this repository."""

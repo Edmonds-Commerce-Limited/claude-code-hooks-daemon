@@ -360,12 +360,40 @@ rules:
   - path_glob: ".claude/ccy/claude-supervise.py"
     tests: [tests/integration/test_client_owned_asset_lint.py]
     why: the shipped supervisor, linted under ruff's own defaults
-  - path_glob: "src/**/*.md"
-    tests: [tests/unit/test_scratch_deletion_wording.py]
-    why: scans all shipped text for a stale promise that deleted scratch is archived or restorable
-  - path_glob: "docs/guides/**/*.md"
-    tests: [tests/unit/test_scratch_deletion_wording.py]
-    why: scans the human guides for a stale promise that deleted scratch is archived or restorable
-  - path_glob: "CLAUDE/core/**/*.md"
-    tests: [tests/unit/test_scratch_deletion_wording.py]
-    why: scans the core agent docs for a stale promise that deleted scratch is archived or restorable
+  - path_glob: "CLAUDE/**/*.md"
+    path_exclude: ["CLAUDE/Plan/**", "CLAUDE/Routine/**", "CLAUDE/UPGRADES/**"]
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "CLAUDE/UPGRADES/upgrade-template/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "CLAUDE/UPGRADES/UNRELEASED/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "docs/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: ".claude/agents/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: ".claude/skills/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "src/claude_code_hooks_daemon/**/*.md"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "src/claude_code_hooks_daemon/**/*.py"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "src/claude_code_hooks_daemon/install/templates/**/*"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "scripts/**/*"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "bin/**/*"
+    tests: [tests/unit/docs_qa/test_scratch_paths_name_a_ttl_folder.py]
+    why: it reads every shipped guidance file by glob for a scratch path outside the time-limit folders
+  - path_glob: "CLAUDE/UPGRADES/**/scratch-by-declared-time-limit.md"
+    tests: [tests/unit/install/test_scratch_ttl_release_note.py]
+    why: it finds the scratch time-limit callout by name anywhere under CLAUDE/UPGRADES

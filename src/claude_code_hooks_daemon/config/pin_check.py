@@ -192,6 +192,9 @@ class _ConfigWalk:
             child_path = _child_path(path, key)
             if key in fields:
                 found += self.findings(fields[key], child, child_path)
+            elif key in shape.get("obsolete_keys", ()):
+                detail = f"{shape['model']} still accepts {key!r}, but it is obsolete and ignored"
+                found.append(PinFinding(child_path, PinVerdict.IGNORED, detail))
             elif not shape["open"]:
                 detail = f"{shape['model']} has no field {key!r}"
                 found.append(PinFinding(child_path, PinVerdict.FATAL, detail))

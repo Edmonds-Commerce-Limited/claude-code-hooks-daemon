@@ -70,7 +70,7 @@ _ENV_VAR_NAME = "PIP_BREAK_SYSTEM_PACKAGES"
 _FALSY_VALUES = frozenset({"", "0", "false", "no", "off"})
 _ASSIGNMENT = re.compile(r"(\w+)=('[^']*'|\"[^\"]*\"|\S*)\s*")
 _EXPORT_HEAD = re.compile(r"(?:export|(?:declare|typeset)\s+-\w*x\w*)\s+")
-_ENV_HEAD = re.compile(r"env\s+(?:-\S+\s+)*")
+_ENV_HEAD = re.compile(r"env[ \t\n]+(?:-[^ \t\n]+[ \t\n]+)*")
 # The path prefix is tried only where a whitespace-free run STARTS: the leftmost
 # match of an unanchored `(?:\S*/)?` always begins at a run start anyway, and
 # trying it from every offset inside one long run (`$($($(...`) is quadratic.
@@ -349,8 +349,8 @@ class PipBreakSystemHandler(PreToolUseHandlerBase):
             "modern Linux distros.\n\n"
             "**Use a virtualenv or `--user` install instead**:\n\n"
             "```\n"
-            f"python3 -m venv {ProjectPath.SCRATCH_DIR}/venv && "
-            f"{ProjectPath.SCRATCH_DIR}/venv/bin/pip install <package>\n"
+            f"python3 -m venv {ProjectPath.SCRATCH_DIR}/ttl-24h/<unix time>-venv && "
+            f"{ProjectPath.SCRATCH_DIR}/ttl-24h/<unix time>-venv/bin/pip install <package>\n"
             "# or\n"
             "pip install --user <package>\n"
             "```\n\n"

@@ -463,7 +463,7 @@ item, with any direct commit on the line named by its sha.
 `scripts/upgrade.sh`:
 
 ```bash
-RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --purpose 'install rc/X.Y.Z')"
+RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --ttl 60m)"
 curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$RC_DIR/upgrade.sh"
 HOOKS_DAEMON_UNSAFE_TRACK_REF=rc/X.Y.Z \
 HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
@@ -472,9 +472,8 @@ HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
 
 `scratch new` prints the path of a fresh entry in the session's own scratch
 directory. The script is downloaded there, never to a fixed path that every
-seat on the machine would share. When done, `scratch retire rc-upgrade`
-removes the entry now (own session only; it refuses and says why when the
-entry is not proven to hold no value).
+seat on the machine would share. When done, remove the entry with
+`rm` (it is also removed by its declared time limit).
 
 A full sha in `HOOKS_DAEMON_UNSAFE_TRACK_REF` pins an exact build. Session
 start flags the install as unreleased (`vA.B.C+rc-X.Y.Z.<sha>`). Only a seat
@@ -1127,6 +1126,12 @@ limit to get a verdict.
 ANY non-zero exit = ABORT: 1 means the start got slower than the previous release (find the commit that added the cost;
 do not raise the margin to pass), 2 means the measurement itself failed, 3 means the host was too loaded to measure.
 
+The check may also run as the `Start-up budget` job of `.github/workflows/release-gate.yml`, which runs the same script
+alone on a runner for the release pull request. The gate is passed when that job is green on the recorded head, or when
+the script exits 0 on a quiet host. `Release gate` does not include that job, so read it by name. A job that ends NOT
+MEASURED gives no verdict. Re-run a job that exits 1 once; a second exit 1, or an exit 1 on a quiet host, is a
+regression. Record the numbers of every run in the pull request.
+
 It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken per side.
 It measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
 are in [../Performance/README.md](../Performance/README.md#start-up-budget).
@@ -1346,7 +1351,7 @@ again on it in a fresh clone: a pass on an earlier head does not carry over.
 git fetch --quiet origin release/X.Y.Z \
   && HEAD_SHA="$(git rev-parse origin/release/X.Y.Z)" \
   && CI_SHA="$(gh run view <ci-run-id> --json headSha --jq .headSha)" \
-  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --purpose 'Step 12.0 gate clone')" \
+  && GATE="$(bin/hooks-daemon scratch new gate-X.Y.Z --ttl 24h)" \
   && git clone --quiet --single-branch --branch release/X.Y.Z "$(git remote get-url origin)" "$GATE/c" \
   && [ "$(git -C "$GATE/c" rev-parse HEAD)" = "$HEAD_SHA" ] \
   && [ "$CI_SHA" = "$HEAD_SHA" ] \
@@ -1370,7 +1375,8 @@ source scripts/lib/resolve_venv.sh \
   && HOOKS_DAEMON_RELEASE_GATE=1 "$PY" -m pytest tests/acceptance/test_diagnostic_scripts.py tests/acceptance/test_install_sh_end_to_end.py tests/acceptance/test_tool_use_error_recovery.py tests/acceptance/test_stop_hook_hard_block.py tests/acceptance/test_skill_install_python_discovery.py tests/acceptance/test_playbook_harness.py -v
 # Expected: 0 failed, 0 skipped. The pass COUNT is deliberately not stated —
 # see below.
-# Stop the clone's daemon when the gate is done; the scratch sweep removes the clone.
+# Stop the clone's daemon when the gate is done, then remove the clone yourself: a git
+# repository in scratch is never removed automatically.
 ./bin/hooks-daemon stop
 ```
 
@@ -1673,7 +1679,7 @@ Confirm the run passed and the release lists the five assets:
 gh run list --workflow release-assets.yml --branch vX.Y.Z --limit 1
 gh release view vX.Y.Z --json assets --jq '.assets[].name' \
   | grep -E '^(hooks-relay-|hooks-screen-)(x86_64|aarch64)-unknown-linux-musl$|^SHA256SUMS$'
-ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --purpose 'verify vX.Y.Z relay attestation')"
+ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --ttl 60m)"
 gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir "$ASSET_DIR" --clobber
 gh attestation verify "$ASSET_DIR/hooks-relay-aarch64-unknown-linux-musl" \
   --repo Edmonds-Commerce-Limited/claude-code-hooks-daemon
@@ -1691,7 +1697,7 @@ asset as an advisory and never fails the install.
 # self-bootstrap stanza uses, and every script's published sha must match
 # its manifest entry. ABORT release if any curl fails or any sha mismatches.
 BASE="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/releases/latest/download"
-CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --purpose 'verify vX.Y.Z bootstrap checksums')"
+CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --ttl 60m)"
 curl -fsSL -o "$CHECK_DIR/checksums.txt" "$BASE/bootstrap-checksums.txt"
 for script in upgrade.sh daemon-cli.sh health-check.sh init-handlers.sh; do
     PUBLISHED_SHA="$(curl -fsSL "$BASE/$script" | sha256sum | awk '{print $1}')"

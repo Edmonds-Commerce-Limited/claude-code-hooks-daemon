@@ -3,7 +3,7 @@
 
 ``in`` on two strings is SUBSTRING containment, not path-segment containment.
 ``"venv/" in file_path`` is also true for
-``".../worktree-issue-53-venv/untracked/scratch/x.py"`` -- the guard silently
+``".../worktree-issue-53-venv/untracked/scratch/ttl-5m/<unix>-x/x.py"`` -- the guard silently
 stands down for any path that merely ENDS in the skipped name, with no
 decision and no advisory a client would ever see (00422 N20).
 

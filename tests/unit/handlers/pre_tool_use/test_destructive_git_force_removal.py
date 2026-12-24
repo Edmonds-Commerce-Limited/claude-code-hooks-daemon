@@ -488,7 +488,7 @@ class TestWorktreeHeadHeldByPatch:
         _commit(wt, "orphan")
         _rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
         assert "switch -c" not in reason
-        assert f"git -C {wt} tag <name>" in reason
+        assert f"git -C {wt} tag --no-sign <name>" in reason
 
     def test_the_named_tag_route_makes_the_removal_allowed(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path

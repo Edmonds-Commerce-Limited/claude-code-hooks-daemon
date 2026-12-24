@@ -8,7 +8,7 @@ import logging
 import re
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 import yaml
 from pydantic import (
@@ -2759,6 +2759,9 @@ class BranchesConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = (_REMOVED_EVACUATION_QUIET_KEY,)
+
     mode: Literal["feature-branch", "single-branch"] = Field(default=BRANCH_MODE_FEATURE)
     ephemeral_ttl_hours: int = Field(default=24, ge=1)
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
@@ -2929,103 +2932,82 @@ class BranchesConfig(BaseModel):
         return None
 
 
-class ScratchThresholdConfig(BaseModel):
-    """One scratch cap: a ``warn`` figure and a higher ``block`` figure."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    warn: Annotated[int, Field(ge=1)]
-    block: Annotated[int, Field(ge=1)]
-
-    @model_validator(mode="after")
-    def validate_order(self) -> Self:
-        """Require ``warn < block`` so the warning comes before the block."""
-        if self.warn >= self.block:
-            raise ValueError(f"cap: warn must be below block; got {self.warn}/{self.block}")
-        return self
+_OBSOLETE_AUTO_APPLY_KEY: Final = "auto_apply"
+_OBSOLETE_AUTO_APPLY_TEXT: Final = (
+    "scratch.sweep.auto_apply is gone and ignored: scratch is now removed by its declared "
+    "time limit, and an entry outside the time-limit folders is moved into the 24-hour one; "
+    "delete the key from your hooks-daemon.yaml"
+)
+#: The obsolete keys already warned about in this daemon process: one warning per start.
+_OBSOLETE_KEYS_WARNED: set[str] = set()
 
 
-class ScratchProjectDirectoriesCapConfig(BaseModel):
-    """``scratch.caps.project_directories``: percentages of the link index's directory cap."""
+#: ``scratch.sweep`` keys no reader survives for: accepted, dropped, warned about once.
+_OBSOLETE_SWEEP_KEYS: Final[tuple[str, ...]] = ("max_listed",)
 
-    model_config = ConfigDict(extra="forbid")
+#: ``scratch`` keys of the removed archive, hold, keep, filing and caps machinery.
+_OBSOLETE_SCRATCH_KEYS: Final[tuple[str, ...]] = (
+    "max_ttl_hours",
+    "max_lifetime_hours",
+    "min_age_minutes",
+    "hold_max_ids",
+    "hold_max_bytes",
+    "hold_pass_max_bytes",
+    "background_record_max_age_hours",
+    "finished_quiet_seconds",
+    "archive",
+    "keep",
+    "filing",
+    "caps",
+)
 
-    warn_percent: Annotated[int, Field(ge=1, le=100)] = Field(default=50)
-    block_percent: Annotated[int, Field(ge=1, le=100)] = Field(default=75)
 
-    @model_validator(mode="after")
-    def validate_order(self) -> Self:
-        """Require ``warn_percent < block_percent``."""
-        if self.warn_percent >= self.block_percent:
-            raise ValueError(
-                "project_directories: warn_percent must be below block_percent; got "
-                f"{self.warn_percent}/{self.block_percent}"
-            )
-        return self
+def _drop_obsolete_keys(data: object, section: str, keys: tuple[str, ...]) -> object:
+    """Drop the obsolete ``keys`` of ``section`` from ``data``, warning once per daemon start.
 
-
-class ScratchCapsConfig(BaseModel):
-    """``scratch.caps``: size limits that warn, then block, before the link index overflows."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    directories: ScratchThresholdConfig = Field(
-        default_factory=lambda: ScratchThresholdConfig(warn=10_000, block=25_000)
-    )
-    bytes: ScratchThresholdConfig = Field(
-        default_factory=lambda: ScratchThresholdConfig(warn=1 << 30, block=4 << 30)
-    )
-    entries: ScratchThresholdConfig = Field(
-        default_factory=lambda: ScratchThresholdConfig(warn=500, block=2_000)
-    )
-    project_directories: ScratchProjectDirectoriesCapConfig = Field(
-        default_factory=ScratchProjectDirectoriesCapConfig
-    )
-    pressure_idle_minutes: Annotated[int, Field(ge=1)] = Field(default=30)
-    mode: Literal["block", "advise", "off"] = Field(default="block")
+    A config that still carries a removed key must load: failing here would take every guard
+    down. Any other unknown key is still refused by ``extra="forbid"``.
+    """
+    if not isinstance(data, dict):
+        return data
+    present = [key for key in keys if key in data]
+    for key in present:
+        dotted = f"{section}.{key}"
+        if dotted in _OBSOLETE_KEYS_WARNED:
+            continue
+        _OBSOLETE_KEYS_WARNED.add(dotted)
+        logger.warning(
+            "%s is obsolete and ignored: the scratch machinery it tuned is removed; "
+            "delete the key from your hooks-daemon.yaml",
+            dotted,
+        )
+    return {k: v for k, v in data.items() if k not in present}
 
 
 class ScratchSweepConfig(BaseModel):
-    """``scratch.sweep``: what the sweep judges and how much it lists."""
+    """``scratch.sweep``: how the unowned-entry guard treats an entry nobody declared."""
 
     model_config = ConfigDict(extra="forbid")
 
-    max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
-    unowned_entry: Literal["advise", "block", "off"] = Field(default="advise")
-    auto_apply: bool = Field(
-        default=True,
-        description=(
-            "Whether the automatic branch-hygiene run also deletes expired scratch "
-            "(Plan 00656 Task 2.8). False leaves it to `housekeeping --run "
-            "scratch-sweep-apply`; branch hygiene itself is not affected."
-        ),
-    )
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = (_OBSOLETE_AUTO_APPLY_KEY, *_OBSOLETE_SWEEP_KEYS)
 
+    unowned_entry: Literal["advise", "block", "off"] = Field(default="block")
 
-class ScratchArchiveConfig(BaseModel):
-    """``scratch.archive``: how long a packed entry is held, by verdict."""
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_obsolete_auto_apply(cls, data: object) -> object:
+        """Accept the obsolete ``auto_apply`` and ``max_listed`` keys, dropping each with one warning.
 
-    model_config = ConfigDict(extra="forbid")
-
-    disposable_hours: Annotated[int, Field(ge=1)] = Field(default=12)
-    uncertain_hours: Annotated[int, Field(ge=1)] = Field(default=168)
-
-
-class ScratchKeepConfig(BaseModel):
-    """``scratch.keep``: the longest an agent's pause may last, and how many one archive may carry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_hours: Annotated[int, Field(ge=1)] = Field(default=168)
-    max_keeps: Annotated[int, Field(ge=1)] = Field(default=4)
-
-
-class ScratchFilingConfig(BaseModel):
-    """``scratch.filing``: the largest file the sweep proposes tracking."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_bytes: Annotated[int, Field(ge=1)] = Field(default=262_144)
+        The TTL sweep removes only what is past the limit its author declared, so there is
+        nothing left to switch off (DESIGN-scratch-ttl.md 8.09).
+        """
+        if isinstance(data, dict) and _OBSOLETE_AUTO_APPLY_KEY in data:
+            if _OBSOLETE_AUTO_APPLY_KEY not in _OBSOLETE_KEYS_WARNED:
+                _OBSOLETE_KEYS_WARNED.add(_OBSOLETE_AUTO_APPLY_KEY)
+                logger.warning(_OBSOLETE_AUTO_APPLY_TEXT)
+            data = {k: v for k, v in data.items() if k != _OBSOLETE_AUTO_APPLY_KEY}
+        return _drop_obsolete_keys(data, "scratch.sweep", _OBSOLETE_SWEEP_KEYS)
 
 
 #: ``scratch.untracked_ttl`` value meaning "never cleared" (Plan 00627 DESIGN.md section 4.1).
@@ -3075,6 +3057,9 @@ class ScratchConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Keys accepted and ignored with a warning; the config surface records them.
+    OBSOLETE_KEYS: ClassVar[tuple[str, ...]] = _OBSOLETE_SCRATCH_KEYS
+
     untracked_ttl: dict[str, str] = Field(
         default_factory=lambda: dict(UNTRACKED_TTL_DEFAULTS),
         description='TTL per directory directly under untracked/: <N>h, <N>d or "*" (never)',
@@ -3083,57 +3068,7 @@ class ScratchConfig(BaseModel):
         default=UNTRACKED_TTL_NEVER,
         description="TTL of an untracked/ directory the map does not name",
     )
-    max_ttl_hours: Annotated[int, Field(ge=1)] = Field(default=72)
-    max_lifetime_hours: Annotated[int, Field(ge=1)] = Field(default=168)
-    min_age_minutes: Annotated[int, Field(ge=0)] = Field(default=30)
-    hold_max_ids: Annotated[int, Field(ge=1)] = Field(
-        default=2000,
-        description=(
-            "Most entries the hold store keeps; at the limit a hold is refused. "
-            "Default basis: about 4x the measured set of eligible entries"
-        ),
-    )
-    hold_max_bytes: Annotated[int, Field(ge=1)] = Field(
-        default=2 * 1024**3,
-        description=(
-            "Most bytes the hold store keeps; at the limit a hold is refused. "
-            "Default basis: about 4-5x the measured total of eligible entries"
-        ),
-    )
-    hold_pass_max_bytes: Annotated[int, Field(ge=1)] = Field(
-        default=512 * 1024**2,
-        description=(
-            "Most bytes one sweep pass moves into the hold store; past it further holds "
-            "are skipped and reported, never deleted. Default basis: about 5x the largest "
-            "measured eligible entry"
-        ),
-    )
-    background_record_max_age_hours: Annotated[int, Field(ge=1)] = Field(
-        default=24,
-        description=(
-            "Upper limit on how long a tracked background command keeps the scratch "
-            "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
-            "holds past it. A run_in_background record stops holding sooner only on "
-            "proof that it ended: its Claude Code task output file ends with the "
-            "'[exited with code N]' marker. That file layout is undocumented, so a "
-            "change to it only ever falls back to this limit"
-        ),
-    )
-    finished_quiet_seconds: Annotated[int, Field(ge=0)] | None = Field(
-        default=None,
-        description=(
-            "How long a scratch entry must be unchanged before a tracked background command "
-            "that is no longer shown running (exited, or with no pid recorded) stops holding "
-            "it. Unset (the default): such a record holds its entry until "
-            "background_record_max_age_hours, as before. A running process, an open file or "
-            "a path a live command names still holds the entry whatever this says."
-        ),
-    )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
-    archive: ScratchArchiveConfig = Field(default_factory=ScratchArchiveConfig)
-    keep: ScratchKeepConfig = Field(default_factory=ScratchKeepConfig)
-    filing: ScratchFilingConfig = Field(default_factory=ScratchFilingConfig)
-    caps: ScratchCapsConfig = Field(default_factory=ScratchCapsConfig)
 
     @field_validator("untracked_default_ttl", mode="before")
     @classmethod
@@ -3146,6 +3081,12 @@ class ScratchConfig(BaseModel):
             value,
         )
         return _malformed(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_obsolete_keys(cls, data: object) -> object:
+        """Accept the keys of the removed scratch machinery, dropping each with one warning."""
+        return _drop_obsolete_keys(data, "scratch", _OBSOLETE_SCRATCH_KEYS)
 
     @model_validator(mode="before")
     @classmethod
@@ -3193,16 +3134,6 @@ class ScratchConfig(BaseModel):
             return untracked_ttl_hours(value)
         except ValueError as exc:
             raise ValueError(f"{source}: {exc}; fix it in .claude/hooks-daemon.yaml") from exc
-
-    @model_validator(mode="after")
-    def validate_lifetimes(self) -> Self:
-        """Require ``max_ttl_hours <= max_lifetime_hours``."""
-        if self.max_lifetime_hours < self.max_ttl_hours:
-            raise ValueError(
-                f"max_lifetime_hours ({self.max_lifetime_hours}) must be at least "
-                f"max_ttl_hours ({self.max_ttl_hours})"
-            )
-        return self
 
 
 class CcyConfig(BaseModel):
@@ -4558,6 +4489,26 @@ class Config(BaseModel):
             if candidate.exists():
                 return candidate
         return claude_dir / PROJECT_CONFIG_FILE_NAMES[0]
+
+    @classmethod
+    def load_project(cls, project_root: str | Path) -> "Config":
+        """``project_root``'s own config, defaults when it has none; a failure to read raises.
+
+        Only ``project_root/.claude`` is searched, never a parent: the root was named
+        explicitly. A path that cannot be examined counts as present, so the load
+        fails and the caller refuses rather than act on defaults.
+
+        Raises:
+            OSError: The config file could not be read.
+            ValueError: The config file is not valid.
+        """
+        from claude_code_hooks_daemon.utils.path_predicates import path_exists
+
+        for name in PROJECT_CONFIG_FILE_NAMES:
+            path = Path(project_root) / ".claude" / name
+            if path_exists(path, unreadable_means=True):
+                return cls.load(path)
+        return cls()
 
     @classmethod
     def find_and_load(cls, start_dir: str | Path = ".") -> "Config":

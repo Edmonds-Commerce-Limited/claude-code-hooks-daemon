@@ -353,7 +353,9 @@ To re-read one handler's verdict on a test's payload without making a real
 tool call, send the payload with the probe helper:
 
 ```bash
-bin/hooks-daemon probe PreToolUse --file untracked/scratch/payload.json
+dir=$(bin/hooks-daemon scratch new probe --ttl 5m)
+# write the payload to "$dir/payload.json", then:
+bin/hooks-daemon probe PreToolUse --file "$dir/payload.json"
 ```
 
 It marks the event `synthetic_source: manual-probe`. The daemon's verdict log

@@ -24,8 +24,8 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import Config
-from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_cap_guard import (
-    ScratchCapGuardHandler,
+from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_unowned_entry import (
+    ScratchUnownedEntryHandler,
 )
 from tests.load_scaling import tracing_factor
 
@@ -77,13 +77,13 @@ class TestHotPathBudget:
     def test_a_planted_config_load_in_a_bash_matches_fails(
         self, mod: ModuleType, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        original = ScratchCapGuardHandler.matches
+        original = ScratchUnownedEntryHandler.matches
         config_path = project / ".claude" / "hooks-daemon.yaml"
 
-        def planted(self: ScratchCapGuardHandler, hook_input: dict[str, Any]) -> bool:
+        def planted(self: ScratchUnownedEntryHandler, hook_input: dict[str, Any]) -> bool:
             Config.load_or_default(config_path)
             return original(self, hook_input)
 
-        monkeypatch.setattr(ScratchCapGuardHandler, "matches", planted)
+        monkeypatch.setattr(ScratchUnownedEntryHandler, "matches", planted)
         violations = _measure(mod, project)
-        assert any("scratch-cap-guard" in v for v in violations), violations
+        assert any("scratch-unowned-entry" in v for v in violations), violations

@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
-from claude_code_hooks_daemon.core.scratch_hold_store import HOLD_DIR_NAME
 from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+
+HOLD_DIR_NAME = "scratch-held"
 
 
 @pytest.fixture

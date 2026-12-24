@@ -82,7 +82,10 @@ class TestDeleteBranchWorktreeStep:
         (verdict,) = report.classifications
         assert verdict.refusal == REFUSAL_WORKTREE
         reap, rerun = _BACKTICKED.findall(verdict.detail)
-        assert _is_wrapper_call(shlex_split(reap), "worktree-reap", "--reap", "--only", tree.name)
+        assert _is_wrapper_call(
+            shlex_split(reap), "worktree-reap", "--reap", "--whole", "--only", tree.name
+        )
+        assert "permanently deletes" not in verdict.detail
         assert _is_wrapper_call(shlex_split(rerun), "delete-branch", _NAME)
 
     def test_the_main_checkout_rerun_round_trips(self, spaced: tuple[Path, Path]) -> None:

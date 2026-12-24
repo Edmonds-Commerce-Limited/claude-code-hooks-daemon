@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import branch_stop_guard, merged_worktree_disposal, worktree_side
+from claude_code_hooks_daemon.core import branch_stop_guard, worktree_side
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
@@ -46,18 +46,6 @@ class TestUnreadableCreatorRecord:
             )
         assert result is None
         assert "the branch is not filed for removal" in caplog.text
-
-
-class TestUnreadableProjectConfig:
-    def test_an_unreadable_config_keeps_scratch(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        config = tmp_path / ".claude" / "hooks-daemon.yaml"
-        config.parent.mkdir()
-        config.write_text("daemon: [unclosed", encoding="utf-8")
-        with caplog.at_level(logging.WARNING):
-            assert merged_worktree_disposal.project_scratch_config(tmp_path) is None
-        assert "scratch is kept" in caplog.text
 
 
 class TestUnreadableReleaseState:

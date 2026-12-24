@@ -43,11 +43,10 @@ import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
 
 logger = logging.getLogger(__name__)
@@ -79,22 +78,6 @@ from claude_code_hooks_daemon.core.release_authorise import (
     invoke_line,
     main_checkout_root,
     withdraw,
-)
-from claude_code_hooks_daemon.core.scratch_apply import (
-    SCRATCH_SWEEP_DEFAULT_MAX_INODES,
-    SCRATCH_SWEEP_DEFAULT_SECONDS,
-)
-from claude_code_hooks_daemon.core.scratch_apply import (
-    ScratchSources as _ScratchSources,
-)
-from claude_code_hooks_daemon.core.scratch_apply import (
-    project_config as _project_config,
-)
-from claude_code_hooks_daemon.core.scratch_apply import (
-    scratch_relative_root as _scratch_relative_root,
-)
-from claude_code_hooks_daemon.core.scratch_apply import (
-    scratch_store_status as _scratch_store_status,
 )
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
@@ -272,6 +255,7 @@ if TYPE_CHECKING:
         PlanSummary,
         SlateReport,
     )
+    from claude_code_hooks_daemon.core.whole_worktree_reap import OpenFilesFn
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
     from claude_code_hooks_daemon.daemon.branch_safety import BranchClassification, DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
@@ -2594,6 +2578,25 @@ def _send_session_mode_ipc(
         return None
     result: dict[str, Any] = response.get("result", {})
     return result
+
+
+class _OnceOnly(argparse.Action):
+    """An argparse action that stores one value and refuses the option given twice, by name.
+
+    A repeated ``--ttl 5m --ttl 24h`` would otherwise keep the last silently, so the entry
+    would live by a limit its author may not have meant.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string or self.dest} is given more than once")
+        setattr(namespace, self.dest, values)
 
 
 def _positive_int(text: str) -> int:
@@ -5042,7 +5045,7 @@ def _settings_merge_project_config(client_settings: Path) -> Config:
     config there must not stop the settings file being repaired.
     """
     try:
-        return _project_config(client_settings.parent.parent)
+        return Config.load_project(client_settings.parent.parent)
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -7190,530 +7193,6 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 SECONDS_PER_HOUR: Final[float] = float(Timeout.SECONDS_PER_HOUR)
 
 
-def cmd_scratch_sweep(
-    args: argparse.Namespace,
-    *,
-    scandir: Callable[[str], Any] = os.scandir,
-    wall_clock: Callable[[], float] = time.time,
-    budget_clock: Callable[[], float] = time.monotonic,
-    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-    git_runner: Callable[..., Any] | None = None,
-) -> int:
-    """``scratch-sweep [--json] [--root PATH] [restore ID | keep ID --reason R]``.
-
-    Without a sub-command it is a dry run: it never creates the scratch root or the
-    archive store, writes no cache or state, prints no file content and prints no
-    delete command. ``restore`` and ``keep`` act on the archive store, which lives in
-    the main checkout only, so each is refused from a linked worktree; every refusal
-    comes before the store is opened, because opening creates it. ``--apply`` is gone:
-    scratch is deleted by the housekeeping step, never archived. The keyword
-    parameters exist for tests.
-
-    Returns:
-        0 for a report or a completed action; 1 for a refusal.
-    """
-    import dataclasses
-
-    from claude_code_hooks_daemon.core import scratch_sweep
-    from claude_code_hooks_daemon.core.scratch_hold_store import (
-        hold_limits_of,
-        hold_status_lines,
-        listing_json,
-        project_held_share,
-    )
-    from claude_code_hooks_daemon.core.untracked_roots import (
-        loose_restore_root,
-        resolve_sweep_root,
-    )
-
-    repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(Config.project_config_path(repo))
-    action: str | None = getattr(args, "scratch_action", None)
-    if action == "references":
-        return _scratch_references(repo)
-    if action in ("held", "restore-held"):
-        main = _scratch_checkout(repo, repo)[1]
-        if action == "held":
-            return _scratch_held(main, config.scratch, as_json=bool(args.held_json))
-        return _scratch_restore_held(main, config.scratch, args.hold_id, args.restore_to)
-    if action == "purge-archives":
-        return _scratch_purge_archives(repo, apply=bool(getattr(args, "purge_apply", False)))
-    root = Path(args.root) if args.root is not None else repo / "untracked" / "scratch"
-    if not root.is_absolute():
-        root = repo / root
-    sweep_root = resolve_sweep_root(
-        root,
-        project_root=repo,
-        config=config.scratch,
-        reference_roots=tuple(config.reference_repos.roots),
-    )
-    if action == "restore":
-        # Files archived from a merged worktree's untracked/ come back to untracked/ (N851).
-        sweep_root = loose_restore_root(root, project_root=repo) or sweep_root
-    sources = _ScratchSources(
-        repo=repo,
-        config=config,
-        budget_seconds=args.budget_seconds,
-        max_inodes=args.max_inodes,
-        scandir=scandir,
-        wall_clock=wall_clock,
-        budget_clock=budget_clock,
-        process_cwds=process_cwds,
-        git_runner=git_runner,
-        progress=_scratch_progress(),
-        walk_cursor=_scratch_walk_cursor(repo),
-    )
-    if action == "status":
-        return _scratch_status(args, sources)
-    if action is None:
-        from claude_code_hooks_daemon.core.scratch_repos import ScanCache
-
-        # One cache for the report: the main root and every other worktree ask git once.
-        cache = ScanCache()
-        report = sources.classify(sweep_root, cache)
-        others = _scratch_worktree_reports(sources, cache) if args.root is None else []
-        held = project_held_share(_scratch_checkout(repo, repo)[1], hold_limits_of(config.scratch))
-        if args.json:
-            document = scratch_sweep.report_json(report)
-            document["worktrees"] = [scratch_sweep.report_json(other) for other in others]
-            if held is not None:
-                document["held"] = listing_json(held)
-            print(json.dumps(document, indent=2))
-            return 0
-        max_listed = config.scratch.sweep.max_listed
-        for line in scratch_sweep.render_table(report, max_listed=max_listed):
-            print(line)
-        for other in others:
-            print(f"\nRegistered worktree scratch root: {other.root}")
-            for line in scratch_sweep.render_table(other, max_listed=max_listed):
-                print(line)
-        if held is not None:
-            print()
-            for line in hold_status_lines(held):
-                print(line)
-        return 0
-    refusal = _scratch_store_refusal(repo, sweep_root, action=action)
-    if refusal:
-        print(f"scratch-sweep: refused: {refusal}", file=sys.stderr)
-        return 1
-    sources = dataclasses.replace(sources, store_checkout=_scratch_checkout(repo, repo)[1])
-    if action == "restore":
-        return _scratch_restore(args, sources, sweep_root)
-    return _scratch_keep(args, sources)
-
-
-def _scratch_held(main: Path, scratch: Any, *, as_json: bool) -> int:
-    """``scratch-sweep held [--json]``: the hold store's share and every held entry.
-
-    Read-only: an absent store is reported and never created. Nothing here deletes.
-    """
-    from claude_code_hooks_daemon.core.scratch_hold_store import (
-        HoldStore,
-        hold_limits_of,
-        hold_status_lines,
-        hold_store_path,
-        listing_json,
-    )
-
-    path = hold_store_path(main)
-    if not path.is_dir() or path.is_symlink():
-        print(f"scratch-sweep held: no hold store at {path}")
-        return 0
-    listing = HoldStore(path, hold_limits_of(scratch)).list()
-    if as_json:
-        print(json.dumps(listing_json(listing), indent=2))
-        return 0
-    for line in hold_status_lines(listing):
-        print(line)
-    for each in listing.records:
-        held_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(each.held_at))
-        print(
-            f"  {each.hold_id}  {each.state}  {each.entry_name}  {each.origin_dir}  "
-            f"{each.bytes} bytes  held {held_at}"
-        )
-    contents = {content.parent.name: content for content in listing.torn_content}
-    for hold_id in listing.torn:
-        where = contents.get(hold_id)
-        detail = f"content {where}; restore with --to PATH" if where else "no content left"
-        print(f"  {hold_id}  torn  record unreadable; {detail}")
-    return 0
-
-
-def _scratch_restore_held(main: Path, scratch: Any, hold_id: str, restore_to: str | None) -> int:
-    """``scratch-sweep restore-held <id> [--to PATH]``: move a held entry back; never replaces.
-
-    ``--to`` is the full destination path: its parent must exist and its name must be free.
-    """
-    from claude_code_hooks_daemon.core.scratch_hold_store import (
-        HoldRefused,
-        HoldStore,
-        hold_limits_of,
-        hold_store_path,
-    )
-
-    path = hold_store_path(main)
-    if not path.is_dir() or path.is_symlink():
-        print(f"scratch-sweep restore-held: refused: no hold store at {path}", file=sys.stderr)
-        return 1
-    store = HoldStore(path, hold_limits_of(scratch))
-    target = Path(restore_to) if restore_to is not None else None
-    try:
-        restored = store.restore(
-            hold_id,
-            to=target.parent if target is not None else None,
-            name=target.name if target is not None else None,
-        )
-    except HoldRefused as exc:
-        hint = "; give the full destination with --to PATH" if restore_to is None else ""
-        torn = restore_to is None and hold_id in store.list().torn
-        print(f"scratch-sweep restore-held: refused: {exc}{hint if torn else ''}", file=sys.stderr)
-        return 1
-    note = "; its tree changed while held" if restored.changed else ""
-    print(f"scratch-sweep restore-held: restored {hold_id} to {restored.path}{note}")
-    return 0
-
-
-def _scratch_references(repo: Path) -> int:
-    """``scratch-sweep references``: tracked files that name a concrete scratch entry (read-only).
-
-    Scratch is deleted when due, so each reference points at something that will be gone:
-    move the file into the plan folder and link that, or remove the reference.
-    """
-    from claude_code_hooks_daemon.docs_qa.checks.scratch_reference import concrete_references
-    from claude_code_hooks_daemon.utils.git_repo import run_git
-
-    listing = run_git(repo, "ls-files", "-z")
-    if listing.returncode != 0:
-        print(
-            f"scratch-sweep references: git ls-files failed: {listing.stderr.strip()}",
-            file=sys.stderr,
-        )
-        return 1
-    found = files = 0
-    for rel in sorted(each for each in listing.stdout.split("\0") if each):
-        path = repo / rel
-        try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
-                continue
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason=f"{rel}: unreadable or not text, not scanned",
-                level=logging.DEBUG,
-            )
-            continue
-        if "\0" in text:
-            continue
-        hits = concrete_references(text)
-        files += bool(hits)
-        found += len(hits)
-        for line, reference in hits:
-            print(f"{rel}:{line}: {reference}")
-    if not found:
-        print("scratch-sweep references: no tracked file names a scratch entry")
-        return 0
-    print(
-        f"scratch-sweep references: {found} reference(s) in {files} tracked file(s); move each "
-        "file into its plan folder (evidence/ or subagent-reports/) and link that, or remove "
-        "the reference"
-    )
-    return 0
-
-
-def _scratch_purge_archives(repo: Path, *, apply: bool) -> int:
-    """``scratch-sweep purge-archives [--apply]``: empty the archive store (Plan 00657).
-
-    A dry run unless ``apply``. The store lives in the main checkout only. One event
-    line with the count and bytes is appended when it deletes.
-    """
-    from claude_code_hooks_daemon.core.scratch_archive import StoreBusy, StoreRefused
-    from claude_code_hooks_daemon.core.scratch_archive_purge import purge_archives
-    from claude_code_hooks_daemon.core.scratch_deletion import BYTES_PER_MB, EVENTS_FILE_NAME
-
-    if not (repo / ".git").is_dir():
-        print(
-            f"scratch-sweep purge-archives: refused: {repo} is not the main checkout: "
-            "the archive store lives in the main checkout only",
-            file=sys.stderr,
-        )
-        return 1
-    store_path = repo / "untracked" / "scratch-archive"
-    try:
-        report = purge_archives(
-            store_path,
-            apply=apply,
-            events_path=repo / "untracked" / EVENTS_FILE_NAME,
-            now=time.time(),
-        )
-    except (StoreBusy, StoreRefused, OSError) as exc:
-        print(f"scratch-sweep purge-archives: refused: {exc}", file=sys.stderr)
-        return 1
-    noun = "archive" if report.archives == 1 else "archives"
-    size = f"{report.bytes / BYTES_PER_MB:.1f} MB"
-    if apply:
-        print(f"scratch-sweep purge-archives: deleted {report.archives} {noun} ({size}), permanent")
-    else:
-        print(
-            f"scratch-sweep purge-archives: would delete {report.archives} {noun} ({size}); "
-            "dry run, re-run with --apply"
-        )
-    return 0
-
-
-def _scratch_walk_cursor(repo: Path) -> Any:
-    """This run's walk cursor for ``repo``, in the daemon's untracked directory (issue #617)."""
-    from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME, WalkCursor
-
-    return WalkCursor(_daemon_untracked_dir(repo) / CURSOR_FILE_NAME)
-
-
-def _scratch_progress() -> Any:
-    """Progress lines on stderr, so stdout keeps only the report (issue #617)."""
-    from claude_code_hooks_daemon.core.scratch_progress import SweepProgress
-
-    def write(line: str) -> None:
-        print(line, file=sys.stderr, flush=True)
-
-    return SweepProgress(write)
-
-
-def run_scratch_sweep_apply_step(
-    repo: Path,
-    *,
-    scandir: Callable[[str], Any] = os.scandir,
-    wall_clock: Callable[[], float] = time.time,
-    budget_clock: Callable[[], float] = time.monotonic,
-    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-    git_runner: Callable[..., Any] | None = None,
-) -> int:
-    """The housekeeping step ``scratch-sweep-apply``: the apply core with no terminal question.
-
-    Plan 00627 R13, granted by the owner for this step alone (Plan 00474
-    ledger): every removal trails the archive store's hold window, so this
-    step acts without confirmation. It runs the same refusal, classification
-    and apply core as ``scratch-sweep --apply`` on the project's own
-    ``untracked/scratch``, so it acts only on what that core finds due; a
-    ``.scratch-keep`` entry, one inside its TTL and one in use (a process's
-    working directory, or a recorded background command) are never due. An
-    old, quiet session directory whose owner runs elsewhere is not in use.
-    The same core's expiry permanently deletes archives past retention.
-    Pressure mode is never used: it packs idle entries still inside their TTL,
-    which the ruling does not cover, so that widening stays behind the CLI
-    verb's human confirmation. The config is read as the daemon reads it
-    (``.yaml``, then ``.yml``).
-    It fails closed: a store refusal, an unreadable config, or a classification
-    that could not read what every entry depends on, removes nothing and says why.
-    An entry whose own walk did not finish (the walk deadline, the inode cap, an
-    unreadable directory) only defers itself: it is kept this run and listed as
-    deferred, and the rest are swept (issue #608). It prints entry names and archive
-    ids, never contents. The keyword parameters exist for tests.
-
-    Returns:
-        0 when the run completed (whatever it removed); 1 when it refused.
-    """
-    from claude_code_hooks_daemon.core.scratch_apply import apply_expired_scratch
-    from claude_code_hooks_daemon.core.scratch_deletion import BYTES_PER_MB
-    from claude_code_hooks_daemon.core.scratch_hold_store import (
-        hold_limits_of,
-        hold_status_lines,
-        project_held_share,
-    )
-    from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
-
-    result = apply_expired_scratch(
-        repo,
-        own_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-        emit=print,
-        progress=_scratch_progress(),
-        scandir=scandir,
-        wall_clock=wall_clock,
-        budget_clock=budget_clock,
-        process_cwds=process_cwds,
-        git_runner=git_runner,
-    )
-    if result.refusal:
-        print(
-            f"{SCRATCH_SWEEP_APPLY_STEP}: refused: {result.refusal}; nothing was removed",
-            file=sys.stderr,
-        )
-        return 1
-    print(
-        f"scratch-sweep-apply: deleted {result.deleted} entries, "
-        f"{result.freed_bytes / BYTES_PER_MB:.1f} MB freed "
-        "(permanent: scratch is never archived)"
-    )
-    scratch_config = Config.load_or_default(Config.project_config_path(repo)).scratch
-    held = project_held_share(_scratch_checkout(repo, repo)[1], hold_limits_of(scratch_config))
-    if held is not None:
-        for line in hold_status_lines(held):
-            print(f"scratch-sweep-apply: {line}")
-    for name in result.empty_sessions:
-        print(f"scratch-sweep-apply: removed empty session directory {name}")
-    if result.roots:
-        print(
-            "scratch-sweep-apply: judged "
-            + ", ".join(f"{label} ({count} deleted)" for label, count in result.roots)
-        )
-    for each in result.errors:
-        print(f"scratch-sweep-apply: not swept: {each}", file=sys.stderr)
-    return 0
-
-
-def _scratch_worktree_reports(sources: "_ScratchSources", scan_cache: Any = None) -> list[Any]:
-    """Dry-run reports for every OTHER registered worktree's scratch root (Task 6.1).
-
-    Only from the main checkout (a linked worktree sweeps its own root). A
-    worktree git marks prunable, or with no real ``untracked/scratch``
-    directory, is skipped; nothing is created. Each root is resolved and
-    classified against its own checkout, never acted on.
-    """
-    import dataclasses
-
-    from claude_code_hooks_daemon.core.scratch_apply import linked_worktree_scratch_roots
-
-    return [
-        dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache)
-        for checkout, sweep_root in linked_worktree_scratch_roots(sources.repo, sources.config)
-    ]
-
-
-#: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
-_inventory_child: "subprocess.Popen[bytes] | None" = None
-_inventory_child_lock = threading.Lock()
-#: How much of a failed refresh child's stderr reaches the daemon log (characters).
-_INVENTORY_CHILD_STDERR_TAIL = 2000
-
-
-def cmd_scratch_inventory_refresh(args: argparse.Namespace) -> int:
-    """``scratch-inventory-refresh``: internal; classify once and write the cached inventory.
-
-    Run as a short-lived child of the daemon (Plan 00648 Task 2.5) so the
-    classification's memory goes back to the OS when it exits instead of staying
-    in the daemon as allocator high-water.
-
-    Returns:
-        0 when the file was written; 1 on failure, leaving the cached file unchanged.
-    """
-    repo = get_project_path(getattr(args, "project_root", None))
-    try:
-        _refresh_scratch_inventory(repo)
-    except Exception as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="scratch inventory refresh failed; the cached file is unchanged",
-            level=logging.ERROR,
-        )
-        return 1
-    return 0
-
-
-def start_scratch_inventory_refresh(repo: Path) -> Any:
-    """Refresh ``untracked/scratch-inventory.json`` in a detached child process.
-
-    The SessionStart entry point of Plan 00627 Task 5.1: one fresh
-    classification of the project's scratch root with the default budget,
-    exactly what ``scratch-sweep`` runs, done by ``scratch-inventory-refresh``
-    in its own process. Returns the child, or ``None`` when the previous child
-    is still running.
-    """
-    global _inventory_child
-    with _inventory_child_lock:
-        if _inventory_child is not None and _inventory_child.poll() is None:
-            return None
-        # -P: the cwd is the project, whose own top-level modules must not shadow ours.
-        argv = [
-            sys.executable,
-            "-P",
-            "-m",
-            DAEMON_CLI_MODULE,
-            "--project-root",
-            str(repo),
-            "scratch-inventory-refresh",
-        ]
-        child = subprocess.Popen(  # nosec B603 - fixed argv, no shell
-            argv,
-            cwd=repo,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        _inventory_child = child
-    reaper = threading.Thread(
-        target=_reap_inventory_child, args=(child,), name="scratch-inventory-reaper", daemon=True
-    )
-    try:
-        reaper.start()
-    except RuntimeError:
-        # Nothing would drain the child's stderr or reap it: end it here.
-        child.kill()
-        child.communicate()
-        with _inventory_child_lock:
-            _inventory_child = None
-        raise
-    return child
-
-
-def _reap_inventory_child(child: "subprocess.Popen[bytes]") -> None:
-    """Wait for the refresh child so no zombie outlives it; log its stderr if it failed."""
-    _, err = child.communicate()
-    if child.returncode:
-        logger.error(
-            "scratch inventory refresh child exited %d; the cached file is unchanged: %s",
-            child.returncode,
-            (err or b"").decode("utf-8", errors="replace")[-_INVENTORY_CHILD_STDERR_TAIL:],
-        )
-
-
-def _refresh_scratch_inventory(repo: Path) -> None:
-    """Classify the project's scratch root and write the cached inventory file."""
-    from claude_code_hooks_daemon.core import scratch_inventory
-    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
-
-    config = Config.load_or_default(Config.project_config_path(repo))
-    sweep_root = resolve_sweep_root(
-        repo / "untracked" / "scratch",
-        project_root=repo,
-        config=config.scratch,
-        reference_roots=tuple(config.reference_repos.roots),
-    )
-    sources = _ScratchSources(
-        repo=repo,
-        config=config,
-        budget_seconds=SCRATCH_SWEEP_DEFAULT_SECONDS,
-        max_inodes=SCRATCH_SWEEP_DEFAULT_MAX_INODES,
-        scandir=os.scandir,
-        wall_clock=time.time,
-        budget_clock=time.monotonic,
-        process_cwds=None,
-        git_runner=None,
-    )
-    scratch_inventory.refresh_inventory(
-        repo / "untracked" / scratch_inventory.INVENTORY_FILE,
-        lambda: sources.classify(sweep_root),
-        now=time.time(),
-        caps=config.scratch.caps,
-        store=lambda: _scratch_store_status(sources.store_path, sources.retention_hours()),
-    )
-
-
-def _scratch_checkout(repo: Path, cwd: Path) -> tuple[Path, Path]:
-    """``(checkout, main checkout)``: cwd's worktree of THIS project, else ``repo``."""
-    from claude_code_hooks_daemon.utils.git_repo import GitRepo
-
-    project = GitRepo.resolve_for(repo)
-    main = project.main_worktree_root() if project is not None else repo
-    found = GitRepo.resolve_for(cwd)
-    if found is None or project is None:
-        return repo, main
-    if found.main_worktree_root().resolve() != main.resolve():
-        return repo, main
-    return found.root, main
-
-
 def cmd_scratch_new(
     args: argparse.Namespace,
     *,
@@ -7721,446 +7200,66 @@ def cmd_scratch_new(
     cwd: Path | None = None,
     now: Callable[[], datetime.datetime] | None = None,
 ) -> int:
-    """``scratch new <name> [--purpose P] [--plan NNNNN] [--ttl-hours N]`` (Plan 00627 Task 4.2).
+    """``scratch new <name> --ttl <1m|5m|60m|24h>`` (Plan 00665 DESIGN-scratch-ttl.md section 2).
 
-    Makes ``<name>`` in this session's scratch directory (found by the
-    ``CLAUDE_CODE_SESSION_ID`` every Bash call carries; a linked worktree reuses
-    the main checkout's directory name), records its birth, purpose, plan and a
-    TTL bounded by ``max(scratch.max_ttl_hours, the root's TTL)``, and prints
-    only the path. A never-cleared root bounds the TTL by ``max_ttl_hours``.
-    The keyword parameters exist for tests.
+    Makes ``untracked/scratch/ttl-<limit>/<unix time>-<name>`` in the scratch root
+    :func:`scratch_root_for` proves (the main checkout's, from any of its worktrees) and
+    prints only the absolute path. The limit is required and has no default. When the root
+    falls back to this checkout's own, the reason goes to stderr. ``--purpose`` and
+    ``--plan`` are accepted and not recorded: nothing about an entry is recorded but its
+    name. ``environ`` is kept for the callers' signature; the keyword parameters exist for
+    tests.
 
     Returns:
         0 when the entry was made; 1 for a refusal, said on stderr.
     """
-    from claude_code_hooks_daemon.core.scratch_session import (
-        SessionError,
-        bounded_ttl_hours,
-        check_session_id,
+    from claude_code_hooks_daemon.core.scratch_ttl import (
+        LIMITS,
+        NOT_A_CHECKOUT,
         new_entry,
-        resolve_session_dir,
+        scratch_root_for,
     )
-    from claude_code_hooks_daemon.utils.git_sync import current_branch
-    from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 
-    env = os.environ if environ is None else environ
-    session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(Config.project_config_path(repo))
+    del environ
+    limit = getattr(args, "ttl", None)
+    if limit is None:
+        print(
+            f"scratch new: refused: --ttl <limit> is required, one of {', '.join(LIMITS)}",
+            file=sys.stderr,
+        )
+        return 1
+    if getattr(args, "purpose", None) is not None or getattr(args, "plan", None) is not None:
+        print(
+            "scratch new: --purpose/--plan are no longer recorded and will be refused in the "
+            "next release",
+            file=sys.stderr,
+        )
     moment = (now or (lambda: datetime.datetime.now(datetime.UTC)))()
+    here = Path.cwd() if cwd is None else cwd
     try:
-        check_session_id(session_id)
-        root_ttl = config.scratch.ttl_hours_for("scratch")
-        ttl = bounded_ttl_hours(
-            args.ttl_hours,
-            max_ttl_hours=config.scratch.max_ttl_hours,
-            root_ttl_hours=root_ttl if root_ttl is not None else config.scratch.max_ttl_hours,
-        )
-        checkout, main = _scratch_checkout(repo, Path.cwd() if cwd is None else cwd)
-        ensure_scratch_dir(checkout)
-        session_dir = resolve_session_dir(
-            checkout / "untracked" / "scratch",
-            main / "untracked" / "scratch",
-            session_id,
-            now=moment,
-            checkout=str(checkout),
-            branch=current_branch(checkout),
-        )
-        path = new_entry(
-            session_dir,
-            args.name,
-            now=moment,
-            purpose=args.purpose,
-            plan=args.plan,
-            ttl_hours=ttl,
-        )
-    except (SessionError, ValueError) as exc:
+        root, reason = scratch_root_for(here)
+        if reason == NOT_A_CHECKOUT:
+            # Run from outside any checkout: the project's scratch, never one under the cwd.
+            given = getattr(args, "project_root", None)
+            project = Path(given) if given is not None else get_project_path(None)
+            root, reason = scratch_root_for(project)
+            if reason == NOT_A_CHECKOUT:
+                print(
+                    f"scratch new: refused: neither the working directory {here} nor the "
+                    f"project root {project} is inside a git checkout; nothing was made",
+                    file=sys.stderr,
+                )
+                return 1
+        if reason is not None:
+            print(f"scratch new: this checkout's own scratch is used: {reason}", file=sys.stderr)
+        path = new_entry(root, args.name, limit, now=moment.timestamp())
+    except ValueError as exc:
         print(f"scratch new: refused: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
         print(f"scratch new: refused: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(path)
-    return 0
-
-
-def cmd_scratch_retire(
-    args: argparse.Namespace,
-    *,
-    environ: Mapping[str, str] | None = None,
-    cwd: Path | None = None,
-    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-    budget_clock: Callable[[], float] | None = None,
-) -> int:
-    """``scratch retire <entry> [...] | --worktree <path> | --worktree-manifest <file>`` (#858, #596, #1091).
-
-    With entries: removes the named entries of THIS session's own scratch directory, now,
-    when the sweep's verdict for each is DISPOSABLE, or when it is UNCERTAIN and all plain
-    content (files, links, directories; no repository; one filesystem) that has not changed
-    for five minutes (``--now`` waives that); every other entry is refused with its reason.
-    The removal is final: nothing is archived (GitHub #1050). With ``--worktree``: disposes of a finished linked worktree's scratch the same
-    way (:func:`_scratch_retire_worktree`). One line per entry goes to stdout. The keyword
-    parameters exist for tests.
-
-    Returns:
-        0 when every entry was (or, with ``--dry-run``, would be) retired; 1 when any was
-        refused or the session directory could not be found.
-    """
-    from claude_code_hooks_daemon.core.scratch_retire import retire_entries
-    from claude_code_hooks_daemon.core.scratch_session import (
-        SessionError,
-        check_session_id,
-        find_session_dir,
-    )
-
-    worktree = getattr(args, "worktree", None)
-    manifest = getattr(args, "worktree_manifest", None)
-    if manifest:
-        return _scratch_retire_manifest(
-            args,
-            Path(manifest),
-            process_cwds,
-            (os.environ if environ is None else environ).get("CLAUDE_CODE_SESSION_ID", "").strip(),
-            budget_clock,
-        )
-    if not args.entries and not worktree:
-        print(
-            "scratch retire: refused: name entries of this session's scratch, or give "
-            "--worktree <path> (with entry names to remove plain content from it)",
-            file=sys.stderr,
-        )
-        return 1
-    if worktree:
-        return _scratch_retire_worktree(
-            args,
-            Path(worktree),
-            process_cwds,
-            (os.environ if environ is None else environ).get("CLAUDE_CODE_SESSION_ID", "").strip(),
-        )
-    env = os.environ if environ is None else environ
-    session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    repo = get_project_path(getattr(args, "project_root", None))
-    here = Path.cwd() if cwd is None else cwd
-    try:
-        check_session_id(session_id)
-        checkout, main = _scratch_checkout(repo, here)
-        session_dir = find_session_dir(checkout / "untracked" / "scratch", session_id)
-    except (SessionError, ValueError) as exc:
-        print(f"scratch retire: refused: {exc}", file=sys.stderr)
-        return 1
-    if session_dir is None:
-        print("scratch retire: refused: no session directory for this session", file=sys.stderr)
-        return 1
-    result = retire_entries(
-        checkout,
-        session_dir,
-        args.entries,
-        dry_run=args.dry_run,
-        allow_young=bool(getattr(args, "now", False)),
-        store_checkout=main,
-        process_cwds=process_cwds,
-        cwd=here,
-    )
-    for line in result.lines:
-        print(f"{line.entry}: {line.text}")
-    return 1 if result.refused else 0
-
-
-def _scratch_retire_worktree(
-    args: argparse.Namespace,
-    worktree: Path,
-    process_cwds: Callable[[], Mapping[int, Path]] | None,
-    own_session: str,
-) -> int:
-    """``scratch retire --worktree <path> [entry ...]``: dispose of a finished worktree's scratch (#596).
-
-    Plain content is kept unless named (GitHub #1091): each ``entry`` is the caller's value
-    call that it may go. Prints one line per entry (top-level ``session/entry`` names only, never a path inside
-    an entry) and, after a real run, the top of what still blocks a plain worktree removal.
-    The caller's own session directory in the worktree is kept, as is any live one.
-    """
-    from claude_code_hooks_daemon.core.scratch_worktree_dispose import dispose_worktree_scratch
-
-    repo = get_project_path(getattr(args, "project_root", None))
-    result = dispose_worktree_scratch(
-        repo,
-        worktree,
-        dry_run=args.dry_run,
-        process_cwds=process_cwds,
-        own_session=own_session or None,
-        named=tuple(args.entries),
-        allow_young=bool(getattr(args, "now", False)),
-    )
-    for line in result.lines:
-        # A refusal of the worktree itself is an error; a kept entry is a result.
-        stream = sys.stderr if line.text.startswith("refused") else sys.stdout
-        print(f"{line.entry}: {line.text}", file=stream)
-    if result.remaining:
-        # Names stop at ``untracked/scratch/<session>/<entry>``: nothing deeper is ever printed.
-        shown = sorted({"/".join(path.split("/")[:4]) for path in result.remaining})
-        print(f"still blocking a plain worktree removal: {', '.join(shown)}")
-    return 1 if result.refused else 0
-
-
-class _ExcludesAction(argparse.Action):
-    """Store the value; refuse it when the option named by ``exclusive_with`` was also given.
-
-    A mutually exclusive group cannot hold the bare ``entries`` positional beside
-    ``--worktree-manifest`` while ``--worktree`` keeps taking entries, so the pair checks each
-    other as each is parsed, whichever comes first.
-    """
-
-    def __init__(self, *args: Any, exclusive_with: str, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.exclusive_with = exclusive_with
-
-    def __call__(
-        self,
-        parser: argparse.ArgumentParser,
-        namespace: argparse.Namespace,
-        values: Any,
-        option_string: str | None = None,
-    ) -> None:
-        if values and getattr(namespace, self.exclusive_with, None):
-            raise argparse.ArgumentError(self, f"not allowed with {self.exclusive_with}")
-        setattr(namespace, self.dest, values)
-
-
-def _scratch_retire_manifest(
-    args: argparse.Namespace,
-    manifest: Path,
-    process_cwds: Callable[[], Mapping[int, Path]] | None,
-    own_session: str,
-    budget_clock: Callable[[], float] | None,
-) -> int:
-    """``scratch retire --worktree-manifest <file>``: the named-entry route for many worktrees (#1091).
-
-    One result table (a row per worktree and entry), then a summary. When the run's time budget
-    runs out the rest is written next to the manifest as ``<file>.remaining`` and named.
-    """
-    import time
-
-    from claude_code_hooks_daemon.core.scratch_worktree_manifest import (
-        ManifestError,
-        read_manifest,
-        run_manifest,
-    )
-
-    try:
-        lines = read_manifest(manifest)
-    except ManifestError as exc:
-        print(f"scratch retire: refused: {exc}", file=sys.stderr)
-        return 1
-    repo = get_project_path(getattr(args, "project_root", None))
-    report = run_manifest(
-        repo,
-        lines,
-        dry_run=args.dry_run,
-        allow_young=bool(getattr(args, "now", False)),
-        own_session=own_session or None,
-        process_cwds=process_cwds,
-        budget_clock=budget_clock or time.monotonic,
-    )
-    if not report.rows:
-        print(f"scratch retire: refused: manifest {manifest} names no worktree", file=sys.stderr)
-        return 1
-    verb = "would remove" if args.dry_run else "removed"
-    for row in report.rows:
-        status = verb if row.removed else "kept"
-        print(f"{status}\tline {row.line}\t{row.worktree}\t{row.entry}\t{row.text}")
-    done = "would be removed" if args.dry_run else "removed"
-    print(
-        f"{report.removed} {done}, {report.kept} kept"
-        f" ({len(report.unjudged)} worktree line(s) left unjudged by the time budget)"
-    )
-    if report.unjudged:
-        rest = Path(f"{manifest}.remaining")
-        try:
-            # Exclusive create: an existing .remaining may be the caller's earlier rest.
-            with rest.open("x", encoding="utf-8") as handle:
-                handle.write("".join(f"{raw}\n" for _, raw in report.unjudged))
-        except OSError as exc:
-            first = report.unjudged[0][0]
-            print(
-                f"could not write {rest} ({type(exc).__name__}): re-run the manifest "
-                f"from line {first}, then every line from there on is the unjudged rest",
-                file=sys.stderr,
-            )
-        else:
-            print(f"re-run the rest: scratch retire --worktree-manifest {rest}")
-    return 0 if report.ok else 1
-
-
-def _scratch_store_refusal(repo: Path, sweep_root: Any, *, action: str | None) -> str:
-    """Why ``restore``/``keep`` may not run here; "" when it may.
-
-    Fails closed: a checkout whose ``.git`` is not a directory is a linked
-    worktree, and git's own answer must also name this checkout as the main one.
-    """
-    from claude_code_hooks_daemon.utils.git_repo import GitRepo
-
-    store_rule = "the archive store lives in the main checkout only"
-    found = GitRepo.resolve_for(repo)
-    if found is None:
-        return f"{repo} is not a git repository: {store_rule}"
-    main = found.main_worktree_root()
-    if not (repo / ".git").is_dir():
-        return f"{repo} is not the main checkout (its .git is not a directory): {store_rule}"
-    if main.resolve() != repo.resolve():
-        return f"{repo} is not the main checkout: {store_rule}"
-    if sweep_root.refusal:
-        return str(sweep_root.refusal)
-    if action == "restore" and sweep_root.apply_refusal:
-        return str(sweep_root.apply_refusal)
-    path = Path(sweep_root.path)
-    if path.is_symlink() or not path.is_dir():
-        return f"{path} is not a directory"
-    store = repo / "untracked" / "scratch-archive"
-    if store.is_symlink() or not store.is_dir():
-        return f"there is no archive store at {store}"
-    return ""
-
-
-def _scratch_restore(args: argparse.Namespace, sources: _ScratchSources, sweep_root: Any) -> int:
-    """``restore <id>``: put an archived entry back into the (re-validated) sweep root."""
-    from claude_code_hooks_daemon.core.scratch_archive import (
-        ArchiveStore,
-        StoreBusy,
-        StoreRefused,
-    )
-    from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
-    from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
-    from claude_code_hooks_daemon.core.scratch_archive_restore import (
-        RestoredWithLeftovers,
-        RestoreRefused,
-        restore,
-    )
-
-    try:
-        tar = find_gnu_tar()
-        _resolved, relative = _scratch_relative_root(sources, sweep_root)
-        root_fd = open_dir(Path(sweep_root.path))
-    except (PackRefused, OSError, ValueError) as exc:
-        print(f"scratch-sweep: refused: {exc}", file=sys.stderr)
-        return 1
-    try:
-        with ArchiveStore.open(sources.store_path) as store, store.lock():
-            recorded = [
-                record.original_path
-                for record in store.read_index().records
-                if record.archive_id == args.archive_id
-            ]
-            result = restore(
-                store,
-                args.archive_id,
-                root_fd,
-                root_path=relative,
-                tar=tar,
-                max_inodes=sources.max_inodes,
-                entry=args.entry,
-            )
-    except (RestoreRefused, StoreRefused, StoreBusy, ValueError, OSError) as exc:
-        print(f"scratch-sweep: restore refused: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        os.close(root_fd)
-    print(
-        f"restored {result.archive_id} to {_restored_path(sweep_root.path, relative, recorded, result.name)}"
-    )
-    if isinstance(result, RestoredWithLeftovers):
-        for problem in result.problems:
-            print(f"scratch-sweep: after the restore: {problem}", file=sys.stderr)
-        return 1
-    return 0
-
-
-def _restored_path(root: Path, relative: str, recorded: list[str], name: str) -> Path:
-    """Where ``name`` was restored: under its session directory when its record says so."""
-    for original in recorded:
-        path = PurePosixPath(original)
-        if path.name == name and path.parent.parent == PurePosixPath(relative):
-            return Path(root) / path.parent.name / name
-    return Path(root) / name
-
-
-def _scratch_status(args: argparse.Namespace, sources: _ScratchSources) -> int:
-    """``status [--json]``: the live archives of the main checkout's store, read-only.
-
-    The store lives in the main checkout only, so a linked worktree reads that
-    one. No store is created, no lock is taken and nothing is written.
-    """
-    from claude_code_hooks_daemon.core.scratch_archive import StoreAbsent, StoreRefused
-    from claude_code_hooks_daemon.core.scratch_archive_status import (
-        read_status,
-        render_status,
-    )
-    from claude_code_hooks_daemon.utils.git_repo import GitRepo
-
-    found = GitRepo.resolve_for(sources.repo)
-    main = found.main_worktree_root() if found is not None else sources.repo
-    store = Path(main) / "untracked" / "scratch-archive"
-    try:
-        status = read_status(store, sources.retention_hours())
-    except StoreAbsent:
-        print(f"scratch-sweep status: there is no archive store at {store}")
-        return 0
-    except (StoreRefused, OSError) as exc:
-        print(f"scratch-sweep: status refused: {exc}", file=sys.stderr)
-        return 1
-    if args.status_json:
-        document = {
-            "store": str(store),
-            "torn": status.torn,
-            "archives": [
-                {
-                    "archive_id": row.archive_id,
-                    "original_paths": list(row.original_paths),
-                    "verdict": row.verdict,
-                    "expires": row.expires.isoformat() if row.expires else None,
-                    "note": row.note,
-                    "keeps": row.keeps,
-                    "restore_command": row.restore_command,
-                    "checkouts": list(row.checkouts),
-                }
-                for row in status.archives
-            ],
-        }
-        print(json.dumps(document, indent=2))
-        return 0
-    for line in render_status(status, now=sources.now(), main=str(Path(main).resolve())):
-        print(line)
-    return 0
-
-
-def _scratch_keep(args: argparse.Namespace, sources: _ScratchSources) -> int:
-    """``keep <id> --reason R [--hours N]``: a bounded, reasoned pause of an archive's expiry."""
-    from claude_code_hooks_daemon.core.scratch_archive import (
-        ArchiveStore,
-        StoreBusy,
-        StoreRefused,
-    )
-    from claude_code_hooks_daemon.core.scratch_archive_expire import KeepRefused, keep
-
-    max_hours = sources.config.scratch.keep.max_hours
-    hours = args.hours if args.hours is not None else float(max_hours)
-    now = sources.now()
-    try:
-        with ArchiveStore.open(sources.store_path) as store, store.lock():
-            event = keep(
-                store,
-                args.archive_id,
-                reason=args.reason,
-                until=now + datetime.timedelta(hours=hours),
-                now=now,
-                max_hours=float(max_hours),
-                max_keeps=sources.config.scratch.keep.max_keeps,
-                retention_hours=sources.retention_hours(),
-                entry=args.entry,
-            )
-    except (KeepRefused, StoreRefused, StoreBusy, ValueError, OSError) as exc:
-        print(f"scratch-sweep: keep refused: {exc}", file=sys.stderr)
-        return 1
-    print(f"kept {args.archive_id}: {event}")
     return 0
 
 
@@ -12549,8 +11648,20 @@ def cmd_worktree_reap(
     age_fn: "WorktreeAgeFn | None" = None,
     process_cwds_fn: "ProcessCwdsFn | None" = None,
     blockers_fn: "WorktreeBlockersFn | None" = None,
+    now_fn: "Callable[[], float] | None" = None,
+    device_of_fn: "Callable[[Path], int] | None" = None,
+    own_worktree_fn: "Callable[[], Path | None] | None" = None,
+    before_reread_fn: "Callable[[Path], None] | None" = None,
+    open_files_fn: "OpenFilesFn | None" = None,
 ) -> int:
     """Report stale agent worktrees, and remove them only when asked.
+
+    ``now_fn``, ``device_of_fn`` and ``own_worktree_fn`` are the clock, device and
+    own-worktree seams of the whole-worktree reap (``--reap --whole``, Plan 00665
+    DESIGN-done-worktree-reap.md sections 1g, 1h and 2); ``before_reread_fn`` is
+    called with each worktree after its scratch is moved and before the real re-read,
+    a no-op in production, so a test can change the worktree in that window. Without
+    ``--whole`` they are not read.
 
     Plan 00349 Task 2.1 decided report-and-offer over automatic reaping: the
     failure modes are asymmetric (accumulation costs disk and legibility;
@@ -12566,23 +11677,15 @@ def cmd_worktree_reap(
 
     A worktree whose removal would lose a path (``worktree_blockers``: ignored
     content such as scratch, which ``git status`` does not list and a plain
-    ``git worktree remove`` deletes) is kept, in the dry run too, unless the
-    branch is proven merged and nothing holds the worktree: then ``--reap``
-    deletes those leftovers with it (permanent, one event line).
+    ``git worktree remove`` deletes) is kept, in the dry run too: only
+    ``--reap --whole`` removes a done worktree with its ignored files.
     ``blockers_fn`` is the seam for that check.
 
     Returns:
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
-    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-        default_merged_proof,
-        dispose_leftovers,
-        merged_leftovers_disposable,
-        project_scratch_config,
-    )
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
         is_other_side,
@@ -12635,6 +11738,43 @@ def cmd_worktree_reap(
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "whole", False):
+        if not getattr(args, "reap", False):
+            print("ERROR: --whole acts only with --reap", file=sys.stderr)
+            return 2
+        from claude_code_hooks_daemon.core.whole_worktree_reap import (
+            DEFAULT_WALK_BUDGET_SECONDS,
+            WholeReapSeams,
+            collect_open_files,
+            current_worktree,
+            real_device,
+            run_whole_reap,
+        )
+
+        budget = getattr(args, "walk_budget_seconds", None)
+        return run_whole_reap(
+            repo_root,
+            WholeReapSeams(
+                run_fn=run_fn if run_fn is not None else run_git,
+                now_fn=now_fn if now_fn is not None else time.time,
+                device_of_fn=device_of_fn if device_of_fn is not None else real_device,
+                own_worktree_fn=(
+                    own_worktree_fn if own_worktree_fn is not None else current_worktree
+                ),
+                process_cwds_fn=(
+                    process_cwds_fn if process_cwds_fn is not None else default_process_cwds
+                ),
+                before_reread_fn=before_reread_fn,
+                open_files_fn=open_files_fn if open_files_fn is not None else collect_open_files,
+                walk_budget_seconds=(
+                    DEFAULT_WALK_BUDGET_SECONDS if budget is None else float(budget)
+                ),
+            ),
+            remote=reap_config.remote,
+            base_branch=base_branch,
+            branches=reap_config,
+            only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
+        )
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
@@ -12668,7 +11808,7 @@ def cmd_worktree_reap(
     # TypeError at runtime regardless.
     git = run_fn if run_fn is not None else run_git
 
-    def collect() -> tuple[WorktreeState, ...]:
+    def collect(targets: tuple[str, ...]) -> tuple[WorktreeState, ...]:
         return collect_worktree_states(
             repo_root,
             proof_base,
@@ -12681,10 +11821,10 @@ def cmd_worktree_reap(
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
             ),
-            only=only,
+            only=targets,
         )
 
-    states = collect()
+    states = collect(only)
     # Plan 00352: a branch whose worktree has already gone is invisible to the
     # worktree collector, so it is reported here — the moment a human needs to
     # know is the moment they finish reaping its siblings. `--only` names a
@@ -12755,14 +11895,6 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
-    scratch_cache: list[ScratchConfig | None] = []
-
-    def project_scratch(repo: Path) -> ScratchConfig | None:
-        """The project's scratch config, read once per run; None keeps scratch."""
-        if not scratch_cache:
-            scratch_cache.append(project_scratch_config(repo))
-        return scratch_cache[0]
-
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
@@ -12790,9 +11922,6 @@ def cmd_worktree_reap(
                 locked_paths=locked_paths,
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
-                disposable_fn=lambda path, found: merged_leftovers_disposable(
-                    path, found, run_fn=git, scratch=project_scratch(repo_root)
-                ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
                     state.branch,
@@ -12803,27 +11932,28 @@ def cmd_worktree_reap(
             )
         )
 
-    def reread(state: WorktreeState) -> tuple[WorktreeState | None, WorktreeVerdict | None]:
-        """``state`` read afresh and judged again; None for both when it is no longer listed."""
-        fresh = next((found for found in collect() if found.path == state.path), None)
-        if fresh is None:
-            return None, None
-        return fresh, verdict_of(fresh, *read_holds())
+    def reread(state: WorktreeState) -> tuple[WorktreeState, WorktreeVerdict] | None:
+        """``state`` read afresh and judged again; None when it is no longer listed."""
+        fresh = next(
+            (found for found in collect((state.path.name,)) if found.path == state.path), None
+        )
+        return None if fresh is None else (fresh, verdict_of(fresh, *read_holds()))
 
     holds, locked_paths = read_holds()
     refused = 0
-    # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
-    # is trusted: each later worktree is read again.
-    asked = False
     for state in states:
         verdict = verdict_of(state, holds, locked_paths)
-        if verdict.kind is VerdictKind.REMOVE and asked:
-            fresh, fresh_verdict = reread(state)
-            if fresh is None or fresh_verdict is None:
+        # A tip that moves while the run goes on is somebody at work, proven merged or not.
+        first_tip = state.tip
+        if reap and verdict.kind is VerdictKind.REMOVE:
+            # Reading and removing the others took time, in which an agent can claim, lock
+            # or enter this one: nothing read before that decides its removal.
+            again = reread(state)
+            if again is None:
                 refused += 1
                 print(f"KEEP    {state.name}: no longer listed as an agent worktree")
                 continue
-            state, verdict = fresh, fresh_verdict
+            state, verdict = again
         if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
             print(f"KEEP    {verdict.line(state.name)}")
@@ -12834,53 +11964,14 @@ def cmd_worktree_reap(
             refused += 1
             print(f"KEEP    {state.name}: its tip and status could not be read, so no proof")
             continue
-        if proof is not None and proof.tip != state.tip:
+        if proof is not None and proof.tip != first_tip:
             refused += 1
             print(
                 f"KEEP    {state.name}: the tip it was judged at "
-                f"({(state.tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
+                f"({(first_tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
                 "so nothing was removed"
             )
             continue
-        if verdict.dispose_first:
-            # Plan 00657: a proven-merged worktree's leftovers are deleted, never archived.
-            from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
-
-            # #962: the dry run reads every refusal the delete reads, so both give one verdict.
-            disposal = dispose_leftovers(
-                state.path,
-                events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
-                prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
-                run_fn=git,
-                scratch=project_scratch(repo_root),
-                dry_run=not reap,
-            )
-            if disposal.offered:
-                for line in disposal.lines:
-                    print(line)
-            elif not reap:
-                for line in disposal.lines:
-                    print(line)
-                refused += 1
-                continue
-            else:
-                for line in disposal.lines:
-                    print(line)
-                if not disposal.deleted:
-                    refused += 1
-                    continue
-                proof = read_proof(state.path, run_fn=git)
-                if proof is None or proof.tip != state.tip or proof.changed:
-                    refused += 1
-                    print(f"KEEP    {state.name}: it changed while its leftovers were deleted")
-                    continue
-                fresh, fresh_verdict = reread(state)
-                if fresh is None or fresh_verdict is None:
-                    refused += 1
-                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
-                    continue
-                state, verdict = fresh, fresh_verdict
-                asked = True
         if verdict.blockers:
             refused += 1
             print(
@@ -12910,11 +12001,11 @@ def cmd_worktree_reap(
         label = "REAPED " if outcome.removed else ("FAILED " if reap else "DRY-RUN")
         print(f"{label} {outcome.detail}")
 
-    if asked:
-        # A hold put on during the question must stop a branch prune too.
-        holds, _locked = read_holds()
     unmerged = 0
     for branch in orphans:
+        if reap or reap_branches:
+            # Read again for each: a hold put on while something was removed counts too.
+            holds, _locked = read_holds()
         if holds is None:
             print(
                 f"ORPHAN  {branch.name}: the work queue could not be read, so a running agent "
@@ -13088,28 +12179,6 @@ def cmd_skill_scan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _housekeeping_run_refusal(
-    args: argparse.Namespace, run_step: str, runnable: tuple[str, ...]
-) -> str:
-    """Why ``housekeeping --run STEP`` may not run; "" when it may.
-
-    A mutating step never falls back to auto-detecting the project from the
-    working directory (Plan 00474 N768): a parse that lost the root would
-    otherwise act on whichever checkout the caller stood in. ``bin/hooks-daemon``
-    always names it.
-    """
-    if run_step not in runnable:
-        return f"--run cannot execute {run_step!r}; runnable steps: {', '.join(runnable)}"
-    if getattr(args, "list_steps", False) or getattr(args, "apply", None):
-        return "--run cannot be combined with --list or --apply; run it on its own"
-    if getattr(args, "project_root", None) is None:
-        return (
-            "--run needs an explicit --project-root (the daemon wrapper passes one); "
-            "it never acts on a project found from the working directory"
-        )
-    return ""
-
-
 def cmd_housekeeping(args: argparse.Namespace) -> int:
     """Print the full housekeeping pass as a procedure (Plan 00330 Phase 3).
 
@@ -13120,36 +12189,20 @@ def cmd_housekeeping(args: argparse.Namespace) -> int:
     except the idempotent formatters -- is released only by naming it on
     ``--apply``.
 
-    ``--run STEP`` is the one exception: it executes a step in-process, and
-    only a step in ``RUNNABLE_STEP_NAMES`` -- the unconfirmed scratch apply
-    (Plan 00627 R13), which is how that step acts with no terminal question.
-
     Returns:
         0 when the procedure (or ``--list``) was printed, 2 when ``--apply``
-        names an unknown step, ``--run`` names a step it cannot run, or the
-        project root is not a directory; with ``--run``, the step's own code.
+        names an unknown step or the project root is not a directory.
     """
     from claude_code_hooks_daemon.daemon.housekeeping import (
         HOUSEKEEPING_STEPS,
-        RUNNABLE_STEP_NAMES,
         UnknownStepError,
         plan_pass,
         render_procedure,
     )
 
-    run_step: str | None = getattr(args, "run_step", None)
-    if run_step is not None:
-        refusal = _housekeeping_run_refusal(args, run_step, RUNNABLE_STEP_NAMES)
-        if refusal:
-            print(f"ERROR: {refusal}", file=sys.stderr)
-            return 2
-
     project_root = resolve_tree_root(args)
     if project_root is None:
         return 2
-
-    if run_step is not None:
-        return run_scratch_sweep_apply_step(project_root)
 
     if bool(getattr(args, "list_steps", False)):
         for step in HOUSEKEEPING_STEPS:
@@ -16109,15 +15162,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Release a confirmation-gated mutating step to act (repeatable; see --list)",
     )
     parser_housekeeping.add_argument(
-        "--run",
-        dest="run_step",
-        metavar="STEP",
-        default=None,
-        help="Execute one step in-process instead of printing the pass; only "
-        "scratch-sweep-apply (permanently deletes the scratch entries the sweep finds due, "
-        "without confirmation and without an archive; one event line per entry)",
-    )
-    parser_housekeeping.add_argument(
         "--list",
         dest="list_steps",
         action="store_true",
@@ -16176,7 +15220,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help=(
-            "Act on this worktree alone (still subject to the same safety checks). "
+            "Act on this worktree alone (still subject to the same safety checks). With "
+            "--whole it may be the full path, which a directory name two worktrees share needs. "
             "May be given more than once to act on several; each gets its own result "
             "line, and a name matching no worktree is reported and makes the exit code "
             "non-zero"
@@ -16193,6 +15238,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also delete agent-* and WorktreeCreate-recorded branches that have no "
         "worktree, if fully merged. Other merged branches with no worktree are listed as "
         "SKIPPED, never deleted here: branch-sweep --clean deletes them",
+    )
+    parser_worktree_reap.add_argument(
+        "--whole",
+        action="store_true",
+        help=(
+            "With --reap: reap a done worktree whole. Its untracked/scratch entries are "
+            "renamed into the main checkout's untracked/scratch/ttl-24h and the rest of "
+            "its ignored files are removed with it, counted and never named. Commits only "
+            "the worktree's reflog held are pinned under refs/reaped/<name>/<n>; a pin "
+            "expires 14 days after the reap and is cleared only at the start of a --whole run"
+        ),
+    )
+    parser_worktree_reap.add_argument(
+        "--walk-budget-seconds",
+        dest="walk_budget_seconds",
+        type=float,
+        default=None,
+        help="Seconds the one walk of a worktree may take with --whole (default: 60)",
     )
     parser_worktree_reap.set_defaults(func=cmd_worktree_reap)
 
@@ -16787,211 +15850,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_branch_sweep.set_defaults(func=cmd_branch_sweep)
 
-    # scratch-sweep command (Plan 00627 Tasks 1.7 and 3.8): a dry run unless --apply.
-    parser_scratch_sweep = subparsers.add_parser(
-        "scratch-sweep",
-        help="Judge every scratch entry (LIVE, STUCK, PROTECTED, REFERENCED, DISPOSABLE, "
-        "UNCERTAIN); "
-        "a read-only report unless --apply",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Exit 0 for a report, complete or not. The report says when the walk "
-            "budget ran out or a directory could not be read.\n\n"
-            "An entry holding a .scratch-keep at its top, of any kind (a file, a link, "
-            "a directory), is KEPT (a "
-            "human's pin; never acted on). An entry a tracked file names is REFERENCED. "
-            "A repository in an entry is "
-            "classified (a registered worktree, a related clone with unpushed or dirty "
-            "work: PROTECTED; a standalone repository: ordinary content). The remote's "
-            "live tips are read with git ls-remote."
-        ),
-    )
-    parser_scratch_sweep.add_argument(
-        "--json", action="store_true", help="Print every entry's record as JSON"
-    )
-    parser_scratch_sweep.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        metavar="PATH",
-        help="The root to judge: a directory inside this project's untracked/ "
-        "(default: untracked/scratch/); any other path is refused",
-    )
-    parser_scratch_sweep.add_argument(
-        "--budget-seconds",
-        type=_positive_seconds,
-        default=SCRATCH_SWEEP_DEFAULT_SECONDS,
-        metavar="N",
-        help="Time budget for the whole walk "
-        f"(default {SCRATCH_SWEEP_DEFAULT_SECONDS:g}); entries past it are reported STUCK",
-    )
-    parser_scratch_sweep.add_argument(
-        "--max-inodes",
-        type=_positive_int,
-        default=SCRATCH_SWEEP_DEFAULT_MAX_INODES,
-        metavar="N",
-        help="Inode cap for the whole walk "
-        f"(default {SCRATCH_SWEEP_DEFAULT_MAX_INODES}); entries past it are reported STUCK",
-    )
-    scratch_actions = parser_scratch_sweep.add_subparsers(dest="scratch_action")
-    parser_scratch_restore = scratch_actions.add_parser(
-        "restore", help="Restore an entry from an archive an older version made"
-    )
-    parser_scratch_restore.add_argument("archive_id", help="The archive id --apply printed")
-    parser_scratch_restore.add_argument(
-        "--entry", default=None, metavar="PATH", help="The original path, for a batch archive"
-    )
-    parser_scratch_keep = scratch_actions.add_parser(
-        "keep", help="Pause an archive's expiry, bounded by scratch.keep.max_hours"
-    )
-    parser_scratch_keep.add_argument("archive_id", help="The archive id --apply printed")
-    parser_scratch_keep.add_argument(
-        "--reason", required=True, help="Why it is kept; a repeated reason is refused"
-    )
-    parser_scratch_keep.add_argument(
-        "--hours",
-        type=_positive_seconds,
-        default=None,
-        metavar="N",
-        help="How long from now (default scratch.keep.max_hours)",
-    )
-    parser_scratch_keep.add_argument(
-        "--entry", default=None, metavar="PATH", help="The original path, for a batch archive"
-    )
-    parser_scratch_held = scratch_actions.add_parser(
-        "held",
-        help="List the entries moved aside into the hold store, and its share (read-only)",
-    )
-    parser_scratch_held.add_argument(
-        "--json", dest="held_json", action="store_true", help="Print the listing as JSON"
-    )
-    parser_scratch_restore_held = scratch_actions.add_parser(
-        "restore-held", help="Move a held entry back; never replaces what is there"
-    )
-    parser_scratch_restore_held.add_argument("hold_id", help="The hold id `held` printed")
-    parser_scratch_restore_held.add_argument(
-        "--to",
-        dest="restore_to",
-        default=None,
-        metavar="PATH",
-        help="The full destination path (default: where it was held from)",
-    )
-    scratch_actions.add_parser(
-        "references",
-        help="List tracked files that name a concrete untracked/scratch/ entry (read-only)",
-    )
-    parser_scratch_purge = scratch_actions.add_parser(
-        "purge-archives",
-        help="Delete every archive in the store and its index (a dry run unless --apply)",
-    )
-    parser_scratch_purge.add_argument(
-        "--apply", dest="purge_apply", action="store_true", help="Delete them, permanently"
-    )
-    parser_scratch_status = scratch_actions.add_parser(
-        "status",
-        help="List the live archives: id, original path, verdict, effective expiry "
-        "with keeps applied (read-only; never creates the store)",
-    )
-    parser_scratch_status.add_argument(
-        "--json", dest="status_json", action="store_true", help="Print the archives as JSON"
-    )
-    parser_scratch_sweep.set_defaults(func=cmd_scratch_sweep)
-
-    # Internal (Plan 00648 Task 2.5): the daemon spawns this; it has no help line.
-    parser_scratch_inventory_refresh = subparsers.add_parser(
-        "scratch-inventory-refresh", help=argparse.SUPPRESS
-    )
-    parser_scratch_inventory_refresh.set_defaults(func=cmd_scratch_inventory_refresh)
-
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.
     parser_scratch = subparsers.add_parser(
         "scratch",
-        help="Work in this session's scratch directory (scratch new <name>, scratch retire <name>)",
+        help="Work in this session's scratch directory (scratch new <name> --ttl <limit>)",
     )
     scratch_verbs = parser_scratch.add_subparsers(dest="scratch_verb", required=True)
     parser_scratch_new = scratch_verbs.add_parser(
         "new",
         help=(
-            "Make a recorded entry in this session's scratch directory and print its path. "
-            "The entry is always a DIRECTORY, whatever its name: write files inside it"
+            "Make a scratch entry removed after its declared time limit and print its path: "
+            "untracked/scratch/ttl-<limit>/<unix time>-<name> in the main checkout. The entry "
+            "is always a DIRECTORY, whatever its name: write files inside it"
         ),
     )
     parser_scratch_new.add_argument(
-        "name", help="One path segment: [A-Za-z0-9._+@~-]; names the directory made"
+        "name",
+        help="One path segment of at most 200 bytes, not starting with '.' or '-'",
     )
     parser_scratch_new.add_argument(
-        "--purpose", default=None, help="What the entry is for (feeds the filing proposal)"
-    )
-    parser_scratch_new.add_argument(
-        "--plan", default=None, metavar="NNNNN", help="The plan the work belongs to"
-    )
-    parser_scratch_new.add_argument(
-        "--ttl-hours",
-        type=_positive_int,
+        "--ttl",
+        action=_OnceOnly,
         default=None,
-        metavar="N",
-        help="A longer TTL, bounded by scratch.max_ttl_hours or the root's TTL",
+        metavar="LIMIT",
+        help="Required: how long the entry lives, one of 1m, 5m, 60m, 24h",
+    )
+    parser_scratch_new.add_argument(
+        "--purpose", default=None, help="What the entry is for (accepted, not recorded)"
+    )
+    parser_scratch_new.add_argument(
+        "--plan",
+        default=None,
+        metavar="NNNNN",
+        help="The plan it belongs to (accepted, not recorded)",
     )
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
-    parser_scratch_retire = scratch_verbs.add_parser(
-        "retire",
-        help="Remove finished entries of THIS session's scratch directory now (or, with "
-        "--worktree, a finished linked worktree's scratch), when each is proven to hold no "
-        "value; refuses and names the reason otherwise",
-        epilog="Judges each entry fresh with the sweep's verdicts (TTL ignored). With --worktree "
-        "<path> it disposes of that linked worktree's own untracked/scratch so a plain "
-        "worktree remove (no force) and delete-branch can follow: credentials-looking entries "
-        "are deleted unread and named only by their top-level entry, and nested fixture "
-        "repositories go only when every commit in them is already in the project's history. "
-        "Plain content you wrote yourself (files, links, directories; no repository of any "
-        "shape; one filesystem) is kept unless you name it, on both routes: only an entry "
-        "named on the command line is removed, once nothing in it has changed for five "
-        "minutes (--now waives that); the TTL sweep never removes it. Naming is your value "
-        'call: it overrides "covered by no proof" and nothing else, so a tracked reference, '
-        "a live, protected or stuck entry, a keep marker, a repository, an entry that is "
-        "itself a link, a session directory and content that looks like credentials still "
-        "refuse; links inside a named entry are removed as links, never followed. With "
-        "--worktree an entry is a top-level name or <session>/<entry>. Removal is final: there "
-        "is no archive. Exit 0 when every entry was retired, 1 when any was refused.",
-    )
-    parser_scratch_retire.add_argument(
-        "entries",
-        nargs="*",
-        metavar="entry",
-        action=_ExcludesAction,
-        exclusive_with="worktree_manifest",
-        help="An entry to remove: a name in this session's scratch directory, or with "
-        "--worktree a top-level name or <session>/<entry> of that worktree's scratch",
-    )
-    retire_target = parser_scratch_retire.add_mutually_exclusive_group()
-    retire_target.add_argument(
-        "--worktree",
-        metavar="PATH",
-        default=None,
-        help="A finished linked worktree: dispose of its own untracked/scratch (no session needed)",
-    )
-    retire_target.add_argument(
-        "--worktree-manifest",
-        metavar="FILE",
-        default=None,
-        action=_ExcludesAction,
-        exclusive_with="entries",
-        help="Applies the named entries of many worktrees in one run: one line per worktree, "
-        "<absolute worktree path><TAB><entry><TAB><entry>..., judged exactly as --worktree "
-        "does (plain content kept unless named); one result table, exit 0 only when every "
-        "named entry was removed. The time budget is checked between worktrees; lines left "
-        "unjudged are written to a new <file>.remaining, never over an existing one",
-    )
-    parser_scratch_retire.add_argument(
-        "--dry-run", action="store_true", help="Judge and report; delete nothing"
-    )
-    parser_scratch_retire.add_argument(
-        "--now",
-        action="store_true",
-        help="Also remove plain content changed in the last five minutes (a sub-agent may "
-        "still be writing it); removal is final",
-    )
-    parser_scratch_retire.set_defaults(func=cmd_scratch_retire)
 
     # branch-preflight command (Plan 00594 Task 4.1)
     parser_branch_preflight = subparsers.add_parser(

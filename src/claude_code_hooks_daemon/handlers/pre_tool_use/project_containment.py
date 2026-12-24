@@ -15,7 +15,7 @@ while the repository is usually a bind mount, so anything written there is lost
 on restart, invisible to git and outside review. The project already held this
 position in three places before it was ever a rule -- ``daemon/paths.py`` keeps
 runtime files in ``untracked/`` *"not /tmp, to prevent security
-vulnerabilities"*, the ``echd-capture`` helper prefers ``untracked/captures`` and
+vulnerabilities"*, the ``echd-capture`` helper prefers ``untracked/scratch`` and
 calls the temp directory a *"last resort"*, and ``worktree_seed_suggestions``
 calls ``untracked/`` *"this daemon's own scratch convention"*. The tools obeyed
 it; the agent, for whom it was never a rule, did not.
@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
 from claude_code_hooks_daemon.core.utils import (
     bash_text_for_shlex,
     expand_home,
@@ -78,7 +79,7 @@ from claude_code_hooks_daemon.utils.git_facts import landing_directories
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
-from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.realpath import has_symlink_loop, realpath
 from claude_code_hooks_daemon.utils.scratch_dir import (
     SCRATCH_LIFECYCLE_GUIDANCE,
@@ -124,6 +125,34 @@ SCRATCH_DIR = ProjectPath.SCRATCH_DIR
 _SCRATCHPAD_NAME = "scratchpad"
 
 logger = logging.getLogger(__name__)
+
+
+def _proven_main_scratch(root: Path) -> Path | None:
+    """The main checkout's scratch when ``root`` is a linked worktree proven to share it.
+
+    Plan 00665 S1: a worktree session's scratch is the main tree's, so writes there are inside
+    what the session owns. Only a root ``scratch_root_for`` proves is returned; a fallback or a
+    failure returns None, and containment stays as strict as it was.
+
+    The allowance is the main checkout's own scratch, never where a link points: a scratch
+    whose real path leaves the real main checkout grants nothing, or a link to ``/`` would
+    open the whole tree. Every failure is caught here because the caller's catch-all would
+    turn it into an advisory allow of the whole call, waving through a real out-of-root
+    write; a failed proof must mean only "no allowance".
+    """
+    try:
+        scratch, reason = scratch_root_for(root)
+        if reason is not None:
+            return None
+        main_checkout = Path(realpath(scratch.parent.parent))
+        resolved = Path(realpath(scratch))
+    except Exception as exc:
+        log_and_continue(logger, exc, reason="no main-scratch allowance without a proven root")
+        return None
+    if not path_is_relative_to(resolved, main_checkout):
+        return None
+    return None if path_is_relative_to(resolved, realpath(root)) else resolved
+
 
 #: Commands whose ``-o``-style flag genuinely names an OUTPUT FILE, keyed by
 #: command. Command-keyed rather than a bare flag list because ``-o`` does not
@@ -179,7 +208,7 @@ _RULE = Rule(
         "is scoped to the repo so none of them judges it"
     ),
     fix=(
-        f"Write it inside the repository — your session directory under `{SCRATCH_DIR}/` "
+        f"Write it inside the repository — your session directory under `{SCRATCH_DIR}/ttl-24h/` "
         "for consumed, short-lived files; file anything worth keeping where git carries it"
     ),
     verbose=(
@@ -224,7 +253,8 @@ _UNREADABLE_EXCERPT_LENGTH = 200
 #: (Plan 00466 N101 round 12, N215).
 _UNRESOLVED_NOTE = (
     "its value is unknown until the command runs, so it may be anywhere: assign it "
-    'a literal path earlier in the same call, e.g. OUT=untracked/scratch/o.md; ... "$OUT", '
+    "a literal path earlier in the same call, e.g. the one `scratch new` printed: "
+    'OUT=untracked/scratch/ttl-60m/<unix>-o/o.md; ... "$OUT", '
     "or write the path out"
 )
 
@@ -461,6 +491,7 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         session_home = self._session_claude_home(hook_input)
         offending: list[str] = []
         meta_worktree: Path | None = None
+        main_scratch: Path | None = None
         meta_looked_up = False
 
         for candidate in named_targets:
@@ -472,7 +503,10 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
                 # Looked up only once a target is out of root: tree storage and
                 # in-root writes never pay for the config read.
                 meta_worktree = meta_worktree_for_checkout(root)
+                main_scratch = _proven_main_scratch(root)
                 meta_looked_up = True
+            if main_scratch is not None and self._is_within(candidate, main_scratch):
+                continue
             if not self._is_permitted(candidate, scratchpad, session_home, meta_worktree):
                 offending.append(candidate)
 
@@ -1271,7 +1305,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
             "internally.\n\n"
             '**A variable target is judged where it can be.** `> "$OUT"` is judged at '
             "the path a plain literal assignment earlier in the same call gives it "
-            '(`OUT=untracked/scratch/o.md; cat > "$OUT"`). With no such assignment '
+            '(`OUT=untracked/scratch/ttl-60m/<unix>-o/o.md; cat > "$OUT"`, the path '
+            "`scratch new` printed). With no such assignment "
             "-- a loop variable, `read`, a substitution, a variable bash sets -- where "
             "it writes is unknown until the command runs, so the guard cannot judge it: "
             "the call is ALLOWED with an advisory saying so, and keeping the write "

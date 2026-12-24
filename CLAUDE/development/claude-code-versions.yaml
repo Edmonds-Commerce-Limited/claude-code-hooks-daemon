@@ -358,6 +358,41 @@ releases:
       reviewed through, so FROM and TO are the same and there is nothing to
       classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
       not recorded as the tested version.
+  v3.81.2:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-24"
+    reviewed_through: "2.1.357"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261224-claude-code-review-v3.81.2.md
+    note: >-
+      The release host still runs Claude Code 2.1.357, the version v3.81.1
+      reviewed through, so FROM and TO are the same and there is nothing to
+      classify. The hook contract is still audited at 2.1.296, so 2.1.357 is
+      not recorded as the tested version.
+  v3.81.1:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-24"
+    reviewed_through: "2.1.357"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261224-claude-code-review-v3.81.1.md
+    note: >-
+      The release host still runs Claude Code 2.1.357, the version v3.81.0
+      reviewed through, so FROM and TO are the same and there is nothing to
+      classify. The hook contract is still audited at 2.1.296, so 2.1.357 is
+      not recorded as the tested version.
+  v3.81.0:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-24"
+    reviewed_through: "2.1.357"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261224-claude-code-review-v3.81.0.md
+    note: >-
+      The release host moved from Claude Code 2.1.353 to 2.1.357. The review
+      found no conflict and nothing to adopt. The recaptured memory page
+      changed only in one image link, and nothing in the range contradicts an
+      instructions contract fact, so that contract is audited at 2.1.357. The
+      hook contract is still audited at 2.1.296, so 2.1.357 is not recorded as
+      the tested version.
   v3.80.17:
     claude_code_version: unknown
     evidence: ""

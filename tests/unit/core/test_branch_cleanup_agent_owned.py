@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
+from claude_code_hooks_daemon.core.worktree_verdict import read_proof
 from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
 from tests.support.git_fixtures import age_branch_reflog
 
@@ -204,7 +205,7 @@ class TestRunningAgentsAreLeftAlone:
         self, repo: Path, tmp_path: Path
     ) -> None:
         """A queue that breaks between plan and act must not let a removal through."""
-        _fresh_worktree(repo, "feat", under="elsewhere")
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
         untracked = tmp_path / "untracked"
         untracked.mkdir()
         (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
@@ -217,14 +218,14 @@ class TestRunningAgentsAreLeftAlone:
             worktrees={},
             untracked=untracked,
         )
-        why = branch_cleanup._owned_now(plan, "feat")
+        why = branch_cleanup._owned_now(plan, "feat", path)
         assert why is not None
         assert "cannot be determined" in why
 
     def test_the_fresh_recheck_is_clear_when_nothing_owns_the_branch(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        _fresh_worktree(repo, "feat", under="elsewhere")
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
         plan = branch_cleanup._BulkPlan(
             repo=repo,
             config=_CONFIG,
@@ -234,7 +235,98 @@ class TestRunningAgentsAreLeftAlone:
             worktrees={},
             untracked=tmp_path / "untracked",
         )
-        assert branch_cleanup._owned_now(plan, "feat") is None
+        assert branch_cleanup._owned_now(plan, "feat", path) is None
+
+    def test_the_apply_asks_who_owns_the_worktree_just_before_removing_it(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The plan saw no owner; the read at the removal cannot tell, so nothing goes."""
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
+        origin = tmp_path / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "fetch", "--quiet", "origin")
+        monkeypatch.setattr(branch_cleanup, "read_running_holds", lambda *_args: None)
+
+        report = _sweep(repo, tmp_path)
+
+        assert path.is_dir()
+        assert report.removed_worktrees == ()
+        assert any("cannot be determined" in line for line in report.skipped)
+
+    def _published_worktree(self, repo: Path, tmp_path: Path) -> Path:
+        """A clean worktree on ``feat`` whose tip the remote default holds."""
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
+        origin = tmp_path / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "fetch", "--quiet", "origin")
+        return path
+
+    def _apply(self, repo: Path, tmp_path: Path, path: Path) -> branch_cleanup._Outcome:
+        """Run the apply of a plan that was made while nothing owned ``path``."""
+        proof = read_proof(path)
+        assert proof is not None
+        plan = branch_cleanup._BulkPlan(
+            repo=repo,
+            config=_CONFIG,
+            default="main",
+            proven=frozenset({"feat"}),
+            remote_tips={},
+            worktrees={"feat": path},
+            untracked=tmp_path / "untracked",
+            proofs={"feat": proof},
+        )
+        outcome = branch_cleanup._Outcome()
+        branch_cleanup._run_batch(plan, ["feat"], outcome)
+        return outcome
+
+    def test_the_apply_removes_a_worktree_nobody_claimed(self, repo: Path, tmp_path: Path) -> None:
+        """The control of the two tests below: only the claim keeps their worktree."""
+        path = self._published_worktree(repo, tmp_path)
+        assert self._apply(repo, tmp_path, path).removed == [path]
+
+    def test_a_queue_record_made_after_the_plan_keeps_the_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        path = self._published_worktree(repo, tmp_path)
+        _queue(tmp_path / "untracked", branch="other", worktree=str(path))
+        outcome = self._apply(repo, tmp_path, path)
+        assert path.is_dir()
+        assert outcome.removed == []
+        assert any("running" in line for line in outcome.skipped)
+
+    def test_a_lock_made_after_the_plan_keeps_the_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        path = self._published_worktree(repo, tmp_path)
+        _git(repo, "worktree", "lock", str(path))
+        outcome = self._apply(repo, tmp_path, path)
+        assert path.is_dir()
+        assert outcome.removed == []
+        assert any("locked" in line for line in outcome.skipped)
+
+    def test_a_worktree_that_left_the_branch_since_the_listing_is_not_called_free(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Looked up by branch, a detached worktree has no record: its lock would go unread."""
+        path = self._published_worktree(repo, tmp_path)
+        _git(path, "checkout", "--quiet", "--detach")
+        _git(repo, "worktree", "lock", str(path))
+        plan = branch_cleanup._BulkPlan(
+            repo=repo,
+            config=_CONFIG,
+            default="main",
+            proven=frozenset({"feat"}),
+            remote_tips={},
+            worktrees={"feat": path},
+            untracked=tmp_path / "untracked",
+        )
+        why = branch_cleanup._owned_now(plan, "feat", path)
+        assert why is not None
+        assert str(path) in why
 
     def test_an_unreadable_queue_keeps_the_branch(self, repo: Path, tmp_path: Path) -> None:
         """An unreadable queue cannot say no agent is running, so nothing is removed."""

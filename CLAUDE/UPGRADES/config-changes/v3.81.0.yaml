@@ -1,0 +1,101 @@
+# Plan 00665: scratch is removed by its declared time limit, so the keys that
+# tuned the old sweep, its caps, its holds and its archive are gone.
+version: "3.81.0"
+date: "2026-12-24"
+
+breaking: false
+
+config_changes:
+  added: []
+  renamed: []
+  removed:
+    - key: scratch.sweep.auto_apply
+      description: >-
+        The sweep removes only what is past the limit its author declared, so
+        there is nothing left to turn off. A config that still sets it loads,
+        logs one warning per daemon start and ignores it.
+      migration_note: >-
+        A person deletes scratch.sweep.auto_apply from
+        .claude/hooks-daemon.yaml. Setting it to false holds nothing back.
+    - key: scratch.sweep.max_listed
+      description: The report it limited is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.caps
+      description: >-
+        Scratch has no size or count caps any more, because every entry has a
+        time limit. The key is ignored with one warning.
+      migration_note: A person deletes scratch.caps from .claude/hooks-daemon.yaml.
+    - key: scratch.archive
+      description: Nothing is archived. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.keep
+      description: >-
+        A keep marker holds nothing any more. The key is ignored with one warning.
+      migration_note: >-
+        Move anything worth keeping out of scratch, then delete the key.
+    - key: scratch.filing
+      description: The filing step is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.max_ttl_hours
+      description: >-
+        A limit is one of 1m, 5m, 60m and 24h. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.max_lifetime_hours
+      description: >-
+        An entry's declared limit is its lifetime. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.min_age_minutes
+      description: An entry is aged by the time in its name. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.hold_max_bytes
+      description: The hold store is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.hold_max_ids
+      description: The hold store is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.hold_pass_max_bytes
+      description: The hold store is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.background_record_max_age_hours
+      description: The records it aged are gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: scratch.finished_quiet_seconds
+      description: The finished-session rule is gone. The key is ignored with one warning.
+      migration_note: Delete the key.
+    - key: handlers.pre_tool_use.scratch_cap_guard
+      description: >-
+        Retired with the caps, and rule R-SCRATCH-CAP with it. A config that
+        still lists it is told it is retired.
+      migration_note: Delete the handler's entry.
+    - key: handlers.pre_tool_use.scratch_keep_marker_guard
+      description: >-
+        Retired with the keep marker, and rule R-SCRATCH-KEEP-MARKER with it. A
+        config that still lists it is told it is retired.
+      migration_note: Delete the handler's entry.
+    - key: handlers.post_tool_use.scratch_inventory_refresher
+      description: >-
+        Retired with the inventory. A config that still lists it is told it is
+        retired.
+      migration_note: Delete the handler's entry.
+  changed:
+    - key: scratch.sweep.unowned_entry
+      description: >-
+        Now block by default. A write that makes a new scratch entry outside the
+        four time-limit folders, or without a valid stamp in its name, is denied
+        under R-SCRATCH-UNOWNED-ENTRY.
+      migration_note: >-
+        Make entries with `hooks-daemon scratch new <name> --ttl <limit>`. To
+        keep the old advisory, set scratch.sweep.unowned_entry to advise.
+      recommended: true
+      recommended_value: block
+      only_if_set: true
+    - key: scratch.untracked_ttl
+      description: >-
+        Still loads without a warning, but no longer holds or times any
+        scratch: `scratch: "*"` keeps nothing.
+      migration_note: >-
+        Move anything it was meant to keep out of scratch.
+    - key: scratch.untracked_default_ttl
+      description: >-
+        Still loads without a warning, but no longer holds or times any scratch.
+      migration_note: Nothing to do.

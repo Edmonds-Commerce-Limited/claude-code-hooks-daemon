@@ -7,16 +7,12 @@ reported unreadable; an unreadable process of OUR user stays a real doubt.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.core.scratch_liveness import (
-    BackgroundRecords,
-    LivenessInputs,
     checkout_owner_uids,
-    entry_liveness,
     read_process_cwds,
 )
 
@@ -270,49 +266,6 @@ class TestOnlyAPlainOwnProcessIsSetApart:
         assert reading.unreadable_own == ()
 
 
-class TestEntryLivenessScalesWithProcesses:
-    """The per-entry checks answer exactly as the plain containment test did."""
-
-    def _inputs(self, opened: dict[int, tuple[Path, ...]], cwds: dict[int, Path]) -> LivenessInputs:
-        return LivenessInputs(
-            cwds=cwds,
-            background=BackgroundRecords(()),
-            min_age_minutes=0,
-            now=0.0,
-            open_paths=opened,
-        )
-
-    def test_the_lowest_pid_holding_a_file_inside_is_named(self) -> None:
-        entry = Path("/p/scratch/probe")
-        inputs = self._inputs(
-            {
-                30: (Path("/p/scratch/probe/a"),),
-                20: (Path("/usr/lib/x.so"), Path("/p/scratch/probe/deep/b")),
-                10: (Path("/p/scratch/probe2/c"),),
-            },
-            {1: Path("/elsewhere")},
-        )
-        reasons = entry_liveness(entry, relative=None, root_ctime_ns=0, birth=None, inputs=inputs)
-        assert reasons == ("process 20 holds a file inside the entry open",)
-
-    def test_a_sibling_sharing_the_name_prefix_is_not_inside(self) -> None:
-        inputs = self._inputs(
-            {10: (Path("/p/scratch/probe2/c"), Path("/p/scratch/probe.bak"))},
-            {11: Path("/p/scratch/probe-other")},
-        )
-        reasons = entry_liveness(
-            Path("/p/scratch/probe"), relative=None, root_ctime_ns=0, birth=None, inputs=inputs
-        )
-        assert reasons == ()
-
-    def test_the_entry_itself_as_working_directory_is_inside(self) -> None:
-        inputs = self._inputs({}, {12: Path("/p/scratch/probe"), 4: Path("/p/scratch/probe/x")})
-        reasons = entry_liveness(
-            Path("/p/scratch/probe"), relative=None, root_ctime_ns=0, birth=None, inputs=inputs
-        )
-        assert reasons == ("process 4 has its working directory inside the entry",)
-
-
 class TestTheCheckoutOwnerIsNeverSkipped:
     """Another user who owns the checkout can be working in its scratch (a bind mount).
 
@@ -355,33 +308,3 @@ class TestTheCheckoutOwnerIsNeverSkipped:
     ) -> None:
         owners = checkout_owner_uids(tmp_path, tmp_path / "absent")
         assert owners == frozenset({tmp_path.stat().st_uid})
-
-
-def test_the_sweep_reads_processes_with_the_checkout_owners(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from claude_code_hooks_daemon.config.models import Config
-    from claude_code_hooks_daemon.core import scratch_liveness
-    from claude_code_hooks_daemon.daemon.cli import _ScratchSources
-
-    seen: dict[str, object] = {}
-
-    def fake(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
-        seen.update(kwargs)
-        return scratch_liveness.ProcessCwdReading({}, ())
-
-    monkeypatch.setattr(scratch_liveness, "read_process_cwds", fake)
-    (tmp_path / "untracked" / "scratch").mkdir(parents=True)
-    sources = _ScratchSources(
-        repo=tmp_path,
-        config=Config(),
-        budget_seconds=0.0,
-        max_inodes=0,
-        scandir=os.scandir,
-        wall_clock=lambda: 0.0,
-        budget_clock=lambda: 0.0,
-        process_cwds=None,
-        git_runner=None,
-    )
-    sources.cwds()
-    assert seen["checkout_owners"] == frozenset({tmp_path.stat().st_uid})

@@ -38,8 +38,8 @@ def _base() -> ReportFields:
         expected="A pipeline that cannot write is allowed.",
         observed="It is denied with R-SED-FILE-MODIFICATION.",
         reproduction=(
-            "1. mkdir -p untracked/scratch/repro\n"
-            "2. Run the pipeline against untracked/scratch/repro/a.txt\n"
+            "1. mkdir -p untracked/scratch/ttl-24h/1800000000-repro\n"
+            "2. Run the pipeline against untracked/scratch/ttl-24h/1800000000-repro/a.txt\n"
         ),
         config_considered=(
             ConfigConsideration(
@@ -79,7 +79,7 @@ class TestTheReportCarriesWhatAMaintainerNeeds:
         assert "removes the protection entirely" in document
 
     def test_the_reproduction_is_reported(self) -> None:
-        assert "untracked/scratch/repro" in assemble_report(_fields()).document
+        assert "untracked/scratch/ttl-24h/1800000000-repro" in assemble_report(_fields()).document
 
 
 class TestTheDocumentIsFilable:

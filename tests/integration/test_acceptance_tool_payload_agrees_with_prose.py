@@ -143,8 +143,6 @@ _OUTSIDE_ACCEPTANCE_ROOT_BY_CONTRACT = frozenset(
 # -- cannot switch these off: the scratch root is what they are about.
 _ACTS_ON_HUMAN_SCRATCH_BY_CONTRACT = frozenset(
     {
-        "ScratchCapGuardHandler",
-        "ScratchInventoryRefresherHandler",
         "ScratchUnownedEntryHandler",
     }
 )

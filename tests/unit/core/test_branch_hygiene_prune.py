@@ -19,7 +19,7 @@ from claude_code_hooks_daemon.core.branch_hygiene_runner import (
     prune_stale_registrations,
     run_summary,
 )
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
+from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
 from claude_code_hooks_daemon.core.worktree_side import PruneOutcome, mark_origin
 
 CONFIG = BranchesConfig()
@@ -55,8 +55,8 @@ def _listed(repo: Path) -> str:
     return _git(repo, "worktree", "list", "--porcelain")
 
 
-def _no_scratch(_repo: Path, _session: str | None) -> ScratchApplyResult:
-    return ScratchApplyResult()
+def _no_scratch(_repo: Path, _session: str | None) -> TtlRunResult:
+    return TtlRunResult()
 
 
 def _inline(job: Callable[[], None]) -> None:

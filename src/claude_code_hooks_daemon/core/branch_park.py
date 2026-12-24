@@ -1296,7 +1296,7 @@ def _finished_holder(
         live_heads,
         never_a_candidate,
     )
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+    from claude_code_hooks_daemon.core.merged_proof import (
         default_merged_commit_proof,
     )
     from claude_code_hooks_daemon.utils.git_repo import GIT_COMMAND_ERRORS

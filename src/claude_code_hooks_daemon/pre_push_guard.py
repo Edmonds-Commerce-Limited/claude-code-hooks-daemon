@@ -274,7 +274,7 @@ def _has_version_line(lines: list[str]) -> bool:
 
 
 def _version_key(version: str) -> tuple[int, ...]:
-    """The numeric parts of a dotted version, for ordering (``3.80.1`` < ``3.81.0``)."""
+    """The numeric parts of a dotted version, for ordering (``1.9.0`` < ``1.10.0``)."""
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
@@ -295,16 +295,15 @@ def _write_hook(hook: Path) -> None:
 def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     """Judge one push's stdin lines; print any finding to stderr and return the exit code."""
     # Imported here: the CLI module is large and imports this one's registration.
-    from claude_code_hooks_daemon.config.models import HandlerConfig, handler_options
+    from claude_code_hooks_daemon.config.models import Config, HandlerConfig, handler_options
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
-    from claude_code_hooks_daemon.core.scratch_apply import project_config as _project_config
     from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
         AncestryPreservingMergeHandler,
     )
     from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
     try:
-        config = _project_config(project_root)
+        config = Config.load_project(project_root)
     except (OSError, ValueError) as exc:
         print(f"hooks-daemon pre-push: cannot read the config: {exc}", file=sys.stderr)
         return PRE_PUSH_CANNOT_JUDGE_EXIT

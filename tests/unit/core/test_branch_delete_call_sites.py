@@ -28,6 +28,11 @@ ALLOWED: dict[str, str] = {
         "tip it created it at and after the checked-out check; it never deletes a branch "
         "it did not create"
     ),
+    "core/whole_worktree_reap.py": (
+        "expires only its own refs/reaped/<name>/<n> pins, 14 days after the reap; a ledger "
+        "entry outside refs/reaped is refused, so it never deletes a branch (the reap's branch "
+        "delete goes through delete_local_branch)"
+    ),
 }
 
 _BRANCH_DELETE_FLAGS = frozenset({"-d", "-D", "--delete"})
