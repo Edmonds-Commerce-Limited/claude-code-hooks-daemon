@@ -25,7 +25,8 @@ class _Given:
 
     def run(self, line: str, *, pipes: bool = False, reads: tuple[str, ...] = ()) -> None:
         """Report one command, its words split at blanks."""
-        name, *words = line.split() or [None]
+        spoken = line.split()
+        name, words = (spoken[0], spoken[1:]) if spoken else (None, [])
         self.routes.ended(
             Command(name, words, [[word] for word in words], [[text] for text in reads], reads),
             pipes=pipes,
