@@ -38,6 +38,10 @@ _STILL_GUIDANCE = ("CLAUDE/UPGRADES/upgrade-template/", "CLAUDE/UPGRADES/UNRELEA
 _A_SCRATCH_PATH = re.compile(
     r"(?:untracked/scratch|\{(?:ProjectPath\.)?SCRATCH_DIR\})/(?P<rest>[^\s`'\")\]\\]+)"
 )
+#: An instruction to write a file in the root, with no name after it: the guard refuses that file.
+_A_FILE_IN_THE_ROOT = re.compile(
+    r"(?i)(?:\bwrite (?:it|one|them)|\bfile) (?:under|in|to) `?untracked/scratch/`?(?!ttl-)"
+)
 #: ``scratch new`` refuses a call with no ``--ttl``, so advice that leaves it out fails when followed.
 _NEW_WITHOUT_A_LIMIT = re.compile(r"scratch new <name>(?! --ttl)")
 #: A named folder, or the placeholder that stands for one of them, alone or with a path below.
@@ -99,6 +103,19 @@ def test_no_shipped_guidance_names_a_scratch_path_outside_a_ttl_folder() -> None
     assert offenders == [], f"{len(offenders)} scratch paths name no ttl folder:\n" + "\n".join(
         offenders[:40]
     )
+
+
+def test_no_shipped_guidance_sends_a_file_to_the_scratch_root() -> None:
+    offenders = [
+        f"{path.relative_to(_REPO).as_posix()}:{number}"
+        for path in _guidance_files()
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+        )
+        if _A_FILE_IN_THE_ROOT.search(line)
+    ]
+
+    assert offenders == []
 
 
 def test_no_shipped_guidance_gives_scratch_new_without_its_limit() -> None:

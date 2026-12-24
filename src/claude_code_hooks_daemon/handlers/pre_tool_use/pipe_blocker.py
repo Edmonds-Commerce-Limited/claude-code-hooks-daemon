@@ -1125,7 +1125,7 @@ class PipeBlockerHandler(
         source = source_segment or "command"
         return (
             f"  mkdir -p {ProjectPath.SCRATCH_DIR}/ttl-24h\n"
-            f'  TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt"\n'
+            f'  TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output-$$.txt"\n'
             f'  {source} > "$TEMP_FILE" 2>&1\n'
             f"  EXIT_CODE=$?\n"
             f'  if [ $EXIT_CODE -eq 0 ]; then echo "Completed OK"; '
@@ -1175,7 +1175,7 @@ class PipeBlockerHandler(
         if helper is None:
             return (
                 f"Redirect to a capture file: mkdir -p {ProjectPath.SCRATCH_DIR}/ttl-24h/; "
-                f'TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt"; '
+                f'TEMP_FILE="{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output-$$.txt"; '
                 f'{source} > "$TEMP_FILE" 2>&1\n'
             )
         return (
@@ -1321,7 +1321,7 @@ class PipeBlockerHandler(
             if helper is not None
             else (
                 f"<the whole compound command> > "
-                f'"{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output.txt" 2>&1'
+                f'"{ProjectPath.SCRATCH_DIR}/ttl-24h/$(date +%s)-output-$$.txt" 2>&1'
             )
         )
         if not verbose:

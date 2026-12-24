@@ -165,6 +165,13 @@ class TestAMountOnTheSameFilesystem:
 
         assert collect_mount_points(table) == (Path("/plain"), Path("/with space"))
 
+    @pytest.mark.parametrize("odd", ["\u2028", "\x85", "\x0c", "\x1c"])
+    def test_only_a_newline_ends_a_line_of_the_mount_table(self, tmp_path: Path, odd: str) -> None:
+        """The kernel escapes a space, a tab, a newline and a backslash, and nothing else."""
+        table = _file(tmp_path / "mountinfo", f"36 35 98:0 / /u{odd}v rw - ext4 /dev/root rw\n")
+
+        assert collect_mount_points(table) == (Path(f"/u{odd}v"),)
+
     def test_a_system_without_a_mount_table_has_none(self, tmp_path: Path) -> None:
         assert collect_mount_points(tmp_path / "absent") == ()
 

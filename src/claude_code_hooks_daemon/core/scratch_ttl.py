@@ -120,10 +120,11 @@ def collect_mount_points(mountinfo: Path = Path("/proc/self/mountinfo")) -> tupl
     ``OSError`` is raised: a table that cannot be read proves nothing.
     """
     try:
-        lines = mountinfo.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        table = mountinfo.read_bytes().decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         return ()
-    fields = [line.split(" ") for line in lines]
+    # Only a newline ends a line: the kernel writes every other odd character as it is.
+    fields = [line.split(" ") for line in table.split("\n")]
     return tuple(
         Path(_MOUNT_ESCAPE.sub(lambda found: chr(int(found.group(1), 8)), each[_MOUNT_POINT_FIELD]))
         for each in fields

@@ -18,8 +18,8 @@ from claude_code_hooks_daemon.config.models import ScratchSweepConfig
 
 _TEXT = (
     "scratch.sweep.auto_apply is gone and ignored: scratch is now removed by its declared "
-    "time limit, and existing scratch was stamped by the migration and goes 24 hours after "
-    "it; delete the key from your hooks-daemon.yaml"
+    "time limit, and an entry outside the time-limit folders is moved into the 24-hour one; "
+    "delete the key from your hooks-daemon.yaml"
 )
 
 

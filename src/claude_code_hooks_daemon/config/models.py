@@ -2935,8 +2935,8 @@ class BranchesConfig(BaseModel):
 _OBSOLETE_AUTO_APPLY_KEY: Final = "auto_apply"
 _OBSOLETE_AUTO_APPLY_TEXT: Final = (
     "scratch.sweep.auto_apply is gone and ignored: scratch is now removed by its declared "
-    "time limit, and existing scratch was stamped by the migration and goes 24 hours after "
-    "it; delete the key from your hooks-daemon.yaml"
+    "time limit, and an entry outside the time-limit folders is moved into the 24-hour one; "
+    "delete the key from your hooks-daemon.yaml"
 )
 #: The obsolete keys already warned about in this daemon process: one warning per start.
 _OBSOLETE_KEYS_WARNED: set[str] = set()
