@@ -69,10 +69,14 @@ _HERE_STRING: Final = "<<<"
 
 #: A part nobody can resolve: a variable without a value.
 _UNKNOWN: Final = "${_}"
+#: Stands for a character that means nothing here: reported as ``?``, but no glob by itself.
+_LITERAL_CHARACTER: Final = "\ue000"
 #: Text is not read again as shell code: what would mean something there is any one character.
-_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#!", "?"))
+_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#!", _LITERAL_CHARACTER))
 #: The same for quoted text of a word, whose blanks and globs are characters too.
-_QUOTED_AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#! \t\n*[]", "?"))
+_QUOTED_AS_ONE_CHARACTER: Final = str.maketrans(
+    dict.fromkeys("'\"\\`$;&|<>(){}#! \t\n*?[]", _LITERAL_CHARACTER)
+)
 _WITHOUT_QUOTES: Final = str.maketrans("", "", "'\"\\")
 
 #: Ways to write one word out before its variables are varied one at a time.
@@ -742,7 +746,7 @@ def expanded_glob_words(text: str, *, second_shell: bool = False, _depth: int = 
                 words.update(
                     dict.fromkeys(expanded_glob_words(body, second_shell=True, _depth=_depth + 1))
                 )
-    return list(words)
+    return list(dict.fromkeys(word.replace(_LITERAL_CHARACTER, "?") for word in words))
 
 
 def _glob_words_of(values: dict[str, list[list[_Part]]]) -> list[str]:

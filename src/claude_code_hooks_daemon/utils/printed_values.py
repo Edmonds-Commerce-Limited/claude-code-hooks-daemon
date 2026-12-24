@@ -15,8 +15,10 @@ also ruled out a second shell in the text.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from typing import Final
 
+from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -38,7 +40,8 @@ _GLOB_CHARACTERS: Final = frozenset("*?[")
 #: another file as part of this one, or may change what ``echo`` is.
 _UNSEEN: Final = re.compile(
     r"\$\{!"
-    r"|(?<![A-Za-z0-9_-])(?:declare|typeset|compgen|allexport|exec|source|alias|function|enable)\b"
+    r"|(?<![A-Za-z0-9_-])(?:declare|typeset|compgen|allexport|exec|source|alias|function|enable"
+    r"|expand_aliases|BASH_ALIASES)\b"
     r"|(?:^|[\s;&|({'\"\\])\.['\"]?[ \t]"
     r"|\bset[ \t]+(?=[-+'\"$\\])"
     r"(?!-[b-zB-Z]+(?:[ \t]+(?:pipefail|errexit|nounset))?[ \t]*(?:[\n;&|]|$))"
@@ -57,10 +60,16 @@ _WORD: Final = (
     r"(?:'[^']*'|\"(?:[^\"$`\\]|\\.|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9#?]))*\""
     r"|[A-Za-z0-9_%./:=,+@^-])+"
 )
-#: ``echo`` and ``printf`` with words that expand to themselves; ``printf -v`` assigns.
-_PRINT: Final = re.compile(
-    rf"(?:echo|printf(?![ \t]+['\"]*-))(?:[ \t]+(?:{_WORD}|>&2))*[ \t]*", re.DOTALL
+#: A format written out in one piece that is no option: ``printf -v`` assigns.
+_FORMAT: Final = (
+    r"(?:'(?!-)[^']+'|\"(?!-)(?:[^\"$`\\]|\\.)+\"|[A-Za-z0-9_%./:=,+@^][A-Za-z0-9_%./:=,+@^-]*)"
+    r"(?!\S)"
 )
+#: ``echo`` and ``printf`` with words that expand to themselves.
+_PRINT: Final = re.compile(
+    rf"(?:echo|printf[ \t]+{_FORMAT})(?:[ \t]+(?:{_WORD}|>&2))*[ \t]*", re.DOTALL
+)
+_LIST_OPENS: Final = re.compile(r"=\(")
 _COMPARE: Final = rf"(?:-[nz][ \t]+{_WORD}|{_WORD}[ \t]+(?:==?|!=)[ \t]+{_WORD})"
 _TEST: Final = re.compile(
     rf"(?:\[\[[ \t]+{_COMPARE}[ \t]+\]\]|\[[ \t]+{_COMPARE}[ \t]+\])[ \t]*", re.DOTALL
@@ -78,6 +87,23 @@ def _writes_a_compound(masked: str) -> bool:
     return False
 
 
+def _lists(masked: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of the items of each ``name=(...)``; one not read simply runs to the end."""
+    lists: list[tuple[int, int]] = []
+    end = 0
+    for opens in _LIST_OPENS.finditer(masked):
+        if opens.start() < end:
+            continue
+        closes = masked.find(")", opens.end())
+        # A comment or an inner parenthesis may hold a `)` that closes no list.
+        plain = closes >= 0 and not any(
+            masked.find(char, opens.end(), closes) >= 0 for char in "#("
+        )
+        end = closes if plain else len(masked)
+        lists.append((opens.end(), end))
+    return lists
+
+
 class _Uses:
     """Says of each command of one text whether it only prints or compares its words."""
 
@@ -85,6 +111,12 @@ class _Uses:
         self._text = text
         self._masked = _TO_STDERR.sub(lambda found: " " * len(found.group()), masked)
         self._whole = (0, len(text))
+        #: Every offset that ends a command, with one before the text and one after it.
+        self._ends = [
+            -1,
+            *(found.start() for found in _COMMAND_ENDS.finditer(self._masked)),
+            len(text),
+        ]
         self._rereads = OperandRereads(text, substitution_inner_spans(text))
         self._writes_a_compound = _writes_a_compound(masked)
         self._command = (-1, -1)
@@ -94,9 +126,10 @@ class _Uses:
         """Whether the use at ``at`` stands in a command that keeps it a string."""
         start, end = self._command
         if not start <= at < end:
-            end_found = _COMMAND_ENDS.search(self._masked, at)
-            end = end_found.start() if end_found is not None else len(self._text)
-            start = max(self._masked.rfind(char, 0, at) for char in "\n;&|(){}`") + 1
+            check_evaluation_deadline()
+            following = bisect_right(self._ends, at)
+            end = self._ends[following]
+            start = self._ends[following - 1] + 1
             self._command = (start, end)
             self._harmless = end - start <= _LONGEST_COMMAND and self._judge(start, end)
         return self._harmless
@@ -129,6 +162,33 @@ def printed_value_spans(text: str) -> list[tuple[int, int]]:
 
     Only values with a glob character are looked at. Text the reader cannot place has none.
     """
+    return sorted((start, end) for _, start, end in _printed_values(text))
+
+
+def values_put_to_use(before: str, after: str, added: str) -> str:
+    """The assignments whose value is only printed in ``before`` and used otherwise in ``after``.
+
+    ``before`` and ``after`` are a file around an edit that writes ``added``. A value that was
+    let pass as printed text is judged again, with ``added``, when the edit names its variable.
+    An edit that reaches it without its name (``set -a``, a sourced file) is a known limit, as is
+    a line added to the file by a Bash command.
+    """
+    names = {found.group() for found in _NAME.finditer(added)}
+    was = {
+        (name, before[start - 1 : end + 1])
+        for name, start, end in _printed_values(before)
+        if name in names
+    }
+    if not was:
+        return ""
+    still = {(name, after[start - 1 : end + 1]) for name, start, end in _printed_values(after)}
+    return "".join(
+        f"{name}={quoted}\n" for name, quoted in sorted(was - still) if f"{name}={quoted}" in after
+    )
+
+
+def _printed_values(text: str) -> list[tuple[str, int, int]]:
+    """``(name, start, end)`` of each value that ``text`` only prints or compares."""
     if _UNSEEN.search(text) is not None or names_earlier_text(text):
         return []
     scan = scan_heredocs(text)
@@ -142,10 +202,17 @@ def printed_value_spans(text: str) -> list[tuple[int, int]]:
 
     values: dict[str, list[tuple[int, int]]] = {}
     assigned: set[int] = set()
+    lists = _lists(masked)
+    list_starts = [start for start, _ in lists]
     for found in _ASSIGNMENT.finditer(text):
-        name = found.group("name")
-        if name.upper() == name or not masked.startswith(name + "=", found.start("name")):
+        name, at = found.group("name"), found.start("name")
+        if name.upper() == name or not masked.startswith(name + "=", at):
             continue
+        if text.endswith("\\\n", 0, found.start()):
+            continue  # an argument of the command on the line before
+        within = bisect_right(list_starts, at) - 1
+        if within >= 0 and at < lists[within][1]:
+            continue  # an item of a list
         group = "single" if found.group("single") is not None else "double"
         values.setdefault(name, []).append(found.span(group))
         assigned.add(found.start("name"))
@@ -170,4 +237,4 @@ def printed_value_spans(text: str) -> list[tuple[int, int]]:
             used.add(name)
         else:
             wanted.discard(name)
-    return sorted(span for name in wanted & used for span in values[name])
+    return [(name, start, end) for name in wanted & used for start, end in values[name]]

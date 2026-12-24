@@ -103,7 +103,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
-from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part
+from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanOnBudgetError,
@@ -2796,13 +2796,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             )
 
         found = judge(content, is_whole=whole)
-        if found is None or whole or context != "bash":
+        if whole or context != "bash":
             return found
+        around = self._file_around_edit(path, tool_input)
+        if around is None:
+            return found
+        before, edited = around
+        if found is None:
+            # A value let pass as printed text is judged again once an edit uses its variable.
+            values = values_put_to_use(before, edited, content)
+            return judge(values + content, is_whole=False) if values else None
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
-        edited = self._file_after_edit(path, tool_input)
-        if edited is None:
-            return found
         try:
             return found if judge(edited, is_whole=True) is not None else None
         except Exception as exc:
@@ -2815,17 +2820,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             )
             return found
 
-    def _file_after_edit(self, path: str, tool_input: dict[str, Any]) -> str | None:
-        """The text the file at ``path`` will have once the Edit is done, or None if not known."""
+    def _file_around_edit(self, path: str, tool_input: dict[str, Any]) -> tuple[str, str] | None:
+        """The text of the file at ``path`` before and after the Edit, or None if not known."""
         old, new = tool_input.get(_FIELD_OLD_STRING), tool_input.get(_FIELD_NEW_STRING)
         if not isinstance(old, str) or not isinstance(new, str) or not old:
             return None
         text = self._read_stdin_file([path])
         if text is None or old not in text:
             return None
-        if tool_input.get(_FIELD_REPLACE_ALL):
-            return text.replace(old, new)
-        return text.replace(old, new) if text.count(old) == 1 else None
+        if text.count(old) > 1 and not tool_input.get(_FIELD_REPLACE_ALL):
+            return None
+        return text, text.replace(old, new)
 
     def _repl_script_mention(
         self,
