@@ -115,6 +115,12 @@ def _judge(case: str, root: Path) -> tuple[Decision, str]:
     return result.decision, result.reason or ""
 
 
+#: A root in a variable whose every value the command shows: it is judged as that value.
+KNOWN_VALUE_ROOTS = [
+    'd=a/dl/..; grep -R foo "$d"/',
+    'd=x; grep -R foo "$d"',
+    'for d in x; do grep -R foo "$d"; done',
+]
 #: A root only the running shell can place: a variable, a substitution, a moved `$PWD`.
 EXPANSION_ROOTS = [
     f'{_CD} x; grep -R foo "$PWD"',
@@ -128,9 +134,6 @@ EXPANSION_ROOTS = [
     f"{_FROM_C}{_PUSHD} ../x; grep -R foo $PWD",
     f"{_FROM_C}grep -R foo $OLDPWD",
     f"{_FROM_C}grep -R foo ${{PWD%/c}}/x",
-    'd=a/dl/..; grep -R foo "$d"/',
-    'd=x; grep -R foo "$d"',
-    'for d in x; do grep -R foo "$d"; done',
     'set -- x; grep -R foo "$1"',
     'f() { grep -R foo "$1"; }; f x',
     'g() { grep -R foo "$@"; }; g x',
@@ -276,6 +279,15 @@ def test_a_read_root_only_the_shell_can_place_is_denied_with_a_rephrase_hint(
     decision, reason = _judge(command, project)
     assert decision == Decision.DENY
     assert _REPHRASE in reason
+
+
+@pytest.mark.parametrize("command", KNOWN_VALUE_ROOTS)
+def test_a_read_root_with_a_known_value_is_denied_by_naming_that_root(
+    project: Path, command: str
+) -> None:
+    decision, reason = _judge(command, project)
+    assert decision == Decision.DENY
+    assert "Root that reached it: `x`" in reason
 
 
 @pytest.mark.parametrize(
