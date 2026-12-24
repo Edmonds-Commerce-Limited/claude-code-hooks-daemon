@@ -25,7 +25,7 @@ _Minor release: every scratch entry has a declared time limit and is deleted onc
 
 - **BREAKING**: the automatic branch cleanup removes a worktree whose work has landed even when it holds git-ignored files. It is kept, with the reason, while anything is uncommitted or untracked, a process or an agent uses it, it is locked, it holds another git repository or a mount, its `untracked` is a link, or anything in it was written in the last 60 minutes. Before, an ignored file that was not a cache, build output or expired scratch kept the worktree (Plan 00665, #1117).
 
-- **BREAKING**: `scratch.sweep.unowned_entry` defaults to `block`. A new scratch entry outside the four time-limit folders, or without a valid stamp, is denied under R-SCRATCH-UNOWNED-ENTRY (Plan 00665).
+- **BREAKING**: `scratch.sweep.unowned_entry` defaults to `block`. A new scratch entry outside the four time-limit folders, or without a valid stamp, is denied under R-SCRATCH-UNOWNED-ENTRY. A Bash write is judged where the command's own `cd` leaves it; when that cannot be told, the guard warns and allows (Plan 00665).
 
 - A `.scratch-keep` file and a tracked file that names an entry no longer keep that entry (Plan 00665).
 

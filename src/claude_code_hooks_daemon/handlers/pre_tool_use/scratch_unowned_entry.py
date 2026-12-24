@@ -16,18 +16,21 @@ naming the main path; a root that fell back to the worktree is used, with the re
 
 Paths are normalised, so a ``..`` segment cannot hide an entry. A Bash command is read by the write
 scan and the shared directory-creation scan; a command that names scratch but that the scans cannot
-place is advised, never denied. A guard that cannot judge (git missing, an unreadable tree) advises
-and allows.
+place is advised, never denied. Each write is read where the command's own ``cd`` leaves it. Where a
+``cd`` may not have taken effect, the write is refused only when it is a stray in every place it may
+run. A guard that cannot judge (git missing, an unreadable tree) advises and allows.
 """
 
 import logging
 import os
 import posixpath
 import re
+import shlex
 import time
 from collections.abc import Callable
+from itertools import zip_longest
 from pathlib import Path, PurePosixPath
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
@@ -46,14 +49,21 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     scratch_root_for,
     stamp_of,
 )
-from claude_code_hooks_daemon.core.utils import scan_bash_write_targets
+from claude_code_hooks_daemon.core.utils import BashWriteTargets, scan_bash_write_targets
 from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_commit_parsing import SimpleCommand, simple_commands
+from claude_code_hooks_daemon.utils.git_facts import landing_directories
+from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.scratch_dir import project_dir_path
 from claude_code_hooks_daemon.utils.scratch_dir_creation import directory_creating_targets
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    substitute_known_variables,
+    variable_states,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +74,10 @@ _EXEMPT_NAMES: Final[frozenset[str]] = frozenset({".gitignore"})
 _SESSION_DIR: Final[re.Pattern[str]] = re.compile(r"[0-9]{10}-s-([0-9]{8})-(.+)", re.ASCII)
 #: ``eval`` in command position: at the start, or after a separator.
 _EVAL: Final[re.Pattern[str]] = re.compile(r"(?:^|[;&|(\n]|\$\()\s*eval\s")
+_MOVES: Final[re.Pattern[str]] = re.compile(r"\b(?:cd|pushd)\b")
+#: Stands for a directory nobody can name. A target that is the same read from here and from the
+#: session's own directory does not depend on it; it is deep enough for any run of ``..``.
+_NOWHERE: Final[Path] = Path("/", *(["unplaced-directory"] * 32))
 
 _RULE = Rule(
     rule_id=RuleID.SCRATCH_UNOWNED_ENTRY,
@@ -117,6 +131,90 @@ class _Verdict:
     def __init__(self) -> None:
         self.refusals: list[str] = []
         self.advice: list[str] = []
+
+
+class _Write(NamedTuple):
+    """One write of a command: the path it has in each place it may run.
+
+    The first is where every ``cd`` took effect. ``settled`` says that place exists.
+    """
+
+    paths: tuple[str, ...]
+    settled: bool = True
+
+
+class _Reading(NamedTuple):
+    """What a tool call writes, and whether part of it could not be placed."""
+
+    writes: list[_Write]
+    unplaced: bool
+
+
+def _scan(text: str, cwd: Path) -> tuple[BashWriteTargets, list[str]]:
+    """The files ``text`` writes run in ``cwd``, and the directories it creates."""
+    targets = scan_bash_write_targets(
+        {
+            HookInputField.TOOL_NAME: ToolName.BASH,
+            HookInputField.TOOL_INPUT: {"command": text},
+            HookInputField.CWD: str(cwd),
+        }
+    )
+    return targets, [str(target) for target in directory_creating_targets(text, cwd)]
+
+
+def _step_text(step: SimpleCommand, known: dict[str, str]) -> str:
+    """``step`` as a command of its own, after the variables the whole command sets."""
+    words = [f"{name}={shlex.quote(value)};" for name, value in known.items()]
+    words.extend(shlex.quote(word) for word in step.words)
+    for operator, target in step.redirects:
+        words.extend((operator, shlex.quote(target)))
+    return " ".join(words)
+
+
+def _read_steps(command: str, steps: list[SimpleCommand], start: Path) -> _Reading:
+    """Each write of ``command`` in every directory its ``cd`` chain may leave it in.
+
+    A write no step accounts for, or one after a ``cd`` nobody can place, is reported as
+    unplaced: it never disappears, and is never refused. So is a command the shell cannot read.
+    """
+    whole, whole_folders = _scan(command, start)
+    if whole.unreadable:
+        return _Reading([], True)
+    known = variable_states(command).succeeded
+    writes: list[_Write] = []
+    unplaced = False
+    seen: set[str] = set()
+    for step in steps:
+        moves = [
+            None if move is None else (substitute_known_variables(move, known) or move)
+            for move in step.directory
+        ]
+        placed, problem = placed_moves(moves, start)
+        optional = 0 if step.moves_certain else len(placed)
+        if not moves:
+            places: tuple[Path, ...] = (start,)
+        elif problem is not None:
+            places = (start, _NOWHERE)
+        else:
+            places = landing_directories(placed, optional, start) or (start, _NOWHERE)
+        text = _step_text(step, known)
+        found: list[list[str]] = []
+        for place in places:
+            targets, folders = _scan(text, place)
+            found.append([*targets.paths, *folders])
+            seen.update(written for _path, written in targets.written_as)
+            seen.update(targets.unresolved)
+            seen.update(Path(folder).name for folder in folders)
+            unplaced = unplaced or bool(targets.unreadable or targets.unresolved)
+        for row in zip_longest(*found):
+            paths = tuple(dict.fromkeys(path for path in row if path is not None))
+            if _NOWHERE in places and len(paths) > 1:
+                unplaced = True
+            else:
+                writes.append(_Write(paths, places[0].is_dir()))
+    named = {written for _path, written in whole.written_as} | set(whole.unresolved)
+    lost = not (named | {Path(folder).name for folder in whole_folders}) <= seen
+    return _Reading(writes, unplaced or lost)
 
 
 def _utc_day(now: float) -> str:
@@ -200,53 +298,89 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         self._scratch: ScratchConfig = ScratchConfig()
         #: The clock seam: wall-clock seconds, as the stamps are.
         self._now: Callable[[], float] = time.time
+        #: The verdict ``matches`` reached, kept for the ``handle`` of the same call.
+        self._judged: tuple[dict[str, Any], _Verdict] | None = None
 
     def _mode(self) -> str:
         return str(self._scratch.sweep.unowned_entry)
 
-    def _paths(self, hook_input: dict[str, Any]) -> tuple[list[object], bool]:
+    def _read(self, hook_input: dict[str, Any]) -> _Reading:
         """Every path the tool writes, and whether a Bash command named scratch unplaceably."""
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        if not isinstance(tool_input, dict):
+            return _Reading([], False)
         if hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT):
-            return [tool_input.get("file_path") if isinstance(tool_input, dict) else None], False
-        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+            path = tool_input.get("file_path")
+            return _Reading([_Write((path,))] if isinstance(path, str) else [], False)
+        command = tool_input.get("command")
         if not isinstance(command, str) or not command:
-            return [], False
-        targets = scan_bash_write_targets(hook_input)
-        paths: list[object] = list(targets.paths)
+            return _Reading([], False)
         cwd = hook_input.get(HookInputField.CWD)
-        if isinstance(cwd, str) and cwd:
-            paths.extend(str(t) for t in directory_creating_targets(command, Path(cwd)))
+        start = Path(cwd) if isinstance(cwd, str) and cwd else None
+        steps = (
+            simple_commands(command, bodies_follow_cd=True)
+            if start is not None and start.is_absolute() and _MOVES.search(command)
+            else []
+        )
+        if start is not None and any(step.directory for step in steps):
+            reading = _read_steps(command, steps, start)
+        else:
+            targets = scan_bash_write_targets(hook_input)
+            paths = list(targets.paths)
+            if start is not None:
+                paths.extend(str(t) for t in directory_creating_targets(command, start))
+            reading = _Reading(
+                [_Write((path,)) for path in paths],
+                bool(targets.unreadable or targets.unresolved),
+            )
         # Advice only for a write the scans could not place: a mere mention (a message body,
         # grep, echo) writes nothing. Code built at run time by eval is never placed at all.
         unplaced = ProjectPath.SCRATCH_DIR in command and (
-            bool(targets.unreadable or targets.unresolved) or _EVAL.search(command) is not None
+            reading.unplaced or _EVAL.search(command) is not None
         )
-        return paths, unplaced
+        return _Reading(reading.writes, unplaced)
 
     def _verdict(self, hook_input: dict[str, Any]) -> _Verdict:
+        """The verdict on every write; a stray in only some of its places is advice."""
         verdict = _Verdict()
         cwd = hook_input.get(HookInputField.CWD)
         session_id = hook_input.get("session_id")
         now = self._now()
-        paths, unplaced = self._paths(hook_input)
-        for raw in paths:
-            normal = _normalised(raw, cwd)
-            located = _split(normal) if normal is not None else None
-            if located is None:
-                continue
-            root, rest = located
-            if not rest:
-                continue
-            try:
-                resolved, reason = scratch_root_for(root.parent.parent)
-            except (OSError, ValueError) as exc:
-                log_and_continue(logger, exc, reason="a scratch root that cannot be resolved")
-                verdict.advice.append(
-                    f"The scratch guard could not judge {normal} ({type(exc).__name__}); make "
-                    "entries with `scratch new <name> --ttl <limit>`."
-                )
-                continue
+        writes, unplaced = self._read(hook_input)
+        for write in writes:
+            first, *others = [self._judge(path, cwd, now, session_id) for path in write.paths]
+            strays = [bool(judged.refusals) for judged in (first, *others)]
+            if all(strays) or not any(strays) or (write.settled and not first.refusals):
+                verdict.refusals.extend(first.refusals)
+                verdict.advice.extend(first.advice)
+            else:
+                unplaced = True
+        if unplaced:
+            verdict.advice.append(
+                "The scratch guard could not tell where this command writes under "
+                f"{ProjectPath.SCRATCH_DIR}. Make entries with `scratch new <name> --ttl <limit>` "
+                "and write inside the path it prints. The sweep cleans only the scratch folder at "
+                "the top of a checkout, never one made below a subfolder."
+            )
+        return verdict
+
+    def _judge(self, raw: str, cwd: object, now: float, session_id: object) -> _Verdict:
+        """The verdict on one path, read from ``cwd`` when it is relative."""
+        verdict = _Verdict()
+        normal = _normalised(raw, cwd)
+        located = _split(normal) if normal is not None else None
+        if located is None or not located[1]:
+            return verdict
+        root, rest = located
+        try:
+            resolved, reason = scratch_root_for(root.parent.parent)
+        except (OSError, ValueError) as exc:
+            log_and_continue(logger, exc, reason="a scratch root that cannot be resolved")
+            verdict.advice.append(
+                f"The scratch guard could not judge {normal} ({type(exc).__name__}); make "
+                "entries with `scratch new <name> --ttl <limit>`."
+            )
+        else:
             if reason != NOT_A_CHECKOUT and os.path.realpath(resolved) != os.path.realpath(root):
                 if not os.path.lexists(root.joinpath(*rest[:2])):
                     command = daemon_cli_command("scratch", "new")
@@ -255,16 +389,10 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
                         f"is {resolved}. Make the entry with `{command} <name> --ttl <limit>`, "
                         "which puts it there."
                     )
-                continue
-            if reason is not None and reason != NOT_A_CHECKOUT:
-                verdict.advice.append(f"This checkout's own scratch is used: {reason}.")
-            _judge_inside(root, rest, now, session_id, verdict)
-        if unplaced:
-            verdict.advice.append(
-                "The scratch guard could not tell where this command writes under "
-                f"{ProjectPath.SCRATCH_DIR}. Make entries with `scratch new <name> --ttl <limit>` "
-                "and write inside the path it prints."
-            )
+            else:
+                if reason is not None and reason != NOT_A_CHECKOUT:
+                    verdict.advice.append(f"This checkout's own scratch is used: {reason}.")
+                _judge_inside(root, rest, now, session_id, verdict)
         return verdict
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -272,7 +400,9 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
         if self._mode() == _MODE_OFF:
             return False
         verdict = self._verdict(hook_input)
-        return bool(verdict.refusals or verdict.advice)
+        fires = bool(verdict.refusals or verdict.advice)
+        self._judged = (hook_input, verdict) if fires else None
+        return fires
 
     def get_rules(self) -> list[Rule]:
         """The rule the ``block`` mode denies under."""
@@ -280,9 +410,11 @@ class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny a stray in ``block`` mode (advise in ``advise``); advise on the rest."""
-        if not self.matches(hook_input):
+        if self._mode() == _MODE_OFF:
             return GatingResult(decision=Decision.ALLOW)
-        verdict = self._verdict(hook_input)
+        judged, self._judged = self._judged, None
+        same_call = judged is not None and judged[0] is hook_input
+        verdict = judged[1] if judged is not None and same_call else self._verdict(hook_input)
         advice = list(dict.fromkeys(verdict.advice))
         if not verdict.refusals:
             return GatingResult(decision=Decision.ALLOW, context=advice)
