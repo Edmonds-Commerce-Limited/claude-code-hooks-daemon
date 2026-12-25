@@ -1041,7 +1041,7 @@ def git_invocations(command: str) -> list[GitInvocation]:
     return [step.git for step in simple_commands(command) if step.git is not None]
 
 
-_COMMIT_TREE: Final[str] = "commit-tree"
+COMMIT_TREE: Final[str] = "commit-tree"
 _WRITE_TREE: Final[str] = "write-tree"
 
 
@@ -1056,8 +1056,8 @@ def commit_tree_runs(command: str) -> list[GitInvocation]:
     pending = [command]
     while pending:
         text = pending.pop()
-        if _COMMIT_TREE in text:
-            runs.extend(run for run in git_invocations(text) if run.subcommand == _COMMIT_TREE)
+        if COMMIT_TREE in text:
+            runs.extend(run for run in git_invocations(text) if run.subcommand == COMMIT_TREE)
             pending.extend(substitution_bodies(text))
     return runs
 
@@ -1082,7 +1082,7 @@ def _with_commits_in_place(command: str) -> str:
     out: list[str] = []
     for segment, separator in _raw_simple_commands(_lexable_text(command)):
         out.append(segment)
-        if _COMMIT_TREE in segment:
+        if COMMIT_TREE in segment:
             out.extend(f" && {commit} " for commit in _commits_beside(segment))
         out.append(separator)
     return "".join(out)
@@ -1098,11 +1098,11 @@ def _commits_beside(segment: str) -> list[str]:
     nested = [
         run
         for body in substitution_bodies(segment)
-        if _COMMIT_TREE in body
+        if COMMIT_TREE in body
         for run in git_invocations(_with_commits_in_place(body))
         if run.subcommand == _COMMIT_TOKEN
     ]
-    own = [run for run in git_invocations(segment) if run.subcommand == _COMMIT_TREE]
+    own = [run for run in git_invocations(segment) if run.subcommand == COMMIT_TREE]
     return list(dict.fromkeys(_commit_in_the_place_of(run) for run in nested or own))
 
 

@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.fake_values import (
     load_fake_values,
 )
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    COMMIT_TREE,
     CommitForm,
     CommitReading,
     commit_tree_runs,
@@ -1316,6 +1317,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             )
             for run in plumbing
         )
+        if plumbing:
+            haystacks.extend(self._plumbing_messages(command, hook_input))
         command = with_plumbing_commit(command)
         is_commit, commits_all = _is_git_commit(command)
         if plumbing and not is_commit:
@@ -1362,6 +1365,27 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                     )
                 )
         return haystacks
+
+    def _plumbing_messages(self, command: str, hook_input: dict[str, Any]) -> Iterator[_Haystack]:
+        """What each ``git commit-tree`` of ``command`` takes as its message, beside ``-m``.
+
+        ``-F`` names a file as it does for ``git commit``; with no message option the
+        message is the input, a heredoc on the line of the command.
+        """
+        cwd = hook_input.get(HookInputField.CWD)
+        without_bodies, heredocs = split_heredocs(command)
+        texts = [heredoc.body for heredoc in heredocs if COMMIT_TREE in heredoc.opener_line]
+        # A `)` or a backtick that ends the substitution is no part of the file's name.
+        recordings = [
+            piece.replace(")", " )").replace("`", " ")
+            for piece in split_unquoted(without_bodies, COMMAND_SEPARATORS)
+            if COMMIT_TREE in piece
+        ]
+        texts += message_file_writers(command, recordings, cwd if isinstance(cwd, str) else None)
+        for text in texts:
+            yield _Haystack(subject=_PLUMBING_SUBJECT, text=text, location=_PLUMBING_SUBJECT)
+        for recording in recordings:
+            yield from self._message_file_haystacks(recording, hook_input)
 
     def _message_file_haystacks(self, command: str, hook_input: dict[str, Any]) -> list[_Haystack]:
         """Content of every readable message/body file named in ``command``.

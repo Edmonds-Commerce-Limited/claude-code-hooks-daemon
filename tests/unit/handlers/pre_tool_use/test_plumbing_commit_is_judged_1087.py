@@ -274,3 +274,46 @@ def test_a_commit_in_the_project_is_still_judged(
     _dirty(project)
     placed = command.replace("{other}", str(other)).replace("{project}", str(project))
     assert _verdicts(placed, project, terms) == [Decision.DENY] * 3
+
+
+_MESSAGES = (
+    "git commit-tree $(git write-tree) -F - <<'E'\n{text}\nE",
+    "git commit-tree \"$(git write-tree)\" <<'E'\n{text}\nE",
+    "c=$(git commit-tree $(git write-tree) -p HEAD <<'E'\n{text}\nE\n) && git update-ref HEAD $c",
+    "git commit-tree HEAD^{{tree}} <<E\n{text}\nE",
+    "printf '%s' '{text}' > m.txt && git commit-tree $(git write-tree) -F m.txt",
+    "cat > m.txt <<'E'\n{text}\nE\ngit commit-tree $(git write-tree) -F m.txt",
+)
+
+
+@pytest.mark.parametrize("message", _MESSAGES)
+def test_a_term_in_a_message_that_is_no_argument_is_denied(
+    project: Path, terms: SensitiveContentHandler, message: str
+) -> None:
+    result = _judge(terms, message.format(text="a line\nwith PROBE-MARKER-42"), project)
+    assert result.decision is Decision.DENY
+
+
+def test_a_term_in_a_message_file_is_denied(project: Path, terms: SensitiveContentHandler) -> None:
+    (project / "m.txt").write_text("with PROBE-MARKER-42\n", encoding="utf-8")
+    for command in (
+        "git commit-tree $(git write-tree) -F m.txt",
+        "c=$(git commit-tree $(git write-tree) -F m.txt) && git update-ref HEAD $c",
+        'git reset --soft "$(git commit-tree "$(git write-tree)" -p HEAD -F m.txt)"',
+        "c=`git commit-tree HEAD^{tree} -F m.txt`",
+    ):
+        assert _judge(terms, command, project).decision is Decision.DENY, command
+
+
+@pytest.mark.parametrize("message", _MESSAGES)
+def test_a_message_without_one_passes(
+    project: Path, terms: SensitiveContentHandler, message: str
+) -> None:
+    assert _judge(terms, message.format(text="a line"), project).decision is Decision.ALLOW
+
+
+def test_a_heredoc_of_another_command_is_not_the_message(
+    project: Path, terms: SensitiveContentHandler
+) -> None:
+    command = "cat <<'E'\nPROBE-MARKER-42\nE\ngit commit-tree $(git write-tree) -m x"
+    assert _judge(terms, command, project).decision is Decision.ALLOW
