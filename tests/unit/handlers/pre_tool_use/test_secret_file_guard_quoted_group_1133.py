@@ -41,6 +41,11 @@ _REFUSED = {
     "an unquoted use": 'P="?($y)*"; cat $P',
     "an unquoted use in braces": 'P="?($y)*"\ncp ${P} out/',
     "through a second variable": 'P="?($y)*"; Q=$P; cat $Q',
+    # The other openers hold no glob character of their own.
+    "a plus group": 'P="+(a)$y"; cat $P',
+    "an at group": 'P="@(a|$y)"; cat $P',
+    "a not group": 'P="!(a|$y)"; cat $P',
+    "a plus group through a second variable": 'P="+(a)$y"; Q=$P; cat $Q',
     # 3. The letters around the group already fit a protected name.
     "letters that fit": f'P="{_STEM}?($y)"',
     "letters that fit with the group empty": f'P="{_PROTECTED}?($y)"',
