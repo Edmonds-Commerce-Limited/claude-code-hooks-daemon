@@ -175,7 +175,8 @@ def late_echo_git_env(tmp_path: Path) -> dict[str, str]:
     """``git`` that answers normally once, then echoes ``--path-format=...`` back.
 
     The first ``--path-format`` call is resolve_meta_dir's, the second is the
-    scaffold lock's, so only the lock lookup meets the untrustworthy answer.
+    scaffold lock's, so only the lock lookup meets the untrustworthy answer. The
+    plain form fails, so nothing names the common git dir there.
     """
     real_git = subprocess.run(
         ["bash", "-c", "command -v git"],
@@ -195,7 +196,11 @@ def late_echo_git_env(tmp_path: Path) -> dict[str, str]:
         f'        n=0; [[ -f "{counter}" ]] && n="$(<"{counter}")"\n'
         f'        n=$((n + 1)); echo "$n" > "{counter}"\n'
         '        if (( n >= 2 )); then echo "$arg"; exit 0; fi\n'
+        f'        exec "{real_git}" "$@"\n'
         "    fi\n"
+        "done\n"
+        'for arg in "$@"; do\n'
+        '    if [[ "$arg" == --git-common-dir ]]; then echo "fatal: no" >&2; exit 128; fi\n'
         "done\n"
         f'exec "{real_git}" "$@"\n'
     )
@@ -223,6 +228,20 @@ class TestUntrustworthyCommonDir:
 
         assert result.returncode == 0, result.stderr
         assert list((primary / "CLAUDE" / "Plan").glob("00209-old-git-main"))
+
+    @pytest.mark.parametrize("where", ["primary", "linked"])
+    def test_old_git_takes_the_lock_every_worktree_shares(
+        self, primary: Path, linked: Path, old_git_env: dict[str, str], where: str
+    ) -> None:
+        """GitHub #992: the lock lookup retries the plain form too, and warns of nothing."""
+        checkout = primary if where == "primary" else linked
+        assert "plan-dir lock" not in _run(checkout, "first", env=old_git_env).stderr
+        (_common_dir(primary) / _COMMON_DIR_LOCK).mkdir()
+
+        result = _run(checkout, "held-elsewhere", env=old_git_env)
+
+        assert result.returncode != 0
+        assert _COMMON_DIR_LOCK in result.stderr
 
     def test_old_git_whose_plain_lookup_also_fails_stops(
         self, linked: Path, tmp_path: Path, old_git_env: dict[str, str]

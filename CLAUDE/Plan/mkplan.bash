@@ -207,15 +207,26 @@ is_usable_git_dir() {
     [[ -d "$candidate" ]]
 }
 
+# Print the common git dir of the checkout $1 is in; non-zero when git cannot name it.
+# A git older than 2.31 does not know the path-format option, echoes it back and
+# exits 0, so the exit status alone proves nothing: an answer that is not one
+# absolute directory is retried with the plain form, resolved from $1.
+common_git_dir() {
+    local answer plain
+    if answer="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" &&
+        is_usable_git_dir "$answer"; then
+        printf '%s\n' "$answer"
+        return 0
+    fi
+    plain="$(git -C "$1" rev-parse --git-common-dir)" && [[ -n "$plain" ]] &&
+        (cd "$1" && cd "$plain" && pwd -P)
+}
+
 # Print the scaffold lock file's path. It lives in the repository's common git
-# dir when git answers with exactly one absolute path naming an existing
-# directory, else the plan dir. Old git does not know the path-format option,
-# echoes it back and exits 0, so the exit status alone proves nothing about
-# the answer.
+# dir when git can name that, else in the plan dir.
 scaffold_lock_dir() {
     local plan_dir="$1" answer
-    if answer="$(git -C "$plan_dir" rev-parse --path-format=absolute --git-common-dir)" \
-        && is_usable_git_dir "$answer"; then
+    if answer="$(common_git_dir "$plan_dir")"; then
         printf '%s/%s\n' "$answer" "$COMMON_DIR_LOCK_BASENAME"
     else
         # A warning, not a failure: the run can still be safe on its own, but the
@@ -560,15 +571,8 @@ resolve_meta_dir() {
     # checkout falls back to the worktree's own config with a warning (see
     # main_checkout_of_common_dir). The --git-dir probe is defensive: callers have
     # already refused a directory outside any checkout.
-    # A git older than 2.31 echoes --path-format back instead of failing, so an
-    # answer that is not one absolute directory is retried with the plain form,
-    # resolved from $1; only when that fails too is the run refused.
-    local config_root="$1" common_dir="" plain=""
-    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" &&
-        is_usable_git_dir "$common_dir"; then
-        :
-    elif plain="$(git -C "$1" rev-parse --git-common-dir)" && [[ -n "$plain" ]] &&
-        common_dir="$(cd "$1" && cd "$plain" && pwd -P)"; then
+    local config_root="$1" common_dir=""
+    if common_dir="$(common_git_dir "$1")"; then
         :
     elif git -C "$1" rev-parse --git-dir >/dev/null; then
         die "git could not resolve the common git dir of $1; refusing to guess which config decides the plan storage"
