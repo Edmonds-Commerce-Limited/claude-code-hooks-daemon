@@ -1,4 +1,4 @@
-"""Which output redirections write a note, and when nothing can run it (GitHub #842)."""
+"""Which output redirections write a note, and when nothing in the command can run it (#842)."""
 
 import pytest
 
@@ -13,9 +13,12 @@ from claude_code_hooks_daemon.utils.note_redirections import without_note_redire
         ("echo 'a' > 'my.md' 2>&1", "echo 'a' 2>&1"),
         ("echo 'a' > a.txt; echo 'b' >> a.txt", "echo 'a' ; echo 'b'"),
         ("echo 'x > b.txt' > a.txt", "echo 'x > b.txt'"),
+        ("cd out && printf 'a' > a.txt || true\ndate", "cd out && printf 'a' || true date"),
+        ("echo 'a; . b | sh' > a.txt", "echo 'a; . b | sh'"),
+        ("echo 'a' > a.txt; echo 'b' > run.sh", "echo 'a' ; echo 'b' > run.sh"),
     ],
 )
-def test_a_note_nothing_else_names_is_left_out(text: str, left: str) -> None:
+def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
     answer = without_note_redirections(text)
     assert len(answer) == len(text)
     assert answer.split() == left.split()
@@ -24,6 +27,7 @@ def test_a_note_nothing_else_names_is_left_out(text: str, left: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        # No plain name of a note.
         "echo 'a' > run.sh",
         "echo 'a' > run",
         "echo 'a' > a.txt.sh",
@@ -33,11 +37,30 @@ def test_a_note_nothing_else_names_is_left_out(text: str, left: str) -> None:
         "echo 'a' &> a.txt",
         "echo 'a' <> a.txt",
         "echo 'a' >| a.txt",
-        "echo 'a' > a.txt; . ./a.txt",
-        "echo 'a' > a.txt; . a*",
-        "echo 'a' > a.txt; . \"$f\"",
-        "echo 'a' > a.txt; . `ls`",
         "echo 'x > a.txt'",
+        "echo 'a' > CMakeLists.txt",
+        "echo 'a' > sub/cmakelists.txt",
+        # A command that is not known to run nothing, however it is written.
+        "echo 'a' > a.txt; . ./a.txt",
+        "echo 'a' > a.txt; ls",
+        "echo 'a' > a.txt; x=1 date",
+        "echo 'a' > a.txt; 'sh' echo",
+        "echo 'a' > a.txt; \".\" echo",
+        "echo 'a' > a.txt; \\. echo",
+        "echo 'a' > a.txt; ./echo",
+        "echo 'a' > a.txt # it's\n. ./a.txt #'",
+        "echo 'a' > a.txt & date",
+        "echo 'a' > a.txt | sh",
+        "echo 'a' > a.txt; date < a.txt",
+        "echo 'a' > >(sh) 2> a.txt",
+        "{ echo 'a'; } > a.txt",
+        "(echo 'a') > a.txt",
+        "echo() { . a; }; echo 'a' > a.txt",
+        "if echo 'a' > a.txt; then date; fi",
+        # Something the shell works out first.
+        "echo 'a' > a.txt; date `ls`",
+        "echo 'a' > a.txt; echo \"$(. a)\"",
+        "echo $'a' > a.txt",
     ],
 )
 def test_any_other_redirection_is_kept(text: str) -> None:
