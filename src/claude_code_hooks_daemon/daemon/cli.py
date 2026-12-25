@@ -11870,7 +11870,12 @@ def cmd_worktree_reap(
                     unmatched += 1
                     outside = _registered_worktree(git, repo_root, name)
                     if outside is None:
-                        print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                        from claude_code_hooks_daemon.core.submodule_names import worktree_note
+
+                        print(
+                            f"No agent worktree named {name!r}. Run without --only to list them."
+                            + worktree_note(repo_root, name)
+                        )
                     else:
                         print(_outside_roots_message(name, outside))
                 case (hit,):
