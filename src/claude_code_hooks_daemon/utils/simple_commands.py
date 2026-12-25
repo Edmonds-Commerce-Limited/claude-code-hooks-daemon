@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.comment_start import hashes_that_are_text
 from claude_code_hooks_daemon.utils.heredoc_operators import COMMENT_PRECEDERS, substitution_end
 from claude_code_hooks_daemon.utils.shell_expansion import (
     TooManyToEnumerateError,
@@ -462,12 +463,18 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
     index = copied = escaped = 0
     quote = ""
     length = len(text)
+    plain = hashes_that_are_text(text)
     while index < length and budget[0] > 0:
         char = text[index]
         if char == "\\" and quote != "'":
             index = escaped = index + 2
             continue
-        if char == "#" and not quote and _starts_a_word(text, index, escaped):
+        if (
+            char == "#"
+            and not quote
+            and index not in plain
+            and _starts_a_word(text, index, escaped)
+        ):
             # A comment runs nothing, and a quote in it opens nothing (#984).
             index = text.find("\n", index)
             if index < 0:

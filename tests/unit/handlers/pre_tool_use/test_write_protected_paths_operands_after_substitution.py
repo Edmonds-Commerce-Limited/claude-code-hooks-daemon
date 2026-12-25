@@ -95,6 +95,16 @@ class TestAQuoteInACommentOpensNothing:
             "echo \\ #'x' $(rm kit/record.toml)",
             "echo ' # ' $(rm $(echo x) kit/record.toml)",
             'echo " # $(rm $(echo x) kit/record.toml)"',
+            # A `#` that bash reads as text hides nothing behind it (#1171).
+            "echo ${x% #*} && rm $(echo x) kit/record.toml",
+            "y=${x%% #*}; rm $(echo x) kit/record.toml",
+            "echo ${x/ # /_} && rm $(echo x) kit/record.toml",
+            "[[ $a =~ (#|b) ]] && rm $(echo x) kit/record.toml",
+            "echo ${x% #*} && cat a > kit/record.toml",
+            "echo ${x%#*} && cat a > kit/record.toml",
+            "[[ $a =~ (#|b) ]] && echo b > kit/record.toml",
+            "(( 1 #2 )); echo b > kit/record.toml",
+            "echo a@(#|b); echo b > kit/record.toml",
         ],
     )
     def test_what_runs_stays_denied(
