@@ -334,19 +334,16 @@ class TestIssuing:
 class TestOneDeciderPerTip:
     """A remove cannot be re-rolled: one vote-3 request may be live on a tip at a time."""
 
-    def test_a_second_decider_request_is_refused_while_the_first_is_undispatched(
+    def test_a_second_decider_request_replaces_one_that_is_undispatched(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _keep(repo, store)
         route = _route(repo, store, config)
         (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
         assert first.request.vote == VOTE_DECIDE
-        with pytest.raises(RejectRefusedError, match="pending") as refused:
-            issue_requests(repo, "feat", route, reasons=REASONS)
-        assert first.request.nonce[:12] in str(refused.value)
-        assert "not yet dispatched" in str(refused.value)
-        deciders = [r for r in store.requests() if r.vote == VOTE_DECIDE]
-        assert [r.nonce for r in deciders] == [first.request.nonce]
+        (second,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        live = branch_reject.live_decider_requests(store, _tip(repo))
+        assert [r.nonce for r in live] == [second.request.nonce]
 
     def test_a_second_decider_request_is_refused_while_the_first_decider_runs(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig

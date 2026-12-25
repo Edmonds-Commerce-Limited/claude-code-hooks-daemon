@@ -261,11 +261,13 @@ class BranchSweepHandler(SessionStartHandlerBase):
             return []
         side = ledger_side_file(ledger)
         where = f"`{side}`" if side is not None else "the side-file"
+        command = daemon_cli_command_for_docs("branch-reject", "fold")
         line = (
             f"{_REJECT_ICON}  BRANCH REMOVAL LEDGER: {pending} record(s) the daemon wrote "
             f"while `{self._branches.reject.ledger_path}` is tracked wait in {where}, so a "
-            "removal never dirties the tracked file; append them to it in a commit of your "
-            "own when convenient (a record in both is read once)."
+            "removal never dirties the tracked file; when convenient, append them with "
+            f"`{command}` (`--into <worktree>` for another checkout) and commit "
+            "the file (a record in both is read once)."
         )
         session_id = hook_input.get(HookInputField.SESSION_ID)
         untracked = self._untracked()

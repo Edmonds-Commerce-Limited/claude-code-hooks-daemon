@@ -53,6 +53,7 @@ def test_the_handler_counts_the_tracked_record_and_the_pending_side_file_record(
     text = _context(repo, tmp_path)
     assert "2 removal(s)" in text
     assert "branch-removals.pending.jsonl" in text
+    assert "branch-reject fold" in text
 
 
 def test_a_record_in_both_files_is_counted_once_by_the_handler(repo: Path, tmp_path: Path) -> None:

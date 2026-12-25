@@ -737,6 +737,8 @@ FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
 #: A vote-3 ``complete`` whose cited completion work is no existing plan or issue (or
 #: could not be checked): a KEEP is only ever recorded with cited work (Plan 00637 D7).
 FAILURE_UNCITED_COMPLETE = "uncited-complete"
+#: A dispatched decider that never stopped, whose request a newer one replaced.
+FAILURE_LAPSED_REQUEST = "lapsed-request"
 #: A verdict given and then withdrawn by a later stop of the same reviewer (it was
 #: resumed). Unlike the others it is final evidence: see withdrawn_requests().
 FAILURE_WITHDRAWN_VERDICT = "withdrawn-verdict"
@@ -2116,27 +2118,48 @@ def _withdrawn_decision_refusal(
     )
 
 
-def _pending_decider_refusal(
+def _pending_decider_requests(
     store: RejectStore, tip: str, *, remote: str, since: float = 0.0
-) -> str:
-    """Why a new vote-3 request on this tip is refused; empty when none is pending."""
-    pending = [
+) -> list[RejectRequest]:
+    """The live vote-3 requests on this tip and scope that have no verdict yet."""
+    return [
         request
         for request in live_decider_requests(store, tip, remote=remote, since=since)
         if store.read_verdict(request.nonce) is None
     ]
-    if not pending:
-        return ""
-    request = pending[0]
-    if store.read_dispatch(request.nonce) is None:
-        state = "is not yet dispatched: dispatch the prompt its request printed"
-    else:
-        state = "is dispatched and its decider has not stopped: wait for its decision"
-    return (
-        f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it {state}, "
-        "then run delete-branch. One decider decides a tip, so no second vote-3 request is "
-        "issued while one is pending; if its prompt is lost, the branch stays open work"
-    )
+
+
+def _pending_decider_refusal(
+    store: RejectStore, tip: str, *, remote: str, since: float, now: float, lifetime: float
+) -> str:
+    """Why a new vote-3 request on this tip is refused; empty when no decider may still answer.
+
+    A request that was never dispatched has no decider, and one as old as ``lifetime``
+    seconds has lost its own (GitHub #1048): :func:`_close_unanswered` ends both.
+    """
+    for request in _pending_decider_requests(store, tip, remote=remote, since=since):
+        lapses = request.created_at + lifetime
+        if store.read_dispatch(request.nonce) is not None and now < lapses:
+            return (
+                f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it is "
+                "dispatched and its decider has not stopped: wait for its decision, then run "
+                "delete-branch. One decider decides a tip, so no second vote-3 request is issued "
+                f"while one runs; if its decider is gone, the request lapses on {_utc(lapses)}, "
+                "and `branch-reject request` then opens a new one"
+            )
+    return ""
+
+
+def _close_unanswered(store: RejectStore, tip: str, *, remote: str, now: float) -> None:
+    """End the vote-3 requests on this tip that a new one replaces.
+
+    Taking the stop marker is what closes one: the dispatch gate then refuses its prompt,
+    and an answer that still comes is a later stop, which records no verdict. One that was
+    dispatched is recorded as a review that ended with none.
+    """
+    for request in _pending_decider_requests(store, tip, remote=remote):
+        if store.mark_stop(request.nonce) and store.read_dispatch(request.nonce) is not None:
+            _record_failure(store, request, FAILURE_LAPSED_REQUEST, now=now)
 
 
 @dataclass(frozen=True)
@@ -2219,6 +2242,7 @@ def plan_vote(
     decider_required: str = "",
     now: float | None = None,
     keep_days: int | None = None,
+    lifetime_hours: int = BranchRejectConfig().verdict_lifetime_hours,
     problems_of: Callable[[Verdict], Sequence[str]] | None = None,
 ) -> VotePlan:
     """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
@@ -2226,16 +2250,18 @@ def plan_vote(
     First the work's completion records (:func:`vote_epoch`, D7): a live one refuses
     for the same WORK; an overdue one starts a new round, in which only votes from
     after its date count and its record is quoted as evidence. ``now`` defaults to the
-    clock and ``keep_days`` to the default keep date rule. ``problems_of`` names what stops a
+    clock and ``keep_days`` to the default keep date rule. ``lifetime_hours`` is how long a
+    dispatched decider is waited for. ``problems_of`` names what stops a
     delete from using a verdict; a vote-3 ``remove`` it finds unusable is history in the same
     way (:func:`spent_decision`). Without it every ``remove`` counts as usable.
     """
+    now = datetime.now(tz=UTC).timestamp() if now is None else now
     epoch = vote_epoch(
         store,
         tip,
         inventory.commits,
         remote=remote,
-        now=datetime.now(tz=UTC).timestamp() if now is None else now,
+        now=now,
         days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
     )
     in_round = [
@@ -2254,6 +2280,8 @@ def plan_vote(
         remote=remote,
         decider_required=decider_required,
         since=epoch.since,
+        now=now,
+        lifetime=lifetime_hours * _SECONDS_PER_HOUR,
         live_refusal=epoch.refusal,
         spent=spent,
     )
@@ -2270,6 +2298,8 @@ def _next_vote(
     remote: str,
     decider_required: str,
     since: float,
+    now: float,
+    lifetime: float,
     live_refusal: str,
     spent: SpentDecision | None,
 ) -> VotePlan:
@@ -2300,7 +2330,9 @@ def _next_vote(
     closed = _withdrawn_decision_refusal(store, tip, remote=remote, since=since)
     if closed:
         raise RejectRefusedError(closed)
-    pending = _pending_decider_refusal(store, tip, remote=remote, since=since)
+    pending = _pending_decider_refusal(
+        store, tip, remote=remote, since=since, now=now, lifetime=lifetime
+    )
     if pending:
         raise RejectRefusedError(pending)
     if live_refusal:
@@ -2420,6 +2452,12 @@ def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
     return problems
 
 
+_REPLACED_REQUEST = (
+    "a newer request for this tip replaced nonce {nonce}; dispatch the prompt the newer request "
+    "printed, or run `branch-reject request` again"
+)
+
+
 def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
     """Every reason to deny a reviewer dispatch; an empty list is the only pass.
 
@@ -2456,6 +2494,8 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         )
     elif listing := store.listing_problem(request):
         problems.append(listing)
+    if dispatched is None and request is not None and store.stopped(nonce):
+        problems.append(_REPLACED_REQUEST.format(nonce=nonce))
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
@@ -2483,6 +2523,10 @@ def admit_dispatch(call: DispatchCall, store: RejectStore) -> DispatchRecord:
         nonce=nonce, session_id=call.session_id, tool_use_id=call.tool_use_id, agent_id=""
     )
     store.create_dispatch(record)
+    if store.stopped(nonce):
+        # Replaced since it was judged: its answer could not count.
+        store.remove_dispatch(nonce)
+        raise RejectRefusedError(_REPLACED_REQUEST.format(nonce=nonce))
     return record
 
 
@@ -3630,6 +3674,7 @@ def issue_requests(
         decider_required=decider_required,
         now=route.now,
         keep_days=route.completion_days,
+        lifetime_hours=route.config.verdict_lifetime_hours,
         problems_of=_usability(
             repo,
             route,
@@ -3716,6 +3761,8 @@ def issue_requests(
             listings.append(listing)
     for listing in listings:
         route.store.write_listing(listing)
+    if plan.vote == VOTE_DECIDE:
+        _close_unanswered(route.store, tip, remote=remote, now=route.now)
     for item in issued:
         route.store.write_request(item.request)
     return issued
@@ -3935,9 +3982,38 @@ def ledger_side_file(path: Path) -> Path | None:
     return None
 
 
+def fold_side_file(ledger: Path, target: Path) -> int:
+    """Append to ``target`` the records waiting beside ``ledger``; returns how many (#1054).
+
+    ``target`` is the same ledger, or its copy in a linked worktree. A record either file
+    holds already is left out. The side-file is not emptied, so a record the daemon adds
+    meanwhile is never lost; one in both files is read once. Raises RejectError when a
+    file cannot be read or holds a damaged line, and nothing is written then.
+    """
+    there = {_record_key(entry) for entry in _entries_of(target)}
+    waiting = [
+        entry
+        for entry in _side_only(ledger, _entries_of(ledger))
+        if _record_key(entry) not in there
+    ]
+    if not waiting:
+        return 0
+    try:
+        held = target.read_bytes() if target.exists() else b""
+    except OSError as exc:
+        raise RejectError(f"could not read the ledger {target}: {exc}") from exc
+    line_open = "\n" if held and not held.endswith(b"\n") else ""
+    _append_text(target, line_open + "".join(f"{_record_key(entry)}\n" for entry in waiting))
+    return len(waiting)
+
+
 def _append_payload(path: Path, data: Mapping[str, Any]) -> None:
-    path = ledger_side_file(path) or path
-    payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+    _append_text(ledger_side_file(path) or path, json.dumps(data, sort_keys=True) + "\n")
+
+
+def _append_text(path: Path, text: str) -> None:
+    """Append ``text`` with a single ``O_APPEND`` write, then fsync."""
+    payload = text.encode("utf-8")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _LEDGER_MODE)
@@ -4255,6 +4331,7 @@ def _way_on(
             decider_required=decider_required,
             now=route.now,
             keep_days=route.completion_days,
+            lifetime_hours=route.config.verdict_lifetime_hours,
             problems_of=problems_of,
         )
     except RejectRefusedError as exc:

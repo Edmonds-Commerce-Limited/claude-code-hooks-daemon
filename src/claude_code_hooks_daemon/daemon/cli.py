@@ -8119,6 +8119,43 @@ def _kept_branch_default_refs(repo: Path, branches: BranchesConfig) -> tuple[str
     )
 
 
+def cmd_branch_reject_fold(args: argparse.Namespace) -> int:
+    """Append the waiting removal records to the tracked ledger (GitHub #1054).
+
+    While git tracks the ledger the daemon writes its records to an untracked side-file.
+    This appends them to the ledger of the project's checkout, or of the linked worktree
+    ``--into`` names, and leaves the commit to the caller.
+
+    Returns:
+        0 when they are appended or none waits; 1 when ``--into`` is no checkout of this
+        repository; 2 when a ledger file cannot be read or written.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    into = repo if args.into is None else args.into.resolve()
+    name = _branches_config(repo).reject.ledger_path
+    try:
+        main = branch_reject.main_checkout(repo)
+        if into != repo and not (
+            (into / ".git").exists() and branch_reject.main_checkout(into) == main
+        ):
+            print(f"REFUSED: {into} is not a checkout of {main}", file=sys.stderr)
+            return 1
+        added = branch_reject.fold_side_file(main / name, into / name)
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: the removal records cannot be folded: {exc}", file=sys.stderr)
+        return 2
+    if not added:
+        print(f"{into / name}: nothing waits to be added")
+        return 0
+    print(
+        f"{into / name}: added {added} record(s); commit the file there with "
+        f"`git commit -m '<message>' -- {name}`"
+    )
+    return 0
+
+
 def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
     """File a kept branch's completion work under a plan task or issue (Plan 00637 D7).
 
@@ -15855,6 +15892,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: text (default) or json",
     )
     parser_reject_digest.set_defaults(func=cmd_branch_reject_digest)
+    parser_reject_fold = reject_sub.add_parser(
+        "fold",
+        help="Append the removal records waiting in the untracked side-file to the tracked "
+        "ledger, for you to commit",
+    )
+    parser_reject_fold.add_argument(
+        "--into",
+        type=Path,
+        metavar="CHECKOUT",
+        help="The linked worktree whose branch will carry the records (default: the project's "
+        "own checkout)",
+    )
+    parser_reject_fold.set_defaults(func=cmd_branch_reject_fold)
     parser_reject_report = reject_sub.add_parser(
         "report",
         help="The daily-report lines: each remote branch the no-value route retired "
