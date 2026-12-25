@@ -64,10 +64,10 @@ def test_only_the_oldest_snapshots_go(tmp_path: Path, parent: str, neighbour: st
     assert _left(theirs) == _NAMES, "snapshots of another project were removed"
 
 
-def test_five_upgrades_in_a_row_leave_the_neighbour_alone(tmp_path: Path) -> None:
-    """Each upgrade makes one snapshot and then cleans up, keeping three.
+def test_five_snapshots_in_a_row_leave_the_neighbour_alone(tmp_path: Path) -> None:
+    """One snapshot is made and then the old ones are cleaned up, keeping three.
 
-    With up to three snapshots the cleanup returns early: the fourth upgrade is the first to remove.
+    With up to three snapshots the cleanup returns early: the fourth is the first to remove one.
     """
     base = tmp_path / "my project"
     base.mkdir()

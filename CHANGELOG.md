@@ -13,7 +13,7 @@ _Patch release: an upgrade could delete a folder outside the daemon when the pro
 
 ### Fixed
 
-- The cleanup of old snapshots at the end of an upgrade removes only snapshots. With a space, a tab, a line break or one of the characters `[`, `]`, `?`, `*` in the project path, it could delete a folder beside the project, or the snapshots of a neighbouring project, from the fourth upgrade on (#1177).
+- The cleanup of old snapshots in `scripts/upgrade_version.sh` removes only snapshots. With a space, a tab, a line break or one of the characters `[`, `]`, `?`, `*` in the project path, it could delete a folder beside the project, or the snapshots of a neighbouring project, when that script was started by hand and more than three snapshots existed. A normal upgrade ends before this cleanup (#1177).
 - The removal of outdated venvs during an upgrade takes only entries of the daemon's `untracked/` folder. With a tab or a line break in the project path, it could delete a folder beside the project, at any upgrade that found an outdated venv. Releases from v3.70.0 on have this fault (#1177).
 
 ## [3.83.0] - 2026-12-25
