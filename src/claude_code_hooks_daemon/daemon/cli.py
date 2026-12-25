@@ -2684,6 +2684,11 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _bare_version(text: str) -> str:
+    """An argparse type: a version without its leading ``v``, which the output adds."""
+    return text.removeprefix("v")
+
+
 def _positive_seconds(text: str) -> float:
     """An argparse type: a finite number of seconds above zero.
 
@@ -14477,6 +14482,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_migrations.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading from (e.g. 2.10.0)",
@@ -14484,6 +14490,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_migrations.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading to (e.g. 2.15.2)",
@@ -14526,12 +14533,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser_effective.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version upgraded from",
     )
     parser_effective.add_argument(
-        "--to", dest="to_version", required=True, metavar="VERSION", help="Version upgraded to"
+        "--to",
+        dest="to_version",
+        type=_bare_version,
+        required=True,
+        metavar="VERSION",
+        help="Version upgraded to",
     )
     parser_effective.add_argument(
         "--config",
@@ -14626,6 +14639,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_truth.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading from (e.g. 3.15.0)",
@@ -14633,6 +14647,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_truth.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading to (e.g. 3.18.0)",
@@ -14667,6 +14682,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_post_upgrade.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you upgraded from (e.g. 3.62.1)",
@@ -14674,6 +14690,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_post_upgrade.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you upgraded to (e.g. 3.66.0)",
@@ -16177,6 +16194,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_release_notes.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         metavar="VERSION",
         default=None,
         help="Range start, excluded (version you are upgrading from)",
@@ -16184,6 +16202,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_release_notes.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         metavar="VERSION",
         default=None,
         help="Range end, included (version you are upgrading to)",
