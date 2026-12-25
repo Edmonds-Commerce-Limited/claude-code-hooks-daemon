@@ -133,6 +133,13 @@ class UnscannedWithCauseError(UnscannedWordError):
         self.why = why
 
 
+class ComputedGroupError(UnscannedWithCauseError):
+    """A quoted value holds an extended-glob group whose text is computed (GitHub #1133).
+
+    Nothing expands the value, so the guard warns that it cannot tell what the group spells.
+    """
+
+
 class ProcessViewRefusedError(ResolutionFailedError):
     """A word leads through the calling process's own view (see :data:`_PROCESS_VIEWS`).
 

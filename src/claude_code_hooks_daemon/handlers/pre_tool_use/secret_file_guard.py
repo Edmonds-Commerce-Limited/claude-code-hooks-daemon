@@ -107,6 +107,7 @@ from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    ComputedGroupError,
     IncompleteScanWithCauseError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
@@ -309,6 +310,10 @@ _UNPLACED_MOVE_REASON: Final[str] = (
 _STOPPED_WALK_REASON: Final[str] = (
     "what lies behind the links below a recursive read's root, because {why} before "
     "every link was judged (a slow evaluation, or a project too large to walk in time)"
+)
+#: Advisory text for a computed group in a value nothing expands (GitHub #1133).
+_COMPUTED_GROUP_REASON: Final[str] = (
+    "whether `{word}`, a group in a quoted value, spells a protected name, because {why}"
 )
 #: Advisory text for a word read after a move whose link scan stopped on time or size
 #: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
@@ -1774,6 +1779,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except UnscannedWordError as exc:
             logger.info("secret_file_guard: a word follows a move that could not be placed")
             if _is_authored_write(hook_input):
+                if isinstance(exc, ComputedGroupError):
+                    return self._gave_up_finding_or_advisory(
+                        hook_input,
+                        _COMPUTED_GROUP_REASON.format(
+                            word=_quoted(exc.token), why=_redacted_line(exc.why)
+                        ),
+                    )
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
@@ -1784,12 +1796,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 searched = self._budget_stopped_search_finding(hook_input)
                 if searched is not None:
                     return searched
+                template = (
+                    _COMPUTED_GROUP_REASON
+                    if isinstance(exc, ComputedGroupError)
+                    else _UNSCANNED_ON_BUDGET_REASON
+                )
                 return self._gave_up_finding_or_advisory(
                     hook_input,
                     # The word passes the redactor: no secret-list term enters an advisory.
-                    _UNSCANNED_ON_BUDGET_REASON.format(
-                        word=_quoted(exc.token), why=_redacted_line(exc.why)
-                    ),
+                    template.format(word=_quoted(exc.token), why=_redacted_line(exc.why)),
                 )
             return self._found_or_warned(hook_input, _UNPLACED_WORD_REASON, exc, word=exc.token)
         except LinkUnresolvedError as exc:
