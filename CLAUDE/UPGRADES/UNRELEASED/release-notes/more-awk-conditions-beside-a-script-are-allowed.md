@@ -7,4 +7,4 @@
 
 Allowed beside a script or a redirection are now also a program with values given by `-v`, a program with strings that prints nothing at all, and `awk` or `grep` behind a locale setting such as `LC_ALL=C`.
 
-**Still refused:** a program that may print its own text into a file or a shell, and one with a shell variable spliced in between two quoted parts.
+**Still refused:** a program that may print its own text into a file or a shell.

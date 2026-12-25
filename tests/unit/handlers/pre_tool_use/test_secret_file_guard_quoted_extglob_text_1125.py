@@ -70,6 +70,9 @@ NOT_EXPANDED = {
     "awk-behind-an-assignment-beside-a-script": (
         "LC_ALL=C awk '{exit !($1<40)}' f.txt && bash s.bash\n"
     ),
+    "awk-with-a-variable-spliced-in-beside-a-script": (
+        "awk 'BEGIN{exit !('\"$l\"'<40)}' && bash s.bash\n"
+    ),
 }
 
 #: A shell reads the text, or bash expands a glob beside it.
@@ -130,6 +133,9 @@ EXPANDED = {
     "shell-body-beside-a-silent-awk": f"{_AWK} f.txt && bash -c 'cat !(x)'\n",
     "echo-to-a-shell-beside-a-silent-awk": f"{_AWK} f.txt; echo 'cat !(x)' | bash\n",
     "awk-file-operand-beside-a-script": "awk '{exit !($1<40)}' !(x) && bash s.bash\n",
+    "glob-in-the-variable-spliced-into-an-awk-program": (
+        "l='cat !(a)'; awk 'BEGIN{exit !('\"$l\"'<40)}' && bash s.bash\n"
+    ),
     "awk-text-to-a-shell": "awk 'BEGIN { print \"cat !(x)\" }' | bash\n",
     "awk-argument-to-a-shell": "awk '{ print ARGV[1] }' 'cat !(x)' | bash\n",
     "awk-is-a-function-that-runs-it": "awk() { eval \"$1\"; }; awk 'cat !(x)'\n",
