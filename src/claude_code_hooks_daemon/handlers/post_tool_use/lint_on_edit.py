@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.strategies.lint.protocol import (
 from claude_code_hooks_daemon.strategies.lint.registry import LintStrategyRegistry
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
@@ -120,9 +121,11 @@ def _is_scratch(file_path: str) -> bool:
     try:
         real = Path(file_path).resolve()
         for root in (found.resolve() for found in scratch_roots(Path(project_root))):
-            if real.is_relative_to(root):
-                between = [parent for parent in real.parents if parent.is_relative_to(root)]
-                return not any((parent / _GIT_MARKER).exists() for parent in between)
+            if path_is_relative_to(real, root):
+                between = [parent for parent in real.parents if path_is_relative_to(parent, root)]
+                return not any(
+                    path_exists(parent / _GIT_MARKER, unreadable_means=True) for parent in between
+                )
     except (OSError, RuntimeError) as exc:
         log_and_continue(
             logger,

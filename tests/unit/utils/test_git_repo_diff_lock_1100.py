@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
 from tests.load_scaling import scaled_seconds
@@ -25,7 +26,7 @@ def repo(tmp_path: Path) -> Path:
         (root / name).write_text("x\n")
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
     for args in (("init", "-q"), ("add", "."), (*identity, "commit", "-qm", "x")):
-        subprocess.run(["git", "-C", str(root), *args], check=True, timeout=30)
+        subprocess.run(["git", "-C", str(root), *args], check=True, timeout=Timeout.GIT_WORKTREE)
     for name in ("a", "b"):
         os.utime(root / name, (1_000_000_000, 1_000_000_000))
     return root
@@ -73,7 +74,7 @@ def test_a_listing_names_no_file_whose_time_alone_changed(repo: Path) -> None:
 
 
 def test_a_diff_that_ran_out_of_time_removes_its_lock(tmp_path: Path, slow_git: Path) -> None:
-    result = run_git(tmp_path, "diff", "--name-only", timeout=2)
+    result = run_git(tmp_path, "diff", "--name-only", timeout=Timeout.PROCESS_KILL_WAIT)
     assert result.returncode == GIT_TIMED_OUT
     assert not slow_git.exists()
 
@@ -85,7 +86,10 @@ def test_a_diff_that_ignores_the_request_is_killed(
     program.write_text(program.read_text().replace("(lock.unlink(), sys.exit(143))", "None"))
     monkeypatch.setattr(git_repo, "_LOCK_RELEASE_SECONDS", 0.2)
     started = time.monotonic()
-    assert run_git(tmp_path, "diff", timeout=1).returncode == GIT_TIMED_OUT
+    assert (
+        run_git(tmp_path, "diff", timeout=Timeout.DAEMON_CONNECTION_CLOSE_GRACE).returncode
+        == GIT_TIMED_OUT
+    )
     assert time.monotonic() - started < scaled_seconds(30)
 
 

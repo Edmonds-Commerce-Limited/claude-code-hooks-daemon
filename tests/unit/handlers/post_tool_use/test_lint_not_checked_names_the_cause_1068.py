@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.post_tool_use import lint_on_edit
 from claude_code_hooks_daemon.handlers.post_tool_use.lint_on_edit import LintOnEditHandler
@@ -48,7 +49,7 @@ def play(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=Timeout.GIT_WORKTREE)
     path = repo / "playbooks" / "site.yml"
     path.parent.mkdir()
     path.write_text("---\n- hosts: all\n  tasks: []\n")
@@ -73,7 +74,7 @@ def test_the_edit_advisory_names_the_missing_file(
 
 def test_the_commit_log_line_names_it_too(play: Path, caplog: pytest.LogCaptureFixture) -> None:
     repo = play.parents[1]
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, timeout=30)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, timeout=Timeout.GIT_WORKTREE)
     event = {
         "tool_name": "Bash",
         "tool_input": {"command": "git commit -m x"},

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
+
 _ROOT = Path(__file__).resolve().parents[2]
 _RELEASED = "CLAUDE/UPGRADES/config-changes"
 _STAGED = "CLAUDE/UPGRADES/UNRELEASED/config-changes"
@@ -18,7 +20,11 @@ _STAGED = "CLAUDE/UPGRADES/UNRELEASED/config-changes"
 
 def _git(root: Path, *args: str) -> list[str]:
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, timeout=60
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=Timeout.REQUEST_LONG,
     ).stdout.splitlines()
 
 

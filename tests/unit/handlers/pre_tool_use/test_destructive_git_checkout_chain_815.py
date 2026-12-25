@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
@@ -25,7 +26,7 @@ def _git(repo: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         check=True,
-        timeout=30,
+        timeout=Timeout.GIT_WORKTREE,
     ).stdout.strip()
 
 
@@ -145,7 +146,7 @@ def test_no_allowed_chain_loses_a_local_file(tmp_path: Path) -> None:
         if _refused(repo, command):
             continue
         allowed += 1
-        subprocess.run(["bash", "-c", command], cwd=repo, check=True, timeout=30)
+        subprocess.run(["bash", "-c", command], cwd=repo, check=True, timeout=Timeout.GIT_WORKTREE)
         for name in mine:
             assert (repo / name).read_text() == "mine\n", (start, command)
     # Refusing everything would prove nothing.

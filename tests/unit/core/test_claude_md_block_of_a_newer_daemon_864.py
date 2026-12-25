@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import claude_md_injector
 from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 
@@ -28,7 +29,12 @@ class _Handler:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=30)
+    subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        timeout=Timeout.GIT_WORKTREE,
+    )
 
 
 @pytest.fixture

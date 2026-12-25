@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard import (
     DetachedHeadCommitGuardHandler,
 )
@@ -14,7 +15,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard i
 
 def _git(repo: Path, *args: str) -> None:
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.test")
-    subprocess.run(["git", *identity, *args], cwd=repo, check=True, timeout=30)
+    subprocess.run(["git", *identity, *args], cwd=repo, check=True, timeout=Timeout.GIT_WORKTREE)
 
 
 @pytest.fixture

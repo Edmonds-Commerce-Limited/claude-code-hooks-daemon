@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
+
 _ROOT = Path(__file__).resolve().parents[2]
 _SKILL = _ROOT / "src" / "claude_code_hooks_daemon" / "skills" / "hooks-daemon" / "scripts"
 _NAMES = ["health-check.sh", "daemon-cli.sh", "init-handlers.sh"]
@@ -21,7 +23,7 @@ def _git(root: Path, *args: str) -> None:
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@test.invalid", *args],
         check=True,
         capture_output=True,
-        timeout=60,
+        timeout=Timeout.REQUEST_LONG,
     )
 
 
@@ -52,7 +54,7 @@ def _run(where: Path, name: str) -> subprocess.CompletedProcess[str]:
         env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(where)},
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=Timeout.REQUEST_LONG,
         check=False,
     )
 

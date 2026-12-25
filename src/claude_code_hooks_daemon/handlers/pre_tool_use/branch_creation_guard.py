@@ -97,6 +97,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.path_containment import (
+    path_is_relative_to,
+    path_relative_to,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     known_variables,
     substitute_known_variables,
@@ -580,7 +584,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 self._foreign_told.clear()
             self._foreign_told.add(told)
             root = self._project_root()
-            shown = directory.relative_to(root) if directory.is_relative_to(root) else directory
+            inside = path_is_relative_to(directory, root)
+            shown = path_relative_to(directory, root) if inside else directory
             lines.append(
                 f"`{shown}` is another repository: its branches are not counted here, and this "
                 "project's branch caps do not apply there. Keep to that repository's own rules, "
