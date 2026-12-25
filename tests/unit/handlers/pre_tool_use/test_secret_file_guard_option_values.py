@@ -436,6 +436,7 @@ class TestAMultipliedGroupInAProgramIsNoPattern:
             "python3 -c 'print(100*(x))'",
             "python3 -c 'print(100/(d[1]))'",
             "n=$(python3 -c 'print(100*(d[1]))')",
+            "python3 -c \"print('done?', 100*(d[1]))\"",
         ],
     )
     def test_a_python_program_is_allowed(self, project: Path, command: str) -> None:
@@ -452,6 +453,12 @@ class TestAMultipliedGroupInAProgramIsNoPattern:
             "python3 -c 'print(100*(d[1])); print(open(\"demo.{s}\").read())'",
             'python3 -c "print(100*(d[1])); print(open(\\"demo.{s}\\").read())"',
             'python3 -c "print(open(\\"demo.{s}\\").read())"',
+            "python3 -c 'import glob; print(100*(d[1])); print(glob.glob(\"*.{s}\"))'",
+            'python3 -c "import glob; print(100*(d[1])); print(glob.glob(\\"*.{s}\\"))"',
+            "python3 -c 'import glob; print(100*(d[1])); print(glob.glob(\"dem*\"))'",
+            'python3 -c "import glob; print(100*(d[1])); print(glob.glob(\\"dem*\\"))"',
+            "python3 -c \"import glob; print(100*(d[1]), glob.glob('dem*'))\"",
+            "python3 -c \"from pathlib import Path; print(100*(d[1]), *Path().glob('dem*'))\"",
             'python3 -c "print(open(\\"./demo.{s}\\").read())"',
         ],
     )

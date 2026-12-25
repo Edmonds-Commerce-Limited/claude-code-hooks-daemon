@@ -52,6 +52,10 @@ def test_the_text_of_a_program_that_globs_runs_or_writes_is_kept(program: str) -
         ("print(1)  # *(a|b)", False),
         ("cat -n *(a|b).txt x", False),
         ("print(*(a|b)", False),
+        ("ls d*", False),
+        ("import json\nprint('all ok?', 100*(d[1]))", True),
+        ("import glob\nprint(glob.glob('d*'), 100*(d[1]))", False),
+        ("open('a.sh', 'w').write('cat d*' + 2*(b))", False),
     ],
 )
 def test_a_group_opener_is_code_only_outside_every_text(program: str, code: bool) -> None:
