@@ -427,7 +427,8 @@ class TestIterShellBraceWords:
         ]
 
     def test_nesting_past_the_bound_raises(self) -> None:
-        text = "echo " + "$(echo " * 10 + '.p-{"a",b}' + ")" * 10
+        levels = shell_expansion._MAX_BRACE_WORD_DEPTH + 1
+        text = "echo " + "$(echo " * levels + '.p-{"a",b}' + ")" * levels
         with pytest.raises(TooManyToEnumerateError):
             list(iter_shell_brace_words(text))
 
