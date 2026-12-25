@@ -1908,8 +1908,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """What one statement of a Bash command reads, each judged alone from the call's cwd.
 
         One word nobody can place ends the scan of the whole command, so the statements
-        around it were never judged. One that cannot be judged alone is passed over: the
-        caller warns on it.
+        around it were never judged. Nor were the other words of a statement that names a
+        folder this process may not look into: that folder is read as written here. A
+        statement that cannot be judged alone is passed over: the caller warns on it.
         """
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
@@ -1922,7 +1923,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         statements = recursive_search.command_segments(_judged_bash_command(command))
         for statement in dict.fromkeys(text for text, _piped in statements):
             try:
-                found = self._judge_bash_with_views(hook_input, statement, self._patterns(), cwd)
+                with sfm.closed_folders_as_written():
+                    found = self._judge_bash_with_views(
+                        hook_input, statement, self._patterns(), cwd
+                    )
             except Exception as exc:
                 log_and_continue(
                     logger,
