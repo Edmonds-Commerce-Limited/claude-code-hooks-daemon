@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     fail_closed_finding,
 )
 from claude_code_hooks_daemon.utils.secret_redaction import redact_structure
+from claude_code_hooks_daemon.utils.stamped_fields import as_sent
 
 # The ``_system`` envelope is the CLI's own control channel (logs, status,
 # health, handler listing) — never a real Claude Code hook event, so it is never
@@ -139,7 +140,7 @@ def capture_payload(
             otherwise only events in the list are captured.
         capture_dir: Directory to write per-event JSONL files into.
         event: The hook event name (e.g. ``"Status"``, ``"PreToolUse"``).
-        hook_input: The raw payload Claude Code sent for this event.
+        hook_input: The payload of this event; what the daemon added to it is left out.
         secret_terms: Terms from the ``sensitive_content`` handler's secret
             word list (Plan 00201). Every occurrence in any string value —
             however deeply nested — is replaced before writing, so a secret
@@ -173,7 +174,8 @@ def capture_payload(
     if _touches_protected_path(hook_input, protected_patterns):
         return None
 
-    payload = redact_structure(hook_input, secret_terms) if secret_terms else hook_input
+    sent = as_sent(hook_input)
+    payload = redact_structure(sent, secret_terms) if secret_terms else sent
 
     # Plan 00239: owner-only. These files hold RAW hook payloads — including the
     # bodies of every Write/Edit — so they are the most sensitive thing the daemon
