@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
     IssuedRequest,
     RejectRoute,
     RejectStore,
+    Verdict,
     compute_inventory,
     issue_requests,
 )
@@ -152,29 +153,57 @@ class TestTheVote:
 
 
 class TestAtTheRemoval:
-    def _verdict_problems(self, fork: Path, store: RejectStore) -> list[str]:
+    def _verdict(self, fork: Path, store: RejectStore) -> Verdict:
         held = _holds(fork)
         inventory = compute_inventory(fork, "sync", "main", held=held)
-        verdict = replace(_issue(fork, store, branch="sync"), inventory=inventory)
-        return git_problems(verdict, fork, "main")
+        return replace(_issue(fork, store, branch="sync"), inventory=inventory)
 
     def test_the_inventory_is_counted_again_against_the_same_commit(
         self, fork: Path, store: RejectStore
     ) -> None:
-        assert self._verdict_problems(fork, store) == []
+        assert git_problems(self._verdict(fork, store), fork, "main") == []
 
     def test_an_upstream_that_dropped_them_since_makes_the_verdict_unusable(
         self, fork: Path, store: RejectStore
     ) -> None:
-        held = _holds(fork)
-        inventory = compute_inventory(fork, "sync", "main", held=held)
-        verdict = replace(_issue(fork, store, branch="sync"), inventory=inventory)
+        verdict = self._verdict(fork, store)
         _git(fork, "update-ref", _REF, "main")
 
         (problem,) = git_problems(verdict, fork, "main")
 
         assert _REF in problem
         assert "no longer holds" in problem
+
+    @pytest.mark.parametrize("gone", ["branch", "remote"])
+    def test_a_stale_tracking_ref_is_no_hold(
+        self, fork: Path, store: RejectStore, tmp_path: Path, gone: str
+    ) -> None:
+        verdict = self._verdict(fork, store)
+        bare = tmp_path / "upstream.git"
+        if gone == "branch":
+            _git(bare, "update-ref", "-d", "refs/heads/main")
+        else:
+            shutil.rmtree(bare)
+
+        (problem,) = git_problems(verdict, fork, "main")
+
+        assert _REF in problem
+        assert ("no longer has" if gone == "branch" else "could not be read") in problem
+
+    def test_an_upstream_that_moved_on_counts_again_once_it_is_fetched(
+        self, fork: Path, store: RejectStore, tmp_path: Path
+    ) -> None:
+        verdict = self._verdict(fork, store)
+        _git(fork, "switch", "-q", "-c", "more", _REF)
+        _commit(fork, "lib/three.py", "three = 3\n", "Upstream three")
+        _git(fork, "push", "-q", str(tmp_path / "upstream.git"), "more:main")
+        _git(fork, "switch", "-q", "main")
+
+        (problem,) = git_problems(verdict, fork, "main")
+        assert "git fetch upstream" in problem
+
+        _git(fork, "fetch", "-q", "upstream")
+        assert git_problems(verdict, fork, "main") == []
 
 
 class TestTheRoute:

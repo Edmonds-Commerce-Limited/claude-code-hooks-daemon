@@ -118,9 +118,37 @@ def upstream_holds(
     return tuple(holds)
 
 
-def lost_hold(repo: Path, holds: Iterable[UpstreamHold]) -> UpstreamHold | None:
-    """The first of ``holds`` whose tracking ref does not reach its commit any more, or None."""
+def lost_hold(repo: Path, holds: Iterable[UpstreamHold]) -> str | None:
+    """Why one of ``holds`` does not count any more, or None when all still do.
+
+    The remote is read live, as at the request: a tracking ref alone may be all that is left of
+    a branch the remote deleted since. What cannot be read holds nothing.
+    """
+    remotes = (_git(repo, "remote") or "").splitlines()
     for hold in holds:
-        if _git(repo, "merge-base", "--is-ancestor", hold.sha, hold.ref) is None:
-            return hold
+        lost = _lost(repo, hold, remotes)
+        if lost is not None:
+            return (
+                f"{lost}, and {hold.commits} commits were left out of the vote because "
+                f"{hold.ref} holds them at {hold.sha[:12]}"
+            )
+    return None
+
+
+def _lost(repo: Path, hold: UpstreamHold, remotes: Sequence[str]) -> str | None:
+    """Why ``hold`` does not count any more, or None."""
+    owners = [name for name in remotes if hold.ref.startswith(f"{_REMOTES}{name}/")]
+    if not owners:
+        return f"the remote of {hold.ref} is not configured any more"
+    remote = max(owners, key=len)
+    if _git(repo, "merge-base", "--is-ancestor", hold.sha, hold.ref) is None:
+        return f"{hold.ref} no longer holds {hold.sha[:12]}: request the vote again"
+    live = read_live_remote(repo, remote)
+    if live is None:
+        return f"the remote {remote} could not be read, so what it holds now is not known"
+    tip = live.heads.get(hold.ref.removeprefix(f"{_REMOTES}{remote}/"))
+    if tip is None:
+        return f"the remote {remote} no longer has the branch of {hold.ref}: request the vote again"
+    if tip not in (hold.sha, (_git(repo, "rev-parse", "--verify", hold.ref) or "").strip()):
+        return f"{hold.ref} is behind the remote: run `git fetch {remote}` and try again"
     return None
