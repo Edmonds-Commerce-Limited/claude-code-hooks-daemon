@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
+from claude_code_hooks_daemon.core.open_pr_keeps import held_for_open_prs
 from claude_code_hooks_daemon.core.orphan_remote_refs import (
     OrphanRef,
     delete_orphans,
@@ -804,6 +805,10 @@ def remote_delete_advice(
         proof = prove_remote_merged(repo, remote, [name], default, config)
         problem = proof.problems.get(name)
         if problem is None and name in proof.tips:
+            line = _line_name(remote, proof.holders.get(name), default)
+            needed = held_for_open_prs(repo, remote, default, {name: line}).get(name)
+            if needed is not None:
+                return f"{remote}/{name} stays: {needed}"
             return daemon_cli_command_for_docs("delete-branch", "--remote-only", shlex.quote(name))
         problem = problem or "the proof did not accept it"
     return (
@@ -1761,8 +1766,10 @@ def clean_sweep(
         ]
         with live_read_run():
             for name in proven:
+                if name in remote_tips:
+                    continue
                 advice = remote_delete_advice(repo, config, default, name)
-                if advice is not None and name not in remote_tips:
+                if advice is not None:
                     commands.append(advice)
         has_orphans = orphans is not None and bool(orphans.proven)
         return CleanupReport(
@@ -2202,7 +2209,8 @@ def _proven_remote(
     Candidates are the inventory's merged records with a remote copy, past the cleanup
     policy; each is then judged by the remote-delete guard's own proof
     (:func:`prove_remote_merged`), so this deletes nothing the guard would refuse an
-    agent. That proof accepts ancestry only.
+    agent. That proof accepts ancestry only. The head of an open pull request that only a
+    line holds is a problem too (:func:`held_for_open_prs`, GitHub #966).
     """
     names: list[str] = []
     problems: dict[str, str] = {}
@@ -2228,7 +2236,14 @@ def _proven_remote(
     if not names:
         return {}, problems, {}, {}
     proof = prove_remote_merged(repo, config.remote, names, default, config)
-    return proof.tips, {**problems, **proof.problems}, proof.evidence, proof.holders
+    needed = held_for_open_prs(
+        repo,
+        config.remote,
+        default,
+        {name: _line_name(config.remote, proof.holders.get(name), default) for name in proof.tips},
+    )
+    tips = {name: tip for name, tip in proof.tips.items() if name not in needed}
+    return tips, {**problems, **proof.problems, **needed}, proof.evidence, proof.holders
 
 
 def proven_remote_only(

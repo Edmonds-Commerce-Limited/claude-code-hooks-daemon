@@ -123,10 +123,14 @@ def _is_scratch(file_path: str) -> bool:
             if real.is_relative_to(root):
                 between = [parent for parent in real.parents if parent.is_relative_to(root)]
                 return not any((parent / _GIT_MARKER).exists() for parent in between)
-        return False
     except (OSError, RuntimeError) as exc:
-        logger.warning("lint_on_edit: %s could not be placed: %s", file_path, exc)
-        return False
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{file_path} could not be placed, so it is judged as a project file",
+            level=logging.WARNING,
+        )
+    return False
 
 
 class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolUseHandlerBase):
