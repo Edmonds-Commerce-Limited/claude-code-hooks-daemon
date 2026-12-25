@@ -1,0 +1,10 @@
+# Callout: a file pattern in a Python, Ruby or Node program is matched against the protected files
+
+**Plan**: 00672
+**Audience**: everyone
+
+**`python3 -c "import glob; print(glob.glob('dem*'))"` is now refused when the pattern reaches a protected file, as `cat dem*` is** (issue #1160). The secret guard compared such a pattern only with the spelling of the protected patterns, and in escaped double quotes not even that. The note of v3.82.0 said the strings of a program that expands patterns stay judged; for these patterns that is true from this version on.
+
+It reads the quoted pattern given to `glob`, `iglob`, `rglob`, `globSync` and `Dir[…]`, in Python, Ruby, Node, Perl and PHP, on the command line and in a heredoc, with the folder of a `Path('…')` before it.
+
+**Still allowed:** a pattern of stars alone, such as `glob('*')` or `rglob('*')`. It lists a folder as `os.listdir` and `find` do and names no file. **Not seen:** a pattern the program puts together itself.

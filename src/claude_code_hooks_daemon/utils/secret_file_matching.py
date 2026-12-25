@@ -78,6 +78,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
+from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
     groups_are_code,
@@ -4144,10 +4145,14 @@ def iter_protected_mentions(
         normalised_words=normalised_words,
     )
     # GitHub #842: a glob quoted into a variable is expanded where the variable is unquoted.
+    # GitHub #1160: one a program hands to its own glob is expanded by the program.
     expanded_values = ""
     if context == "bash":
         nested = _names_a_second_shell(command)
-        expanded_values = " ".join(expanded_glob_words(command, second_shell=nested))
+        run_text = strip_never_run_heredoc_bodies(command) if "<<" in command else command
+        expanded_values = " ".join(
+            [*expanded_glob_words(command, second_shell=nested), *program_glob_patterns(run_text)]
+        )
     expanded_words: frozenset[str] = frozenset()
     if expanded_values:
         expanded_words = frozenset(
