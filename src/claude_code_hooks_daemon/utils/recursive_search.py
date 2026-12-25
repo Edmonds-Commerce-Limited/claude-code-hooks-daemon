@@ -148,7 +148,7 @@ _unplaced_reads: Final[contextvars.ContextVar[list[tuple[str, str]] | None]] = (
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
-    r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
+    r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?[0-9.]*|deno|bun|tsx|ts-node"
     r"|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|lua[0-9.]*|tclsh|Rscript|pwsh|osascript"
 )
 
@@ -2102,11 +2102,20 @@ def _runs_a_program(words: list[str], head: str) -> bool:
 
     A path-qualified command word (``./x.sh``, ``tools/x``, ``/opt/x``), ``source``/``.``,
     or an interpreter handed a script file rather than only a ``-c`` body or a module.
+    A launcher (``uv run``, ``npx``) is judged by what it launches: a script file, or one
+    of the forms above. ``awk -f PROGRAM`` and ``make -C DIRECTORY`` run a file too (#935).
     """
     if not words:
         return False
     if posixpath.sep in words[0] or head in _SOURCING:
         return True
+    launched = _launched_words(words, head)
+    if launched:
+        program = posixpath.basename(launched[0])
+        return bool(_SCRIPT_FILE.fullmatch(program)) or _runs_a_program(launched, program)
+    if head in _FILE_RUN_OPTIONS:
+        options = _FILE_RUN_OPTIONS[head]
+        return any(word.partition("=")[0] in options for word in _before_background(words[1:]))
     if not _SCRIPT_INTERPRETER.fullmatch(head):
         return False
     for word in _before_background(words[1:]):
@@ -2117,6 +2126,55 @@ def _runs_a_program(words: list[str], head: str) -> bool:
         if _PYTHON_HEAD.fullmatch(head) and _PYTHON_MODULE_FLAG.fullmatch(word):
             return False  # `python3 -m pytest tests/`: a module run, its operands are not scripts
     return False
+
+
+#: Launchers of another command, with the subcommands that launch it (none: it always does).
+_LAUNCHERS: Final[dict[str, frozenset[str]]] = {
+    "uv": frozenset({"run"}),
+    "poetry": frozenset({"run"}),
+    "pipenv": frozenset({"run"}),
+    "bundle": frozenset({"exec"}),
+    "npm": frozenset({"exec", "x"}),
+    "pnpm": frozenset({"exec", "dlx"}),
+    "yarn": frozenset({"exec", "dlx"}),
+    "npx": frozenset(),
+    "bunx": frozenset(),
+    "uvx": frozenset(),
+}
+#: Their options whose value is the next word.
+_LAUNCHER_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"--with", "--with-editable", "--with-requirements", "--from", "--python", "--project"}
+    | {"--directory", "--extra", "--group", "--package", "--env-file", "--index", "--filter"}
+    | {"--dir", "-p", "-P", "-C", "-F"}
+)
+#: A script a launcher runs by its name alone.
+_SCRIPT_FILE: Final[re.Pattern[str]] = re.compile(r".+\.(?:py|[cm]?[jt]s|sh|bash|rb|pl|php|lua)")
+#: Options with which a command that is no interpreter runs a file the hook never reads.
+_AWK_PROGRAM_FILE: Final[frozenset[str]] = frozenset({"-f", "--file"})
+_MAKE_DIRECTORY: Final[frozenset[str]] = frozenset({"-C", "--directory"})
+_FILE_RUN_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    **dict.fromkeys(("awk", "gawk", "mawk", "nawk"), _AWK_PROGRAM_FILE),
+    **dict.fromkeys(("make", "gmake"), _MAKE_DIRECTORY),
+}
+
+
+def _launched_words(words: list[str], head: str) -> list[str]:
+    """The command a launcher (``uv run tool.py d``) runs, or an empty list for no launcher."""
+    verbs = _LAUNCHERS.get(head)
+    if verbs is None:
+        return []
+    awaiting_verb = bool(verbs)
+    skip = False
+    for position, word in enumerate(words[1:], start=1):
+        if skip or word.startswith("-"):
+            skip = not skip and word in _LAUNCHER_VALUE_OPTIONS
+        elif not awaiting_verb:
+            return words[position:]
+        elif word in verbs:
+            awaiting_verb = False
+        else:
+            return []
+    return []
 
 
 #: Interpreter options whose value is program text to run, not a script file.
@@ -2669,7 +2727,7 @@ _HOOKS_DAEMON: Final[str] = "hooks-daemon"
 _INPUT_REDIRECT: Final[str] = "<"
 #: An interpreter one-liner may make a link: :func:`_program_link` reads the ends it writes out.
 _INTERPRETER: Final[re.Pattern[str]] = re.compile(
-    r"(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun|perl|ruby|php|lua"
+    r"(?:python|pypy)[0-9.]*|node(?:js)?[0-9.]*|deno|bun|perl|ruby|php|lua"
 )
 #: A call of a link-making function (``os.symlink(``, ``fs.symlinkSync(``,
 #: ``Path.symlink_to(``, ``os.link(``, perl ``symlink "a", "b"``) or an ``ln``
