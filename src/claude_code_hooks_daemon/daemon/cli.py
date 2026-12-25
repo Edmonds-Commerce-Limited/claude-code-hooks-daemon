@@ -11830,16 +11830,23 @@ def cmd_worktree_reap(
         return 2
     # The base is the proof a deletion is measured against, so the caller does not
     # choose it: only the default or a declared integration line may be named.
-    if base_branch != resolved_default and (
-        branch_cleanup.validated_proof_target(repo_root, reap_config, resolved_default, base_branch)
-        is None
-    ):
-        print(
-            f"ERROR: --base-branch {base_branch} is not the default branch or a "
-            "declared integration line, so it cannot prove a deletion safe",
-            file=sys.stderr,
+    line_name = base_branch
+    if base_branch != resolved_default:
+        matched = branch_cleanup.validated_proof_target(
+            repo_root, reap_config, resolved_default, base_branch
         )
-        return 2
+        if matched is None:
+            print(
+                f"ERROR: --base-branch {base_branch} is not the default branch or a "
+                "declared integration line, so it cannot prove a deletion safe",
+                file=sys.stderr,
+            )
+            return 2
+        remote_prefix = f"refs/remotes/{reap_config.remote}/"
+        if matched.startswith(remote_prefix):
+            # Only the remote has it: git reads it as <remote>/<line>, the whole reap as <line>.
+            line_name = matched.removeprefix(remote_prefix)
+            base_branch = f"{reap_config.remote}/{line_name}"
     if getattr(args, "whole", False):
         from claude_code_hooks_daemon.core.whole_worktree_reap import (
             DEFAULT_WALK_BUDGET_SECONDS,
@@ -11870,7 +11877,7 @@ def cmd_worktree_reap(
                 ),
             ),
             remote=reap_config.remote,
-            base_branch=base_branch,
+            base_branch=line_name,
             branches=reap_config,
             only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
             act=bool(getattr(args, "reap", False)),

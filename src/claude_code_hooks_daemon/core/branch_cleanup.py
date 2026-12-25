@@ -309,7 +309,8 @@ def validated_proof_target(
 
     The proof target is the config's, never the caller's: a caller that may name any
     ref (its own tip, a sha, a sibling holding it) chooses its own proof. Only the
-    default and the declared integration lines (local or remote) qualify.
+    default and the declared integration lines (local or remote) qualify. A line with
+    no local branch may be named without its remote (GitHub #1083).
     """
     allowed = {
         ref if ref.startswith("refs/") else branch_ref(ref)
@@ -318,7 +319,11 @@ def validated_proof_target(
     candidates = (
         [requested]
         if requested.startswith("refs/")
-        else [branch_ref(requested), f"refs/remotes/{requested}"]
+        else [
+            branch_ref(requested),
+            f"refs/remotes/{requested}",
+            f"refs/remotes/{config.remote}/{requested}",
+        ]
     )
     return next((ref for ref in candidates if ref in allowed), None)
 
@@ -1676,11 +1681,18 @@ def clean_sweep(
             if held_by is not None:
                 warning = f" whole, with {preview_paths(whole)}: {WHOLE_WARNING}" if whole else ""
                 commands.append(f"would remove the worktree {held_by}{warning}")
-            commands.append(
-                f"would delete {name} ({decision.proof_detail()})"
+            proof_words = (
+                decision.proof_detail()
                 if decision.proof == "superseded"
-                else f"would delete {name} (proven merged into {decision.holder})"
+                else f"proven merged into {decision.holder}"
             )
+            # An agent's worktree is named after the branch it was made on (GitHub #1093).
+            untouched = "".join(
+                f"; the worktree {path} is on {branch} and is not touched"
+                for branch, path in worktrees.items()
+                if path.name == name and branch != name
+            )
+            commands.append(f"would delete the branch {name} ({proof_words}){untouched}")
         proven.append(name)
 
     remote_tips: dict[str, str] = {}

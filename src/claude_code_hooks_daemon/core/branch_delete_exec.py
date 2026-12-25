@@ -15,6 +15,8 @@ A refused delete keeps the branch and is reported, never retried.
 from __future__ import annotations
 
 import logging
+import shlex
+import time
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
@@ -25,6 +27,12 @@ from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
 logger = logging.getLogger(__name__)
+
+#: Waits before each new try while another git holds the config lock, in seconds.
+_CONFIG_LOCK_WAITS = (0.1, 0.2, 0.4, 0.8)
+_CONFIG_LOCKED = "could not lock config file"
+#: The wait, replaced by a test.
+_sleep = time.sleep
 
 
 _GIT_REFUSED_TEXT = "git refused the remote delete"
@@ -77,8 +85,9 @@ def _remove_branch_config(repo: Path, name: str) -> None:
     """Drop ``branch.<name>.*`` as ``git branch -D`` does; never raises.
 
     Called only after the ref is gone, so a failure here cannot undo the removal and
-    must not be reported as a refusal. It is logged: a stale section is inherited by a
-    later branch of the name.
+    must not be reported as a refusal. It is logged with the command that removes the
+    section: a later branch of the name would inherit it. Another git writing the
+    config holds its lock for a moment only, so that is waited for (GitHub #1110).
     """
     listing = run_git(
         repo, "config", "--local", "--name-only", "--list", timeout=Timeout.GIT_CONTEXT
@@ -93,15 +102,21 @@ def _remove_branch_config(repo: Path, name: str) -> None:
     prefix = f"branch.{name}."
     if not any(key.startswith(prefix) for key in listing.stdout.splitlines()):
         return
-    result = run_git(
-        repo, "config", "--remove-section", f"branch.{name}", timeout=Timeout.GIT_CONTEXT
+    section = f"branch.{name}"
+    for wait in (*_CONFIG_LOCK_WAITS, None):
+        result = run_git(repo, "config", "--remove-section", section, timeout=Timeout.GIT_CONTEXT)
+        if result.returncode == 0:
+            return
+        if wait is None or _CONFIG_LOCKED not in result.stderr:
+            break
+        _sleep(wait)
+    logger.warning(
+        "branch %s removed, but its config section could not be removed: %s. A later branch of "
+        "that name would inherit it; remove it with: git config --remove-section %s",
+        name,
+        result.stderr.strip() or "no detail",
+        shlex.quote(section),
     )
-    if result.returncode != 0:
-        logger.warning(
-            "branch %s removed, but its config section could not be removed: %s",
-            name,
-            result.stderr.strip() or "no detail",
-        )
 
 
 def delete_local_branch(repo: Path, name: str, proven_oid: str) -> str | None:

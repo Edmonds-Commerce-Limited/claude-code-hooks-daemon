@@ -202,7 +202,7 @@ class TestDryRun:
         assert (_heads(repo), _heads(bare)) == before
         lines = "\n".join(report.commands)
         for name in sorted(_expected_deleted()):
-            assert f"would delete {name} (" in lines
+            assert f"would delete the branch {name} (" in lines
             assert f"would delete remote origin/{name} (tip " in lines
         assert all(kept not in lines for kept in _KEPT)
         assert "proven" in lines

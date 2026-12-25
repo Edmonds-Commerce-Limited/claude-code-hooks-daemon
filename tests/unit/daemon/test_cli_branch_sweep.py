@@ -111,7 +111,7 @@ class TestClean:
         self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         assert cmd_branch_sweep(_args(project, clean=True, dry_run=True)) == 0
-        assert "would delete done" in capsys.readouterr().out
+        assert "would delete the branch done" in capsys.readouterr().out
         assert "done" in _heads(project)
 
     def test_only_the_preview_names_the_list_of_done_worktrees(
@@ -127,7 +127,7 @@ class TestClean:
     ) -> None:
         assert cmd_branch_sweep(_args(project, clean=True)) == 0
         out = capsys.readouterr().out
-        assert "would delete done" in out
+        assert "would delete the branch done" in out
         assert "--clean --apply" in out
         assert "done" in _heads(project)
 
