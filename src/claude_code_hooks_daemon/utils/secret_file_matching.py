@@ -2044,6 +2044,9 @@ _GH_HEAD: Final[str] = "gh"
 _TEXT_CONSUMER_HEADS: Final[frozenset[str]] = (
     _ECHO_HEADS | _GREP_HEADS | _AWK_HEADS | frozenset({_RG_HEAD, _GH_HEAD})
 )
+#: Assignments in front of a command that change only how it compares and prints text;
+#: any other (``PATH=``) may change which program its name is.
+_LOCALE_ASSIGNMENTS: Final = re.compile(r"\s*(?:(?:LC_[A-Z]+|LANG|LANGUAGE)=[\w.@-]*\s+)+")
 #: Text consumers whose quoted operand never reaches their output (it is the
 #: matched content of the files read), the only ones relaxed inside a
 #: substitution. Not ``rg`` (``-r`` prints its replacement text). ``awk`` prints its
@@ -2060,10 +2063,15 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
 )
-#: The words of an ``awk`` command before its program; other options may set a variable.
+#: The words of an ``awk`` command before its program: only ``-F`` and ``-v``, whose value
+#: stays a word that is judged on its own.
 _AWK_BEFORE_PROGRAM: Final = re.compile(
-    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-F\s*(?:'[^']*'|"[^"]*"|[^\s'"]+))*\s+$"""
+    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-[Fv]\s*(?:'[^']*'|"[^"]*"|[^\s'"])+)*\s+$"""
 )
+#: A string of an ``awk`` program.
+_AWK_STRING: Final = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+#: A rule of an ``awk`` program with its action, up to the action's opening brace.
+_AWK_RULE_OPENING: Final = re.compile(r"[\s;]*[^\s;{}][^\n;{}]*\{|[\s;]*\{")
 #: A program is looked for in no later quoted operand, so a long list costs little.
 _AWK_LEADING_OPERANDS: Final = 3
 #: What lets an ``awk`` program print text it was given: a string, an argument, a typed regex.
@@ -2205,6 +2213,33 @@ def _awk_hands_text_on(command: str) -> bool:
     )
 
 
+def _awk_prints_nothing(quoted: str) -> bool:
+    """Whether a quoted ``awk`` program has no ``print`` and no rule without an action.
+
+    A rule without an action prints the record, which the program may have set. A ``/`` or
+    ``#`` may begin a regular expression or a comment that hides a brace, and double quotes
+    change the text on the way, so such a program is not read.
+    """
+    program = quoted[1:-1]
+    if quoted[0] != "'" or "print" in program or "/" in program or "#" in program:
+        return False
+    code = _AWK_STRING.sub("s", program)
+    if '"' in code:
+        return False
+    at = 0
+    while code[at:].strip(" \t\r\n;"):
+        opening = _AWK_RULE_OPENING.match(code, at)
+        if opening is None:
+            return False
+        at, depth = opening.end(), 1
+        while depth:
+            if at >= len(code):
+                return False
+            depth += {"{": 1, "}": -1}.get(code[at], 0)
+            at += 1
+    return True
+
+
 def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     """Whether ``segment[start:end]`` is an ``awk`` program that cannot print its own text.
 
@@ -2214,7 +2249,10 @@ def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     program = segment[start + 1 : end - 1]
     return (
         _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
-        and not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
+        and (
+            _awk_prints_nothing(segment[start:end])
+            or not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
+        )
         # A redirection behind the program is the shell's, and moves only what is printed.
         and not _awk_hands_text_on(segment[:end])
     )
@@ -2458,6 +2496,10 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
     text operand in it; ``segment`` begins at ``offset`` in the command. No
     operands unless the command word is a pure text consumer."""
     head = segment_command_word(segment) or ""
+    locale = _LOCALE_ASSIGNMENTS.match(segment)
+    if locale is not None:
+        behind = segment_command_word(segment[locale.end() :]) or ""
+        head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
         git_grep_spans = _git_grep_pattern_spans(segment)
         # git grep prints matched content, like grep, so it is judged as grep.

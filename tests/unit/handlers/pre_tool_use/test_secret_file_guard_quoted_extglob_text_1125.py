@@ -54,6 +54,22 @@ NOT_EXPANDED = {
     "awk-prints-a-field-beside-a-script": "awk '!(a) {print $1}' f.txt > o; bash s.bash\n",
     "awk-in-a-group-beside-a-script": "{ awk '{exit !($1<40)}' f.txt; } && bash s.bash\n",
     "awk-in-a-shell-body": "bash -c 'awk \"END { exit !(a) }\" f.txt'\n",
+    # A value given with -v is judged on its own; the program is still not printed.
+    "awk-with-a-variable-reads-a-redirect": "awk -v m=40 '{exit !($1<m)}' < f.txt\n",
+    "awk-with-a-shell-value-beside-a-script": (
+        "awk -F: -v m=\"$M\" '{exit !($1<m)}' f.txt && bash s.bash\n"
+    ),
+    # A program with a string that prints nothing at all.
+    "awk-splits-and-tests-beside-a-script": (
+        "uptime | awk -F'load average:' '{split($2,a,\",\"); exit !(a[1]<40)}' && bash s.bash\n"
+    ),
+    "awk-with-two-blocks-that-print-nothing": (
+        "awk 'BEGIN {s=\"a}\"}\nEND {exit !(n>s)}' f.txt > o; bash s.bash\n"
+    ),
+    "grep-behind-a-locale": "LC_ALL=C grep -E 'sd[ab].*(error|fail)' f.txt\n",
+    "awk-behind-an-assignment-beside-a-script": (
+        "LC_ALL=C awk '{exit !($1<40)}' f.txt && bash s.bash\n"
+    ),
 }
 
 #: A shell reads the text, or bash expands a glob beside it.
@@ -121,6 +137,23 @@ EXPANDED = {
     "substitution-in-the-program-beside-a-script": (
         'awk "END { exit $(cat !(x)) }" f.txt && bash s.bash\n'
     ),
+    # A rule without an action prints the record, which the program can set.
+    "awk-prints-the-record-it-set": "awk '{$0=\"cat !(x)\"} 1' f.txt > s; . ./s\n",
+    "awk-prints-the-record-on-a-line-of-its-own": (
+        "awk '{$0=\"cat !(x)\"}\n1\n{n++}' f.txt > s; . ./s\n"
+    ),
+    "awk-prints-the-record-before-a-block": "awk '$0=\"cat !(x)\"; {n++}' f.txt > s; . ./s\n",
+    "awk-prints-the-record-behind-a-comment": (
+        'awk \'{$0="cat !(x)"; x="{"} 1 #}\' f.txt > s; . ./s\n'
+    ),
+    "awk-prints-the-record-in-double-quotes": ('awk "{\\$0=\\"cat !(x)\\"} 1" f.txt > s; . ./s\n'),
+    "awk-variable-in-a-program-to-a-script": (
+        "awk -v 's=cat !(x)' '{ $0 = s } 1' f.txt > s; . ./s\n"
+    ),
+    "another-program-by-its-path": "PATH=. awk '{ exit !(x) }' f.txt\n",
+    "operand-of-grep-behind-a-locale": "LC_ALL=C grep -E 'x+(b|c)' !(x)\n",
+    "shell-body-behind-a-locale": "LC_ALL=C bash -c 'cat !(x)'\n",
+    "awk-operand-behind-a-variable": "awk -v m=40 '{exit !($1<m)}' !(x)\n",
     "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
     "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
 }
