@@ -106,7 +106,10 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
     default_glob_semantics,
     dot_names_hidden,
 )
-from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
+from claude_code_hooks_daemon.utils.string_pattern_spans import (
+    arithmetic_spans,
+    string_pattern_spans,
+)
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -2747,7 +2750,7 @@ def unexpanded_globs_masked(command: str) -> str:
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
             out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
-    for start, end in string_pattern_spans(command):
+    for start, end in (*string_pattern_spans(command), *arithmetic_spans(command)):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
