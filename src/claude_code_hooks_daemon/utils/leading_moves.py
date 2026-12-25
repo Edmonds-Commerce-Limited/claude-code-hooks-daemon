@@ -36,6 +36,20 @@ _MAY_RETURN: Final = re.compile(
 )
 
 
+#: What may stand in one ``&&`` chain although it holds a ``&``.
+_CHAIN_SIGNS: Final = re.compile(r"&&|\d*>&(?:\d+|-)|&>")
+#: A sign behind which a command runs whatever became of the ones before it.
+_LEAVES_CHAIN: Final = re.compile(r"[;&\n]|\|\|")
+
+
+def _is_one_chain(text: str) -> bool:
+    """Whether nothing in ``text`` runs once a command before it has failed.
+
+    A sign inside quotes counts as one, which only withholds the answer.
+    """
+    return _LEAVES_CHAIN.search(_CHAIN_SIGNS.sub(" ", text.strip())) is None
+
+
 def _made_folders(make: re.Match[str], base: str | None) -> set[str]:
     """The folders ``make`` names, seen from ``base``; with ``-p`` those above them too."""
     made: set[str] = set()
@@ -59,11 +73,14 @@ def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None
     rest = command if group is None else group.group("body")
     folder: str | None = None
     made: set[str] = set()
+    # Whether a mkdir that fails skips what follows, up to the next ``;`` or line break.
+    hangs = False
     ahead = rest
     while True:
         make = _MAKE.match(ahead)
         if make is not None:
             made |= _made_folders(make, folder or cwd)
+            hangs = make.group("sign") == "&&"
             ahead = ahead[make.end() :]
             continue
         move = _MOVE.match(ahead)
@@ -77,6 +94,9 @@ def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None
         if not is_new and (
             not path_is_dir(reached, unreadable_means=False) or not os.access(reached, os.X_OK)
         ):
+            break
+        chained = move.group("sign") == "&&" and _is_one_chain(ahead[move.end() :])
+        if (hangs or is_new) and not chained:
             break
         ahead = ahead[move.end() :]
         folder, rest = reached, ahead

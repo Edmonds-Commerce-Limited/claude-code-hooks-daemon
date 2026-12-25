@@ -52,6 +52,12 @@ REACHING = [
     "mkdir out && cd out && cd .. && wc -l *",
     "mkdir out && cd out && cp ../* . && wc -l *",
     "mkdir -p real && cd real && wc -l *",
+    "mkdir sub && cd sub && wc -l x; cat *",
+    "mkdir sub && cd sub && wc -l x\ncat *",
+    "mkdir a/b && cd a/b && wc -l x; cat *",
+    "mkdir a/b && cd a/b && wc -l x || cat *",
+    "mkdir a/b && cd sub; cat *",
+    "mkdir -p out && cd out && ls & cat *",
 ]
 
 
