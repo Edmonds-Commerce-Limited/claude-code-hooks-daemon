@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
+from tests.link_scan_stops import stop_on_cap
 from tests.unit.handlers.pre_tool_use.test_quarantine_artefact_read_guard import (
     _fresh_index_cache,
     _hook_input,
@@ -296,3 +297,79 @@ class TestALinkWalkThatStops:
         monkeypatch.setattr(link_reach, "WALK_DIRECTORY_CAP", 0)
         result = _bash(handler, "grep -R raw CLAUDE", project_with_artefact)
         assert result.decision == Decision.DENY
+
+
+class TestTheReCheckStopsToo:
+    """The literal re-check shares the first scan's limits: its own budget stop is no finding."""
+
+    #: A folder from ``mktemp -d`` in a variable, filled with ``tar -C`` and then searched.
+    _UNPACKED = 'd=$(mktemp -d) && tar xzf pkg.tgz -C "$d" && grep -rn needle "$d/package"'
+
+    @pytest.fixture
+    def stopped_project(self, project_with_artefact: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        # The matcher scans links only under a project root of its own.
+        monkeypatch.setattr(guard.sfm, "resolve_project_root", lambda: str(project_with_artefact))
+        stop_on_cap(monkeypatch)
+        return project_with_artefact
+
+    def test_a_search_in_a_computed_folder_warns(
+        self, handler: QuarantineArtefactReadGuardHandler, stopped_project: Path
+    ) -> None:
+        result = _bash(handler, self._UNPACKED, stopped_project)
+        assert result.decision == Decision.ALLOW, result.reason
+        assert _ADVISORY in result.context[0]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"cat {_ARTEFACT}; {_UNPACKED}",
+            f"{_UNPACKED}; cat {_ARTEFACT}",
+            f"{_UNPACKED}; cat {_ARTEFACT[:-3]}*",
+        ],
+        ids=["before", "after", "glob-after"],
+    )
+    def test_a_literal_artefact_beside_it_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, stopped_project: Path, command: str
+    ) -> None:
+        assert _bash(handler, command, stopped_project).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "stop",
+        [
+            ReadRootDeadlineError("a", "the command takes too long to judge"),
+            IncompleteScanWithCauseError("a link scan stopped", "it passed its deadline"),
+            UnscannedWithCauseError("b.txt", "a link scan stopped", "it passed its cap"),
+        ],
+        ids=["deadline", "incomplete-scan", "unscanned-word"],
+    )
+    def test_the_index_still_answers_after_the_re_check_stopped(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        project_with_artefact: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        stop: Exception,
+    ) -> None:
+        def stopped(*_args: object, **_kwargs: object) -> None:
+            raise stop
+
+        monkeypatch.setattr(guard.recursive_search, "search_reads", stopped)
+        monkeypatch.setattr(guard.sfm, "find_protected_mention_strict", stopped)
+        assert _bash(handler, "cp a.txt b.txt", project_with_artefact).decision == Decision.ALLOW
+        reached = _bash(handler, "grep -R raw CLAUDE/Plan", project_with_artefact)
+        assert reached.decision == Decision.DENY
+
+    def test_a_re_check_that_fails_for_another_reason_still_denies(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        project_with_artefact: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def stopped(*_args: object, **_kwargs: object) -> None:
+            raise ReadRootDeadlineError("a", "the command takes too long to judge")
+
+        def unplaceable(*_args: object, **_kwargs: object) -> None:
+            raise UncertainReadRootError("@(a|b)", "an extended glob root")
+
+        monkeypatch.setattr(guard.recursive_search, "search_reads", stopped)
+        monkeypatch.setattr(guard.sfm, "find_protected_mention_strict", unplaceable)
+        assert _bash(handler, "cp a.txt b.txt", project_with_artefact).decision == Decision.DENY

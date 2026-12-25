@@ -74,6 +74,14 @@ _TEXT_OPERAND_COMMANDS = {
     "rg -e escaped dot-star with a character class": r"rg -e '\.\*[A-Za-z]' src",
     "egrep escaped dot-star with a character class": r"egrep '\.\*[A-Za-z]' f",
     "grep -E anchored dot-star": r"grep -E '^\..*pass' f",
+    "GitHub 842 grep pattern after the end of the options": (
+        "make | grep -E -- 'ok|: .*detail|FAIL'"
+    ),
+    "GitHub 842 rg pattern after the end of the options": "make | rg -- 'ok|: .*detail|FAIL'",
+    "GitHub 842 awk program after the end of the options": "make | awk -- '/ok|: .*detail|FAIL/'",
+    "GitHub 842 pattern after the end of the options in a substitution": (
+        "n=$(make | grep -cE -- 'ok|: .*detail|FAIL')"
+    ),
     "grep --regexp attached value": r"grep --regexp='\.\*[A-Za-z]' f",
     "grep --regexp separate value": r"grep --regexp '\.\*[A-Za-z]' f",
     "rg --regexp attached value": r"rg --regexp='.*Foo' src",
@@ -155,6 +163,53 @@ class TestTextOperandsAreNotJudgedAsGlobs:
         command = f"cat > out.md <<'EOF'\nsee {_PREFIX}*\nEOF"
         decision, reason = _verdict(command, tmp_path)
         assert decision != Decision.DENY, reason
+
+
+#: A program whose anchor, a dollar sign, once ended the word read as a file pattern.
+_AWK_ANCHORED = r"awk '/^tests\/.*bash$/' log.txt"
+
+
+class TestAnAwkProgramInASubstitution:
+    """An awk program prints no text of its own unless it holds a string (GitHub #842)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"n=$({_AWK_ANCHORED})",
+            f"n=`{_AWK_ANCHORED}`",
+            f'echo "$({_AWK_ANCHORED} | wc -l)"',
+            f"for f in $({_AWK_ANCHORED}); do echo done; done",
+            r"n=$(sort log.txt | awk -F : '/^tests\/.*bash$/ {print $1}')",
+            r"n=$(awk -F: '/^tests\/.*bash$/ {n++} END {print n}' log.txt)",
+            r"n=$(awk -F ' ' '/^tests\/.*bash$/ {print $1}' log.txt)",
+            r"n=$(awk -F ':' -F '|' '/^tests\/.*bash$/ {print $1}' log.txt)",
+            r"n=$(/usr/bin/awk '$2 ~ /^tests\/.*bash$/' log.txt)",
+            "bash -c 'n=$(awk \"/^tests\\/.*bash$/\" log.txt)'",
+        ],
+    )
+    def test_is_text(self, command: str, tmp_path: Path) -> None:
+        decision, reason = _verdict(command, tmp_path)
+        assert decision == Decision.ALLOW, reason
+        assert not reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"cat $(awk 'BEGIN {{print \"{_PREFIX}*\"}}')",
+            f"cat `awk 'BEGIN {{print \"{_PREFIX}*\"}}'`",
+            f"cat $(awk 'BEGIN {{print ARGV[1]}}' '{_PREFIX}*')",
+            f"cat $(awk 'END {{print s}}' 's={_PREFIX}*' log.txt)",
+            f"cat $(awk -v 's={_PREFIX}*' 'BEGIN {{print s}}')",
+            f"cat $(awk -F '{_PREFIX}*' 'BEGIN {{print FS}}')",
+            r"cat $(gawk 'BEGIN {r = @/^tests\/.*bash$/; print r}')",
+            f"n=$(awk '/bash$/' {_PROTECTED})",
+            f"n=$(awk '/bash$/' {_PREFIX}*)",
+            f"n=$(awk '/bash$/' '{_PROTECTED}')",
+        ],
+    )
+    def test_what_it_can_print_or_read_is_still_denied(self, command: str, tmp_path: Path) -> None:
+        (tmp_path / _PROTECTED).write_text("x")
+        assert _verdict(command, tmp_path)[0] == Decision.DENY
 
 
 class TestWhatStillDenies:
@@ -260,6 +315,8 @@ class TestWhatStillDenies:
         [
             f"grep x {_PREFIX}*",
             f"grep '.*x' {_PREFIX}*",
+            f"grep -- '.*x' {_PREFIX}*",
+            f"grep -- '.*x' '{_PROTECTED}'",
             f"grep --regexp='.*x' {_PREFIX}*",
             f"grep -e '\\.\\*[A-Za-z]' {_PREFIX}*",
             f"rg -e '.*Foo' {_PREFIX}*",

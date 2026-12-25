@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import yaml
+
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
 from claude_code_hooks_daemon.core.branch_creation import (
@@ -37,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     creator_names_session,
     has_creator_record,
 )
+from claude_code_hooks_daemon.core.upstream_held import other_remotes
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import branch_ref
@@ -135,6 +138,34 @@ def open_pool_reader(
     return read
 
 
+def text_scanner(main: Path) -> Callable[[str], str | None]:
+    """The project's sensitive-content rules as a reader of one text.
+
+    ``main`` is the main checkout: the gitignored word list exists only there. Rules that
+    cannot be read are a finding of their own, so nothing unchecked reaches the ledger.
+    """
+
+    def scan(text: str) -> str | None:
+        # Imported here: the handler modules import this package.
+        from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
+            configured_scanner,
+        )
+
+        try:
+            finding = configured_scanner(main)(text)
+        except (ImportError, RuntimeError, OSError, ValueError, yaml.YAMLError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the unread rules are reported as a finding, so the text is not stored",
+                level=logging.WARNING,
+            )
+            finding = f"could not be checked against the project's rules ({type(exc).__name__})"
+        return finding
+
+    return scan
+
+
 def reject_route(
     repo: Path, branches: BranchesConfig, default_ref: str, *, fetch: bool = False
 ) -> tuple[branch_reject.RejectRoute | None, str]:
@@ -147,9 +178,10 @@ def reject_route(
     """
     config = branches.reject
     try:
-        store_root = branch_reject.main_checkout(repo) / config.state_dir
+        main = branch_reject.main_checkout(repo)
     except branch_reject.RejectError as exc:
         return None, str(exc)
+    store_root = main / config.state_dir
     fetched, also, unread = measurement_refs(repo, branches, default_ref, fetch=fetch)
     route = branch_reject.RejectRoute(
         store=branch_reject.RejectStore(store_root),
@@ -158,10 +190,12 @@ def reject_route(
         now=time.time(),
         default_ref=default_ref,
         also_refs=also,
+        upstream_remotes=other_remotes(repo, branches.remote) if fetch else (),
         bases_fetched=fetched,
         bases_unread=unread,
         completion_days=branch_reject.completion_days(branches),
         open_pool=open_pool_reader(repo, branches),
+        scan_text=text_scanner(main),
     )
     return route, ""
 

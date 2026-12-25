@@ -356,6 +356,11 @@ class Timeout:
     # before the removal is refused as "could not be checked".
     GIT_WORKTREE_STATUS_RETRY = 60
 
+    # GitHub #1116: `git switch` in the worktree of a voted delete, for the detach
+    # and its undo. It reads the whole index, as the status does, and one that is
+    # cut leaves the worktree half way, so it has the long limit at once.
+    GIT_WORKTREE_SWITCH = GIT_WORKTREE_STATUS_RETRY
+
     # A PreToolUse chain is cut at CHAIN_DEADLINE_DEFAULT (20 s). The destructive_git
     # force-removal judge opens ONE git deadline of this length over the whole command:
     # every removal, status (and its retry), ignored-file listing and containment proof

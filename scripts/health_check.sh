@@ -17,6 +17,8 @@
 #
 
 set -euo pipefail
+# A git hook names its own repository in these, and they win over git -C.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 # Colours (RED, GREEN, YELLOW, NC) come from output.sh, which mode_guard.sh
 # loads; mode_guard.sh also carries the one self-install test.

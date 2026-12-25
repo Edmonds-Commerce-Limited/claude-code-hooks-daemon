@@ -114,7 +114,8 @@ deletes one by hand.
   (caches, build output, scratch, a local settings file) whole: the scratch moves into the
   main checkout's `ttl-24h`, every other ignored file is deleted. It waits until nothing has
   been written in the worktree for an hour. `worktree-reap --reap --whole` does the same,
-  with the same wait, for every done worktree when you run it; a plain `--reap` keeps one
+  with the same wait, for every done worktree when you run it, and `--whole` alone lists
+  what that would remove; a plain `--reap` keeps one
   that holds ignored files. An untracked file that is not ignored always keeps it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
   A merged worktree it keeps names its reason: a live process, a git lock, a

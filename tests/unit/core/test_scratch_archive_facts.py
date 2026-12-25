@@ -13,19 +13,14 @@ from claude_code_hooks_daemon.core.scratch_archive_facts import (
     EntryHolders,
     entry_holders,
 )
-from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 
 ROOT = Path("/p/untracked/scratch")
 QUIET = ProcessCwdReading({1: Path("/elsewhere")}, ())
-NO_BACKGROUND = BackgroundRecords(())
 
 
-def holders_of(
-    reading: ProcessCwdReading = QUIET, background: BackgroundRecords = NO_BACKGROUND
-) -> EntryHolders:
-    return entry_holders(
-        "e", root=ROOT, relative_root="untracked/scratch", reading=reading, background=background
-    )
+def holders_of(reading: ProcessCwdReading = QUIET) -> EntryHolders:
+    return entry_holders("e", root=ROOT, relative_root="untracked/scratch", reading=reading)
 
 
 class TestEntryHolders:
@@ -56,23 +51,17 @@ class TestEntryHolders:
         assert any("process 1" in line and "open" in line for line in found.holders)
         assert any("process 8" in line and "command line" in line for line in found.holders)
 
-    def test_a_background_command_is_named(self) -> None:
-        command = f"make -C {ROOT / 'e'} TOKEN=SECRETVALUE"
-        found = holders_of(background=BackgroundRecords((command,)))
-        assert found.holders == ("a background command (make) names it",)
-
     @pytest.mark.parametrize(
-        ("reading", "background", "reason"),
+        ("reading", "reason"),
         [
-            (ProcessCwdReading({1: Path("/x")}, (5,)), NO_BACKGROUND, "1 process(es) unreadable"),
-            (ProcessCwdReading({}, ()), NO_BACKGROUND, "no process working directory"),
-            (QUIET, BackgroundRecords((), error="records unreadable"), "records unreadable"),
+            (ProcessCwdReading({1: Path("/x")}, (5,)), "1 process(es) unreadable"),
+            (ProcessCwdReading({}, ()), "no process working directory"),
         ],
     )
     def test_unknown_liveness_is_reported_as_the_reason(
-        self, reading: ProcessCwdReading, background: BackgroundRecords, reason: str
+        self, reading: ProcessCwdReading, reason: str
     ) -> None:
-        found = holders_of(reading, background)
+        found = holders_of(reading)
         assert found.held is True
         assert reason in found.unknown
         assert found.describe().startswith("liveness unknown: ")

@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     is_wholly_inert_command,
+    split_unquoted_spans,
     strip_inert_spans,
 )
 
@@ -124,6 +125,16 @@ _REDIRECTION_RE: Final[re.Pattern[str]] = re.compile(
 # N141). A `cd` that is not the whole segment is left alone.
 _CD_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:cd|pushd)\s+(?:--\s+)?(\S+)\s*$")
 _MKDIR_WORD_RE: Final[re.Pattern[str]] = re.compile(rf"{_MKDIR_COMMAND}(?=\s|$)")
+
+
+# A pipe at the end of a line: the pipeline goes on, though a newline follows.
+_PIPE_AT_LINE_END: Final[re.Pattern[str]] = re.compile(r"\|[ \t]*\n\s*")
+# The output of a whole `{ …; }`, `( … )`, loop, `if` or `case` piped on.
+_PIPED_GROUP: Final[re.Pattern[str]] = re.compile(r"(?:[})]|\bdone|\bfi|\besac)\s*\|(?!\|)")
+# `grep`, `egrep`… as a command word, not the `--grep` option of `git log`.
+_GREP_COMMAND: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])[ef]?grep\b")
+#: What ends a statement. A single `|` does not: the pipeline is one statement.
+_STATEMENT_ENDS: Final[tuple[str, ...]] = ("&&", "||", ";", "\n")
 
 
 class PlanNumberHelperHandler(PreToolUseHandlerBase):
@@ -687,12 +698,31 @@ class PlanNumberHelperHandler(PreToolUseHandlerBase):
 
         # 5. ls on plan directory piped to grep with number patterns
         # This catches: ls CLAUDE/Plan/ | grep -E '^[0-9]+' or similar
-        if re.search(rf"ls\s+.*{re.escape(plan_dir)}", position_text) and "grep" in position_text:
-            # Check if grep is filtering for numbers (common pattern)
-            if re.search(r"grep.*['\"]?\^?\[?0-9\]?", command):
-                return True
+        return self._listing_filtered_for_numbers(command, plan_dir)
 
-        return False
+    @staticmethod
+    def _listing_filtered_for_numbers(command: str, plan_dir: str) -> bool:
+        """Whether one statement lists the plan directory and filters it with a number pattern.
+
+        Each statement is judged on its own (GitHub #1120): an ``ls`` of a scratch file, a
+        ``git show`` limited to the plan directory and a ``git log --grep`` with a digit
+        class have nothing to do with each other. The body of a group whose output is piped
+        on feeds that pipe, so such a command is judged whole.
+        """
+        command = _PIPE_AT_LINE_END.sub("| ", command)
+        if _PIPED_GROUP.search(command_position_view(command)):
+            statements = [command]
+        else:
+            statements = [
+                command[start:end] for start, end in split_unquoted_spans(command, _STATEMENT_ENDS)
+            ]
+        return any(
+            re.search(rf"ls\s+.*{re.escape(plan_dir)}", position) is not None
+            and _GREP_COMMAND.search(position) is not None
+            and re.search(r"grep.*['\"]?\^?\[?0-9\]?", statement) is not None
+            for statement in statements
+            for position in (command_position_view(statement),)
+        )
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Block broken command and provide correct next plan number.

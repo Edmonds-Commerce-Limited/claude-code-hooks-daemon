@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.dispatch_cancellation import is_dispatch_canc
 from claude_code_hooks_daemon.core.handler import WorkspaceScope
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_ttl import path_without_session_dir_name
 from claude_code_hooks_daemon.core.utils import split_heredocs
 from claude_code_hooks_daemon.remote_docs.provenance import (
     is_faithful_vendored_copy,
@@ -1823,8 +1824,14 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         body = self._get_content(hook_input)
         haystacks: list[_Haystack] = []
         if relative:
+            session_id = hook_input.get(HookInputField.SESSION_ID)
+            chosen = (
+                path_without_session_dir_name(relative, session_id)
+                if isinstance(session_id, str) and session_id
+                else relative
+            )
             haystacks.append(
-                _Haystack(subject=file_path, text=relative, location=_LOCATION_FILE_PATH)
+                _Haystack(subject=file_path, text=chosen, location=_LOCATION_FILE_PATH)
             )
         if body:
             faithful = (

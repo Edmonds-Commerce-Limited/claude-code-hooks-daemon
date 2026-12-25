@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBas
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import (
     is_spare_lock,
+    own_record_way_out,
     prune_sparing_other_side,
     release_spare_lock,
     unique_commit_reason,
@@ -256,10 +257,10 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
             )
         if unique is not None:
             logger.warning(
-                "worktree_remove: %s is left in place; %s. To recover, keep the work with "
-                "`git branch <name> <commit>` from inside it, then remove it once it is held",
+                "worktree_remove: %s is left in place; %s%s",
                 record.path,
                 unique,
+                own_record_way_out(record.path, unique),
             )
             return
         if is_spare_lock(record.lock_reason):

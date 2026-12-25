@@ -25,9 +25,10 @@ import os
 import shlex
 import shutil
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -36,12 +37,20 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
+from claude_code_hooks_daemon.core.conceded_removals import ConcededRemoval, conceded_removal_fn
 from claude_code_hooks_daemon.core.half_removed_worktree import (
     HalfRemoved,
     begin_removal,
     clear_removal_mark,
     find_half_removed,
     other_side_reason,
+)
+from claude_code_hooks_daemon.core.held_elsewhere import (
+    DAEMON_IGNORE_FILE,
+    UNTRACKED_CODE,
+    LooseFile,
+    clear_loose,
+    loose_files,
 )
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
@@ -52,6 +61,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     scratch_root_for,
     stamp_into_ttl_24h,
 )
+from claude_code_hooks_daemon.core.submodule_names import worktree_note
 from claude_code_hooks_daemon.core.worktree_judging import unstarted_refusal
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
@@ -72,6 +82,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
 )
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_TIMED_OUT,
@@ -93,9 +104,10 @@ QUIET_MINUTES: Final[int] = 60
 DEFAULT_WALK_BUDGET_SECONDS: Final[float] = 60.0
 #: The walk budget of the prompt-time dry count: a walk past it is simply not counted.
 COUNT_WALK_BUDGET_SECONDS: Final[float] = 5.0
+#: The budget of that count for all worktrees together: past it, it says what it found (#1142).
+COUNT_BUDGET_SECONDS: Final[float] = 20.0
 _DAY: Final[float] = 86400.0
 _SHORT: Final[int] = 12
-_UNTRACKED_CODE: Final[str] = "??"
 _IN_PROGRESS: Final[tuple[str, ...]] = (
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -231,6 +243,18 @@ def delete_tree(path: Path) -> None:
     shutil.rmtree(path)
 
 
+def _inside(
+    item: ClassifiedWorktree, linked: Sequence[ClassifiedWorktree]
+) -> list[ClassifiedWorktree]:
+    """The worktrees of ``linked`` whose directory lies inside the one of ``item``."""
+    path = item.record.path
+    return [
+        other
+        for other in linked
+        if other.record.path != path and path_is_relative_to(other.record.path, path)
+    ]
+
+
 @dataclass
 class _Walk:
     newest: float = 0.0
@@ -244,6 +268,14 @@ class _Judged:
     scratch: tuple[Path, ...]
     ignored: int
     unreadable_fds: int = 0
+    #: The recorded no-value removal that covers ``tip``; None when the tip is merged.
+    conceded: ConcededRemoval | None = None
+
+    def proof(self) -> str:
+        """What the tip rests on, as the lines of a reap name it."""
+        if self.conceded is None:
+            return f"tip {self.tip[:_SHORT]} merged"
+        return f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
 
 
 @dataclass(frozen=True)
@@ -274,8 +306,14 @@ class WholeReap:
         only: tuple[str, ...] = (),
         say: Callable[[str], None] = print,
         delete_branches: bool = True,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._say = say
+        self._clock = clock
+        #: Whether this run only says what it would do.
+        self._planning = False
+        #: When :meth:`count` stops judging; None in any other run.
+        self._count_until: float | None = None
         self._delete_branches = delete_branches
         #: Why the one fetch of :meth:`one` failed ("" when it worked); None before it.
         self._fetched: str | None = None
@@ -293,6 +331,8 @@ class WholeReap:
         self._main: Path | None = None
         #: The worktree being judged when its removal was cut off, else None.
         self._half: HalfRemoved | None = None
+        #: The loose files of the worktree being judged that a removal does not lose.
+        self._loose: tuple[LooseFile, ...] = ()
 
     # ---- git ----------------------------------------------------------------------------
 
@@ -332,6 +372,25 @@ class WholeReap:
                 print(f"worktree-reap: {busy}; nothing was changed")
                 return 1
             return self._run_locked()
+
+    def plan(self) -> int:
+        """Print what :meth:`run` would do with every selected worktree, and change none of it.
+
+        Each worktree passes the same checks, after the same fetch, so a KEEP line is the one the
+        run prints. No lock is taken and no pin expires. The exit code is the run's.
+        """
+        code, common_text = self._git(
+            self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        code_list, listing = self._git(self._repo, "worktree", "list", "--porcelain")
+        if code != 0 or code_list != 0 or not common_text.strip():
+            print("worktree-reap: the worktrees could not be listed")
+            return 1
+        self._common = Path(common_text.strip())
+        self._planning = True
+        kept = self._judge_and_print(self._classified(listing))
+        print(f"Nothing was changed. To do it: {whole_reap_command()}")
+        return kept
 
     @contextmanager
     def _reap_lock(self) -> Iterator[str | None]:
@@ -422,13 +481,17 @@ class WholeReap:
         if code != 0:
             print("worktree-reap: the worktrees could not be listed; nothing was changed")
             return 1
-        every = self._classified(listing)
+        return self._judge_and_print(self._classified(listing))
+
+    def _judge_and_print(self, every: list[ClassifiedWorktree]) -> int:
+        """One line for each selected worktree and the count; 1 when one of them is kept."""
         linked, ambiguous = self._selected(every)
         # The one fetch of the run, then the one read of the proof ref: every worktree is judged
         # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
         fetch_failure = self._fetch() or self._resolve_proof()
         kept = skipped = 0
-        for item in linked:
+        # One inside another goes first: the outer one is kept while it is there.
+        for item in sorted(linked, key=lambda each: len(_inside(each, linked))):
             kind, line = self._verdict(item, every, fetch_failure)
             print(line)
             kept += kind == "KEEP"
@@ -451,7 +514,10 @@ class WholeReap:
                 item for item in every if name in (item.record.path.name, str(item.record.path))
             ]
             if not found:
-                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                print(
+                    f"No agent worktree named {name!r}. Run without --only to list them."
+                    + worktree_note(self._repo, name)
+                )
             elif len(found) > 1:
                 ambiguous += 1
                 paths = ", ".join(str(item.record.path) for item in found)
@@ -463,12 +529,15 @@ class WholeReap:
                 picked += [item for item in found if item not in picked]
         return picked, ambiguous
 
-    def count(self) -> int:
+    def count(self, skip: Collection[Path] = ()) -> int:
         """How many worktrees a run would reap now: judged dry, nothing fetched, moved or removed.
 
         The prompt-time hygiene count. It takes no lock and expires no pin; a worktree whose
-        judging cannot finish is not counted.
+        judging cannot finish is not counted. Past :data:`COUNT_BUDGET_SECONDS` the rest are not
+        judged, so the answer is then a least number. A worktree in ``skip`` was judged by the
+        caller and is left out (GitHub #1155).
         """
+        self._count_until = self._clock() + COUNT_BUDGET_SECONDS
         code, common_text = self._git(
             self._repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
         )
@@ -477,8 +546,16 @@ class WholeReap:
             return 0
         self._common = Path(common_text.strip())
         every = self._classified(listing)
+        judge = [item for item in every if item.record.path not in skip]
         reapable = 0
-        for item in every:
+        for judged, item in enumerate(judge):
+            if self.walk_budget_seconds() <= 0:
+                logger.info(
+                    "the count of done worktrees stopped after %d of %d: its time is up",
+                    judged,
+                    len(judge),
+                )
+                break
             try:
                 self._refuse_by_side(item, self._name_of(item))
                 self._judge(item, every)
@@ -494,6 +571,13 @@ class WholeReap:
                 continue
             reapable += 1
         return reapable
+
+    def walk_budget_seconds(self) -> float:
+        """How long the walk of the next worktree may take: its own limit, within the count's."""
+        own = self._seams.walk_budget_seconds
+        if self._count_until is None:
+            return own
+        return min(own, self._count_until - self._clock())
 
     def _fetch(self) -> str | None:
         """None when the remote was fetched; else why no remote ref may be trusted."""
@@ -544,7 +628,11 @@ class WholeReap:
             self._refuse_by_side(item, name)
             if fetch_failure is not None:
                 raise _Refusal(fetch_failure)
-            if item.side is WorktreeSide.TRULY_GONE:
+            gone = item.side is WorktreeSide.TRULY_GONE
+            if self._planning:
+                planned = self._plan_gone(item) if gone else self._plan_one(item, linked)
+                return "WOULD REAP", f"WOULD REAP {name}: " + "; ".join(planned)
+            if gone:
                 return "REAPED", self._reap_gone(item, name)
             return "REAPED", self._reap(item, linked, name)
         except _Refusal as refusal:
@@ -579,6 +667,39 @@ class WholeReap:
         self._delete_judged(path, moved, ignored)
         return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
 
+    def _plan_one(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree]) -> list[str]:
+        """What :meth:`_reap` would do with a worktree that passes every check, in parts."""
+        path = item.record.path
+        judged = self._judge(item, linked)
+        parts = [judged.proof()]
+        if judged.scratch:
+            noun = "entry" if len(judged.scratch) == 1 else "entries"
+            parts.append(
+                f"{len(judged.scratch)} scratch {noun} would move to untracked/scratch/ttl-24h/"
+            )
+        noun = "file" if judged.ignored == 1 else "files"
+        parts.append(f"{judged.ignored} ignored {noun} would go with the worktree")
+        return parts + self._plan_pins(path, path)
+
+    def _plan_gone(self, item: ClassifiedWorktree) -> list[str]:
+        """What :meth:`_reap_gone` would do with a registration it accepts, in parts."""
+        admin, head, _remove = self._judge_gone(item)
+        parts = [f"directory gone; HEAD {head[:_SHORT]} merged", "its registration would go"]
+        return parts + self._plan_pins(admin, item.record.path, gone=True)
+
+    def _plan_pins(self, reads: Path, path: Path, *, gone: bool = False) -> list[str]:
+        """The commits the reap would pin first; with none, its last check for lone commits.
+
+        ``reads`` is where git reads the reflog. The last check comes after the pins, so with a
+        commit to pin only the run itself can make it.
+        """
+        tips = self._lone_tips(reads)
+        if not tips:
+            self._refuse_unpinned(path, gone=gone)
+            return []
+        named = ", ".join(f"commit {sha[:_SHORT]}" for sha in tips)
+        return [f"would pin {named} for {PIN_DAYS} days"]
+
     def _delete_judged(self, path: Path, moved: int, ignored: tuple[str, ...]) -> None:
         """Delete the judged worktree at ``path`` and its registration, or say how far it got.
 
@@ -599,7 +720,9 @@ class WholeReap:
                     waits=True,
                 ) from exc
             self._half = None
-        why = self._drop_worktree(path)
+        why = clear_loose(path, self._loose, ignored, partial(self._git, path))
+        if why is None:
+            why = self._drop_worktree(path)
         if why is None:
             return
         if not os.path.lexists(path):
@@ -637,6 +760,27 @@ class WholeReap:
         ``git worktree remove`` of this path alone drops it.
         """
         path = item.record.path
+        admin, head, remove = self._judge_gone(item)
+        pins = self._pin(admin, name)
+        self._refuse_unpinned(path, gone=True)
+        why = self._drop_worktree(path)
+        if why is not None:
+            raise _Refusal(
+                f"its directory is gone but its registration was not removed: {why}; {remove}"
+            )
+        parts = [
+            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
+            f"with {remove}",
+            f"proved against {self._proof_ref} {self._proof_sha}",
+        ]
+        if pins:
+            until = time.strftime("%Y-%m-%d", time.gmtime(self._seams.now_fn() + PIN_DAYS * _DAY))
+            parts.append(f"pinned {', '.join(pins)} until {until}")
+        return f"REAPED {name}: " + "; ".join(parts)
+
+    def _judge_gone(self, item: ClassifiedWorktree) -> tuple[Path, str, str]:
+        """``(admin entry, HEAD, command that drops it alone)`` of a gone worktree that landed."""
+        path = item.record.path
         remove = f"git worktree remove {shlex.quote(str(path))}"
         entries = self._admin_entries(path)
         if len(entries) != 1:
@@ -660,22 +804,7 @@ class WholeReap:
             )
         if code != 0:
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
-        pins = self._pin(admin, name)
-        self._refuse_unpinned(path, gone=True)
-        why = self._drop_worktree(path)
-        if why is not None:
-            raise _Refusal(
-                f"its directory is gone but its registration was not removed: {why}; {remove}"
-            )
-        parts = [
-            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
-            f"with {remove}",
-            f"proved against {self._proof_ref} {self._proof_sha}",
-        ]
-        if pins:
-            until = time.strftime("%Y-%m-%d", time.gmtime(self._seams.now_fn() + PIN_DAYS * _DAY))
-            parts.append(f"pinned {', '.join(pins)} until {until}")
-        return f"REAPED {name}: " + "; ".join(parts)
+        return admin, head, remove
 
     def _proof_line(
         self,
@@ -688,7 +817,7 @@ class WholeReap:
         finishing: bool,
     ) -> str:
         now = self._seams.now_fn()
-        parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        parts = [judged.proof()]
         if finishing:
             parts.append("an earlier removal of it had been cut off and is now finished")
         if moved:
@@ -706,7 +835,9 @@ class WholeReap:
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
-        note = self._delete_branch(branch, judged.tip) if self._delete_branches else None
+        # A branch whose tip is not merged is deleted by delete-branch alone.
+        deletes = self._delete_branches and judged.conceded is None
+        note = self._delete_branch(branch, judged.tip) if deletes else None
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
@@ -738,15 +869,13 @@ class WholeReap:
         if own is not None and path_is_relative_to(Path(os.path.realpath(own)), real_path):
             raise _Refusal("the calling session's own worktree")
         self._refuse_owned(item)
-        if any(
-            other.record.path != path and path_is_relative_to(other.record.path, path)
-            for other in linked
-        ):
-            raise _Refusal("a registered worktree inside it")
+        inside = [other for other in _inside(item, linked) if os.path.lexists(other.record.path)]
+        if inside:
+            raise _Refusal(f"a registered worktree inside it: {inside[0].record.path}")
         self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
-        self._refuse_unlanded(path, tip)
+        conceded = self._refuse_unlanded(path, tip, record.branch)
         ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
@@ -758,6 +887,7 @@ class WholeReap:
             scratch=scratch,
             ignored=sum(1 for name in ignored if not name.startswith(prefix)),
             unreadable_fds=unreadable,
+            conceded=conceded,
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -852,16 +982,35 @@ class WholeReap:
                 return entry.split("\t", 1)[1]
         return sorted(child.name for child in modules.iterdir())[0]
 
-    def _refuse_unlanded(self, path: Path, tip: str) -> None:
+    def _refuse_unlanded(self, path: Path, tip: str, branch: str | None) -> ConcededRemoval | None:
+        """Refuse a tip that is neither merged nor covered by a recorded no-value removal.
+
+        The removal that covers it is returned, None for a merged tip.
+        """
         target = self._proof_ref
         code, _ = self._git(path, "merge-base", "--is-ancestor", tip, self._proof_sha)
-        if code == 1:
-            raise _Refusal(f"its tip {tip[:_SHORT]} is not an ancestor of {target}")
-        if code != 0:
+        if code == 0:
+            return None
+        if code != 1:
             raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
+        prove = conceded_removal_fn(self._repo, self._branches, run_fn=self._seams.run_fn)
+        conceded = prove(tip, branch)
+        if conceded is not None:
+            return conceded
+        reason = f"its tip {tip[:_SHORT]} is not an ancestor of {target}"
+        if branch is not None:
+            reason += (
+                f"; if a vote found that the branch holds no value, run "
+                f"`hooks-daemon delete-branch {shlex.quote(branch)}` first"
+            )
+        raise _Refusal(reason)
 
     def _refuse_changes(self, path: Path) -> tuple[str, ...]:
-        """Refuse a worktree that holds work of its own; the names of its ignored files."""
+        """Refuse a worktree that holds work of its own; the names of its ignored files.
+
+        The loose files that lose nothing are left in ``_loose`` for the removal.
+        """
+        self._loose = ()
         if self._half is not None:
             reason, ignored = self._half.files_left(self._seams.run_fn)
             if reason is not None:
@@ -869,10 +1018,12 @@ class WholeReap:
             self._refuse_hidden_changes(path)
             return ignored
         status = self._git_ok(path, "status", "--porcelain=v1", "--untracked-files=normal")
-        for line in status.splitlines():
-            if line[:2] == _UNTRACKED_CODE:
-                raise _Refusal(f"untracked file: {line[3:]}")
-            raise _Refusal(f"uncommitted change: {line[3:]}")
+        work, self._loose = loose_files(
+            path, status.splitlines(), partial(self._git, path), self._proof_sha
+        )
+        if work is not None:
+            kind = "untracked file" if work[:2] == UNTRACKED_CODE else "uncommitted change"
+            raise _Refusal(f"{kind}: {work[3:]}")
         self._refuse_hidden_changes(path)
         return self._ignored_files(path)
 
@@ -941,14 +1092,15 @@ class WholeReap:
             ) from exc
         if mount is not None:
             raise _Refusal(f"a mount at or inside it: {mount}")
-        deadline = time.monotonic() + self._seams.walk_budget_seconds
+        budget = self.walk_budget_seconds()
+        deadline = time.monotonic() + budget
         walk = _Walk()
         scratch = path / _SCRATCH
         try:
             self._walk(path, path, scratch, self._seams.device_of_fn(path), deadline, walk)
         except _WalkBudgetSpent:
             raise _Refusal(
-                f"its walk did not finish in {self._seams.walk_budget_seconds:g}s, "
+                f"its walk did not finish in {budget:.3g}s, "
                 "so its quiet period and filesystem are unknown",
                 skipped=True,
             ) from None
@@ -981,10 +1133,9 @@ class WholeReap:
         with os.scandir(directory) as entries:
             for entry in entries:
                 child = Path(entry.path)
-                # Deleting a file touches its folder, so in a leftover only the files tell.
-                if self._half is None or not entry.is_dir(follow_symlinks=False):
-                    walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
                 relative = path_relative_to(child, root)
+                if self._tells_of_writing(relative, is_dir=entry.is_dir(follow_symlinks=False)):
+                    walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
                 if self._seams.device_of_fn(child) != root_device:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
                     raise _Refusal(f"{where} on another filesystem ({relative})")
@@ -996,6 +1147,18 @@ class WholeReap:
                     raise _Refusal(f"a nested repository: {relative}")
                 if entry.is_dir(follow_symlinks=False):
                     self._walk(root, child, scratch, root_device, deadline, walk)
+
+    def _tells_of_writing(self, relative: Path, *, is_dir: bool) -> bool:
+        """Whether the time of the entry at ``relative`` says when somebody last wrote here.
+
+        Deleting a file touches its folder, so in a leftover only the files tell. The folders
+        down to a session directory, and the ignore file beside them, are made by the daemon
+        when a session enters the worktree (#1073).
+        """
+        if is_dir:
+            made = relative == _SCRATCH.parent or path_is_relative_to(relative, _SCRATCH)
+            return self._half is None and not made
+        return relative.as_posix() != DAEMON_IGNORE_FILE
 
     def _scratch_entries(self, scratch: Path) -> tuple[Path, ...]:
         """Top-level scratch entries (a ttl folder's children stand for themselves)."""
@@ -1134,14 +1297,10 @@ class WholeReap:
         if lost is not None:
             raise _Refusal(lost)
 
-    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
-        """Pin the tips of the commits only the reflog holds; each pin with its commit.
-
-        One this worktree's name already pins (a reap that was refused later) keeps its ref, and
-        its days start again.
-        """
+    def _lone_tips(self, path: Path) -> list[str]:
+        """The commits only the reflog holds, less those another of them already reaches."""
         unreachable = self._unreachable_reflog_commits(path)
-        tips = [
+        return [
             sha
             for sha in unreachable
             if not any(
@@ -1149,6 +1308,14 @@ class WholeReap:
                 for other in unreachable
             )
         ]
+
+    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
+        """Pin the tips of the commits only the reflog holds; each pin with its commit.
+
+        One this worktree's name already pins (a reap that was refused later) keeps its ref, and
+        its days start again.
+        """
+        tips = self._lone_tips(path)
         if not tips:
             return ()
         ledger = self._read_ledger()
@@ -1184,11 +1351,13 @@ def run_whole_reap(
     base_branch: str,
     branches: BranchesConfig,
     only: tuple[str, ...] = (),
+    act: bool = True,
 ) -> int:
-    """Run the whole-worktree reap; the exit code is 1 when a worktree was kept."""
-    return WholeReap(
+    """Run the whole-worktree reap, or print its plan; 1 when a worktree was kept."""
+    reap = WholeReap(
         repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
-    ).run()
+    )
+    return reap.run() if act else reap.plan()
 
 
 def _log_line(line: str) -> None:
@@ -1254,7 +1423,12 @@ def _no_open_files() -> OpenFiles:
 
 
 def count_reapable(
-    repo_root: Path, config: BranchesConfig, *, now_fn: Callable[[], float] = time.time
+    repo_root: Path,
+    config: BranchesConfig,
+    *,
+    now_fn: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
+    skip: Collection[Path] = (),
 ) -> int:
     """How many done worktrees ``worktree-reap --reap --whole`` would reap now (a dry judging).
 
@@ -1275,5 +1449,5 @@ def count_reapable(
         open_files_fn=_no_open_files,
     )
     return WholeReap(
-        repo_root, seams, remote=config.remote, base_branch=base, branches=config
-    ).count()
+        repo_root, seams, remote=config.remote, base_branch=base, branches=config, clock=clock
+    ).count(skip)

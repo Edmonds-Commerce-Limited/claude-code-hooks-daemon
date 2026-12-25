@@ -105,9 +105,11 @@ def _vote(project: Path, store: RejectStore) -> None:
 
 
 @contextmanager
-def _process_in(path: Path) -> Iterator[int]:
-    """A running child whose working directory is ``path``; yields its pid for the block."""
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=path)
+def _process_in(path: Path, *words: str) -> Iterator[int]:
+    """A running child whose working directory is ``path``, with ``words`` on its command line."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", *words], cwd=path
+    )
     try:
         deadline = time.time() + 5
         while time.time() < deadline and not (Path("/proc") / str(child.pid) / "cwd").exists():
@@ -205,35 +207,36 @@ class TestVotedDeleteOfAHeldBranch:
         assert _exists(project)
         assert _head_branch(holder) == "feat"
 
-    def test_a_recorded_background_command_is_named_in_the_refusal(
-        self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize("pid", [None, 1], ids=["no pid", "a pid another process has now"])
+    def test_the_record_of_a_finished_background_command_holds_nothing(
+        self, project: Path, store: RejectStore, holder: Path, pid: int | None
     ) -> None:
         records = get_untracked_dir(project) / "background-processes.jsonl"
         records.parent.mkdir(parents=True, exist_ok=True)
-        records.write_text(
-            json.dumps({"command": f"gh run watch {holder}", "recorded_at": time.time()}) + "\n",
-            encoding="utf-8",
-        )
+        record: dict[str, object] = {
+            "command": f"make test -C {holder}",
+            "recorded_at": time.time(),
+        }
+        if pid is not None:
+            record |= {"pid": pid, "pid_start": 1}
+        records.write_text(json.dumps(record) + "\n", encoding="utf-8")
         _vote(project, store)
-        assert cmd_delete_branch(_args(project, dry_run=True)) == 1
-        err = capsys.readouterr().err
-        assert "a background command (gh) names it" in err
-        assert "run watch" not in err
+        assert cmd_delete_branch(_args(project)) == 0
+        assert not _exists(project)
 
-    def test_a_recorded_background_command_naming_the_holder_is_refused(
-        self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
+    def test_a_process_whose_command_line_names_the_holder_is_refused(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        records = get_untracked_dir(project) / "background-processes.jsonl"
-        records.parent.mkdir(parents=True, exist_ok=True)
-        records.write_text(
-            json.dumps({"command": f"make test -C {holder}", "recorded_at": time.time()}) + "\n",
-            encoding="utf-8",
-        )
         _vote(project, store)
-        assert cmd_delete_branch(_args(project)) == 1
+        with _process_in(project.parent, str(holder)) as pid:
+            assert cmd_delete_branch(_args(project)) == 1
         err = capsys.readouterr().err
-        assert str(holder) in err
-        assert "in use" in err
+        assert f"process {pid} " in err
+        assert "names it in its command line" in err
         assert _exists(project)
         assert _head_branch(holder) == "feat"
 
@@ -349,22 +352,15 @@ class TestUnreadableProcessesWarnInsteadOfRefusing:
         assert f"process {pid} " in capsys.readouterr().err
         assert _exists(project)
 
-    def test_an_unreadable_background_record_still_refuses(
-        self,
-        project: Path,
-        store: RejectStore,
-        holder: Path,
-        unreadable: int,
-        capsys: pytest.CaptureFixture[str],
+    def test_an_unreadable_background_record_file_does_not_refuse(
+        self, project: Path, store: RejectStore, holder: Path
     ) -> None:
         records = get_untracked_dir(project) / "background-processes.jsonl"
         records.parent.mkdir(parents=True, exist_ok=True)
         records.write_text("{not json\n", encoding="utf-8")
         _vote(project, store)
-        assert cmd_delete_branch(_args(project)) == 1
-        assert _exists(project)
-        assert _head_branch(holder) == "feat"
-        capsys.readouterr()
+        assert cmd_delete_branch(_args(project)) == 0
+        assert not _exists(project)
 
     def test_an_empty_process_map_still_refuses(
         self,

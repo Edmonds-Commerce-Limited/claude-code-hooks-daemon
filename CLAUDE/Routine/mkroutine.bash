@@ -37,6 +37,8 @@
 #   7. Advances the counter so the next routine reads counter + 1.
 
 set -euo pipefail
+# A git hook names its own repository in these, and they win over git -C.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 readonly COUNTER_KEY="hooksdaemon.latestRoutineNumber"
 readonly NUMBER_WIDTH=5

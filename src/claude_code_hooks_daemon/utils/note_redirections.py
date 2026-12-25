@@ -1,0 +1,69 @@
+"""Output redirections that write a note, which nothing in the command can run (GitHub #842).
+
+What ``echo`` prints into a file may be run later, so its quoted text is judged like a command.
+Text for a plain name with the ending of a text file is not, where every command of the text is
+one that runs no file and hands none on. The answer relaxes a guard: a command, a sign or a
+target that is not known here leaves every redirection as it is.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final
+
+from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
+
+#: Endings of files people read and nothing runs.
+_NOTE: Final = r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
+_TARGET: Final = re.compile(
+    rf"(?:(?P<bare>{_NOTE})|'(?P<single>{_NOTE})'|\"(?P<double>{_NOTE})\")(?=[\s;&|)]|$)"
+)
+#: The one text file that is a program: ``cmake`` runs it.
+_PROGRAM: Final = "cmakelists.txt"
+_OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
+_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
+#: Commands that run no file, whatever their words are.
+_HARMLESS: Final = frozenset({"cd", "date", "echo", "mkdir", "printf", "true"})
+_SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
+#: Unquoted, each may start a command the split does not see: a pipe or background job, a
+#: group or function, a read file, a comment whose quotes are none.
+_OTHER_SIGN: Final = re.compile(r"[|&(){}<#]")
+_COMPUTED: Final = re.compile(r"[$`]")
+
+
+def without_note_redirections(text: str) -> str:
+    """``text``, the whole command, offsets kept, with each redirection into a note blanked.
+
+    It comes back as it is unless every command in it is one of :data:`_HARMLESS`.
+    """
+    if ">" not in text:
+        return text
+    out = list(text)
+    for operator in _OPERATOR.finditer(mask_quoted(text, keep_double=False)):
+        target = _TARGET.match(text, operator.end())
+        if target is None:
+            continue
+        name = target.group(target.lastgroup or "bare").rsplit("/", 1)[-1]
+        if name.lower() != _PROGRAM:
+            out[operator.start() : target.end()] = " " * (target.end() - operator.start())
+    left = "".join(out)
+    return left if left != text and _runs_no_file(left) else text
+
+
+def _runs_no_file(text: str) -> bool:
+    """Whether every command of ``text`` is known, by its first word as written, to run none."""
+    if _COMPUTED.search(mask_quoted(text, keep_double=True)) is not None:
+        return False
+    signs = _DESCRIPTOR_COPY.sub("    ", mask_quoted(text, keep_double=False))
+    start = 0
+    for end, following in [
+        *(found.span() for found in _SEPARATOR.finditer(signs)),
+        (len(text),) * 2,
+    ]:
+        words = text[start:end].split(maxsplit=1)
+        if words and words[0] not in _HARMLESS:
+            return False
+        if _OTHER_SIGN.search(signs, start, end) is not None:
+            return False
+        start = following
+    return True

@@ -231,7 +231,7 @@ class TestWhatItSays:
         runner = HygieneRunner(
             sweep=lambda _repo, _config: HandoverRemoval(),
             record=lambda _repo: None,
-            reapable=lambda _repo, _config: 0,
+            reapable=lambda _repo, _config, _skip: 0,
             prune=lambda _repo: (),
             start=lambda job: job(),
             clock=lambda: next(ticks),

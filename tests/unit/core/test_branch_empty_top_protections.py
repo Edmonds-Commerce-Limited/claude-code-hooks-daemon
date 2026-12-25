@@ -51,7 +51,7 @@ def _start_with_an_empty_commit(repo: Path, name: str) -> None:
 
 def _sweep_offers(repo: Path, name: str) -> bool:
     report = branch_cleanup.clean_sweep(repo, _config(), dry_run=True)
-    return any(f"delete {name} " in command for command in report.commands)
+    return any(f"delete the branch {name} " in command for command in report.commands)
 
 
 def test_a_ledgered_empty_started_branch_is_not_offered_for_deletion(repo: Path) -> None:

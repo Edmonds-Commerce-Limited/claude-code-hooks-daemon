@@ -44,7 +44,7 @@ import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
@@ -195,8 +195,13 @@ from claude_code_hooks_daemon.utils.claude_plugins import resolve_enabled_plugin
 from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
+    whole_plan_command,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_checkouts import (
+    CheckoutUndecidableError,
+    enclosing_checkout,
+)
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     git_visible_ancestor_dirs,
@@ -298,7 +303,10 @@ _VERIFY_IMPORT_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECON
 
 
 def get_project_path(
-    override_path: Path | None = None, *, require_valid_config: bool = True
+    override_path: Path | None = None,
+    *,
+    require_valid_config: bool = True,
+    main_install_serves: bool = False,
 ) -> Path:
     """Detect project path from current working directory.
 
@@ -311,6 +319,8 @@ def get_project_path(
             the project root (``stop``, ``status``): a config that does not
             validate is then reported as a warning instead of ending the run.
             See :func:`_validate_installation`.
+        main_install_serves: True for a command that only writes documents: in a
+            linked worktree the daemon installed in the main checkout is enough.
 
     Returns:
         Path to project root directory
@@ -323,7 +333,11 @@ def get_project_path(
         if not (override_path / ".claude").is_dir():
             print(f"ERROR: No .claude directory at: {override_path}", file=sys.stderr)
             sys.exit(1)
-        return _validate_installation(override_path, require_valid_config=require_valid_config)
+        return _validate_installation(
+            override_path,
+            require_valid_config=require_valid_config,
+            main_install_serves=main_install_serves,
+        )
 
     current = Path.cwd()
 
@@ -341,10 +355,18 @@ def get_project_path(
             # broken one ran the daemon on an ENCLOSING repository's config and
             # reported that file's unrelated errors (Plan 00466 N24 review 2 P2).
             if (claude_dir / DaemonPath.CONFIG_FILE).is_file():
-                return _validate_installation(current, require_valid_config=require_valid_config)
+                return _validate_installation(
+                    current,
+                    require_valid_config=require_valid_config,
+                    main_install_serves=main_install_serves,
+                )
             # Validate installation based on config
             try:
-                return _validate_installation(current, require_valid_config=require_valid_config)
+                return _validate_installation(
+                    current,
+                    require_valid_config=require_valid_config,
+                    main_install_serves=main_install_serves,
+                )
             except SystemExit as exit_signal:
                 log_and_continue(
                     logger,
@@ -418,13 +440,38 @@ def resolve_tree_root(args: argparse.Namespace) -> Path | None:
 _FIX_THE_CONFIG = "Fix the configuration file and try again."
 
 
-def _validate_installation(project_root: Path, *, require_valid_config: bool = True) -> Path:
+def _installed_in_the_main_checkout(project_root: Path) -> bool:
+    """Whether ``project_root`` is in a linked worktree whose main checkout has the daemon.
+
+    The project may be a subfolder of the repository; it is then the same one there.
+    """
+    try:
+        checkout = enclosing_checkout(project_root)
+    except CheckoutUndecidableError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a git marker that cannot be read proves no main checkout, so the project "
+            "counts as not installed",
+            level=logging.DEBUG,
+        )
+        return False
+    if checkout is None or not checkout.linked:
+        return False
+    main = checkout.common_dir.parent / path_relative_to(project_root.resolve(), checkout.root)
+    return (main / ".claude" / "hooks-daemon").is_dir()
+
+
+def _validate_installation(
+    project_root: Path, *, require_valid_config: bool = True, main_install_serves: bool = False
+) -> Path:
     """Validate hooks daemon installation at project root.
 
     Checks:
     1. No nested installation detected
     2. Not the hooks-daemon repo without self_install_mode
-    3. .claude/hooks-daemon/ directory exists unless in self_install_mode
+    3. .claude/hooks-daemon/ directory exists unless in self_install_mode; with
+       ``main_install_serves`` the main checkout's counts for a linked worktree
 
     A config that cannot be loaded and validated ends the run, unless
     ``require_valid_config`` is False. That is for ``stop`` and ``status``,
@@ -439,6 +486,7 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     Args:
         project_root: Path to project root with .claude directory
         require_valid_config: End the run on a config that does not validate.
+        main_install_serves: See :func:`get_project_path`.
 
     Returns:
         project_root if valid
@@ -518,7 +566,9 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     # In normal install mode, verify hooks-daemon directory exists
     if not self_install:
         hooks_daemon_dir = claude_dir / "hooks-daemon"
-        if not hooks_daemon_dir.is_dir():
+        if not hooks_daemon_dir.is_dir() and not (
+            main_install_serves and _installed_in_the_main_checkout(project_root)
+        ):
             print(
                 f"ERROR: hooks-daemon not installed at: {project_root}\n"
                 f"Expected directory: {hooks_daemon_dir}\n"
@@ -1718,6 +1768,28 @@ def _print_degraded_config_block(health: dict[str, Any] | None) -> None:
             print(f"  - {skip.get('event')}: {skip.get('reason')}")
 
 
+def _loaded_version_line(health: dict[str, Any] | None) -> str:
+    """The version the running daemon loaded, against the installed one (GitHub #1085).
+
+    ``health`` is the daemon's own answer. One that names no version is older than the
+    question, or did not answer: that is said, never read as a match.
+    """
+    from claude_code_hooks_daemon.version import __version__
+
+    loaded = None if health is None else health.get("version")
+    if loaded == __version__:
+        return f"Version: v{__version__}"
+    known = (
+        f"the running daemon has loaded version v{loaded}, but"
+        if isinstance(loaded, str)
+        else "the version the running daemon has loaded is unknown (it did not name one);"
+    )
+    return (
+        f"WARNING: {known} v{__version__} is installed. Load the installed version with: "
+        f"{daemon_cli_command('restart')}"
+    )
+
+
 def _print_install_stamp_line() -> None:
     """Name a guarded branch install (Plan 00291); silent for a release install.
 
@@ -1862,7 +1934,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Check socket exists
     socket_exists = socket_path.exists()
 
+    health = _query_daemon_health(socket_path, pid)
     print("Daemon: RUNNING")
+    print(_loaded_version_line(health))
     print(f"PID: {pid}")
     print(memory_status_line(pid))
     for line in _rss_ceiling_status_lines(project_path):
@@ -1902,7 +1976,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Config-validation degraded mode (Plan 00304). Surfaced for visibility;
     # the exit code stays liveness-based, same rationale as project-handler
     # health below — `health` is the command that returns non-zero on degrade.
-    _print_degraded_config_block(_query_daemon_health(socket_path, pid))
+    _print_degraded_config_block(health)
 
     # Project-handler protection signal (Plan 00143). Surfaced for visibility;
     # the exit code stays liveness-based so existing "status == RUNNING" checks
@@ -4778,7 +4852,9 @@ def cmd_generate_docs(args: argparse.Namespace) -> int:
     """
     try:
         # Get project path
-        project_path = get_project_path(getattr(args, "project_root", None))
+        project_path = get_project_path(
+            getattr(args, "project_root", None), main_install_serves=True
+        )
     except SystemExit:
         return 1
 
@@ -4954,7 +5030,9 @@ def cmd_regenerate_docs(args: argparse.Namespace) -> int:
         0 if both artifacts regenerated successfully, 1 otherwise.
     """
     try:
-        refusal = _regenerate_docs_refusal(get_project_path(getattr(args, "project_root", None)))
+        refusal = _regenerate_docs_refusal(
+            get_project_path(getattr(args, "project_root", None), main_install_serves=True)
+        )
     except SystemExit:
         return 1
     except (OSError, ValueError) as e:
@@ -4973,7 +5051,9 @@ def cmd_regenerate_docs(args: argparse.Namespace) -> int:
     # Step 2: the CLAUDE.md <hooksdaemon> block. Building + initialising a controller
     # runs the injector against the live handler set (identical to daemon startup).
     try:
-        project_path = get_project_path(getattr(args, "project_root", None))
+        project_path = get_project_path(
+            getattr(args, "project_root", None), main_install_serves=True
+        )
     except SystemExit:
         return 1
 
@@ -7621,6 +7701,8 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     lines = branch_cleanup.render(report)
     for line in lines or ["Nothing to clean: no merged local branch."]:
         print(line)
+    if not apply:
+        print(f"This lists branches. Done worktrees: {whole_plan_command()}")
     return 0
 
 
@@ -11620,6 +11702,26 @@ def _registered_worktree(git: "RunGit", repo_root: Path, name: str) -> "Worktree
     return None
 
 
+def _linked_worktrees(git: "RunGit", repo_root: Path) -> list[Path]:
+    """Every linked worktree git lists; none when the listing cannot be read."""
+    listing = git(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return []
+    return [record.path for record in parse_worktree_porcelain(listing.stdout)[1:]]
+
+
+def _unjudged_worktree_lines(linked: list[Path], judged: Collection[Path]) -> list[str]:
+    """A line for each of ``linked`` that is not in ``judged``, then the count (GitHub #1099)."""
+    from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+
+    roots = ", ".join(WORKTREE_DIR_PATTERNS)
+    skipped = [path for path in linked if path not in judged]
+    return [
+        *(f"SKIPPED {path}: not an agent worktree in {roots}, so not judged" for path in skipped),
+        f"judged {len(linked) - len(skipped)} of {len(linked)} listed; {len(skipped)} skipped",
+    ]
+
+
 def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
     """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
     from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
@@ -11728,20 +11830,24 @@ def cmd_worktree_reap(
         return 2
     # The base is the proof a deletion is measured against, so the caller does not
     # choose it: only the default or a declared integration line may be named.
-    if base_branch != resolved_default and (
-        branch_cleanup.validated_proof_target(repo_root, reap_config, resolved_default, base_branch)
-        is None
-    ):
-        print(
-            f"ERROR: --base-branch {base_branch} is not the default branch or a "
-            "declared integration line, so it cannot prove a deletion safe",
-            file=sys.stderr,
+    line_name = base_branch
+    if base_branch != resolved_default:
+        matched = branch_cleanup.validated_proof_target(
+            repo_root, reap_config, resolved_default, base_branch
         )
-        return 2
-    if getattr(args, "whole", False):
-        if not getattr(args, "reap", False):
-            print("ERROR: --whole acts only with --reap", file=sys.stderr)
+        if matched is None:
+            print(
+                f"ERROR: --base-branch {base_branch} is not the default branch or a "
+                "declared integration line, so it cannot prove a deletion safe",
+                file=sys.stderr,
+            )
             return 2
+        remote_prefix = f"refs/remotes/{reap_config.remote}/"
+        if matched.startswith(remote_prefix):
+            # Only the remote has it: git reads it as <remote>/<line>, the whole reap as <line>.
+            line_name = matched.removeprefix(remote_prefix)
+            base_branch = f"{reap_config.remote}/{line_name}"
+    if getattr(args, "whole", False):
         from claude_code_hooks_daemon.core.whole_worktree_reap import (
             DEFAULT_WALK_BUDGET_SECONDS,
             WholeReapSeams,
@@ -11771,9 +11877,10 @@ def cmd_worktree_reap(
                 ),
             ),
             remote=reap_config.remote,
-            base_branch=base_branch,
+            base_branch=line_name,
             branches=reap_config,
             only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
+            act=bool(getattr(args, "reap", False)),
         )
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
@@ -11781,7 +11888,9 @@ def cmd_worktree_reap(
     # One reading of the remote's heads serves the counts, every landed proof and every
     # branch delete of the run, so each is judged on the same view of the remote.
     live_reads = LiveReads(repo_root)
-    proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
+    # A named line adds a proof; the default stays one (GitHub #1106).
+    default_base = proof_base_ref(repo_root, resolved_default, remote=reap_config.remote)
+    proof_targets = tuple(dict.fromkeys((proof_base, base_branch, default_base, resolved_default)))
     landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     # #696: a recorded no-value removal whose judged tip covers HEAD is a proof too.
@@ -11824,7 +11933,16 @@ def cmd_worktree_reap(
             only=targets,
         )
 
+    linked = [] if only else _linked_worktrees(git, repo_root)
+    if linked:
+        # Printed before the slow reads: a run that is cut short never looks complete.
+        print(
+            f"{len(linked)} linked {'worktree' if len(linked) == 1 else 'worktrees'} listed. The list below is complete only when its "
+            'last line begins with "judged".',
+            flush=True,
+        )
     states = collect(only)
+    unjudged = _unjudged_worktree_lines(linked, {state.path for state in states}) if linked else []
     # Plan 00352: a branch whose worktree has already gone is invisible to the
     # worktree collector, so it is reported here — the moment a human needs to
     # know is the moment they finish reaping its siblings. `--only` names a
@@ -11852,7 +11970,7 @@ def cmd_worktree_reap(
             f"`{branch_cleanup.sweep_clean_command()}`"
         )
     if not states and not orphans and not only:
-        print("No agent worktrees found.")
+        print("\n".join(["No agent worktrees found.", *unjudged]))
         return 0
 
     unmatched = 0
@@ -11869,7 +11987,12 @@ def cmd_worktree_reap(
                     unmatched += 1
                     outside = _registered_worktree(git, repo_root, name)
                     if outside is None:
-                        print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                        from claude_code_hooks_daemon.core.submodule_names import worktree_note
+
+                        print(
+                            f"No agent worktree named {name!r}. Run without --only to list them."
+                            + worktree_note(repo_root, name)
+                        )
                     else:
                         print(_outside_roots_message(name, outside))
                 case (hit,):
@@ -11956,7 +12079,7 @@ def cmd_worktree_reap(
             state, verdict = again
         if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
-            print(f"KEEP    {verdict.line(state.name)}")
+            print(f"KEEP    {verdict.line(state.name)}", flush=True)
             continue
         # What the verdict rests on, read now and compared again at the removal.
         proof = read_proof(state.path, run_fn=git) if reap else None
@@ -11994,12 +12117,12 @@ def cmd_worktree_reap(
         )
         if outcome.blocked:
             refused += 1
-            print(f"KEEP    {outcome.detail}")
+            print(f"KEEP    {outcome.detail}", flush=True)
             continue
         # Under `--reap` an unremoved worktree means git refused or failed, which
         # is not a dry run: nothing about the run was hypothetical.
         label = "REAPED " if outcome.removed else ("FAILED " if reap else "DRY-RUN")
-        print(f"{label} {outcome.detail}")
+        print(f"{label} {outcome.detail}", flush=True)
 
     unmerged = 0
     for branch in orphans:
@@ -12059,6 +12182,8 @@ def cmd_worktree_reap(
             f"{len(orphans)} branch(es) have no worktree at all. "
             "Re-run with --reap-branches to delete the merged ones."
         )
+    for line in unjudged:
+        print(line)
     return 1 if refused or unmerged or unmatched else 0
 
 
@@ -15247,7 +15372,8 @@ def build_parser() -> argparse.ArgumentParser:
             "renamed into the main checkout's untracked/scratch/ttl-24h and the rest of "
             "its ignored files are removed with it, counted and never named. Commits only "
             "the worktree's reflog held are pinned under refs/reaped/<name>/<n>; a pin "
-            "expires 14 days after the reap and is cleared only at the start of a --whole run"
+            "expires 14 days after the reap and is cleared only at the start of a --whole run. "
+            "Without --reap: list what would go, stay, move and be pinned, and change nothing"
         ),
     )
     parser_worktree_reap.add_argument(

@@ -27,9 +27,11 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.branch_cleanup import (
     preview_paths,
     split_check_failures,
+    whole_way_out,
     worktree_blocker_groups,
 )
 from claude_code_hooks_daemon.core.branch_rescue import landing_targets
+from claude_code_hooks_daemon.core.command_dropped_refs import dropped_refs
 from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
@@ -631,8 +633,8 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "(`untracked/scratch/` never does) or is a `worktree_create` copy-mode seeded file "
     "byte-identical to its source in the main checkout (a copy that differs, or whose "
     "source is gone, blocks and is named as differing from its source), and the HEAD is held by a branch, tag "
-    "or remote-tracking ref (a tag deleted earlier in the same command still counts as a "
-    "holder: delete it in a command of its own), and so is every commit its "
+    "or remote-tracking ref (one the same command deletes or moves does not count), and "
+    "so is every commit its "
     "reflog names, unless that commit's change has landed or a recorded no-value vote covers "
     "it.\n\n"
     "To proceed: commit or push the work on the lane's branch, move each listed path to a "
@@ -1000,7 +1002,10 @@ class _ForceRemovalJudge:
         self._stale: dict[Path, frozenset[str]] = {}
 
     def _not_holders(self, directory: Path) -> frozenset[str]:
-        """The remote-tracking refs under ``directory`` not at their remote's live tip.
+        """The refs under ``directory`` that hold nothing once this command has run.
+
+        The ones the command itself deletes or moves (GitHub #1121), and the
+        remote-tracking refs not at their remote's live tip.
 
         A tracking ref as last fetched is a memory of the remote: a later pruning fetch
         deletes one the remote has dropped, and whatever only it held. An unread remote
@@ -1013,8 +1018,24 @@ class _ForceRemovalJudge:
             stale = stale_tracking_refs(directory, Timeout.GIT_CONTEXT, self._live_reads(directory))
             if isinstance(stale, str):
                 raise _Unverifiable(f"what holds commits in {directory} could not be read: {stale}")
-            self._stale[directory] = frozenset(stale)
+            self._stale[directory] = frozenset(stale) | self._dropped(directory)
         return self._stale[directory]
+
+    def _dropped(self, directory: Path) -> frozenset[str]:
+        """The full names of the refs of ``directory`` this command deletes or moves.
+
+        Raises:
+            _Unverifiable: When the refs cannot be listed.
+        """
+        dropped = dropped_refs(self._command)
+        if not dropped:
+            return frozenset()
+        listed = run_git(
+            directory, "for-each-ref", "--format=%(refname)", timeout=Timeout.GIT_CONTEXT
+        )
+        if listed.returncode != 0:
+            raise _Unverifiable(f"the refs of {directory} could not be listed")
+        return frozenset(ref for ref in listed.stdout.split() if dropped.drops(ref))
 
     def _delete_first_advice(self) -> str:
         """Tell the agent to delete ignored blockers on their own, since judging precedes running."""
@@ -1121,7 +1142,7 @@ class _ForceRemovalJudge:
         if lost:
             self._worktree_losses.append(
                 f"worktree `{path}` holds {len(lost)} path(s) the removal would lose: "
-                f"{preview_paths(lost)}"
+                f"{preview_paths(lost)}" + ("" if unchecked else f"; {whole_way_out(path)}")
             )
         # A check that timed out is refused too (an unread tree may hide work), but it
         # is named as a check, never counted as a lost path (GitHub #405).
@@ -1182,6 +1203,7 @@ class _ForceRemovalJudge:
             live_heads_fn=self._live_reads(record.directory),
             covered_fn=lambda sha: sha in saved or conceded(sha, record.branch) is not None,
             landed_on=landing_targets(record.directory, self._branches) or (),
+            dropped=sorted(self._dropped(record.directory)),
         )
 
     def _live_reads(self, directory: Path) -> LiveReads:
@@ -1192,8 +1214,9 @@ class _ForceRemovalJudge:
         """Move every held tip no surviving ref contains onto ``_unheld``."""
         for held in self._held.values():
             tips = [h.tip for h in held if h.tip is not None]
-            # Every typed local delete is refused before this runs, so the only refs that do
-            # not hold are the tracking refs the live remote does not confirm.
+            # Every typed local branch delete is refused before this runs, so the refs that do
+            # not hold are the tracking refs the live remote does not confirm and the ones
+            # this command drops.
             not_holders = self._not_holders(held[0].directory)
             try:
                 stranded = uncontained_tips(held[0].directory, tips, not_holders, self._namespaces)
@@ -1692,6 +1715,11 @@ def _checkout_command_loss(command: str, cwd: Path, generated: Sequence[str] = (
     """
     steps = simple_commands(command)
     if len(steps) != 1:
+        for other in steps:
+            if other.git is not None and other.git.subcommand == _CHECKOUT:
+                problem = _switch_reading_problem(other.git, cwd)
+                if problem is not None:
+                    return problem
         return "the command runs more than the one `git checkout`"
     step = steps[0]
     if step.git is None or step.git.subcommand != _CHECKOUT:
@@ -1795,8 +1823,9 @@ _OPERATION_STATE_NAMES: Final[tuple[str, ...]] = (
     "rebase-merge",
     "rebase-apply",
 )
-# Attributes and settings that change the bytes a checkout writes for a path. Any of them
-# set means the conflict text cannot be reproduced from the index stages alone.
+# Attributes and settings that can change the bytes a checkout writes for a path. One set
+# to any but a harmless value means the conflict text cannot be reproduced from the index
+# stages alone.
 _CONTENT_ATTRIBUTES: Final[tuple[str, ...]] = (
     "merge",
     "conflict-marker-size",
@@ -1807,6 +1836,13 @@ _CONTENT_ATTRIBUTES: Final[tuple[str, ...]] = (
     "working-tree-encoding",
 )
 _ATTRIBUTE_UNSPECIFIED: Final[str] = "unspecified"
+# The attribute values that leave the bytes a checkout writes alone. `text` only names
+# what is converted on add; `eol=lf` writes the stored bytes (GitHub #1115). Where a
+# platform or setting does convert, the byte comparison that follows refuses.
+_HARMLESS_ATTRIBUTE_VALUES: Final[dict[str, frozenset[str]]] = {
+    "text": frozenset({"set", "unset", "auto"}),
+    "eol": frozenset({"lf"}),
+}
 # Each setting maps to the values that leave the written bytes alone. `core.autocrlf=input`
 # converts only on add, never on checkout, so it cannot change what a checkout writes.
 _CONVERSION_SETTINGS: Final[dict[str, frozenset[str]]] = {
@@ -1907,8 +1943,10 @@ def _conversion_problem(directory: Path, name: str) -> str | None:
     fields = attributes.stdout.split(_RECORD_SEPARATOR)
     if attributes.returncode != 0 or len(fields) != len(_CONTENT_ATTRIBUTES) * 3 + 1:
         return f"git could not read the attributes of `{name}`"
-    for value in fields[2:-1:3]:
-        if value != _ATTRIBUTE_UNSPECIFIED:
+    for attribute, value in zip(fields[1:-1:3], fields[2:-1:3], strict=True):
+        if value != _ATTRIBUTE_UNSPECIFIED and value not in _HARMLESS_ATTRIBUTE_VALUES.get(
+            attribute, frozenset()
+        ):
             return f"`{name}` has a merge or conversion attribute this proof cannot reproduce"
     return None
 
@@ -2362,6 +2400,12 @@ _UNPATTERNED_RULES: Final[dict[str, str]] = {
 }
 
 
+#: The words of a checkout that names nothing. Not `-b`/`-B`: they take a branch name.
+_NAMELESS_CHECKOUT_WORDS: Final[frozenset[str]] = frozenset(
+    {"-q", "--quiet", "--detach", "--progress", "--no-progress"}
+)
+
+
 def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
     """The operands of a ``git checkout`` that may be a branch switch, else None.
 
@@ -2394,6 +2438,14 @@ def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
                 if letter not in _SWITCH_SHORT_LETTERS:
                     return None
     return tuple(operands)
+
+
+def _names_nothing(run: GitInvocation) -> bool:
+    """Whether the ``git checkout`` ``run`` names no commit, branch or path (GitHub #1074).
+
+    Git then writes no file, so what an earlier statement changed cannot make it a restore.
+    """
+    return all(word in _NAMELESS_CHECKOUT_WORDS for word in run.arguments)
 
 
 def _may_change_what_a_switch_reads(step: SimpleCommand) -> bool:
@@ -3968,7 +4020,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                     if fed and _restores_worktree(run.arguments):
                         found.add(rule)
                     continue
-                if fed or is_stale:
+                if fed or (is_stale and not _names_nothing(run)):
                     found.add(rule)
                     continue
                 readings += 1

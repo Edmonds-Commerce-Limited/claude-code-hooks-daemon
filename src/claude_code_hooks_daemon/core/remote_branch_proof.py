@@ -507,9 +507,10 @@ def _merged_tracking_tips(
                     )
                     del tips[name]
                     continue
-                evidence[name] = TIER_MERGED
+                # Not TIER_MERGED: the holder has the content, not the tip (GitHub #1156).
+                evidence[name] = decision.proof_detail()
                 anchors[name] = dict(decision.holder_anchors)
-                logger.info("remote branch proof: %s", decision.proof_detail())
+                logger.info("remote branch proof: %s", evidence[name])
                 continue
             if not decision.allowed or decision.holder is None or decision.holder_tip is None:
                 problems[name] = decision.refusal or f"`{name}` is not proven deletable"

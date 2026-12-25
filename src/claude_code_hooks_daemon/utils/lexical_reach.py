@@ -13,7 +13,7 @@ Only a command that reads its operands is judged, and only the way it reads them
   only when it recurses; ``rg`` always recurses, from the working directory when
   given no path;
 - an archiver or copier reads a directory when it recurses (``tar`` always);
-- a script or program run reads every operand, a directory included (GitHub #911),
+- a script or program run reads every bare operand, a directory included (GitHub #911),
   only for a guard whose full evaluation reads them (``program_operands``);
 - ``find`` reads the trees under its starting points only when an ``-exec`` family
   action runs a file reader or searcher (GitHub #996).
@@ -39,7 +39,10 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.linear_shlex import split as shell_split
 from claude_code_hooks_daemon.utils.protected_file_index import ExemptHook, ProtectedFileIndex
-from claude_code_hooks_daemon.utils.recursive_search import runs_a_program
+from claude_code_hooks_daemon.utils.recursive_search import (
+    program_operands_and_values,
+    runs_a_program,
+)
 from claude_code_hooks_daemon.utils.resolution_failure import ResolutionFailedError
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
 from claude_code_hooks_daemon.utils.simple_commands import (
@@ -324,8 +327,9 @@ def _segment_reach(
     if reads is None and runs_a_program(words):
         if not program_operands:
             return None, cwd
-        positional = tuple(word for word in operands if not word.startswith(_OPTION_PREFIX))
-        reads = _Reads(positional, directories=True, working_directory=False)
+        # A long option's value is a doubt, not a read (GitHub #1082).
+        positional, _values = program_operands_and_values(list(operands))
+        reads = _Reads(tuple(positional), directories=True, working_directory=False)
     if reads is None:
         return None, cwd
     candidates = [word for word in reads.paths if _placeable(word)]

@@ -400,6 +400,11 @@ def whole_reap_command(name: str | None = None) -> str:
     return daemon_cli_command_for_docs("worktree-reap", "--reap", "--whole", *only)
 
 
+def whole_plan_command() -> str:
+    """The command that lists what :func:`whole_reap_command` would reap, and changes nothing."""
+    return daemon_cli_command_for_docs("worktree-reap", "--whole")
+
+
 def daemon_cli_command_for_docs(*args: str) -> str:
     """Return a daemon-CLI invocation safe to write into a TRACKED file.
 

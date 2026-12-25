@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
+from claude_code_hooks_daemon.utils.python_text_globs import groups_are_code, literal_glob_offsets
 
 _FIXTURES = Path(__file__).parents[2] / "fixtures" / "python_text_globs"
 #: One program a line, each of which may expand, run or write the text it holds.
@@ -38,6 +38,28 @@ def test_a_program_that_only_computes_and_prints_has_no_glob(program: str) -> No
 @pytest.mark.parametrize("program", _ACTIVE)
 def test_the_text_of_a_program_that_globs_runs_or_writes_is_kept(program: str) -> None:
     assert "*" in _left(f"python3 - <<'E'\n{program}\nE\n")
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [
+        ("print(100*(d[1]))", True),
+        ("f(*(a, b)); x = 2+(1)", True),
+        ("print(f'{100*(d[1]):.1f} %')", True),
+        ("print('*(a|b)')", False),
+        ("print(b'*(a|b)')", False),
+        ("print(f'*(a|{b})')", False),
+        ("print(1)  # *(a|b)", False),
+        ("cat -n *(a|b).txt x", False),
+        ("print(*(a|b)", False),
+        ("ls d*", False),
+        ("import json\nprint('all ok?', 100*(d[1]))", True),
+        ("import glob\nprint(glob.glob('d*'), 100*(d[1]))", False),
+        ("open('a.sh', 'w').write('cat d*' + 2*(b))", False),
+    ],
+)
+def test_a_group_opener_is_code_only_outside_every_text(program: str, code: bool) -> None:
+    assert groups_are_code(program) is code
 
 
 def test_the_code_of_a_program_that_writes_has_no_glob() -> None:

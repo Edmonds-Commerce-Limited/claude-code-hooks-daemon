@@ -1,10 +1,11 @@
 """Tests for Kotlin comment strategy."""
 
+from claude_code_hooks_daemon.strategies.comments.extractor import extract_comment_spans
 from claude_code_hooks_daemon.strategies.comments.kotlin_strategy import (
     KotlinCommentStrategy,
 )
 from claude_code_hooks_daemon.strategies.comments.protocol import CommentStrategy
-from claude_code_hooks_daemon.strategies.comments.syntax import SLASH_DOC_SYNTAX
+from claude_code_hooks_daemon.strategies.comments.syntax import KOTLIN_SYNTAX
 
 
 def test_implements_protocol() -> None:
@@ -19,8 +20,15 @@ def test_extensions() -> None:
     assert KotlinCommentStrategy().extensions == (".kt", ".kts")
 
 
-def test_syntax_is_slash_doc_syntax() -> None:
-    assert KotlinCommentStrategy().syntax is SLASH_DOC_SYNTAX
+def test_syntax_is_kotlin_syntax() -> None:
+    assert KotlinCommentStrategy().syntax is KOTLIN_SYNTAX
+
+
+def test_a_backslash_ends_a_raw_string() -> None:
+    """A raw string has no escapes, so its closing quotes close it."""
+    source = 'val a = """C:\\dir\\"""\nval b = 1 // a comment\nval c = """d"""\n'
+    spans = extract_comment_spans(source, KotlinCommentStrategy().syntax)
+    assert [span.text for span in spans] == ["// a comment"]
 
 
 def test_skip_directories_nonempty() -> None:

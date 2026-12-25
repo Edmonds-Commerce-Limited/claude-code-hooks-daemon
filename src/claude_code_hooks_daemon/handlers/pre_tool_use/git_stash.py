@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.command_evasion import GIT_INVOCATION, remove_word_quoting
 from claude_code_hooks_daemon.utils.command_position import command_position_argument_segments
+from claude_code_hooks_daemon.utils.message_sink import only_posts_literal_text
 
 # Shared teaching content for the (only) deny path — preserves the deny-mode
 # block message verbatim (Plan 00116, Task 3.2).
@@ -35,20 +36,20 @@ _RULE_VERBOSE = (
 # Recovery/query operations are allowed unconditionally: pop, apply, list, show
 # retrieve stashed work. drop/clear are blocked by DestructiveGitHandler.
 # `--help` and `-h` print the usage and stash nothing.
-_RECOVERY_PATTERN = re.compile(
-    GIT_INVOCATION + r"stash\s+(?:pop|apply|list|show|--help|-h)(?!\S)", re.IGNORECASE
-)
+# The word ends where the shell ends it: at a blank, an operator, a closing bracket or a
+# backtick, so `$(git stash list)` is the listing (GitHub #1114).
+_RECOVERY_WORD = r"\s+(?:pop|apply|list|show|--help|-h)(?![^\s()`;|&<>])"
+
+# Every `git stash` is judged on its own words, so a listing in the same segment
+# (`git stash push -m "$(git stash list)"`) exempts nothing beside itself.
 _CREATION_PATTERN = re.compile(
-    GIT_INVOCATION + r"stash(?:\s+(?:push|save))?(?=\W|$)", re.IGNORECASE
+    GIT_INVOCATION + rf"stash(?!{_RECOVERY_WORD})(?=\W|$)", re.IGNORECASE
 )
 
 
 def _creates_a_stash(segment: str) -> bool:
     """Whether ONE command segment is a `git stash` that creates a stash."""
-    words = remove_word_quoting(segment)
-    if _RECOVERY_PATTERN.search(words):
-        return False
-    return _CREATION_PATTERN.search(words) is not None
+    return _CREATION_PATTERN.search(remove_word_quoting(segment)) is not None
 
 
 class GitStashHandler(PreToolUseHandlerBase):
@@ -112,7 +113,10 @@ class GitStashHandler(PreToolUseHandlerBase):
         # or of `awk` is data for that command and is blanked first.
         #
         # A message piped to a bare teamchat message verb is posted, never run
-        # (Plan 00651 P1, GitHub #486), so it is blanked too.
+        # (Plan 00651 P1, GitHub #486), so it is blanked too, and a command that only
+        # posts literal text holds no command at all.
+        if only_posts_literal_text(command):
+            return False
         segments = command_position_argument_segments(command, message_receivers=True)
         if not any(_creates_a_stash(segment) for segment in segments):
             return False

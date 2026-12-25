@@ -1,6 +1,6 @@
-"""What holds a directory: the process and background-command facts a worktree rule reads.
+"""What holds a directory: the process facts a worktree rule reads.
 
-Both answers fail towards "held": a reading that cannot be known counts as live.
+They fail towards "held": a reading that cannot be known counts as live.
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_liveness import (
     ENVIRON_SEPARATOR,
-    BackgroundRecords,
     ProcessCwdReading,
     checkout_root,
     command_names_path,
@@ -21,16 +20,13 @@ from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 CLAIM_PREFIX = ".sweeping-"
 
 
-def liveness_unknown(reading: ProcessCwdReading, background: BackgroundRecords) -> str:
-    """Why nothing can be concluded from ``reading`` and ``background``; "" when it can.
+def liveness_unknown(reading: ProcessCwdReading) -> str:
+    """Why nothing can be concluded from ``reading``; "" when it can.
 
-    An unreadable pid that may hold more than our privileges, an empty process
-    map or unreadable background records each leave liveness unknown, which
-    every caller reads as "held". An unreadable plain process of our own
-    (``reading.unreadable_own``) does not.
+    An unreadable pid that may hold more than our privileges or an empty process
+    map leaves liveness unknown, which every caller reads as "held". An unreadable
+    plain process of our own (``reading.unreadable_own``) does not.
     """
-    if background.error:
-        return background.error
     if reading.unreadable:
         return f"{len(reading.unreadable)} process(es) unreadable"
     if not reading.cwds:
@@ -44,7 +40,7 @@ class EntryHolders:
 
     #: Why liveness is unknown (:func:`liveness_unknown`); "" when it is known.
     unknown: str = ""
-    #: One line per holder: a process (pid and program name) or a background record.
+    #: One line per holder: a process, by pid and program name.
     holders: tuple[str, ...] = ()
 
     @property
@@ -77,7 +73,6 @@ def entry_holders(
     root: Path,
     relative_root: str | None,
     reading: ProcessCwdReading,
-    background: BackgroundRecords,
 ) -> EntryHolders:
     """Everything that holds entry ``name``, named; the judgement a caller reads through :attr:`EntryHolders.held`.
 
@@ -87,7 +82,7 @@ def entry_holders(
     that cannot be known (:func:`liveness_unknown`) is reported as ``unknown``
     and the holders are still looked for.
     """
-    unknown = liveness_unknown(reading, background)
+    unknown = liveness_unknown(reading)
     names = (name, f"{CLAIM_PREFIX}{name}")
     paths = tuple(root / each for each in names)
     # Each needle with the checkout root it implies (None for an absolute needle).
@@ -124,12 +119,6 @@ def entry_holders(
             how.append("names it in its command line or environment")
         if how:
             holders.append(f"process {pid} ({command_of(pid)}) {' and '.join(how)}")
-    # A background record has no working directory.
-    holders.extend(
-        f"a background command ({_program(command)}) names it"
-        for command in background.commands
-        if any(command_names_path(command, needle, root=found) for needle, found in needles)
-    )
     return EntryHolders(unknown=unknown, holders=tuple(holders))
 
 

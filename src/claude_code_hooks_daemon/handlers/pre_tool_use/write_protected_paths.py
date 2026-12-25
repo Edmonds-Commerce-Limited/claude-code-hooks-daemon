@@ -305,6 +305,12 @@ _OUTPUT_REDIRECT_TARGET_RE: Final[re.Pattern[str]] = re.compile(r"^(?:[0-9]*>>?|
 #: What introduces a name `xargs` reads its input from.
 _XARGS_INPUT_OPERATORS: Final[frozenset[str]] = frozenset({"<<<", "<", "-a", "--arg-file"})
 
+_GOFMT: Final[str] = "gofmt"
+#: A word that starts with an expansion, so it may be an option.
+_EXPANDED_WORD: Final[re.Pattern[str]] = re.compile(r"[\"']?[$`]")
+#: The ``gofmt`` flags that list, print or check. Go flags do not cluster, and any other
+#: one (``-w``, ``-cpuprofile``) may write.
+_GOFMT_READ_FLAGS: Final[frozenset[str]] = frozenset({"l", "d", "s", "e", "r"})
 _RUFF: Final[str] = "ruff"
 _RUFF_FIX_OPTIONS: Final[frozenset[str]] = frozenset({"--fix", "--fix-only", "--unsafe-fixes"})
 _RUFF_CHECK_OPTIONS: Final[frozenset[str]] = frozenset({"--check", "--diff"})
@@ -344,7 +350,18 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
         "check-ignore",
         "cat-file",
         "diff-tree",
+        "diff-index",
+        "diff-files",
         "shortlog",
+        "cherry",
+        "merge-base",
+        "rev-list",
+        "for-each-ref",
+        "show-ref",
+        "describe",
+        "name-rev",
+        "ls-remote",
+        "branch",
     }
 )
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
@@ -498,6 +515,18 @@ def _xargs_own_input(operands: Sequence[str]) -> list[str]:
 def _first_word(operands: Sequence[str]) -> str:
     """The first operand that is not an option, or ''."""
     return next((operand for operand in operands if not operand.startswith("-")), "")
+
+
+def _gofmt_only_reads(operands: Sequence[str]) -> bool:
+    """`gofmt` lists or prints unless ``-w`` is given; a word only the shell knows may be it."""
+    return not any(
+        _EXPANDED_WORD.match(operand)
+        or (
+            operand.startswith("-")
+            and operand.lstrip("-").partition("=")[0] not in _GOFMT_READ_FLAGS
+        )
+        for operand in operands
+    )
 
 
 def _ruff_only_reads(operands: Sequence[str]) -> bool:
@@ -1331,6 +1360,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             return git_subcommand(command) in GIT_READ_ONLY_SUBCOMMANDS
         if command.verb == _RUFF:
             return _ruff_only_reads(command.operands)
+        if command.verb == _GOFMT:
+            return _gofmt_only_reads(command.operands)
         if command.verb == _DOCKER:
             return _first_word(command.operands) == _DOCKER_BUILD
         return command.verb in READ_ONLY_VERBS
