@@ -1,7 +1,7 @@
 # Callout: a message may name `sed`
 
 **Plan**: 00672
-**Audience**: everyone whose agents report about the `sed` guard
+**Audience**: everyone
 
 **`sed_blocker` allows the word `sed` in text that nothing in the command can run** (issue #1153). It refused every message that only named the editor or the guard's own rule id, so a report about a refusal could not be sent.
 

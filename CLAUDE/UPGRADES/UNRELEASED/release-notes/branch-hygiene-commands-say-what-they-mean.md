@@ -1,7 +1,7 @@
 # Callout: Branch hygiene commands say what they mean
 
 **Plan**: 00672
-**Audience**: projects that use the branch and worktree commands
+**Audience**: client projects
 
 **A declared integration line is a base by its plain name, also when only the remote has it** (issue #1083). `worktree-reap --base-branch <line>` and `delete-branch --protected-ref <line>` refused it unless it was written as `origin/<line>`. Both forms work, and `worktree-reap --reap --whole` takes the second one too. A line that is not declared is still refused.
 

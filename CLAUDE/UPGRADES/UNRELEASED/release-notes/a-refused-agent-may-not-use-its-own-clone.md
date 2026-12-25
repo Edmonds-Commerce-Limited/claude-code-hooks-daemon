@@ -1,7 +1,7 @@
 # Callout: a refused sub-agent may not do the edit in its own clone
 
 **Plan**: 00672
-**Audience**: everyone who dispatches sub-agents into linked worktrees
+**Audience**: everyone
 
 **`subagent_worktree_write_guard` also refuses a write into a clone that the sub-agent's repository got after that sub-agent was refused** (issue #1111). A clone has its own git directory, so a refused agent could clone the same repository, make the refused edit there and report the commit.
 

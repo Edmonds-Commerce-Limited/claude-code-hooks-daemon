@@ -1,7 +1,7 @@
 # Callout: `--project-root` is not read as a search of the project
 
 **Plan**: 00672
-**Audience**: projects that enable `quarantine_artefact_read_guard`
+**Audience**: client projects
 
 **The guard no longer refuses a run because an option names a folder that holds a quarantined file** (issue #1082). `bin/hooks-daemon worktree-reap --project-root <repo>` was refused in a repository with such a file, though it prints none.
 

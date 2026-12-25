@@ -1,7 +1,7 @@
 # Callout: a discarded Go flag is no error
 
 **Plan**: 00672
-**Audience**: Go projects with `error_hiding_blocker` enabled
+**Audience**: client projects
 
 **`error_hiding_blocker` allows `x, _ := f()` in Go when it knows that the last result is no error** (issue #335). `i, _ := slices.BinarySearch(xs, v)` throws a found flag away, not an error, and was refused.
 

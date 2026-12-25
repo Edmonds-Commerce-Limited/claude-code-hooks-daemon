@@ -1,7 +1,7 @@
 # Callout: a branch with much work can be put to the removal vote
 
 **Plan**: 00665
-**Audience**: everyone who removes branches through the vote, and forks that merge an upstream project
+**Audience**: everyone
 
 **The prompt and the answers of a removal vote stay short, however large the branch is** (issue #1127). Until now both grew by a line for each commit and each file, so a branch with hundreds of them could not be voted on.
 

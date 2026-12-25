@@ -1,7 +1,7 @@
 # Callout: A done detached worktree is cleaned after a notice
 
 **Plan**: 00672
-**Audience**: projects with `branches.cleanup_after_merge` on
+**Audience**: client projects
 
 **A finished worktree on a detached HEAD is removed by the automatic cleanup, one day after the hygiene line first names it** (issue #1155). Until now the line counted such a worktree as done in every run, and no step ever took it. Worktrees of sub-agents are cleaned as before, without this notice.
 

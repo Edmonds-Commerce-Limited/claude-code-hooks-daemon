@@ -1,7 +1,7 @@
 # Callout: the reasons for a branch removal are checked like any other text
 
 **Plan**: 00665
-**Audience**: projects that configure `sensitive_content`
+**Audience**: client projects
 
 **The reasons given to `branch-reject request` now meet the project's public patterns and secret word list** (issue #1152). A removal copies them into the tracked removal ledger. The daemon writes that file itself, so no check saw the text until the commit, when it was too late to reword it.
 

@@ -1,7 +1,7 @@
 # Callout: mkplan names the repository it numbers from
 
 **Plan**: 00672
-**Audience**: projects that use `mkplan.bash`
+**Audience**: client projects
 
 **`mkplan.bash` no longer takes a plan number silently from a repository around the project** (issue #1148). In a project copy without a git repository of its own, inside another checkout, it used that checkout's counter, advanced it, and with plans on their own branch would have written the plan there.
 

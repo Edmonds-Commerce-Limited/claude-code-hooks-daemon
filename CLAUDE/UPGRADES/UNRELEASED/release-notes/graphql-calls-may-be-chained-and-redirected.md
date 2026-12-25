@@ -1,7 +1,7 @@
 # Callout: GraphQL calls may be chained and redirected
 
 **Plan**: 00672
-**Audience**: everyone whose agents use `gh api graphql`
+**Audience**: everyone
 
 **`destructive_git` reads a GraphQL call in a list or with a redirect as it reads one on its own** (issue #851). Two harmless `gh api graphql` queries joined by `&&`, or one with `> out.json` or `2>&1`, were refused as a possible delete of a remote branch.
 
