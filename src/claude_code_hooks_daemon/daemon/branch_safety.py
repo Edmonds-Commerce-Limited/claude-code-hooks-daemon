@@ -1246,10 +1246,13 @@ def _rejected_voted(
 
     reviewers = ", ".join(v.reviewer.identity for v in approval.verdicts)
     reasons = approval.reasons or "(none recorded)"
+    # A vote-3 removal carries the decider's verdict alone: nobody need have conceded (#847).
+    at_vote_3 = any(v.vote == branch_reject.VOTE_DECIDE for v in approval.verdicts)
+    who = "decided at vote 3 by the decider" if at_vote_3 else "conceded by the defender"
     return replace(
         classification,
         tier=branch_reject.TIER_REJECTED_VOTED,
-        detail=f"conceded by the defender {reviewers}; requester's reasons: {reasons}",
+        detail=f"{who} {reviewers}; requester's reasons: {reasons}",
     )
 
 
