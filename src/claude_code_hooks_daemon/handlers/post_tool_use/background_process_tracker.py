@@ -193,13 +193,10 @@ _BACKGROUND_TASK_ID_KEY: Final[str] = "backgroundTaskId"
 def _process_fields(hook_input: dict[str, Any]) -> dict[str, Any]:
     """When the record was made, and the process it names where the payload says.
 
-    A record holds the scratch entries its command names only while it may
-    still be running (Plan 00646): while its pid is alive, or, with no pid,
-    until ``scratch.background_record_max_age_hours`` has passed. A
-    PostToolUse payload carries no pid for a ``&`` command, and Claude Code's
-    ``run_in_background`` response names a task id, not a pid, so the time is
-    what usually decides; a pid is recorded, with its start time to tell a
-    reused pid apart, only when the tool response carries one.
+    A PostToolUse payload carries no pid for a ``&`` command, and Claude Code's
+    ``run_in_background`` response names a task id, not a pid. So a pid is
+    recorded, with its start time to tell a reused pid apart, only when the tool
+    response carries one.
     """
     # Loaded when a record is made, not when the handler is registered (startup budget).
     from claude_code_hooks_daemon.core.scratch_liveness import (

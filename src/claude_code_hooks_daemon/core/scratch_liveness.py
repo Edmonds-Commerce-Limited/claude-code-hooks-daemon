@@ -1,31 +1,16 @@
-"""Whether something is using a scratch entry now (Plan 00627 Task 1.5, DESIGN.md section 4).
+"""What the running processes use: working directories, open files, and paths they name.
 
-An entry is LIVE, whatever its age, when a process has its working directory
-inside it, when a tracked background command that may still be running names
-its path (as whole path components), or when it is younger than
-``scratch.min_age_minutes`` by its birth or its root's ctime. A background
-record may still be running while its pid is alive, or, with no pid, until it
-is ``scratch.background_record_max_age_hours`` old (Plan 00646). A reader asked
-to release finished records sets every record not shown running apart, held only
-until the entry it names has been quiet (Plan 00474 N838, N846).
-
-Every signal fails towards LIVE. Background-process records that cannot be
-read whole (an unreadable file, undecodable bytes, a line that is not a JSON
-object with a string command) make every entry LIVE with that reason, because
-"I could not read the records" is not "no process names this entry". A missing
-records file is the one empty answer: nothing has been backgrounded.
+A process holds a directory when it works in it, holds a file inside it open, or names it (as
+whole path components) in its command line or environment. Every reading fails towards "held": a
+process that may hold more than our privileges and cannot be read is reported, never skipped.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
-import stat
-import tempfile
-import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,25 +18,6 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 logger = logging.getLogger(__name__)
-
-_NANOSECONDS = 1_000_000_000
-_SECONDS_PER_MINUTE = 60
-
-#: The JSON key the background tracker records each command under.
-COMMAND_KEY = "command"
-
-
-@dataclass(frozen=True)
-class BackgroundRecords:
-    """The commands the background tracker recorded, or why they could not be read."""
-
-    commands: tuple[str, ...]
-    #: Non-empty when the records could not be read whole: every entry is then LIVE.
-    error: str = ""
-    #: Commands with no process shown running (exited, or no pid recorded). Only filled
-    #: when the reader was asked to release them (Plan 00474 N838, N846); they hold an
-    #: entry only until it has been quiet (``finished_quiet_seconds``).
-    finished: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -437,14 +403,9 @@ PID_KEY = "pid"
 PID_START_KEY = "pid_start"
 RECORDED_AT_KEY = "recorded_at"
 
-#: How long a record with no pid holds what it names (``scratch.background_record_max_age_hours``).
-DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS = 24
-
 #: ``/proc/<pid>/stat``: the process start time (clock ticks after boot) is field 22,
 #: the 20th after the parenthesised command name, which may itself hold spaces.
 _STAT_START_INDEX = 19
-
-_SECONDS_PER_HOUR = 3600
 
 
 def process_start_ticks(pid: int, *, proc_root: Path = PROC_ROOT) -> int:
@@ -459,318 +420,6 @@ def process_start_ticks(pid: int, *, proc_root: Path = PROC_ROOT) -> int:
     if len(fields) <= _STAT_START_INDEX:
         raise ValueError(f"process {pid} stat has no start time")
     return int(fields[_STAT_START_INDEX])
-
-
-def _process_alive(pid: int, start: int | None, proc_root: Path) -> bool:
-    """Whether ``pid`` (started at ``start`` ticks, when known) is still running.
-
-    Anything that cannot be read counts as running: liveness then is unknown.
-    """
-    try:
-        ticks = process_start_ticks(pid, proc_root=proc_root)
-    except (FileNotFoundError, ProcessLookupError) as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"process {pid} has exited: its record holds only by its age",
-            level=logging.DEBUG,
-        )
-        return False
-    except (OSError, ValueError) as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"process {pid} could not be read, so it counts as running",
-            level=logging.DEBUG,
-        )
-        return True
-    return start is None or ticks == start
-
-
-def _optional_int(record: Mapping[str, object], key: str) -> int | None:
-    """``record[key]`` as an int, None when absent; raises ValueError for any other type."""
-    value = record.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"has a non-integer {key}")
-    return value
-
-
-def _optional_time(record: Mapping[str, object]) -> float | None:
-    value = record.get(RECORDED_AT_KEY)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(f"has a non-numeric {RECORDED_AT_KEY}")
-    return float(value)
-
-
-@dataclass(frozen=True)
-class _Record:
-    command: str
-    pid: int | None
-    pid_start: int | None
-    recorded_at: float | None
-    session_id: str | None = None
-    task_id: str | None = None
-
-
-#: The record fields naming a ``run_in_background`` task's session and task id.
-SESSION_ID_KEY = "session_id"
-TASK_ID_KEY = "background_task_id"
-
-#: An id usable as one path component: anything else (a ``/``, ``..``, a glob
-#: character) never locates a task file, so the record keeps its hold.
-_PLAIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-
-
-def _plain_id(record: Mapping[str, object], key: str) -> str | None:
-    """``record[key]`` when it is a plain id string, else None (never an error)."""
-    value = record.get(key)
-    return value if isinstance(value, str) and _PLAIN_ID.fullmatch(value) else None
-
-
-def _parse_record(record: object) -> _Record | None:
-    """One tracker line; None when it names no command. Raises ValueError when malformed."""
-    if not isinstance(record, dict):
-        raise ValueError("is not a JSON object")
-    if COMMAND_KEY not in record:
-        return None
-    command = record[COMMAND_KEY]
-    if not isinstance(command, str):
-        raise ValueError("has a non-string command")
-    pid = _optional_int(record, PID_KEY)
-    if pid is not None and pid <= 0:
-        raise ValueError(f"has a non-positive {PID_KEY}")
-    return _Record(
-        command,
-        pid,
-        _optional_int(record, PID_START_KEY),
-        _optional_time(record),
-        _plain_id(record, SESSION_ID_KEY),
-        _plain_id(record, TASK_ID_KEY),
-    )
-
-
-#: The line Claude Code appends to a ``run_in_background`` task's output file when the
-#: command ends. The output layout (:func:`default_task_output_roots`) is undocumented:
-#: a change to it only ever makes this find nothing, which keeps today's hold.
-_TASK_EXIT_MARKER = re.compile(r"\[exited with code -?\d+\]")
-
-#: How much of a task output file's end is read for the marker.
-_TASK_TAIL_BYTES = 4096
-
-
-def default_task_output_roots() -> tuple[Path, ...]:
-    """Where Claude Code keeps per-session task output: ``<tmp>/claude-<uid>``.
-
-    The base is ``CLAUDE_CODE_TMPDIR`` when set, then the system temp directory:
-    Claude Code documents ``os.tmpdir()`` on Linux, which :func:`tempfile.gettempdir`
-    mirrors (``$TMPDIR``, else ``/tmp``). On macOS Claude Code's default is ``/tmp``
-    itself, which this finds only when ``$TMPDIR`` names it. The layout below a root is
-    undocumented, read only as a positive end signal (#1017): a root that is absent or
-    laid out differently locates no task file, and the record keeps its hold.
-    """
-    uid = os.getuid()
-    bases = [os.environ.get("CLAUDE_CODE_TMPDIR"), tempfile.gettempdir()]
-    roots = [Path(base) / f"claude-{uid}" for base in bases if base]
-    return tuple(dict.fromkeys(roots))
-
-
-#: A command that may leave a child running after its own shell ends: a single ``&``
-#: (not ``&&``, ``2>&1`` or ``&>``), a detaching or scheduling tool, ``tmux``/``screen``
-#: with a ``-d`` option, or any container ``run``/``start``/``compose up`` (a bind
-#: mount is used by the runtime's process, which the /proc scans cannot attribute).
-#: The exit marker proves only that the top shell ended, so such a record never
-#: releases on it.
-_COMMAND_WORD = r"(?:^|[\s;|(`])(?:\S*/)?"
-_DETACHES = re.compile(
-    r"(?<![>&<|])&(?![>&])"
-    rf"|{_COMMAND_WORD}(?:nohup|setsid|disown|daemon|daemonize|start-stop-daemon"
-    r"|systemd-run|at|batch|coproc)(?=[\s;)]|$)"
-    rf"|{_COMMAND_WORD}(?:tmux|screen)(?:\s[^;&|\n]*)?\s-[A-Za-z]*d"
-    rf"|{_COMMAND_WORD}(?:docker|podman|nerdctl)(?:\s[^;&|\n]*)?\s(?:run|start|up)(?=[\s;)]|$)"
-    rf"|{_COMMAND_WORD}(?:docker-compose|podman-compose)(?=[\s;)]|$)"
-)
-
-
-def _private_dir(path: Path, uid: int) -> bool:
-    """Whether ``path`` is a real directory ``uid`` owns that no other user may write."""
-    try:
-        info = path.lstat()
-    except OSError as exc:
-        log_and_continue(logger, exc, reason=f"{path} could not be read", level=logging.DEBUG)
-        return False
-    return (
-        stat.S_ISDIR(info.st_mode)
-        and info.st_uid == uid
-        and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-    )
-
-
-def _task_output(record: _Record, roots: Sequence[Path]) -> Path | None:
-    """The one private task output file of ``record``; None when not exactly one is sure.
-
-    Every directory from a root down to the file must be :func:`_private_dir`, so no
-    other local user can plant or redirect it. A candidate that exists but fails that is
-    a doubt, which leaves the task unidentified.
-    """
-    if record.session_id is None or record.task_id is None:
-        return None
-    uid = os.getuid()
-    found: list[Path] = []
-    for root in roots:
-        if not root.exists():
-            continue
-        if not _private_dir(root, uid):
-            return None
-        try:
-            slugs = [Path(entry.path) for entry in os.scandir(root)]
-        except OSError as exc:
-            log_and_continue(logger, exc, reason=f"{root} could not be listed, so its tasks hold")
-            return None
-        for slug in slugs:
-            output = slug / record.session_id / "tasks" / f"{record.task_id}.output"
-            if not os.path.lexists(output):
-                continue
-            chain = (slug, slug / record.session_id, output.parent)
-            if not all(_private_dir(directory, uid) for directory in chain):
-                return None
-            found.append(output)
-    return found[0] if len(found) == 1 else None
-
-
-def _read_tail(path: Path) -> str | None:
-    """The last :data:`_TASK_TAIL_BYTES` of a regular file we own, never via a link."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
-        log_and_continue(logger, exc, reason=f"{path} could not be opened, so its task holds")
-        return None
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            return None
-        start = max(info.st_size - _TASK_TAIL_BYTES, 0)
-        handle.seek(start)
-        data = handle.read()
-    if start > 0:
-        # The cut may fall inside a line, or inside a character: drop that partial line.
-        data = data.partition(b"\n")[2]
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        log_and_continue(logger, exc, reason=f"{path} is not UTF-8, so its task holds")
-        return None
-
-
-def _task_exited(record: _Record, roots: Sequence[Path]) -> bool:
-    """Whether the task output proves ``record``'s command ended; False on every doubt.
-
-    The file is ``<root>/<project slug>/<session>/tasks/<task>.output``. The slug is
-    not recorded, so exactly one private file (:func:`_task_output`) must match across
-    the roots; its last non-blank line must be the exit marker. A command that detaches
-    a child (:data:`_DETACHES`) never releases, because the marker shows only that its
-    own shell ended. A missing, unreadable, unparsable, shared or ambiguous file, or any
-    other last line, proves nothing. One case remains: a command with no pid that is
-    still running and whose last output line is exactly the marker text is released.
-    """
-    if _DETACHES.search(record.command):
-        return False
-    output = _task_output(record, roots)
-    if output is None:
-        return False
-    try:
-        tail = _read_tail(output)
-    except OSError as exc:
-        log_and_continue(logger, exc, reason=f"{output} could not be read", level=logging.DEBUG)
-        return False
-    if tail is None:
-        return False
-    lines = [line.strip() for line in tail.splitlines() if line.strip()]
-    return bool(lines) and _TASK_EXIT_MARKER.fullmatch(lines[-1]) is not None
-
-
-def _dated(records: list[_Record], file_mtime: float) -> list[float]:
-    """Each record's time; a record with none is no younger than the next dated one.
-
-    Lines are appended in order, so an undated line (written before records
-    carried a time) was written no later than the first dated line after it,
-    or than the file's last change when none follows.
-    """
-    dates: list[float] = []
-    bound = file_mtime
-    for record in reversed(records):
-        if record.recorded_at is not None:
-            bound = record.recorded_at
-        dates.append(bound)
-    dates.reverse()
-    return dates
-
-
-def read_background_records(
-    state_file: Path,
-    *,
-    now: float | None = None,
-    max_age_hours: int = DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS,
-    proc_root: Path = PROC_ROOT,
-    release_finished: bool = False,
-    task_output_roots: Sequence[Path] | None = None,
-) -> BackgroundRecords:
-    """The commands of the tracker's records that may still be running.
-
-    A record whose process is not shown alive and whose ``run_in_background`` task
-    output ends with Claude Code's exit marker (:func:`_task_exited`, under
-    ``task_output_roots``, default :func:`default_task_output_roots`) has ended and
-    holds nothing (#1017). Short of that proof the rules below apply unchanged.
-
-    A record naming a pid holds while that process is alive (and, when its
-    start time was recorded, is the same process, not a reused pid). Every
-    record, with a pid or not, holds until it is ``max_age_hours`` old: an
-    exited pid may have been a wrapper whose child still runs. Any defect in
-    the file is an error, never a skipped line: every entry is then LIVE.
-
-    With ``release_finished`` every record not shown running is returned in
-    ``finished`` instead of ``commands``: the caller holds it only while the
-    entry it names is not quiet, and the ``/proc`` scans of :func:`entry_liveness`
-    still hold an entry a running process works in, holds open or names. That
-    covers a pid known to have exited (or whose start time no longer matches)
-    and a record with no pid at all, which the tracker writes for every
-    ``run_in_background`` task and ``&`` command (Plan 00474 N846). Only a
-    process that is alive, or cannot be read, stays in ``commands``.
-    """
-    try:
-        text = state_file.read_text(encoding="utf-8")
-        file_mtime = state_file.stat().st_mtime
-    except FileNotFoundError:
-        return BackgroundRecords(commands=())
-    except (OSError, UnicodeDecodeError) as exc:
-        return BackgroundRecords((), f"{state_file} could not be read: {type(exc).__name__}")
-    records: list[_Record] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            parsed = _parse_record(json.loads(line))
-        except json.JSONDecodeError:
-            return BackgroundRecords((), f"{state_file} line {number} is not JSON")
-        except ValueError as exc:
-            return BackgroundRecords((), f"{state_file} line {number} {exc}")
-        if parsed is not None:
-            records.append(parsed)
-    clock = time.time() if now is None else now
-    limit = max_age_hours * _SECONDS_PER_HOUR
-    roots = default_task_output_roots() if task_output_roots is None else task_output_roots
-    commands: list[str] = []
-    finished: list[str] = []
-    for record, dated in zip(records, _dated(records, file_mtime), strict=True):
-        alive = record.pid is not None and _process_alive(record.pid, record.pid_start, proc_root)
-        if alive:
-            commands.append(record.command)
-        elif clock - dated < limit and not _task_exited(record, roots):
-            (finished if release_finished else commands).append(record.command)
-    return BackgroundRecords(tuple(commands), finished=tuple(finished))
 
 
 #: Characters that continue a file name: after the needle, only these make it another
@@ -1133,8 +782,6 @@ PARENT_DIR = ".."
 
 
 __all__ = [
-    "COMMAND_KEY",
-    "DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS",
     "ENVIRON_SEPARATOR",
     "NON_DUMPABLE_AGENT_COMMS",
     "PARENT_DIR",
@@ -1142,11 +789,9 @@ __all__ = [
     "PID_START_KEY",
     "PROC_ROOT",
     "RECORDED_AT_KEY",
-    "BackgroundRecords",
     "ProcessCwdReading",
     "checkout_root",
     "command_names_path",
     "process_start_ticks",
-    "read_background_records",
     "read_process_cwds",
 ]
