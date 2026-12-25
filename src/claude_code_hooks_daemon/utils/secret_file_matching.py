@@ -2631,11 +2631,12 @@ _REDIRECTION_CHARS: Final[str] = "<>"
 _SENT_TEXT_FILTERS: Final[frozenset[str]] = _GREP_HEADS | frozenset(
     {"head", "tail", "cut", "tr", "wc"}
 )
-#: ``sort`` or ``uniq`` with only unquoted short options that write no file and run no
-#: program (never ``-o``, ``-T`` or a long option) and with no file operand.
+#: ``sort``, ``uniq`` or ``cat`` with only unquoted short options that write no file and run
+#: no program (never ``-o``, ``-T`` or a long option) and with no file operand.
 _PLAIN_SORT_STAGE: Final[re.Pattern[str]] = re.compile(
     r"sort(?:[ ]+-(?:[bdfghiMnRrsuVz]+|[bdfghiMnRrsuVz]*k[ ]?[0-9][0-9.,bdfghiMnRrV]*|t[,:;.]))*"
     r"|uniq(?:[ ]+-[cdiuz]+)*"
+    r"|cat(?:[ ]+-[AbEensTtuv]+)*"
 )
 _SENT_TEXT_PLACEHOLDER: Final[str] = "SENT_TEXT"
 

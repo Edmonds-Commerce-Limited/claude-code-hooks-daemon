@@ -16,6 +16,12 @@ from claude_code_hooks_daemon.utils.note_redirections import without_note_redire
         ("cd out && printf 'a' > a.txt || true\ndate", "cd out && printf 'a' || true date"),
         ("echo 'a; . b | sh' > a.txt", "echo 'a; . b | sh'"),
         ("echo 'a' > a.txt; echo 'b' > run.sh", "echo 'a' ; echo 'b' > run.sh"),
+        ("echo 'a' > a.txt; cat a.txt", "echo 'a' ; cat a.txt"),
+        ("echo 'a' > a.md && teamchat reply x < a.md", "echo 'a' && teamchat reply x"),
+        (
+            "echo 'a' > a.md; teamchat say --to s <'a.md'; date",
+            "echo 'a' ; teamchat say --to s ; date",
+        ),
     ],
 )
 def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
@@ -43,6 +49,15 @@ def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
         # A command that is not known to run nothing, however it is written.
         "echo 'a' > a.txt; . ./a.txt",
         "echo 'a' > a.txt; ls",
+        "echo 'a' > a.txt; cat a.txt | sh",
+        "echo 'a' > a.txt; cat < a.txt",
+        "echo 'a' > a.txt; teamchat run sh < a.txt",
+        "echo 'a' > a.txt; teamchat reply x < a.txt | sh",
+        "echo 'a' > a.txt; teamchat reply x < run.sh",
+        "echo 'a' > a.txt; ./teamchat reply x < a.txt",
+        "echo 'a' > a.txt; sh < a.txt",
+        "echo 'a' > a.txt; teamchat reply 'x' $(sh) < a.txt",
+        "echo 'a' > a.txt; teamchat reply x 0< a.txt",
         "echo 'a' > a.txt; x=1 date",
         "echo 'a' > a.txt; 'sh' echo",
         "echo 'a' > a.txt; \".\" echo",

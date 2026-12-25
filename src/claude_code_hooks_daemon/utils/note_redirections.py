@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
@@ -23,7 +24,9 @@ _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
 _DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
 #: Commands that run no file, whatever their words are.
-_HARMLESS: Final = frozenset({"cd", "date", "echo", "mkdir", "printf", "true"})
+_HARMLESS: Final = frozenset({"cat", "cd", "date", "echo", "mkdir", "printf", "true"})
+#: A note given to a command as its input, at the end of it.
+_FED_NOTE: Final = re.compile(rf"(?<![<0-9])<[ \t]*(?:{_NOTE}|'{_NOTE}'|\"{_NOTE}\")\s*\Z")
 _SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
 #: Unquoted, each may start a command the split does not see: a pipe or background job, a
 #: group or function, a read file, a comment whose quotes are none.
@@ -39,7 +42,8 @@ def is_note(name: str) -> bool:
 def without_note_redirections(text: str) -> str:
     """``text``, the whole command, offsets kept, with each redirection into a note blanked.
 
-    It comes back as it is unless every command in it is one of :data:`_HARMLESS`.
+    So is a note a teamchat message verb posts (GitHub #740). It comes back as it is unless
+    every command in it is such a verb or one of :data:`_HARMLESS`.
     """
     if ">" not in text:
         return text
@@ -51,8 +55,23 @@ def without_note_redirections(text: str) -> str:
         name = target.group(target.lastgroup or "bare").rsplit("/", 1)[-1]
         if name.lower() != _PROGRAM:
             out[operator.start() : target.end()] = " " * (target.end() - operator.start())
-    left = "".join(out)
+    left = _without_posted_notes("".join(out))
     return left if left != text and _runs_no_file(left) else text
+
+
+def _without_posted_notes(text: str) -> str:
+    """``text``, offsets kept, with the note blanked that a message verb takes as its input."""
+    signs = mask_quoted(text, keep_double=False)
+    start = 0
+    for end, following in [
+        *(found.span() for found in _SEPARATOR.finditer(signs)),
+        (len(text),) * 2,
+    ]:
+        fed = _FED_NOTE.search(text[start:end])
+        if fed is not None and is_message_sink_stage(text[start : start + fed.start()]):
+            text = text[: start + fed.start()] + " " * len(fed.group()) + text[end:]
+        start = following
+    return text
 
 
 def _runs_no_file(text: str) -> bool:
@@ -66,7 +85,7 @@ def _runs_no_file(text: str) -> bool:
         (len(text),) * 2,
     ]:
         words = text[start:end].split(maxsplit=1)
-        if words and words[0] not in _HARMLESS:
+        if words and words[0] not in _HARMLESS and not is_message_sink_stage(text[start:end]):
             return False
         if _OTHER_SIGN.search(signs, start, end) is not None:
             return False
