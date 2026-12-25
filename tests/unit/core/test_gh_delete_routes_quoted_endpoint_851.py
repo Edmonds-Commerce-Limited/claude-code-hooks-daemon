@@ -92,6 +92,7 @@ def test_a_call_inside_a_quoted_script_is_left_in_the_text() -> None:
     assert _without_certain_gets(command) == command
 
 
+@pytest.mark.perf_sweep
 def test_a_long_address_is_read_in_linear_time() -> None:
     started = time.monotonic()
     names_a_gh_delete('gh api "' + "$aaaa" * 5000 + "!")
