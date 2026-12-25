@@ -1315,16 +1315,21 @@ def _without_published_assignments(command: str) -> str:
 
     `T="..."; gh issue create --title "$T"` runs none of T's words. Every expansion of the
     name in the text must be such a value: one more, wherever it stands, or an indirect
-    `${!n}`, may run the words, so the assignment is kept as written.
+    `${!n}`, may run the words, so the assignment is kept as written. So may a program that
+    reads what the publishing command prints (`teamchat say "$T" | bash`).
     """
-    if _INDIRECT_EXPANSION in command or not (
-        _GH in command or (MESSAGE_SINK_HEAD in command and teamchat_is_unshadowed(command))
-    ):
+    posts = MESSAGE_SINK_HEAD in command and teamchat_is_unshadowed(command)
+    if _INDIRECT_EXPANSION in command or not (_GH in command or posts):
         return command
     spans = _segment_spans(command)
-    published = Counter(
-        name for start, end in spans for name in _published_names(command[start:end])
-    )
+    segments = [command[start:end] for start, end in spans]
+    published: Counter[str] = Counter()
+    for index, segment in enumerate(segments):
+        names = _published_names(segment)
+        if names and not _pipeline_may_run_output(
+            command, spans, segments, index, message_receivers=posts
+        ):
+            published.update(names)
     expanded = Counter(_VARIABLE_REFERENCE.findall(command))
     only_published = {name for name, count in published.items() if expanded[name] == count}
     for start, end in reversed(spans):

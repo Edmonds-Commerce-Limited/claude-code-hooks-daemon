@@ -93,6 +93,16 @@ class TestARealAmendIsStillDenied:
         assert decision == Decision.DENY, reason
         assert _RULE in reason, reason
 
+    def test_a_title_in_a_variable_whose_command_feeds_a_shell_is_denied(
+        self, tmp_path: Path
+    ) -> None:
+        publish = f'T="{_AMEND}"; gh issue create {_REPO} --title "$T" --body-file b.md'
+        decision, reason = _decision(f"{publish} | bash", tmp_path)
+        assert decision == Decision.DENY, reason
+        assert _RULE in reason, reason
+        decision, reason = _decision(f"{publish} 2>&1 | tail -1", tmp_path)
+        assert decision == Decision.ALLOW, reason
+
     def test_a_real_amend_before_the_title_is_denied(self, tmp_path: Path) -> None:
         command = f'{_AMEND} --no-edit; gh issue create {_REPO} --title "t" --body-file b.md'
         decision, reason = _decision(command, tmp_path)

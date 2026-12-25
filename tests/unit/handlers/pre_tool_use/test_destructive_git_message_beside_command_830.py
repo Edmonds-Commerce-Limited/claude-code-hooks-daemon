@@ -31,6 +31,7 @@ _ARGUMENTS = {
     "an argument, its receipt cut": f"cd /tmp/a && {_SAY} '{{}}' 2>&1 | cut -c 1-90",
     "in double quotes": f'cd /tmp/a && {_SAY} "{{}}"',
     "a variable on its own line": f"MSG='{{}}'\n{_SAY} \"$MSG\"",
+    "a variable, its receipt cut": f"MSG='{{}}'; {_SAY} \"$MSG\" 2>&1 | cut -c 1-90",
     "a variable and an and": f"MSG='{{}}' && {_SAY} \"${{{{MSG}}}}\" && echo sent",
 }
 _RUN = {
@@ -50,6 +51,11 @@ _RUN = {
         f"teamchat() {{{{ bash -c \"$6\"; }}}}; {_SAY} '{{}}'"
     ),
     "the argument's receipt goes to a shell": f"cd /tmp/a && {_SAY} '{{}}' | bash",
+    "the variable's receipt goes to a shell": f"M='{{}}'; {_SAY} \"$M\" | bash",
+    "the variable's receipt goes on to a shell": f"M='{{}}'\n{_SAY} \"$M\" 2>&1 | tail -1 | sh",
+    "a group's receipt goes to a shell": f"M='{{}}'; {{{{ {_SAY} \"$M\"; }}}} | bash",
+    "a group's argument goes to a shell": f"{{{{ {_SAY} '{{}}'; }}}} | bash",
+    "a subshell's argument goes to a shell": f"({_SAY} '{{}}') | bash",
     "the shell fills the argument in": f'cd /tmp/a && {_SAY} "$({{}})"',
     "the command stands behind the argument": f"{_SAY} 'hello' && {{}}",
 }

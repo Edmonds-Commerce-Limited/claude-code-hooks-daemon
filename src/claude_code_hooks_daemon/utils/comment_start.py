@@ -126,7 +126,7 @@ def hashes_that_are_text(text: str) -> frozenset[int]:
             index = text.find("'", index + 1)
             if index < 0:
                 break
-        elif char == "#" and index in (escaped, closed) and text[index - 1 : index] != "\n":
+        elif char == "#" and index in (escaped, closed) and not _starts_line_anew(text, index):
             found.add(index)
         elif char == "#" and starts_word:
             index = _line_end(text, index)
@@ -155,6 +155,13 @@ def hashes_that_are_text(text: str) -> frozenset[int]:
             closed = index + 1
         index += 1
     return frozenset(found)
+
+
+def _starts_line_anew(text: str, index: int) -> bool:
+    """Whether ``index`` follows a line continuation that no word runs into (``a \\``, break)."""
+    return text[index - 1] == "\n" and (
+        index < 3 or text[index - 3] in COMMENT_PRECEDERS or text[index - 3] == "\\"
+    )
 
 
 def _joins(text: str, index: int, escaped: int) -> bool:
