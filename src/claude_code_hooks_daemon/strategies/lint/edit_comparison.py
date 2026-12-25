@@ -9,12 +9,16 @@ numbers are not compared, since an edit moves the lines below it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HookInputField, ToolName
 from claude_code_hooks_daemon.strategies.lint.protocol import LintFinding
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
+logger = logging.getLogger(__name__)
 
 _LINE_NUMBER: Final = re.compile(r"\bline \d+")
 _ORIGINAL_FILE: Final = "originalFile"
@@ -70,10 +74,13 @@ def _keys(text: str, findings: list[LintFinding]) -> list[tuple[str, str, str]]:
 
 def json_records(output: str) -> list[dict[str, Any]] | None:
     """The objects of the JSON list a linter printed, or None when it printed something else."""
+    records: object = None
     try:
         records = json.loads(output)
-    except ValueError:
-        records = None
+    except ValueError as exc:
+        log_and_continue(
+            logger, exc, reason="a linter that printed no JSON has listed no findings to compare"
+        )
     if not isinstance(records, list) or not all(isinstance(each, dict) for each in records):
         return None
     return records
