@@ -501,3 +501,50 @@ class TestSpacesInNamesAreKeptWhenReadingDiffHeaders:
         (repo / name).write_text(_BODY + _HIT)
 
         assert handler.handle(_commit(repo, "git commit -a -m x")).decision == Decision.DENY
+
+
+class TestALargeFilePointerIsNamedAsNotScanned:
+    """GitHub #1086: the commit records a pointer, and the content is stored elsewhere."""
+
+    _POINTER = (
+        "version https://git-lfs.github.com/spec/v1\n" f"oid sha256:{'a' * 64}\n" "size 1234\n"
+    )
+
+    @staticmethod
+    def _advisory(result: Any) -> str:
+        return " ".join(result.context or [])
+
+    def test_a_new_pointer(self, handler: SensitiveContentHandler, repo: Path) -> None:
+        _stage(repo, "big.bin", self._POINTER)
+
+        result = handler.handle(_commit(repo))
+
+        assert result.decision == Decision.ALLOW
+        assert "big.bin" in self._advisory(result)
+        assert "NOT scanned" in self._advisory(result)
+
+    @pytest.mark.parametrize("size", ["1234", "99"])
+    def test_a_changed_pointer(
+        self, handler: SensitiveContentHandler, repo: Path, size: str
+    ) -> None:
+        _stage(repo, "big.bin", self._POINTER)
+        _git(repo, "commit", "-q", "-m", "pointer")
+        changed = self._POINTER.replace("a" * 64, "b" * 64).replace("1234", size)
+        _stage(repo, "big.bin", changed)
+
+        assert "big.bin" in self._advisory(handler.handle(_commit(repo)))
+
+    def test_a_pointer_does_not_hide_a_finding(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "a.bin", self._POINTER)
+        _stage(repo, "b.txt", _HIT)
+
+        assert handler.handle(_commit(repo)).decision == Decision.DENY
+
+    def test_a_text_that_quotes_a_pointer_is_scanned_whole(
+        self, handler: SensitiveContentHandler, repo: Path
+    ) -> None:
+        _stage(repo, "notes.md", "A pointer looks like this:\n" + self._POINTER)
+
+        assert "NOT scanned" not in self._advisory(handler.handle(_commit(repo)))

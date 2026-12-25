@@ -79,8 +79,10 @@ from claude_code_hooks_daemon.utils.fake_values import (
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     CommitForm,
     CommitReading,
+    commit_tree_runs,
     commits_working_tree,
     read_commit_form,
+    with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import (
     NO_RELATIVE,
@@ -313,11 +315,23 @@ _NUMSTAT_BINARY_COUNT: Final[str] = "-"
 _UNKNOWN_LINE_COUNT: Final[int] = -1
 _PER_FILE_BOUND_REASON: Final[str] = "over the per-file size bound"
 _COMMIT_BOUND_REASON: Final[str] = "past the whole-commit size bound"
+_POINTER_REASON: Final[str] = "a large-file pointer: its content is stored outside the commit"
+# The added lines of a new or changed large-file pointer, and nothing else. A change
+# leaves the version line, and sometimes the size, as it was (GitHub #1086).
+_LARGE_FILE_POINTER: Final[re.Pattern[str]] = re.compile(
+    r"(?:version https://\S+\n)?(?:ext-\d\S* \S+\n)*oid sha256:[0-9a-f]{64}\n?(?:size \d+\n?)?"
+)
 _STAND_DOWN_NAMED_PATHS: Final[int] = 3
 _STAND_DOWN_REPHRASE: Final[str] = (
-    "Review the unscanned files by hand or commit them separately; this guard "
-    "warns on a size stand-down and never blocks on it."
+    "Review the unscanned files by hand, or commit those over a size bound separately; "
+    "this guard warns about a file it did not scan and never blocks on it."
 )
+# A commit made with plumbing (GitHub #1087).
+_PLUMBING_SUBJECT: Final[str] = "git commit-tree"
+_PLUMBING_UNCHECKED: Final[str] = (
+    "the content of the commit `git commit-tree` makes, whose tree this command does not write"
+)
+_PLUMBING_REPHRASE: Final[str] = "Make the commit with `git commit`, so its content is scanned."
 _BLOB_SIZE_ARGS: Final[tuple[str, ...]] = ("cat-file", "-s")
 _NUL: Final[str] = "\0"
 _UNIFIED_ZERO_FLAG: Final[str] = "--unified=0"
@@ -1293,7 +1307,27 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # went unscanned while `git commit -m` was denied (Plan 00412,
             # D-PUB-2).
             haystacks.extend(self._message_file_haystacks(recording, hook_input))
+        plumbing = commit_tree_runs(command)
+        haystacks.extend(
+            _Haystack(
+                subject=_PLUMBING_SUBJECT,
+                text=" ".join(run.arguments),
+                location=_PLUMBING_SUBJECT,
+            )
+            for run in plumbing
+        )
+        command = with_plumbing_commit(command)
         is_commit, commits_all = _is_git_commit(command)
+        if plumbing and not is_commit:
+            haystacks.append(
+                _Haystack(
+                    subject=_PLUMBING_SUBJECT,
+                    text="",
+                    public_patterns_apply=False,
+                    unchecked=_PLUMBING_UNCHECKED,
+                    unchecked_rephrase=_PLUMBING_REPHRASE,
+                )
+            )
         alternate = alternate_git_location(command) if is_commit else None
         if alternate is not None:
             # The commit is judged from where it runs all the same; this only
@@ -1703,6 +1737,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 not_scanned.append((relpath, _COMMIT_BOUND_REASON))
                 continue
             total += size
+            if _LARGE_FILE_POINTER.fullmatch(added):
+                not_scanned.append((relpath, _POINTER_REASON))
             haystacks.append(
                 _Haystack(
                     subject=f"staged content of {relpath}",
@@ -1717,7 +1753,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
 
     @staticmethod
     def _stand_down_haystack(not_scanned: list[tuple[str, str]]) -> _Haystack:
-        """The advisory marker for files a size bound kept out of the scan.
+        """The advisory marker for files whose content was kept out of the scan.
 
         Carries no text, so everything that WAS read is still judged and a
         finding is never hidden behind it. The paths are named the way a

@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word
+from claude_code_hooks_daemon.utils.simple_commands import substitution_bodies
 
 #: The commit message flags recognised as a WHOLE token (own token). The
 #: `-m` attached-value spelling (`-mFOO`, `-am`) is not listed here -- it is
@@ -1037,6 +1038,40 @@ def git_invocations(command: str) -> list[GitInvocation]:
     ``cd`` ends with the subshell.
     """
     return [step.git for step in simple_commands(command) if step.git is not None]
+
+
+_COMMIT_TREE: Final[str] = "commit-tree"
+_WRITE_TREE: Final[str] = "write-tree"
+
+
+def commit_tree_runs(command: str) -> list[GitInvocation]:
+    """Every ``git commit-tree`` ``command`` runs: a commit made with plumbing.
+
+    It mostly stands in a quoted substitution (``git reset --soft "$(git commit-tree …)"``),
+    which the walker takes for one word, so each substitution's body is read as well. A
+    run outside quotes is then listed twice, which costs a caller nothing.
+    """
+    runs: list[GitInvocation] = []
+    pending = [command]
+    while pending:
+        text = pending.pop()
+        if _COMMIT_TREE in text:
+            runs.extend(run for run in git_invocations(text) if run.subcommand == _COMMIT_TREE)
+            pending.extend(substitution_bodies(text))
+    return runs
+
+
+def with_plumbing_commit(command: str) -> str:
+    """``command``, with a bare ``git commit`` after it when its plumbing records the index.
+
+    ``git write-tree`` and ``git commit-tree`` in one command record what a bare
+    ``git commit`` in their place would (GitHub #1087), so a commit gate reads the
+    command as ending in one. Any other command comes back as it is.
+    """
+    # The word alone decides: at worst a commit of another tree has the index judged too.
+    if _WRITE_TREE not in command or not commit_tree_runs(command):
+        return command
+    return f"{command}\ngit commit"
 
 
 #: Operators a ``cd`` may not follow: the left side of ``||`` decides whether it

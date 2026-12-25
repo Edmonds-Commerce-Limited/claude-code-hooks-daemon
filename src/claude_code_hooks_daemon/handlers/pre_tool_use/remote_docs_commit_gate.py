@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     is_git_commit,
     read_commit_form,
     tokenise_command,
+    with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
 from claude_code_hooks_daemon.utils.staging_simulation import (
@@ -139,7 +140,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         """True for a git commit; the staged contents decide the verdict."""
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
-        command = get_bash_command(hook_input)
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         if not command:
             return False
         return is_git_commit(tokenise_command(command))
@@ -150,7 +151,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         A commit naming another git location is judged from where it runs all
         the same, with an advisory that this may not be what it records.
         """
-        command = get_bash_command(hook_input) or ""
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         result = self._judge(hook_input, command)
         alternate = alternate_git_location(command)
         if alternate is None:

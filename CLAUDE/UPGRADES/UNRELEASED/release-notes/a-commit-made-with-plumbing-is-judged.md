@@ -1,0 +1,9 @@
+# Callout: a commit made with git plumbing is judged like `git commit`
+
+**Plan**: 00672
+
+**Audience**: everyone
+
+**A command that records the index with `git write-tree` and `git commit-tree` now goes through the same commit checks as `git commit` (issue #1087).** These are the scan for blocked terms, the lint check, the conflict-marker check and the remote-docs check. Before, none of them saw such a commit. The message given to `git commit-tree` is scanned too.
+
+When the command does not write the tree itself, the guards cannot tell what the commit holds. `sensitive_content` then allows the command with a note that the content was not checked. Use `git commit` to have it checked.
