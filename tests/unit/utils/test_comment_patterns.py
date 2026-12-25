@@ -18,6 +18,8 @@ _BLANKED = {
     "an open substitution": ("# see $(ls\ncat *\n", "# see   ls\ncat *\n"),
     "a heredoc sign": ("# a <<E\ncat *\n", "# a   E\ncat *\n"),
     "a name in quotes": ("# reads 'a.yml'\n", "# reads  a.yml \n"),
+    "after an escaped backslash": ("echo a\\\\ # *\n", "echo a\\\\ # _\n"),
+    "after a comment that ends in a backslash": ("# a\\\n# *\n", "# a \n# _\n"),
     "a backslash at the end": ("# a\\\ncat *\n", "# a \ncat *\n"),
 }
 _KEPT = {
@@ -27,6 +29,9 @@ _KEPT = {
     "in double quotes": 'echo "a\n# *"\n',
     "a quoted hash": "echo '#' *\n",
     "an escaped hash": "echo \\# *\n",
+    "a hash behind an escaped blank": "echo a\\ #x' *\n'\n",
+    "a hash behind an escaped semicolon": "echo a\\;#x' *\n'\n",
+    "a hash behind three backslashes": "echo a\\\\\\ #x' *\n'\n",
     "a hash in a word": "echo a#b *\n",
     "a trimmed variable": "echo ${x#y} *\n",
     "a trimmed variable with a blank": "echo ${x# *}\n",

@@ -587,8 +587,18 @@ class _Scanner:
         """Is ``index`` at a word start, past any continuation bash removed?"""
         before = self._index_before(index)
         if before < 0 or self._text[before] in COMMENT_PRECEDERS:
-            return True
+            return not self._is_escaped(before)
         return frame.context == _BACKTICK and before == frame.start
+
+    def _is_escaped(self, index: int) -> bool:
+        """Does a backslash make the sign at ``index`` a part of its word? One before a
+        newline does not: it joins the lines, or it ends a comment."""
+        if index < 0 or self._text[index] == _NEWLINE:
+            return False
+        start = index
+        while start > 0 and self._text[start - 1] == _BACKSLASH:
+            start -= 1
+        return (index - start) % 2 == 1
 
     def _reads_case(self, frame: _Frame) -> bool:
         """Is the word at the cursor the reserved word ``case``, continuations

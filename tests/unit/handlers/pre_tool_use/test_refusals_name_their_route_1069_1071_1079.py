@@ -48,7 +48,9 @@ def test_removing_a_worktree_with_an_unheld_commit_names_the_reaper(
 ) -> None:
     lane = tmp_path / "lane"
     _git(repo, "worktree", "add", "-q", "--detach", str(lane))
-    _git(lane, "commit", "-q", "--allow-empty", "-m", "only here")
+    (lane / "only-here.md").write_text("work\n")
+    _git(lane, "add", "only-here.md")
+    _git(lane, "commit", "-q", "-m", "only here")
     said = _refusal(DestructiveGitHandler(), f"git worktree remove --force {lane}", repo)
     assert "when a no-value vote covers it, run" in said
     assert "worktree-reap --reap --whole --only lane" in said
