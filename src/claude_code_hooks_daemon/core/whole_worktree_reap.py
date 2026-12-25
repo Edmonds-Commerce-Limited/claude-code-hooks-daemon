@@ -25,7 +25,7 @@ import os
 import shlex
 import shutil
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -520,12 +520,13 @@ class WholeReap:
                 picked += [item for item in found if item not in picked]
         return picked, ambiguous
 
-    def count(self) -> int:
+    def count(self, skip: Collection[Path] = ()) -> int:
         """How many worktrees a run would reap now: judged dry, nothing fetched, moved or removed.
 
         The prompt-time hygiene count. It takes no lock and expires no pin; a worktree whose
         judging cannot finish is not counted. Past :data:`COUNT_BUDGET_SECONDS` the rest are not
-        judged, so the answer is then a least number.
+        judged, so the answer is then a least number. A worktree in ``skip`` was judged by the
+        caller and is left out (GitHub #1155).
         """
         self._count_until = self._clock() + COUNT_BUDGET_SECONDS
         code, common_text = self._git(
@@ -536,13 +537,14 @@ class WholeReap:
             return 0
         self._common = Path(common_text.strip())
         every = self._classified(listing)
+        judge = [item for item in every if item.record.path not in skip]
         reapable = 0
-        for judged, item in enumerate(every):
+        for judged, item in enumerate(judge):
             if self.walk_budget_seconds() <= 0:
                 logger.info(
                     "the count of done worktrees stopped after %d of %d: its time is up",
                     judged,
-                    len(every),
+                    len(judge),
                 )
                 break
             try:
@@ -1399,6 +1401,7 @@ def count_reapable(
     *,
     now_fn: Callable[[], float] = time.time,
     clock: Callable[[], float] = time.monotonic,
+    skip: Collection[Path] = (),
 ) -> int:
     """How many done worktrees ``worktree-reap --reap --whole`` would reap now (a dry judging).
 
@@ -1420,4 +1423,4 @@ def count_reapable(
     )
     return WholeReap(
         repo_root, seams, remote=config.remote, base_branch=base, branches=config, clock=clock
-    ).count()
+    ).count(skip)

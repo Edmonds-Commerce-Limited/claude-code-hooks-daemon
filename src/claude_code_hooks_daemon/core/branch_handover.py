@@ -97,6 +97,10 @@ class HandoverRemoval:
     whole: tuple[str, ...] = ()
     #: The done worktrees a later run removes whole, once nothing uses them.
     waiting: tuple[Path, ...] = ()
+    #: The detached worktrees a later run removes, each with the time (GitHub #1155).
+    noticed: tuple[str, ...] = ()
+    #: Every worktree the run judged by its path, so that nothing judges it again.
+    looked: tuple[Path, ...] = ()
 
     def summary(self) -> str | None:
         """ONE line: what was removed, how many were kept, and what whole removals delete.
@@ -120,6 +124,12 @@ class HandoverRemoval:
             parts.append(
                 f"{len(self.waiting)} done worktree(s) will be removed whole once nothing uses "
                 f"them and their wait has passed ({names}). For each: {WHOLE_WARNING}."
+            )
+        if self.noticed:
+            parts.append(
+                f"{len(self.noticed)} done worktree(s) on a detached HEAD will be removed: "
+                f"{capped_names(self.noticed, WHOLE_LINES)}. "
+                "To keep one: `git worktree lock <path>`."
             )
         return tuple(parts)
 

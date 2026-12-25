@@ -55,7 +55,7 @@ def test_the_count_runs_after_every_step_that_removes(tmp_path: Path) -> None:
         scratch=lambda repo, session: step("scratch", TtlRunResult()),
         prune=lambda repo: step("prune", ()),
         record=lambda repo: step("record", None),
-        reapable=lambda repo, config: step("count", 1),
+        reapable=lambda repo, config, skip: step("count", 1),
         start=lambda job: job(),
         clock=lambda: 0.0,
     )

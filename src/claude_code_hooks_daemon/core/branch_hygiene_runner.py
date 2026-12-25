@@ -90,8 +90,9 @@ OwnerStep = Callable[[Path, BranchesConfig, str | None], HandoverRemoval]
 PruneStep = Callable[[Path], tuple[Path, ...]]
 #: ``repo`` -> records the open pull requests for the stop guard (Plan 00665 A3).
 RecordStep = Callable[[Path], None]
-#: ``(repo, config)`` -> how many done worktrees an explicit whole reap would remove now.
-ReapableStep = Callable[[Path, BranchesConfig], int]
+#: ``(repo, config, skip)`` -> how many done worktrees an explicit whole reap would remove
+#: now, beside the ones in ``skip``, which the run judged itself (GitHub #1155).
+ReapableStep = Callable[[Path, BranchesConfig, tuple[Path, ...]], int]
 
 
 def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
@@ -279,12 +280,12 @@ def run_summary(
     return " ".join(parts) if parts else None
 
 
-def count_reapable_quietly(repo: Path, config: BranchesConfig) -> int:
+def count_reapable_quietly(repo: Path, config: BranchesConfig, skip: tuple[Path, ...]) -> int:
     """Done worktrees a whole reap would remove (a dry count); 0 when it cannot be judged."""
     from claude_code_hooks_daemon.core.whole_worktree_reap import count_reapable
 
     try:
-        return count_reapable(repo, config)
+        return count_reapable(repo, config, skip=skip)
     except (RuntimeError, OSError) as exc:
         log_and_continue(
             logger,
@@ -338,6 +339,8 @@ def sweep_handed_over(
         kept=(*idle.kept, *removal.kept),
         whole=(*idle.whole, *removal.whole),
         waiting=_each_once(idle.waiting, removal.waiting),
+        noticed=idle.noticed,
+        looked=idle.looked,
     )
 
 
@@ -387,6 +390,8 @@ def _combined(first: HandoverRemoval, second: HandoverRemoval) -> HandoverRemova
         grace_kept=(*first.grace_kept, *second.grace_kept),
         whole=(*first.whole, *second.whole),
         waiting=_each_once(first.waiting, second.waiting),
+        noticed=(*first.noticed, *second.noticed),
+        looked=_each_once(first.looked, second.looked),
     )
 
 
@@ -554,7 +559,7 @@ class HygieneRunner:
             pruned = _pruned_registrations(self._prune, repo)
             # Last: it walks worktrees only to name a number, so nothing may wait for it (#1142).
             try:
-                reapable = self._reapable(repo, config)
+                reapable = self._reapable(repo, config, removal.looked)
             except Exception as exc:  # a courtesy count must never stop the run
                 log_and_continue(
                     logger,

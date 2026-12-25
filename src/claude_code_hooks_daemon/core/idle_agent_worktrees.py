@@ -9,6 +9,9 @@ live process inside it (an unreadable process table counts as live), untouched f
 head or base of an open pull request, and its HEAD held by the default branch (an
 integration line is not enough) that the live remote still confirms.
 Removal is ``git worktree remove`` without ``--force``.
+
+A detached worktree that is no agent's has to pass the same checks and the rules of
+:mod:`detached_worktrees` (GitHub #1155). One on a branch belongs to the hand-over.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import logging
 import time
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -41,12 +45,21 @@ from claude_code_hooks_daemon.core.branch_handover import (
     _last_touched,
     _live_holders,
 )
+from claude_code_hooks_daemon.core.detached_worktrees import (
+    Notices,
+    loss_reason,
+    notice_line,
+    outside_reason,
+)
 from claude_code_hooks_daemon.core.half_removed_worktree import cut_off_worktrees
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +195,45 @@ def finish_cut_off_removals(
     )
 
 
+def _is_agents(path: Path) -> bool:
+    """Whether the worktree is one the harness made for a sub-agent."""
+    return in_harness_directory(path) or path.name.startswith(_AGENT_PREFIX)
+
+
+def _taken_after_notice(
+    path: Path,
+    history: str | None,
+    *,
+    reaper: AutomaticWholeReap,
+    notices: Notices,
+    now: float,
+) -> HandoverRemoval:
+    """What happens to the done detached worktree at ``path``: kept, named, or removed whole."""
+    reason = history if history is not None else loss_reason(removal_blockers(path))
+    if reason is not None:
+        return HandoverRemoval(kept=(f"{path}: {reason}",))
+    try:
+        due_at = notices.due_at(path, now)
+        if due_at is None:
+            judged = reaper.judge(path)
+            if not judged.reapable:
+                return HandoverRemoval(kept=(f"{path}: {judged.line}",))
+            due_at = notices.record(path, now)
+    except OSError as exc:
+        log_and_continue(
+            logger, exc, reason="a worktree whose notice cannot be stored is not removed"
+        )
+        return HandoverRemoval(kept=(f"{path}: the notice of its removal could not be stored",))
+    if now < due_at:
+        return HandoverRemoval(noticed=(notice_line(path, due_at),))
+    outcome = reaper.reap(path)
+    if outcome.removed:
+        return HandoverRemoval(worktrees=(path,), whole=(outcome.line,))
+    return HandoverRemoval(
+        kept=(f"{path}: {outcome.line}",), waiting=(path,) if outcome.waits else ()
+    )
+
+
 def reap_idle_agent_worktrees(
     repo: Path,
     config: BranchesConfig,
@@ -192,7 +244,7 @@ def reap_idle_agent_worktrees(
     now: float | None = None,
     untracked: Path | None = None,
 ) -> HandoverRemoval:
-    """Remove each idle, fully held agent worktree; keep the rest with a reason.
+    """Remove each idle, fully held agent or detached worktree; keep the rest with a reason.
 
     One that holds ignored files, or a commit only its own history holds, is removed whole
     (:class:`whole_worktree_reap.AutomaticWholeReap`), with all of that reap's checks and pins.
@@ -202,16 +254,20 @@ def reap_idle_agent_worktrees(
     if listing.returncode != 0:
         logger.warning("idle agent worktrees: git worktree list failed; nothing reaped")
         return HandoverRemoval()
-    records = parse_worktree_porcelain(listing.stdout)[1:]
+    listed = parse_worktree_porcelain(listing.stdout)
+    if not listed:
+        return HandoverRemoval()
+    main, *records = listed
     candidates = [
         r
         for r in records
-        if not r.prunable
-        and r.head is not None
-        and (in_harness_directory(r.path) or r.path.name.startswith(_AGENT_PREFIX))
+        if not r.prunable and r.head is not None and (r.branch is None or _is_agents(r.path))
     ]
+    notices = Notices(get_untracked_dir(main.path))
+    notices.keep_only([r.path for r in candidates if not _is_agents(r.path)])
     if not candidates:
         return HandoverRemoval()
+    looked = tuple(r.path for r in candidates)
     holds = read_running_holds(
         untracked if untracked is not None else get_untracked_dir(repo), repo
     )
@@ -222,7 +278,7 @@ def reap_idle_agent_worktrees(
         ]
         for line in unknown:
             logger.info("idle agent worktree kept %s", line)
-        return HandoverRemoval(kept=tuple(unknown))
+        return HandoverRemoval(kept=tuple(unknown), looked=looked)
     containment = _Containment(repo, config)
     # A branch on the active-wip ledger keeps its worktree too: the ledger is read once.
     (refusals,) = standard_refusals(repo, remote=config.remote)
@@ -231,6 +287,7 @@ def reap_idle_agent_worktrees(
     kept: list[str] = []
     whole: list[str] = []
     waiting: list[Path] = []
+    noticed: list[str] = []
     from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
 
     reaper = AutomaticWholeReap(
@@ -238,6 +295,9 @@ def reap_idle_agent_worktrees(
     )
     for record in candidates:
         path, head = record.path, str(record.head)
+        if not _is_agents(path) and (outside := outside_reason(path, main.path)) is not None:
+            kept.append(f"{path}: {outside}")
+            continue
         if record.locked:
             kept.append(f"{path}: the worktree is locked")
             continue
@@ -261,6 +321,14 @@ def reap_idle_agent_worktrees(
         history, was_read = _history_reason(repo, path)
         if not was_read:
             kept.append(f"{path}: {history}")
+            continue
+        if not _is_agents(path):
+            step = _taken_after_notice(path, history, reaper=reaper, notices=notices, now=clock)
+            removed.extend(step.worktrees)
+            whole.extend(step.whole)
+            kept.extend(step.kept)
+            waiting.extend(step.waiting)
+            noticed.extend(step.noticed)
             continue
         blockers = removal_blockers(path)
         if blockers or history is not None:
@@ -290,7 +358,12 @@ def reap_idle_agent_worktrees(
     for line in kept:
         logger.info("idle agent worktree kept %s", line)
     return HandoverRemoval(
-        worktrees=tuple(removed), kept=tuple(kept), whole=tuple(whole), waiting=tuple(waiting)
+        worktrees=tuple(removed),
+        kept=tuple(kept),
+        whole=tuple(whole),
+        waiting=tuple(waiting),
+        noticed=tuple(noticed),
+        looked=looked,
     )
 
 
