@@ -571,10 +571,14 @@ _REDIRECT_WORD_PATTERN = re.compile(
     r"(?P<fd>\d*|&)(?P<op><<<|<<-?|>>|>\||>&|<&|<>|>|<)(?P<rest>.*)"
 )
 _READ_OPERATORS: frozenset[str] = frozenset({"<", "<<", "<<-", "<<<"})
-#: Text that can leave an fd open on a process: a process substitution,
-#: ``exec`` with a redirect, or a ``coproc``. Where a command carries one, an
-#: unresolved write target may be ``/dev/fd/N`` for it (Plan 00466 N213).
-_FD_PROCESS_PATTERN = re.compile(r"[<>]\(|\bexec\b|\bcoproc\b")
+#: Text that can leave an fd open on a process: a process substitution, an
+#: ``exec`` that opens a file (a pipe may have a name), or a ``coproc``. Where a
+#: command carries one, an unresolved write target may be ``/dev/fd/N`` for it
+#: (Plan 00466 N213). ``exec cmd`` and ``exec 3>&1`` open none (GitHub #842).
+_FD_PROCESS_PATTERN = re.compile(
+    r"[<>]\(|\bcoproc\b"
+    r"|\bexec[ \t]+(?:(?:\d+|\{\w+\})?[<>]&\S+[ \t]+)*(?:\d+|\{\w+\})?(?:<>|>>|>\||[<>](?![&(<>]))"
+)
 #: Characters that, outside quotes, make bash split or glob a word.
 _SPLITTING_CHARACTERS = frozenset("$`*?[")
 

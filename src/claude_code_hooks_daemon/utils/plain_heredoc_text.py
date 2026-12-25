@@ -7,6 +7,10 @@ rewrite clears nothing the quoted form would not.
 It is made only where both forms are the same to bash. A body with an expansion, a joined line
 or no closing line is kept as written, and so is every heredoc of a command with a backtick
 outside the bodies, since text in backticks loses a level of backslashes first.
+
+A body that fills in plain variables is not the same in both forms. Where the command only
+stores or prints it, the guard still reads it better as the text it becomes: ``\\$*`` in it is the
+parameter ``$*`` of the script that is written, and no shell expands a file pattern in it.
 """
 
 from __future__ import annotations
@@ -15,20 +19,27 @@ import re
 from typing import Final
 
 from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
+from claude_code_hooks_daemon.utils.shell_segmentation import strip_quoted_heredoc_bodies
 
 _OPERATOR: Final = "<<"
 _BACKTICK: Final = "`"
 _PLAIN_DELIMITER: Final = re.compile(r"\w+")
 #: One piece of a body that expands nothing; ``escaped`` is what a backslash is dropped before.
 _LITERAL_PIECE: Final = re.compile(r"\\(?P<escaped>[$`\\])|\\(?!\n)|\$(?=\s|\Z)|[^\\$`]+")
+#: The same, where the value of a plain variable may be filled in.
+_FILLED_PIECE: Final = re.compile(
+    rf"{_LITERAL_PIECE.pattern}|\$(?:[A-Za-z_]\w*|\{{[A-Za-z_]\w*\}}|[0-9@*#?$!-])"
+)
+#: Stands for a body while its receiver is asked for.
+_BODY_MARK: Final = "heredoc-body-{}-mark"
 
 
-def _literal_body(body: str) -> str | None:
+def _literal_body(body: str, pieces_of: re.Pattern[str] = _LITERAL_PIECE) -> str | None:
     """The bytes bash hands on for ``body``, or ``None`` when it expands or joins something."""
     pieces: list[str] = []
     index = 0
     while index < len(body):
-        piece = _LITERAL_PIECE.match(body, index)
+        piece = pieces_of.match(body, index)
         if piece is None:
             return None
         pieces.append(piece.group("escaped") or piece.group())
@@ -48,6 +59,26 @@ def _backtick_outside(command: str, heredocs: list[Heredoc]) -> bool:
 
 def with_plain_heredocs_quoted(command: str) -> str:
     """``command`` with each heredoc that expands nothing in its quoted form."""
+    return _quoted(command, _LITERAL_PIECE)
+
+
+def with_stored_heredocs_quoted(command: str) -> str:
+    """``command`` with each heredoc that fills in plain variables in its quoted form, where
+    every command the body reaches only stores or prints it."""
+    marked = _quoted(command, _FILLED_PIECE, marks=True)
+    if marked == command:
+        return command
+    left = strip_quoted_heredoc_bodies(marked)
+    return _quoted(command, _FILLED_PIECE, unless=left)
+
+
+def _quoted(
+    command: str, pieces_of: re.Pattern[str], *, marks: bool = False, unless: str = ""
+) -> str:
+    """``command`` with each heredoc whose body is made of ``pieces_of`` in its quoted form.
+
+    With ``marks`` its body is a mark; a heredoc whose mark ``unless`` holds is kept.
+    """
     if _OPERATOR not in command:
         return command
     scan = scan_heredocs(command)
@@ -55,8 +86,9 @@ def with_plain_heredocs_quoted(command: str) -> str:
     if scan.stopped_at is not None or _backtick_outside(command, heredocs):
         return command
     changes: list[tuple[int, int, str]] = []
-    for heredoc in heredocs:
+    for number, heredoc in enumerate(heredocs):
         operator = heredoc.operator
+        mark = _BODY_MARK.format(number)
         written = command[operator.start : operator.end]
         if (
             operator.quoted
@@ -65,9 +97,11 @@ def with_plain_heredocs_quoted(command: str) -> str:
             or not written.endswith(operator.delimiter)
         ):
             continue
-        body = _literal_body(command[heredoc.body_start : heredoc.closer_start])
-        if body is None:
+        body = _literal_body(command[heredoc.body_start : heredoc.closer_start], pieces_of)
+        if body is None or mark in unless:
             continue
+        if marks:
+            body = f"{mark}\n"
         opening = written.removesuffix(operator.delimiter)
         changes.append((operator.start, operator.end, f"{opening}'{operator.delimiter}'"))
         changes.append((heredoc.body_start, heredoc.closer_start, body))

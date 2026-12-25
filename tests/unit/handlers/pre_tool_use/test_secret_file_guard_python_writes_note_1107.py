@@ -40,6 +40,11 @@ OTHER = [
     'from pathlib import Path\nq = Path\nq("n.sh").write_text("cat *")',
     'from pathlib import Path\np = Path("n.md")\np.write_text("cat *")\np.replace("n.sh")',
     'from pathlib import Path\np = Path("n.md")\np.write_text("cat *")\np.rename("n.sh")',
+    'from pathlib import Path\ntype(Path("n.md"))("n.sh").write_text("cat *")',
+    'from pathlib import Path\nPath("n.md").__class__("n.sh").write_text("cat *")',
+    'from pathlib import Path\nPath("d/n.md").relative_to("d").write_text("cat *")',
+    'from pathlib import Path\nnext(Path("n.md").iterdir()).write_text("cat *")',
+    'from pathlib import Path\np = Path("n.md")\np.write_text("cat *")\np.move("n.sh")',
     'import os\nopen("n.md", "w").write("a * b")',
     'open("n.md", "w").write("x")\nopen("n.md", "w", opener=print).write("cat *")',
 ]

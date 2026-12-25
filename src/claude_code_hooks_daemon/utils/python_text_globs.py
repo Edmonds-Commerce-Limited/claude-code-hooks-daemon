@@ -88,7 +88,23 @@ _WRITING_METHODS: Final = frozenset({"write", "write_text", "writelines"})
 _PATH: Final = "Path"
 #: What makes another path of a path, gives a file another name, or is no file of its own.
 _LEADS_ELSEWHERE: Final = frozenset(
-    {"joinpath", "parent", "parents", "rename", "with_name", "with_stem", "with_suffix"}
+    {
+        "copy",
+        "copy_into",
+        "hardlink_to",
+        "iterdir",
+        "joinpath",
+        "move",
+        "move_into",
+        "parent",
+        "parents",
+        "relative_to",
+        "rename",
+        "symlink_to",
+        "with_name",
+        "with_stem",
+        "with_suffix",
+    }
     | {"stderr", "stdout"}
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
@@ -265,8 +281,13 @@ def _leads_elsewhere(node: ast.AST) -> bool:
         return isinstance(node.op, ast.Div)
     if isinstance(node, ast.Attribute):
         return node.attr in _LEADS_ELSEWHERE
-    # ``replace`` with one argument is not the method of a string but of a path.
-    return isinstance(node, ast.Call) and _named(node.func) == "replace" and len(node.args) < 2
+    if not isinstance(node, ast.Call):
+        return False
+    # What a call returns may be a class (``type(path)("n.sh")``), and ``replace`` with one
+    # argument is not the method of a string but of a path.
+    return isinstance(node.func, ast.Call) or (
+        _named(node.func) == "replace" and len(node.args) < 2
+    )
 
 
 def _named(node: ast.expr) -> str | None:

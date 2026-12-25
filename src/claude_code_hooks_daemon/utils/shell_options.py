@@ -25,7 +25,7 @@ _COMMAND_LETTER: Final[str] = "c"
 def shell_code_position(words: Sequence[str | None]) -> int | None:
     """The index in ``words``, those after the shell's name, of the code it is handed.
 
-    With ``c`` in any ``-`` cluster the code is the first word after ALL options, as bash reads
+    With ``c`` in any ``-`` or ``+`` cluster the code is the first word after ALL options, as bash reads
     it (``-c -x CODE``, ``-euoc pipefail CODE``). None for a script or stdin run, and where a
     word only the shell can resolve (None) stands before the ``c``.
     """
@@ -41,6 +41,6 @@ def shell_code_position(words: Sequence[str | None]) -> int | None:
         if word.startswith(_LONG_PREFIX):
             position += word in _LONG_WITH_VALUE
             continue
-        takes_code = takes_code or (word[0] == "-" and _COMMAND_LETTER in word)
+        takes_code = takes_code or _COMMAND_LETTER in word
         position += sum(letter in _LETTERS_WITH_VALUE for letter in word[1:])
     return position if takes_code and position < len(words) else None

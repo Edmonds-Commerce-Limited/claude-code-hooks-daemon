@@ -105,7 +105,10 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
-from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
+from claude_code_hooks_daemon.utils.plain_heredoc_text import (
+    with_plain_heredocs_quoted,
+    with_stored_heredocs_quoted,
+)
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
@@ -158,12 +161,16 @@ _WHY: Final[str] = (
 )
 _SECRET_META_PLACEHOLDER: Final[str] = "{secret_meta}"
 _EXPLAIN_HANDLER_PLACEHOLDER: Final[str] = "{explain_handler}"
-_FIX_TEMPLATE: Final[str] = f"Use `{_SECRET_META_PLACEHOLDER} <path>` for metadata, or ask the user"
+_FIX_TEMPLATE: Final[str] = (
+    f"Use `{_SECRET_META_PLACEHOLDER} <path>`, as a command of its own, for metadata, "
+    "or ask the user"
+)
 _VERBOSE_TEMPLATE: Final[str] = (
     "What you CAN do instead:\n"
     f"- Presence/metadata: `{_SECRET_META_PLACEHOLDER} <path>` returns "
     "existence, bucketed size, mtime, permissions and a keyed digest — "
-    "never content.\n"
+    "never content. Run it as a command of its own: beside `;`, `|` or another command, or "
+    "behind a wrapper such as `timeout`, it is refused like any other mention.\n"
     "- Trusted consumers keep working: pass the path in flag position, "
     "e.g. `ansible-playbook --vault-password-file <path> ...` "
     "(`ansible-vault view|decrypt` stay denied — they print secrets).\n"
@@ -400,7 +407,7 @@ def _judged_bash_command(command: str) -> str:
     if sink is not None:
         return sink
     # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
-    command = with_plain_heredocs_quoted(command)
+    command = with_stored_heredocs_quoted(with_plain_heredocs_quoted(command))
     # GitHub #1163: a star in a comment is expanded nowhere.
     command = with_comment_patterns_blanked(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so

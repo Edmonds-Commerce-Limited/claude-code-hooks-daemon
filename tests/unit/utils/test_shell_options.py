@@ -26,6 +26,9 @@ _WITH_CODE = [
     ["+eo", "pipefail", "-c", _CODE],
     ["-oO", "pipefail", "extglob", "-c", _CODE],
     ["-c", "--", _CODE],
+    # A plus sign asks for the command string as well.
+    ["+c", _CODE],
+    ["+ec", _CODE],
     ["--norc", "-c", _CODE],
     ["--rcfile", "file", "-c", _CODE],
 ]
