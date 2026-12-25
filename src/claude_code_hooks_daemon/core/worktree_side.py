@@ -838,6 +838,18 @@ def _admin_commits(
     return tuple(commits)
 
 
+def _pinned_commits(repo: Path, admin_dir: Path, timeout: float) -> frozenset[str]:
+    """The commits a registration's per-worktree refs name now.
+
+    Raises:
+        ValueError: If git fails.
+    """
+    named = _admin_git(
+        repo, admin_dir, timeout, "for-each-ref", "--format=%(objectname)", *_PER_WORKTREE_REFS
+    )
+    return frozenset(named.split())
+
+
 def _reflog_list_supported(repo: Path, timeout: float) -> bool:
     """Whether the installed git has ``reflog list`` (2.44 and later).
 
@@ -1094,6 +1106,7 @@ def _unique_admin_commit(
     """The one judgement behind both callers above, on the admin entry ``admin``."""
     try:
         commits = _admin_commits(repo, admin, timeout, lambda _calls: timeout)
+        pinned = _pinned_commits(repo, admin, timeout)
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -1127,7 +1140,7 @@ def _unique_admin_commit(
         else []
     )
     if unheld and targets:
-        unlanded = _unlanded_by_equivalence(repo, unheld, targets, timeout)
+        unlanded = _unlanded_by_equivalence(repo, unheld, targets, timeout, pinned)
         if unlanded is None:
             return "its commits could not be compared with the landing targets (git failed)"
         unheld = unlanded
@@ -1164,12 +1177,17 @@ def _surviving_targets(
 
 
 def _unlanded_by_equivalence(
-    repo: Path, commits: Sequence[str], landed_on: Sequence[str], timeout: float
+    repo: Path,
+    commits: Sequence[str],
+    landed_on: Sequence[str],
+    timeout: float,
+    pinned: frozenset[str],
 ) -> list[str] | None:
     """The ``commits`` no ``landed_on`` ref saves (see :func:`unlanded_commits`); None if unread.
 
     Each commit is compared as its own tip, so commits on separate histories (a HEAD and
-    an older reflog line) cannot hide one another.
+    an older reflog line) cannot hide one another. A ``pinned`` commit was given its ref on
+    purpose, so it is not saved for being empty.
     """
     # Imported here: scratch_worktree_release imports this module at load (import cycle).
     from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
@@ -1179,7 +1197,7 @@ def _unlanded_by_equivalence(
 
     unlanded: list[str] = []
     for sha in commits:
-        result = unlanded_commits(run, sha, [sha], landed_on)
+        result = unlanded_commits(run, sha, [sha], landed_on, empty_saved=sha not in pinned)
         if result is None:
             return None
         unlanded.extend(result)

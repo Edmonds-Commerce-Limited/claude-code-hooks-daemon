@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     standard_refusals,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
+from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, ConcededFn
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
@@ -249,6 +250,10 @@ def default_worktree_age(path: Path) -> float | None:
     return max(0.0, time.time() - created_at)
 
 
+#: The tier of a detached tip whose only unmerged commits are empty ones at its top.
+_EMPTY_TOP_TIER: Final[str] = "empty-top"
+
+
 @dataclass(frozen=True)
 class LandedProof:
     """`delete-branch`'s proof that a branch's commits are held elsewhere (#596).
@@ -397,6 +402,32 @@ def _warn_remote_unread(remote: str, subject: str) -> None:
     )
 
 
+def _merged_below_empties(repo_root: Path, tip: str, base: str) -> LandedProof | None:
+    """The proof for a detached ``tip`` that is merged but for empty commits on top.
+
+    They hold no change, as the branch delete decision reads them (GitHub #1174).
+    """
+    top = empty_top_run(repo_root, tip, base)
+    if top is None or not top.dropped:
+        return None
+    below = run_git(
+        repo_root,
+        "merge-base",
+        "--is-ancestor",
+        top.effective_tip,
+        base,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if below.returncode != 0:
+        return None
+    return LandedProof(
+        tier=_EMPTY_TOP_TIER,
+        detail=f"{top.effective_tip} is merged; {len(top.dropped)} empty commit(s) above it",
+        tip=tip,
+        targets=(base,),
+    )
+
+
 def landed_tip_proof_fn(
     repo_root: Path,
     targets: Sequence[str],
@@ -426,6 +457,10 @@ def landed_tip_proof_fn(
             return None
         try:
             holder = declared_line_holder(repo_root, branches, tip, live)
+            if holder is None:
+                top = empty_top_run(repo_root, tip, targets[0])
+                if top is not None and top.dropped:
+                    holder = declared_line_holder(repo_root, branches, top.effective_tip, live)
         except GIT_COMMAND_ERRORS as exc:
             log_and_continue(
                 logger,
@@ -1078,7 +1113,7 @@ def collect_worktree_states(
                 else:
                     landed = answer
             elif entry.branch is None and landed_tip_fn is not None and tip is not None:
-                landed = landed_tip_fn(tip)
+                landed = _merged_below_empties(repo_root, tip, judged_base) or landed_tip_fn(tip)
         if (
             diverged
             and conceded_fn is not None

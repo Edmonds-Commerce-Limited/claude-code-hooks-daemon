@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
+from claude_code_hooks_daemon.core.branch_park import EmptyTop, empty_top_run
 from claude_code_hooks_daemon.core.conceded_removals import ConcededRemoval, conceded_removal_fn
 from claude_code_hooks_daemon.core.half_removed_worktree import (
     HalfRemoved,
@@ -260,6 +261,17 @@ class _Walk:
     newest: float = 0.0
 
 
+def _landed_words(tip: str, top: EmptyTop | None) -> str:
+    """How a report names the merged ``tip``, and the empty commits ``top`` found on it."""
+    if top is None:
+        return f"{tip[:_SHORT]} merged"
+    count = len(top.dropped)
+    noun = "commit" if count == 1 else "commits"
+    return (
+        f"{top.effective_tip[:_SHORT]} merged, with {count} empty {noun} above it ({tip[:_SHORT]})"
+    )
+
+
 @dataclass(frozen=True)
 class _Judged:
     """What a worktree that passed every check rests on."""
@@ -270,11 +282,13 @@ class _Judged:
     unreadable_fds: int = 0
     #: The recorded no-value removal that covers ``tip``; None when the tip is merged.
     conceded: ConcededRemoval | None = None
+    #: The empty commits at the top of ``tip``, all below them merged; None when it has none.
+    top: EmptyTop | None = None
 
     def proof(self) -> str:
         """What the tip rests on, as the lines of a reap name it."""
         if self.conceded is None:
-            return f"tip {self.tip[:_SHORT]} merged"
+            return f"tip {_landed_words(self.tip, self.top)}"
         return f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
 
 
@@ -683,8 +697,8 @@ class WholeReap:
 
     def _plan_gone(self, item: ClassifiedWorktree) -> list[str]:
         """What :meth:`_reap_gone` would do with a registration it accepts, in parts."""
-        admin, head, _remove = self._judge_gone(item)
-        parts = [f"directory gone; HEAD {head[:_SHORT]} merged", "its registration would go"]
+        admin, landed, _remove = self._judge_gone(item)
+        parts = [f"directory gone; HEAD {landed}", "its registration would go"]
         return parts + self._plan_pins(admin, item.record.path, gone=True)
 
     def _plan_pins(self, reads: Path, path: Path, *, gone: bool = False) -> list[str]:
@@ -760,7 +774,7 @@ class WholeReap:
         ``git worktree remove`` of this path alone drops it.
         """
         path = item.record.path
-        admin, head, remove = self._judge_gone(item)
+        admin, landed, remove = self._judge_gone(item)
         pins = self._pin(admin, name)
         self._refuse_unpinned(path, gone=True)
         why = self._drop_worktree(path)
@@ -769,8 +783,7 @@ class WholeReap:
                 f"its directory is gone but its registration was not removed: {why}; {remove}"
             )
         parts = [
-            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
-            f"with {remove}",
+            f"directory gone; HEAD {landed}; registration removed alone " f"with {remove}",
             f"proved against {self._proof_ref} {self._proof_sha}",
         ]
         if pins:
@@ -779,7 +792,7 @@ class WholeReap:
         return f"REAPED {name}: " + "; ".join(parts)
 
     def _judge_gone(self, item: ClassifiedWorktree) -> tuple[Path, str, str]:
-        """``(admin entry, HEAD, command that drops it alone)`` of a gone worktree that landed."""
+        """``(admin entry, its landed HEAD in words, command that drops it alone)`` of a gone one."""
         path = item.record.path
         remove = f"git worktree remove {shlex.quote(str(path))}"
         entries = self._admin_entries(path)
@@ -797,14 +810,15 @@ class WholeReap:
         if code != 0 or not head:
             raise _Refusal(f"its directory is gone and its HEAD cannot be read; {remove}")
         code, _ = self._git(self._repo, "merge-base", "--is-ancestor", head, self._proof_sha)
-        if code == 1:
+        top = self._empty_top(head) if code == 1 else None
+        if code == 1 and top is None:
             raise _Refusal(
                 f"its directory is gone and its HEAD {head[:_SHORT]} is not an ancestor of "
                 f"{self._proof_ref}; {remove} drops only it"
             )
-        if code != 0:
+        if code not in (0, 1):
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
-        return admin, head, remove
+        return admin, _landed_words(head, top), remove
 
     def _proof_line(
         self,
@@ -875,7 +889,8 @@ class WholeReap:
         self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
-        conceded = self._refuse_unlanded(path, tip, record.branch)
+        top = self._empty_top(tip)
+        conceded = None if top else self._refuse_unlanded(path, tip, record.branch)
         ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
@@ -888,6 +903,7 @@ class WholeReap:
             ignored=sum(1 for name in ignored if not name.startswith(prefix)),
             unreadable_fds=unreadable,
             conceded=conceded,
+            top=top,
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -981,6 +997,20 @@ class WholeReap:
             if entry.startswith("160000") and "\t" in entry:
                 return entry.split("\t", 1)[1]
         return sorted(child.name for child in modules.iterdir())[0]
+
+    def _empty_top(self, tip: str) -> EmptyTop | None:
+        """The empty commits at the top of ``tip`` when all below them is merged, else None.
+
+        The delete decision's rule (:func:`branch_park.empty_top_run`): such a commit
+        holds no change, so the worktree is finished (GitHub #1174).
+        """
+        top = empty_top_run(self._repo, tip, self._proof_sha)
+        if top is None or not top.dropped:
+            return None
+        code, _ = self._git(
+            self._repo, "merge-base", "--is-ancestor", top.effective_tip, self._proof_sha
+        )
+        return top if code == 0 else None
 
     def _refuse_unlanded(self, path: Path, tip: str, branch: str | None) -> ConcededRemoval | None:
         """Refuse a tip that is neither merged nor covered by a recorded no-value removal.
