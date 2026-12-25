@@ -38,7 +38,11 @@ from claude_code_hooks_daemon.utils.command_position import (
     command_position_code_segments_with_separators,
     command_position_view,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import iter_shell_words
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    iter_shell_words,
+    strip_quoted_heredoc_bodies,
+)
 
 #: The length, in seconds, at which a command counts as long ("about 30 seconds").
 DEFAULT_THRESHOLD_SECONDS: Final[float] = 30.0
@@ -48,6 +52,9 @@ _AND_OPERATOR: Final = "&&"
 #: Separators that join one statement to the next into a single backgroundable unit.
 _LIST_JOINERS: Final[frozenset[str]] = frozenset({"&&", "||", "|", "|&"})
 _REDIRECT_CHARS: Final = "<>"
+
+#: Commands that read a sent message's receipt, which is JSON.
+_RECEIPT_READERS: Final[frozenset[str]] = frozenset({"jq"})
 
 #: Placeholder the command-position view puts where a heredoc body was.
 _HEREDOC_BODY_WORD: Final = "HEREDOC_BODY"
@@ -379,22 +386,11 @@ def _peel_wrapper(words: list[str]) -> list[str] | None:
     if _PYTHON.match(head) and rest[:1] == ["-m"] and len(rest) > 1:
         return rest[1:]
     if head in _SHELLS:
-        body = _shell_command_string(rest)
-        if body is not None:
-            return body
+        code = shell_code_position(rest)
+        if code is not None:
+            return rest[code:]
     if (_PYTHON.match(head) or head in _SHELLS) and rest and not rest[0].startswith("-"):
         return rest
-    return None
-
-
-def _shell_command_string(arguments: list[str]) -> list[str] | None:
-    """The words of a ``bash -c`` body, or None when the shell is not given one."""
-    index = 0
-    while index < len(arguments) and arguments[index].startswith(("-", "+")):
-        word = arguments[index]
-        if word.startswith("-") and not word.startswith("--") and "c" in word:
-            return arguments[index + 1 :]
-        index += 2 if word in ("-o", "+o") else 1
     return None
 
 
@@ -527,11 +523,17 @@ def classify(
     policy = policy or LongRunningPolicy()
     if not command.strip() or any(pattern.search(command) for pattern in policy.exempt_patterns):
         return ()
-    segments = command_position_code_segments_with_separators(command)
+    # The text of a message sent from a heredoc is data too, which the view does not know.
+    command = strip_quoted_heredoc_bodies(
+        command, text_readers_only=True, extra_sinks=_RECEIPT_READERS
+    )
+    segments = command_position_code_segments_with_separators(command, message_receivers=True)
     background_from = (
         len(segments)
         if include_background
-        else _background_unit_start(command_position_view(command), segments)
+        else _background_unit_start(
+            command_position_view(command, message_receivers=True), segments
+        )
     )
     findings: list[Finding] = []
     loop_seen = False

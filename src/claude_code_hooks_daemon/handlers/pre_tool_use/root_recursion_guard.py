@@ -49,12 +49,12 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 )
 from claude_code_hooks_daemon.utils.command_position import (
     SHELL_NAMES,
-    is_shell_command_option,
 )
 from claude_code_hooks_daemon.utils.escape_hatch import command_declares_hatch
 from claude_code_hooks_daemon.utils.find_expression import FIND_EXEC_ACTIONS
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_file
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
     split_unquoted_spans,
@@ -432,14 +432,8 @@ def _command_start(tokens: list[str]) -> int:
 
 def _shell_body_verdict(args: list[str], depth: int) -> _Verdict:
     """The verdict on the ``-c`` string of a shell invocation."""
-    for position, arg in enumerate(args):
-        if not arg.startswith("-"):
-            return _Verdict.SAFE
-        if is_shell_command_option(arg):
-            # The string is the first operand: options (and `--`) may still precede it.
-            operands = [word for word in args[position + 1 :] if not word.startswith("-")]
-            return _command_verdict(operands[0], depth + 1) if operands else _Verdict.SAFE
-    return _Verdict.SAFE
+    code = shell_code_position(args)
+    return _Verdict.SAFE if code is None else _command_verdict(args[code], depth + 1)
 
 
 def _segment_verdict(segment: str, feeds_xargs: bool = False, depth: int = 0) -> _Verdict:

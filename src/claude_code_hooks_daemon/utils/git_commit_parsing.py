@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 )
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word
 
 #: The commit message flags recognised as a WHOLE token (own token). The
@@ -931,7 +932,6 @@ def commit_subcommand_index(words: list[str]) -> int | None:
 #: Commands that run a string argument as shell: ``eval STRING`` and
 #: ``sh -c STRING`` (any option cluster carrying ``c``).
 _EVAL: Final[str] = "eval"
-_SHELL_COMMAND_LETTER: Final[str] = "c"
 _DIRECTORY_CHANGERS: Final[frozenset[str]] = frozenset({"cd", "pushd"})
 _DIRECTORY_POPPER: Final[str] = "popd"
 _CD_OPTIONS: Final[frozenset[str]] = frozenset({"-P", "-L", "-e", "-@"})
@@ -1423,14 +1423,8 @@ def _evaluated_string(segment: list[str]) -> str | None:
         if name == _EVAL:
             return " ".join(segment[position + 1 :])
         if name in SHELL_NAMES:
-            for offset, option in enumerate(segment[position + 1 :], start=position + 1):
-                if not option.startswith("-"):
-                    return None
-                if option.startswith(_LONG_PREFIX):
-                    continue
-                if _SHELL_COMMAND_LETTER in option[1:] and offset + 1 < len(segment):
-                    return segment[offset + 1]
-            return None
+            code = shell_code_position(segment[position + 1 :])
+            return None if code is None else segment[position + 1 + code]
     return None
 
 

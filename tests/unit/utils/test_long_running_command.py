@@ -381,3 +381,24 @@ class TestIncludeBackground:
     def test_no_wait_finding_when_background_is_judged(self) -> None:
         findings = classify("echo a & wait", POLICY, include_background=True)
         assert all(finding.subject != "wait for a background job" for finding in findings)
+
+
+_MESSAGE = (
+    "**The run is red.** A helper; with words\n\n**I push** sleep 900; until x; do sleep 5; done"
+)
+
+
+@pytest.mark.parametrize("tail", ["", " | cut -c 1-110", " | jq -r .id"])
+@pytest.mark.parametrize("head", ["teamchat say --to x", "timeout 25 teamchat reply 'i' --team t"])
+def test_the_text_of_a_message_is_no_command(head: str, tail: str) -> None:
+    """Every word at the start of a line was named as a command without a timeout."""
+    command = f"{head} <<'EOF'{tail}\n{_MESSAGE}\nEOF"
+    named = " ".join(str(finding) for finding in classify(command))
+    assert "The run" not in named and "**" not in named and "sleep" not in named
+
+
+@pytest.mark.parametrize(
+    "command", ["bash <<'EOF'\nsleep 900\nEOF", "teamchat x <<EOF\n$(sleep 900)\nEOF"]
+)
+def test_text_that_runs_is_still_judged(command: str) -> None:
+    assert classify(command)
