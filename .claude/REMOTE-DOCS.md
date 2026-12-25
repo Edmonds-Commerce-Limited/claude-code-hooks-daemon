@@ -10,9 +10,9 @@ Documentation captured from upstream and stored locally, so it can be read
 and grepped without a network round trip. Each entry names the local file
 and the URL it came from.
 
-Capture a new page:  `bin/hooks-daemon remote-docs add <url>`
-Refresh everything:  `bin/hooks-daemon remote-docs refresh --all`
-Re-render the index: `bin/hooks-daemon remote-docs index`
+Capture a new page:  `.claude/hooks-daemon/bin/hooks-daemon remote-docs add <url>`
+Refresh everything:  `.claude/hooks-daemon/bin/hooks-daemon remote-docs refresh --all`
+Re-render the index: `.claude/hooks-daemon/bin/hooks-daemon remote-docs index`
 
 | Document | Source | Captured | Fresh until |
 | -------- | ------ | -------- | ----------- |
