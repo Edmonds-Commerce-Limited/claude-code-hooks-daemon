@@ -26,6 +26,7 @@ _DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
 #: Commands that run no file, whatever their words are.
 _HARMLESS: Final = frozenset(
     {
+        "[",
         "cat",
         "cd",
         "date",
@@ -53,6 +54,15 @@ _HARMLESS_BELOW: Final = {
     "git": frozenset({"add", "commit", "diff", "log", "rm", "show", "status"}),
     "gh": frozenset({"issue", "pr", "release"}),
 }
+#: ``git -C <folder>`` in front of a subcommand; a quoted folder may hold more words.
+_GIT_FOLDER: Final = re.compile(r"(?<=\Agit)[ \t]+-C[ \t]+[A-Za-z0-9_./~-]+(?=[ \t])")
+#: Whole git commands. ``push`` and ``fetch`` can be given a program by an option, which git
+#: also takes shortened, or by an ``ext::`` address, so only these words may follow them.
+_HARMLESS_WHOLE: Final = re.compile(
+    r"git[ \t]+(?:branch[ \t]+--show-current|(?:push|fetch)(?:[ \t]+(?:"
+    r"-[nquv]|--(?:all|dry-run|prune|quiet|set-upstream|tags|verbose)"
+    r"|(?![^\s]*::)[A-Za-z0-9_./@][A-Za-z0-9_./@:-]*))*)"
+)
 #: A note given to a command as its input, at the end of it.
 _FED_NOTE: Final = re.compile(rf"(?<![<0-9])<[ \t]*(?:{_NOTE}|'{_NOTE}'|\"{_NOTE}\")\s*\Z")
 _SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
@@ -102,10 +112,13 @@ def _without_posted_notes(text: str) -> str:
     return text
 
 
-def _is_harmless(words: list[str]) -> bool:
-    """Whether the command that begins with ``words`` runs no file, whatever follows them."""
-    below = _HARMLESS_BELOW.get(words[0], frozenset())
-    return words[0] in _HARMLESS or (len(words) > 1 and words[1] in below)
+def _is_harmless(stage: str) -> bool:
+    """Whether the command ``stage`` is known to run no file."""
+    stage = _GIT_FOLDER.sub("", stage.strip(), count=1)
+    first, second, *_ = [*stage.split(maxsplit=2), "", ""]
+    if first in _HARMLESS or second in _HARMLESS_BELOW.get(first, frozenset()):
+        return True
+    return _HARMLESS_WHOLE.fullmatch(stage) is not None
 
 
 def _runs_no_file(text: str) -> bool:
@@ -118,8 +131,8 @@ def _runs_no_file(text: str) -> bool:
         *(found.span() for found in _SEPARATOR.finditer(signs)),
         (len(text),) * 2,
     ]:
-        words = text[start:end].split(maxsplit=2)
-        if words and not _is_harmless(words) and not is_message_sink_stage(text[start:end]):
+        stage = text[start:end]
+        if stage.strip() and not _is_harmless(stage) and not is_message_sink_stage(stage):
             return False
         if _OTHER_SIGN.search(signs, start, end) is not None:
             return False

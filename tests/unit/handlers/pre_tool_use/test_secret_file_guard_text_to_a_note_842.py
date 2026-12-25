@@ -113,6 +113,13 @@ _TEXT = "printf '%s\\n' '* a point' > notes.txt"
         "git log -1",
         "gh issue comment 5 --body-file notes.txt",
         "gh pr create --title x --body-file notes.txt",
+        "git push",
+        "git push -q origin main",
+        "git fetch origin",
+        "git branch --show-current",
+        "git -C sub status",
+        "git -C sub push origin main",
+        "[ -s notes.txt ]",
     ],
 )
 def test_a_command_that_runs_no_file_may_stand_beside_the_note(
@@ -141,6 +148,16 @@ def test_a_command_that_runs_no_file_may_stand_beside_the_note(
         "git rebase -x 'sh notes.txt' main",
         "git submodule foreach sh ../notes.txt",
         "git add notes.txt | sh",
+        "git push --receive-pack='sh notes.txt' origin",
+        "git push --exec 'sh notes.txt' origin",
+        "git fetch --upload-pack 'sh notes.txt' origin",
+        "git fetch 'ext::sh notes.txt'",
+        "git push --rec'eive-pack=sh notes.txt' origin",
+        "git push $HOW origin",
+        "git branch --edit-description",
+        "git -C sub bisect run sh ../notes.txt",
+        "git -C 'a log b' bisect run sh notes.txt",
+        "git -C sub -c core.pager='sh ../notes.txt' log",
         "gh alias import notes.txt",
         "gh own-extension notes.txt",
         "ls $(cat notes.txt)",
@@ -168,3 +185,20 @@ def test_a_command_that_may_run_it_keeps_the_text_judged(top_level: Path, beside
 def test_a_file_git_runs_or_obeys_is_no_note(top_level: Path, command: str) -> None:
     decision, said = _said(command, top_level)
     assert decision is Decision.DENY, said
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["notes.txt", "commit-msg.txt && git commit -F commit-msg.txt", "docs/message.md; git push"],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"awk '/CLAUDE\/Plan\/00012-x\/.*\.bash/'",
+        r"the search awk \"/CLAUDE\/Plan\/00012-x\/.*\.bash\"/ finds it",
+        r"/Plan\/00012-x\/.*\.bash\" is the pattern",
+    ],
+)
+def test_a_search_pattern_quoted_in_a_note_is_text(top_level: Path, text: str, target: str) -> None:
+    command = f'echo "{text}" > {target}'
+    assert _said(command, top_level) == (Decision.ALLOW, "")
