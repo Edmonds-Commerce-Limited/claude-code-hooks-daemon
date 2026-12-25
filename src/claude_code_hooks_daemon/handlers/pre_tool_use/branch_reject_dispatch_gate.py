@@ -28,6 +28,7 @@ runs after every handler that can deny an ``Agent`` call; only advisories follow
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -38,6 +39,7 @@ from claude_code_hooks_daemon.constants import (
     HandlerTag,
     HookInputField,
     Priority,
+    Timeout,
 )
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -242,6 +244,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             predicted_family=tier.predicted_family,
             resume=_RESUME_FIELD in tool_input,
             definition_current=definition_current,
+            lapsed_until=time.time()
+            - self._branches.reject.verdict_lifetime_hours * Timeout.SECONDS_PER_HOUR,
         )
 
     @staticmethod

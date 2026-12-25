@@ -44,7 +44,7 @@ def _dispatched(store: RejectStore, issued: IssuedRequest, agent: str = "decider
     store.write_dispatch(DispatchRecord(issued.request.nonce, "s1", f"toolu_{agent}", agent))
 
 
-def _call(prompt: str) -> DispatchCall:
+def _call(prompt: str, lapsed_until: float = 0.0) -> DispatchCall:
     return DispatchCall(
         session_id="s1",
         tool_use_id="toolu_1",
@@ -53,6 +53,7 @@ def _call(prompt: str) -> DispatchCall:
         predicted_family="opus",
         resume=False,
         definition_current=True,
+        lapsed_until=lapsed_until,
     )
 
 
@@ -162,3 +163,21 @@ def test_a_refused_request_leaves_the_earlier_one_open(
     with pytest.raises(RejectRefusedError):
         issue_requests(repo, "feat", route, reasons="")
     assert dispatch_problems(_call(first.prompt), store) == []
+
+
+def test_a_request_past_its_limit_is_not_dispatched(
+    repo: Path, store: RejectStore, config: BranchRejectConfig
+) -> None:
+    """Its decider would be closed by the next request and count as a failed attempt."""
+    _keep(repo, store)
+    route = _route(repo, store, config)
+    first = _request(repo, route)
+    made = first.request.created_at
+
+    assert dispatch_problems(_call(first.prompt, made - 1), store) == []
+    (problem,) = dispatch_problems(_call(first.prompt, made), store)
+    assert "has lapsed" in problem
+    assert "branch-reject request" in problem
+    with pytest.raises(RejectRefusedError, match="has lapsed"):
+        admit_dispatch(_call(first.prompt, made), store)
+    assert store.read_dispatch(first.request.nonce) is None

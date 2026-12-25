@@ -2419,6 +2419,8 @@ class DispatchCall:
     resume: bool
     #: True when the deployed reviewer definition is the shipped, CURRENT one.
     definition_current: bool
+    #: A vote-3 request made at or before this time has lapsed (GitHub #1048).
+    lapsed_until: float = 0.0
 
 
 def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
@@ -2496,6 +2498,17 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         problems.append(listing)
     if dispatched is None and request is not None and store.stopped(nonce):
         problems.append(_REPLACED_REQUEST.format(nonce=nonce))
+    elif (
+        dispatched is None
+        and request is not None
+        and request.vote == VOTE_DECIDE
+        and request.created_at <= call.lapsed_until
+    ):
+        # The next request would close it at once and count the decider as an attempt.
+        problems.append(
+            f"nonce {nonce} was requested on {_utc(request.created_at)} and has lapsed; run "
+            "`branch-reject request` again for a fresh prompt"
+        )
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
