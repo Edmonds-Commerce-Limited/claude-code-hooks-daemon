@@ -44,7 +44,10 @@ def project(tmp_path: Path) -> Iterator[Path]:
     (root / "deep").mkdir()
     (root / "deep" / f"key.{_SUFFIX}").write_bytes(b"not-a-real-secret\n")
     protected_file_index.reset_index_cache()
-    with patch.object(guard_module, "resolve_project_root", return_value=str(root)):
+    with (
+        patch.object(guard_module, "resolve_project_root", return_value=str(root)),
+        patch.object(sfm, "resolve_project_root", return_value=str(root)),
+    ):
         _reindex(root)
         yield root
     protected_file_index.reset_index_cache()
