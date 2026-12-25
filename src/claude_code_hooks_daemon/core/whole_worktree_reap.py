@@ -25,9 +25,10 @@ import os
 import shlex
 import shutil
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -43,6 +44,13 @@ from claude_code_hooks_daemon.core.half_removed_worktree import (
     find_half_removed,
     other_side_reason,
 )
+from claude_code_hooks_daemon.core.held_elsewhere import (
+    DAEMON_IGNORE_FILE,
+    UNTRACKED_CODE,
+    LooseFile,
+    clear_loose,
+    loose_files,
+)
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     collect_mount_points,
@@ -52,6 +60,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     scratch_root_for,
     stamp_into_ttl_24h,
 )
+from claude_code_hooks_daemon.core.submodule_names import worktree_note
 from claude_code_hooks_daemon.core.worktree_judging import unstarted_refusal
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
@@ -98,7 +107,6 @@ COUNT_WALK_BUDGET_SECONDS: Final[float] = 5.0
 COUNT_BUDGET_SECONDS: Final[float] = 20.0
 _DAY: Final[float] = 86400.0
 _SHORT: Final[int] = 12
-_UNTRACKED_CODE: Final[str] = "??"
 _IN_PROGRESS: Final[tuple[str, ...]] = (
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -234,6 +242,18 @@ def delete_tree(path: Path) -> None:
     shutil.rmtree(path)
 
 
+def _inside(
+    item: ClassifiedWorktree, linked: Sequence[ClassifiedWorktree]
+) -> list[ClassifiedWorktree]:
+    """The worktrees of ``linked`` whose directory lies inside the one of ``item``."""
+    path = item.record.path
+    return [
+        other
+        for other in linked
+        if other.record.path != path and path_is_relative_to(other.record.path, path)
+    ]
+
+
 @dataclass
 class _Walk:
     newest: float = 0.0
@@ -302,6 +322,8 @@ class WholeReap:
         self._main: Path | None = None
         #: The worktree being judged when its removal was cut off, else None.
         self._half: HalfRemoved | None = None
+        #: The loose files of the worktree being judged that a removal does not lose.
+        self._loose: tuple[LooseFile, ...] = ()
 
     # ---- git ----------------------------------------------------------------------------
 
@@ -459,7 +481,8 @@ class WholeReap:
         # against that SHA and the REAPED line names it, so a ref that moves mid-run changes nothing.
         fetch_failure = self._fetch() or self._resolve_proof()
         kept = skipped = 0
-        for item in linked:
+        # One inside another goes first: the outer one is kept while it is there.
+        for item in sorted(linked, key=lambda each: len(_inside(each, linked))):
             kind, line = self._verdict(item, every, fetch_failure)
             print(line)
             kept += kind == "KEEP"
@@ -482,7 +505,10 @@ class WholeReap:
                 item for item in every if name in (item.record.path.name, str(item.record.path))
             ]
             if not found:
-                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                print(
+                    f"No agent worktree named {name!r}. Run without --only to list them."
+                    + worktree_note(self._repo, name)
+                )
             elif len(found) > 1:
                 ambiguous += 1
                 paths = ", ".join(str(item.record.path) for item in found)
@@ -683,7 +709,9 @@ class WholeReap:
                     waits=True,
                 ) from exc
             self._half = None
-        why = self._drop_worktree(path)
+        why = clear_loose(path, self._loose, ignored, partial(self._git, path))
+        if why is None:
+            why = self._drop_worktree(path)
         if why is None:
             return
         if not os.path.lexists(path):
@@ -828,11 +856,9 @@ class WholeReap:
         if own is not None and path_is_relative_to(Path(os.path.realpath(own)), real_path):
             raise _Refusal("the calling session's own worktree")
         self._refuse_owned(item)
-        if any(
-            other.record.path != path and path_is_relative_to(other.record.path, path)
-            for other in linked
-        ):
-            raise _Refusal("a registered worktree inside it")
+        inside = [other for other in _inside(item, linked) if os.path.lexists(other.record.path)]
+        if inside:
+            raise _Refusal(f"a registered worktree inside it: {inside[0].record.path}")
         self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
@@ -951,7 +977,11 @@ class WholeReap:
             raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
 
     def _refuse_changes(self, path: Path) -> tuple[str, ...]:
-        """Refuse a worktree that holds work of its own; the names of its ignored files."""
+        """Refuse a worktree that holds work of its own; the names of its ignored files.
+
+        The loose files that lose nothing are left in ``_loose`` for the removal.
+        """
+        self._loose = ()
         if self._half is not None:
             reason, ignored = self._half.files_left(self._seams.run_fn)
             if reason is not None:
@@ -959,10 +989,12 @@ class WholeReap:
             self._refuse_hidden_changes(path)
             return ignored
         status = self._git_ok(path, "status", "--porcelain=v1", "--untracked-files=normal")
-        for line in status.splitlines():
-            if line[:2] == _UNTRACKED_CODE:
-                raise _Refusal(f"untracked file: {line[3:]}")
-            raise _Refusal(f"uncommitted change: {line[3:]}")
+        work, self._loose = loose_files(
+            path, status.splitlines(), partial(self._git, path), self._proof_sha
+        )
+        if work is not None:
+            kind = "untracked file" if work[:2] == UNTRACKED_CODE else "uncommitted change"
+            raise _Refusal(f"{kind}: {work[3:]}")
         self._refuse_hidden_changes(path)
         return self._ignored_files(path)
 
@@ -1072,10 +1104,9 @@ class WholeReap:
         with os.scandir(directory) as entries:
             for entry in entries:
                 child = Path(entry.path)
-                # Deleting a file touches its folder, so in a leftover only the files tell.
-                if self._half is None or not entry.is_dir(follow_symlinks=False):
-                    walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
                 relative = path_relative_to(child, root)
+                if self._tells_of_writing(relative, is_dir=entry.is_dir(follow_symlinks=False)):
+                    walk.newest = max(walk.newest, entry.stat(follow_symlinks=False).st_mtime)
                 if self._seams.device_of_fn(child) != root_device:
                     where = "its scratch is" if in_scratch or child == scratch else f"{relative} is"
                     raise _Refusal(f"{where} on another filesystem ({relative})")
@@ -1087,6 +1118,18 @@ class WholeReap:
                     raise _Refusal(f"a nested repository: {relative}")
                 if entry.is_dir(follow_symlinks=False):
                     self._walk(root, child, scratch, root_device, deadline, walk)
+
+    def _tells_of_writing(self, relative: Path, *, is_dir: bool) -> bool:
+        """Whether the time of the entry at ``relative`` says when somebody last wrote here.
+
+        Deleting a file touches its folder, so in a leftover only the files tell. The folders
+        down to a session directory, and the ignore file beside them, are made by the daemon
+        when a session enters the worktree (#1073).
+        """
+        if is_dir:
+            made = relative == _SCRATCH.parent or path_is_relative_to(relative, _SCRATCH)
+            return self._half is None and not made
+        return relative.as_posix() != DAEMON_IGNORE_FILE
 
     def _scratch_entries(self, scratch: Path) -> tuple[Path, ...]:
         """Top-level scratch entries (a ttl folder's children stand for themselves)."""

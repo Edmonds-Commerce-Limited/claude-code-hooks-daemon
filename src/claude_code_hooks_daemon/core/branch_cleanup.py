@@ -1243,6 +1243,15 @@ def _proof_words(tier: str | None, holder: str) -> str:
     return f"proven {tier} against {holder}"
 
 
+def whole_way_out(held_by: Path) -> str:
+    """The route for a worktree whose leftovers hold no work, for every line that keeps one."""
+    return (
+        "if the work is done and they are ignored files (caches, build output, scratch), files "
+        "a live branch holds unchanged at the same path, or what the daemon generates, "
+        f"`{whole_reap_command(held_by.name)}` removes it whole"
+    )
+
+
 def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = True) -> str:
     """Why a worktree is not removed: the paths a removal would lose, and the way out.
 
@@ -1257,10 +1266,7 @@ def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = Tru
             f"would lose: {preview_paths(paths)}"
         )
         if way_out and not failures and not any(p.startswith(_FAILED_MARK) for p in paths):
-            parts.append(
-                "if they are all ignored files (caches, build output, scratch) and the work "
-                f"is done, `{whole_reap_command(held_by.name)}` removes it whole"
-            )
+            parts.append(whole_way_out(held_by))
     parts.extend(failures)
     return "; ".join(parts)
 
@@ -1282,7 +1288,9 @@ def _remove_worktree(
             )
     unique = own_history_reason(repo, path)
     if unique is not None:
-        return f"kept: {unique}"
+        from claude_code_hooks_daemon.core.worktree_side import own_record_way_out
+
+        return f"kept: {unique}{own_record_way_out(path, unique)}"
     budget = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
     result = run_git(repo, *worktree_remove_argv(path), timeout=budget)
     if result.returncode == 0:

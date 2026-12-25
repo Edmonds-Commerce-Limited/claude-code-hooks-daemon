@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.branch_cleanup import (
     preview_paths,
     split_check_failures,
+    whole_way_out,
     worktree_blocker_groups,
 )
 from claude_code_hooks_daemon.core.branch_rescue import landing_targets
@@ -1121,7 +1122,7 @@ class _ForceRemovalJudge:
         if lost:
             self._worktree_losses.append(
                 f"worktree `{path}` holds {len(lost)} path(s) the removal would lose: "
-                f"{preview_paths(lost)}"
+                f"{preview_paths(lost)}" + ("" if unchecked else f"; {whole_way_out(path)}")
             )
         # A check that timed out is refused too (an unread tree may hide work), but it
         # is named as a check, never counted as a lost path (GitHub #405).
