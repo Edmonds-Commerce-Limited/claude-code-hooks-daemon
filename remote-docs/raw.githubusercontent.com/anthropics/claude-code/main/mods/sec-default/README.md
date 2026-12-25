@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/sec-default/README.md
-fetched_at: '2026-12-24T11:18:56.343886+00:00'
+fetched_at: '2026-12-25T02:21:15.904821+00:00'
 fidelity: converted
 source_sha256: e5ef6c1669b794a3f05691f3fac3342ea51225bde6200a683154f2f8b1109fb8
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
