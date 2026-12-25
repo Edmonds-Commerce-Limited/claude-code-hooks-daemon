@@ -7949,6 +7949,24 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_local_copy_first(repo: Path, name: str, tip: str) -> None:
+    """Advise to delete the local branch at ``tip`` before its remote copy goes.
+
+    While the remote holds the commits the local branch is proven and needs no vote.
+    Afterwards it needs one of its own, for the same commits (GitHub #980).
+    """
+    from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+
+    held = run_git(repo, "rev-parse", "--verify", "--quiet", f"{branch_ref(name)}^{{commit}}")
+    if held.returncode == 0 and held.stdout.strip() == tip:
+        print(
+            f"The local branch {name} is at the same commit, and this vote does not cover it. "
+            "Delete it before the remote copy, while it needs no vote: "
+            f"hooks-daemon delete-branch {name}",
+            file=sys.stderr,
+        )
+
+
 def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -> None:
     """Name the remote route when ``name`` has a remote copy (ledger N763).
 
@@ -8068,6 +8086,7 @@ def _branch_reject_request_remote(
             print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
         _print_review_prompts(issued)
         print(f"Then run: hooks-daemon delete-branch --remote-only {name}")
+    _print_local_copy_first(repo, name, subject.tip)
     return 0
 
 
