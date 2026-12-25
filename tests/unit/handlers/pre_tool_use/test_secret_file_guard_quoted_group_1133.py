@@ -58,6 +58,21 @@ _REFUSED = {
 }
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'P="(x)?($y)"; grep -E "$P" notes.txt',
+        'P="(x)?($y)"\n[[ $z =~ $P ]] && echo yes',
+        'P="^(a|b)?(${U}[0-9]+)$"; echo ok',
+        f'P="{_PROTECTED}?($y)"; grep -E "$P" notes.txt',
+    ],
+)
+def test_what_reaches_no_file_stays_silent(project: Path, command: str) -> None:
+    """The protected file lies in a subfolder only, so the group names nothing here."""
+    decision, said = _said(command, project)
+    assert (decision, said) == (Decision.ALLOW, "")
+
+
 @pytest.mark.parametrize("command", _UNKNOWN)
 def test_an_unknown_group_in_a_value_warns_in_a_command(top_level: Path, command: str) -> None:
     decision, said = _said(command, top_level)

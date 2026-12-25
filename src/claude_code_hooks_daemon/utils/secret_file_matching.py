@@ -4128,7 +4128,6 @@ def iter_protected_mentions(
     # genuinely repeating a word -- changes no verdict it computes.
     mention_cache: dict[str, str | None] = {}
     yielded_tokens: set[str] = set()
-    judged_here: set[str] = set()
     default_globs = _default_globs_for(command)
     dots_hidden = functools.cache(lambda: dot_names_hidden(command))
     views_only = _PROCESS_VIEW_MODE.get() is ProcessViewMode.VIEWS_ONLY
@@ -4240,6 +4239,66 @@ def iter_protected_mentions(
             found = _overflow_mention(word, effective, patterns, project_root)
         return found
 
+    @functools.cache
+    def quoted_group_words() -> dict[str | None, list[str]]:
+        """The computed groups of each quoted value nothing expands (GitHub #1133).
+
+        Keyed by the assignment as the token stream spells it; None holds those that stand
+        nowhere else in the command.
+        """
+        if _names_a_second_shell(command):
+            return {}
+        quoted = quoted_groups(command)
+        found: dict[str | None, list[str]] = {
+            f"{q.name}={command[q.start : q.end]}": _extglob_words(command[q.start - 1 : q.end + 1])
+            for q in quoted
+        }
+        shown = _without_quoted_extglob_text(command)
+        outside = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
+        inside = [word for words in found.values() for word in words if word not in outside]
+        return {**found, None: inside}
+
+    def names_a_protected_file(word: str) -> bool:
+        """Whether what is known of the computed group ``word`` names a protected file."""
+        filled = with_known_values(word, command)
+        if filled is not None:
+            return any(judge_extglob(each) is not None for each in filled)
+        around = letters_around(word)
+        return bool(around) and (
+            _token_mention(
+                around,
+                patterns,
+                stem_pairs,
+                project_root,
+                context=context,
+                effective_cwds=effective,
+                index=index,
+                default_globs=default_globs,
+                dots_hidden=dots_hidden,
+            )
+            is not None
+        )
+
+    def computed_group_doubt(words: list[str]) -> ComputedGroupError | None:
+        """The warning for a finding on the groups ``words``; None when it stays a finding.
+
+        It stays one when the text the command shows, or the letters around a group, name a
+        protected file.
+        """
+        try:
+            if any(names_a_protected_file(word) for word in words):
+                return None
+        except LinkUnresolvedError as exc:
+            log_and_continue(
+                logger, exc, reason="a group that cannot be placed stays the finding it was"
+            )
+            return None
+        if not words:
+            return None
+        return ComputedGroupError(
+            words[0], "a group in a quoted value holds computed text", _COMPUTED_GROUP
+        )
+
     # GitHub #394: the first word that cannot be resolved through a link is held
     # back, so a later real match is reported by its class; it is raised (and
     # denied) only when the scan finds nothing else.
@@ -4250,45 +4309,7 @@ def iter_protected_mentions(
         # stream is judged before that limit, and an extglob word is too.
         extglob_words = _extglob_words(command)
         if extglob_words:
-            shown = _without_quoted_extglob_text(command)
-            extglob_words = _extglob_words(shown)
-            # GitHub #1133: a computed group in a quoted value nothing expands is judged by
-            # what is known of it, and warns where nothing is.
-            quoted = [] if _names_a_second_shell(command) else quoted_groups(command)
-            if quoted:
-                # The whole assignment is a word of the ordinary stream too.
-                judged_here = {f"{q.name}={command[q.start : q.end]}" for q in quoted}
-                everywhere = extglob_words
-                extglob_words = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
-                for word in everywhere:
-                    if word in extglob_words:
-                        continue
-                    filled = with_known_values(word, command)
-                    if filled is not None:
-                        extglob_words.extend(filled)
-                        continue
-                    around = letters_around(word)
-                    fits = around and _token_mention(
-                        around,
-                        patterns,
-                        stem_pairs,
-                        project_root,
-                        context=context,
-                        effective_cwds=effective,
-                        index=index,
-                        default_globs=default_globs,
-                        dots_hidden=dots_hidden,
-                    )
-                    if fits:
-                        yielded_tokens.add(word)
-                        yield (fits, word)
-                        continue
-                    unresolved = _graver_unresolved(
-                        unresolved,
-                        ComputedGroupError(
-                            word, "a group in a quoted value holds computed text", _COMPUTED_GROUP
-                        ),
-                    )
+            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
         for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -4297,6 +4318,11 @@ def iter_protected_mentions(
             except LinkUnresolvedError as exc:
                 unresolved = _graver_unresolved(unresolved, exc)
                 continue
+            if pattern is not None and word in quoted_group_words().get(None, ()):
+                doubt = computed_group_doubt([word])
+                if doubt is not None:
+                    unresolved = _graver_unresolved(unresolved, doubt)
+                    continue
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
@@ -4319,8 +4345,6 @@ def iter_protected_mentions(
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
         if read_elsewhere is not None and token not in read_elsewhere:
-            continue
-        if token in judged_here:
             continue
         if token in mention_cache:
             pattern = mention_cache[token]
@@ -4345,6 +4369,12 @@ def iter_protected_mentions(
             mention_cache[token] = pattern
         if views_only and pattern != PROCESS_VIEW_PATTERN:
             continue
+        if pattern not in (None, PROCESS_VIEW_PATTERN) and context == "bash":
+            # The whole assignment is a word of this stream too (GitHub #1133).
+            doubt = computed_group_doubt(quoted_group_words().get(token, []))
+            if doubt is not None:
+                unresolved = _graver_unresolved(unresolved, doubt)
+                continue
         if pattern is not None and token not in yielded_tokens:
             yielded_tokens.add(token)
             yield (pattern, token)
