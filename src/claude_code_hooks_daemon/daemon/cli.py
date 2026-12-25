@@ -3316,6 +3316,11 @@ def _started_since(args: argparse.Namespace, asked_at: float) -> int:
     project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
     record = read_pid_record(str(_resolve_pid_path(args, project_path)), verify_daemon=True)
     if record is None:
+        print(
+            "WARNING: the daemon that answers left no PID on record, so it is not proven to be "
+            "a new one",
+            file=sys.stderr,
+        )
         return 0
     try:
         started = psutil.Process(record.pid).create_time()

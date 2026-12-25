@@ -35,7 +35,13 @@ def args(tmp_path: Path) -> argparse.Namespace:
     return argparse.Namespace(project_root=tmp_path)
 
 
-def _restart(args: argparse.Namespace, *, started: float | Exception, start_rc: int = 0) -> int:
+def _restart(
+    args: argparse.Namespace,
+    *,
+    started: float | Exception,
+    start_rc: int = 0,
+    recorded: bool = True,
+) -> int:
     """Restart with a daemon answering whose process began at ``started``."""
     process = MagicMock()
     if isinstance(started, Exception):
@@ -46,7 +52,7 @@ def _restart(args: argparse.Namespace, *, started: float | Exception, start_rc: 
     with (
         patch(f"{_CLI}.cmd_stop", return_value=0),
         patch(f"{_CLI}.cmd_start", return_value=start_rc),
-        patch(f"{_CLI}.read_pid_record", return_value=record),
+        patch(f"{_CLI}.read_pid_record", return_value=record if recorded else None),
         patch(f"{_CLI}.psutil.Process", return_value=process),
         patch("time.sleep"),
     ):
@@ -79,6 +85,15 @@ def test_a_start_time_that_cannot_be_read_is_said(
 ) -> None:
     assert _restart(args, started=psutil.AccessDenied(os.getpid())) == 0
     assert "could not be read" in capsys.readouterr().err
+
+
+def test_a_daemon_with_no_record_is_said(
+    args: argparse.Namespace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _restart(args, started=time.time() + 1, recorded=False) == 0
+    said = capsys.readouterr().err
+    assert "WARNING" in said
+    assert "not proven to be a new one" in said
 
 
 def test_a_failed_start_keeps_its_own_code(
