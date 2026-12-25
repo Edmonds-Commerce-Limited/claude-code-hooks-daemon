@@ -3776,9 +3776,13 @@ def _cli_list_stale_venvs(args: argparse.Namespace) -> int:
     """CLI handler for ``list-stale-venvs``.
 
     Prints one tab-separated line per ``untracked/venv-*`` directory other
-    than ``--current-venv``: ``remove|keep|unproven``, the absolute path, the
-    reason. The caller deletes only the ``remove`` lines (a ``stale``
-    verdict); ``unproven`` lines are for the running agent to investigate.
+    than ``--current-venv``: ``remove|keep|unproven``, its name, the reason.
+    The caller deletes only the ``remove`` lines (a ``stale`` verdict);
+    ``unproven`` lines are for the running agent to investigate.
+
+    The name, never the path: a project path may hold a tab or a line break, and
+    the caller would delete the first part of it. A venv whose own name holds
+    such a character is quoted and never for removal.
     """
     daemon_dir = Path(args.daemon_dir)
     current_venv = Path(args.current_venv).resolve()
@@ -3786,7 +3790,10 @@ def _cli_list_stale_venvs(args: argparse.Namespace) -> int:
         if entry.real_path == current_venv:
             continue
         label = "remove" if entry.verdict == VENV_STALE else entry.verdict
-        print(f"{label}\t{entry.real_path}\t{entry.reason}")
+        name, reason = entry.path.name, entry.reason
+        if not name.isprintable():
+            label, name, reason = VENV_UNPROVEN, repr(name), "its name holds a control character"
+        print(f"{label}\t{name}\t{reason}")
     return 0
 
 

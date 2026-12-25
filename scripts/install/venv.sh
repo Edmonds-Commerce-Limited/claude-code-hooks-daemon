@@ -1939,9 +1939,23 @@ eager_cleanup_stale_venvs() {
         return 0
     fi
 
-    local verdict entry_path reason
-    while IFS=$'\t' read -r verdict entry_path reason; do
+    # The classifier gives names. The path is built here, so what is removed is
+    # always an entry of the untracked folder.
+    local verdict name reason entry_path
+    while IFS=$'\t' read -r verdict name reason; do
+        [ -n "$verdict" ] || continue
+        entry_path="$untracked_dir/$name"
+        if [ "$verdict" = "remove" ]; then
+            case "$name" in
+                */*) verdict="refused" ;;
+                venv | venv-*) ;;
+                *) verdict="refused" ;;
+            esac
+        fi
         case "$verdict" in
+            refused)
+                echo "WARNING: not a venv name, so nothing was removed for it: '$name'" >&2
+                ;;
             remove)
                 echo "Removed stale venv: $entry_path (reason: $reason)"
                 rm -rf "$entry_path"
