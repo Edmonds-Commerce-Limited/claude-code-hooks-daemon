@@ -2614,6 +2614,7 @@ class _GlobExpansionGate:
         self._unquoted: set[str] | None = None
         self._globs_expanded: set[str] | None = None
         self._globs_resolved = False
+        self._doubly_masked: set[str] | None = None
 
     def is_sent_text(self, token: str) -> bool:
         """True only when ``token`` occurs solely inside text a sender prints or posts (N757).
@@ -2647,6 +2648,9 @@ class _GlobExpansionGate:
         A whole quoted word (``cat 'dir/*'``) is passed on as written. So is a glob
         character inside quotes in part of a word (``--format='%G?'``), an escaped
         one, and the ``?`` of a special parameter (``$?``): GitHub #938.
+
+        Occurrences may be literal for different reasons, a ``case`` arm beside a quoted
+        heredoc: neither mask alone hides the word then, both together do (GitHub #842).
         """
         if token in self._expanded_words:
             return False
@@ -2660,7 +2664,14 @@ class _GlobExpansionGate:
             if view != self._command:
                 self._globs_expanded = set(self._tokenise(view))
             self._globs_resolved = True
-        return self._globs_expanded is not None and token not in self._globs_expanded
+        if self._globs_expanded is None:
+            return False
+        if token not in self._globs_expanded:
+            return True
+        if self._doubly_masked is None:
+            both = _without_text_operands(unexpanded_globs_masked(self._command))
+            self._doubly_masked = set(self._tokenise(both))
+        return token not in self._doubly_masked
 
 
 #: A special parameter whose name is a glob character (``$?``, ``$*``): never a pathname glob.
