@@ -196,12 +196,29 @@ class ClassifiesMidEditOutput(Protocol):
         ...
 
 
+@runtime_checkable
+class GradesFindings(Protocol):
+    """Optional capability: a strategy whose linter marks how serious each finding is.
+
+    The handler asks only for the strategy's own extended command: a project that sets a
+    command of its own chose the level that fails (GitHub #1081).
+    """
+
+    def is_advice_only(self, output: str) -> bool:
+        """Whether ``output`` holds findings and each one is below a warning."""
+        ...
+
+
 class LintFinding(NamedTuple):
-    """One finding of a linter: its rule, what it says, and the line it is about."""
+    """One finding of a linter: its rule, what it says, and the line it is about.
+
+    ``is_advice`` marks one below a warning, which alone refuses no write (GitHub #1081).
+    """
 
     rule: str
     message: str
     line: int
+    is_advice: bool = False
 
 
 @runtime_checkable

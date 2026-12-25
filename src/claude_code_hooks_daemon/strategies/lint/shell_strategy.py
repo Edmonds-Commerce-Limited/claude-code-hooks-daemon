@@ -1,6 +1,7 @@
 """Shell/Bash lint strategy implementation."""
 
-from typing import Any
+import re
+from typing import Any, Final
 
 from claude_code_hooks_daemon.strategies.lint.common import COMMON_SKIP_PATHS
 from claude_code_hooks_daemon.strategies.lint.edit_comparison import json_records
@@ -15,6 +16,9 @@ _EXTENDED_LINT_COMMAND = "shellcheck -x {file}"
 _SHELLCHECK = "shellcheck"
 _FILE = "{file}"
 _FORMAT_OPTIONS = ("-f", "--format")
+#: The level shellcheck prints behind the code of each finding.
+_LEVEL: Final[re.Pattern[str]] = re.compile(r"\bSC\d+ \((\w+)\):")
+_ADVICE_LEVELS: Final[frozenset[str]] = frozenset({"info", "style"})
 #: Acceptance-test fixture directory, below the gitignored acceptance root.
 _FIXTURE_DIR = "acceptance-test-lint-shell"
 
@@ -55,6 +59,11 @@ class ShellLintStrategy:
             return None
         return " ".join([*parts[:-1], "-f", "json", _FILE if of_file else "-"])
 
+    def is_advice_only(self, output: str) -> bool:
+        """Whether every finding ``shellcheck`` printed is a note or a remark on style."""
+        levels = set(_LEVEL.findall(output))
+        return bool(levels) and levels <= _ADVICE_LEVELS
+
     def read_findings(self, output: str) -> list[LintFinding] | None:
         """The findings ``shellcheck -f json`` printed."""
         findings: list[LintFinding] = []
@@ -63,7 +72,8 @@ class ShellLintStrategy:
             line, code, message = record.get("line"), record.get("code"), record.get("message")
             if not isinstance(line, int) or code is None or not isinstance(message, str):
                 return None
-            findings.append(LintFinding(f"SC{code}", message, line))
+            is_advice = record.get("level") in _ADVICE_LEVELS
+            findings.append(LintFinding(f"SC{code}", message, line, is_advice))
         return None if records is None else findings
 
     def get_acceptance_tests(self) -> list[Any]:

@@ -17,7 +17,7 @@ import pytest
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.handlers.post_tool_use.lint_on_edit import LintOnEditHandler
 
-_SCRIPT = '#!/bin/bash\na=old\necho "$a"\n\nprintf "%s\\n" $1\n'
+_SCRIPT = '#!/bin/bash\na=old\necho "$a"\n\ncd "$1"\n'
 
 pytestmark = pytest.mark.skipif(
     shutil.which("shellcheck") is None, reason="shellcheck is not installed"
@@ -41,7 +41,7 @@ class TestAnEditBesideAnOldFinding:
     def test_it_is_allowed_with_the_finding_named(self, tmp_path: Path) -> None:
         result = _edit(tmp_path / "s.bash", _SCRIPT, "a=old", "a=new")
         assert result.decision is Decision.ALLOW
-        assert "SC2086" in "\n".join(result.context)
+        assert "SC2164" in "\n".join(result.context)
         assert "before this edit" in "\n".join(result.context)
 
     def test_it_is_allowed_when_the_edit_moves_the_line(self, tmp_path: Path) -> None:
@@ -63,7 +63,7 @@ class TestAnEditBesideAnOldFinding:
 
 class TestAFindingTheEditBringsIn:
     def test_it_is_denied_and_named_first(self, tmp_path: Path) -> None:
-        result = _edit(tmp_path / "s.bash", _SCRIPT, 'echo "$a"', "echo $a $2")
+        result = _edit(tmp_path / "s.bash", _SCRIPT, 'echo "$a"', 'cd "$a"')
         assert result.decision is Decision.DENY
         assert "New in this edit" in result.reason
         named = result.reason.split("New in this edit", 1)[1].split("\n\n", 1)[0]

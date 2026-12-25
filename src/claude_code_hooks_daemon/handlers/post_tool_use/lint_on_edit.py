@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.strategies.lint.module_context import (
 from claude_code_hooks_daemon.strategies.lint.protocol import (
     ClassifiesMidEditOutput,
     ClassifiesToolUnavailable,
+    GradesFindings,
     HasPrecheckCommands,
     LintFinding,
     LintStrategy,
@@ -567,6 +568,24 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                         ],
                     )
 
+                # A command the project chose has the level the project wants.
+                is_own_command = (
+                    strategy is not None and command_template == strategy.extended_lint_command
+                )
+                if (
+                    is_own_command
+                    and isinstance(strategy, GradesFindings)
+                    and strategy.is_advice_only(error_output)
+                ):
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {language_name} lint has only notes and style remarks on "
+                            f"{Path(file_path).name}, so it was NOT denied:\n"
+                            f"{error_output.strip()}"
+                        ],
+                    )
+
                 introduced: list[LintFinding] | None = None
                 if compares_edit and isinstance(strategy, ListsFindingsOfText):
 
@@ -605,12 +624,16 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                             lint_text,
                             timeout_seconds,
                         )
-                if introduced == []:
+                if introduced is not None and all(
+                    is_own_command and finding.is_advice for finding in introduced
+                ):
+                    besides = " or is only a note" if introduced else ""
                     return BlockingResult(
                         decision=Decision.ALLOW,
                         context=[
                             f"⚠️ {language_name} lint: every finding in {Path(file_path).name} "
-                            f"was there before this edit, so the edit was NOT denied:\n"
+                            f"was there before this edit{besides}, so the edit was NOT "
+                            f"denied:\n"
                             f"{error_output.strip()}"
                         ],
                     )
