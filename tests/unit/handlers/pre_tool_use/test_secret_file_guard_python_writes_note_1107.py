@@ -1,0 +1,73 @@
+"""Text a Python program writes into a note holds no file pattern (GitHub #1107).
+
+``python3 -c '...'`` that writes Markdown was refused for a star alone between two spaces.
+Bash hands the program on as written, and nothing runs a note. A program that can write to
+another file, or that stands beside a command that could run the note, is judged as before.
+Synthetic fixtures only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import _bash
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    project as project,
+)
+
+from claude_code_hooks_daemon.core import Decision
+
+NOTE = [
+    'open("n.md", "w").write("its ** bold")',
+    'open("docs/n.md", "a").write("a * b")',
+    'with open("n.txt", "w") as f:\n    f.write("** a")\n    f.writelines(["a **"])',
+    'from pathlib import Path\nPath("n.md").write_text("a * b")',
+    'import pathlib\np = pathlib.Path("n.md")\np.write_text(p.read_text().replace("* x", "- x"))',
+    'open("n.md", "w", encoding="utf-8").write("a * b")',
+]
+
+OTHER = [
+    'open("n.sh", "w").write("cat *")',
+    'open("n", "w").write("cat *")',
+    'open("CMakeLists.txt", "w").write("cat *")',
+    'import sys\nopen(sys.argv[1], "w").write("cat *")',
+    'name = "n.sh"\nopen(name, "w").write("cat *")',
+    'open("n.md", "w").write("x")\nopen("n.sh", "w").write("cat *")',
+    'from pathlib import Path\nPath("n.sh").write_text("cat *")',
+    'from pathlib import Path\n(Path("n.md").parent / "n.sh").write_text("cat *")',
+    'from pathlib import Path as P\nP("n.sh").write_text("cat *")',
+    'from pathlib import Path\nq = Path\nq("n.sh").write_text("cat *")',
+    'from pathlib import Path\np = Path("n.md")\np.write_text("cat *")\np.replace("n.sh")',
+    'from pathlib import Path\np = Path("n.md")\np.write_text("cat *")\np.rename("n.sh")',
+    'import os\nopen("n.md", "w").write("a * b")',
+    'open("n.md", "w").write("x")\nopen("n.md", "w", opener=print).write("cat *")',
+]
+
+
+@pytest.mark.parametrize("program", NOTE)
+@pytest.mark.parametrize(
+    "shape", ["python3 -c '{}'", "cd scripts && python3 -c '{}'", "python3 - <<'E'\n{}\nE\n"]
+)
+def test_a_star_written_into_a_note_is_text(project: Path, program: str, shape: str) -> None:
+    assert _bash(project, shape.format(program)) is Decision.ALLOW
+
+
+@pytest.mark.parametrize("program", OTHER)
+def test_a_star_that_may_be_run_later_stays_refused(project: Path, program: str) -> None:
+    assert _bash(project, f"python3 -c '{program}'") is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "python3 -c '{}' && bash n.md",
+        "python3 -c '{}'; . ./n.md",
+        "python3 -c '{}' | bash",
+        "python3 -c '{}'\nsh n.md",
+        "bash -c \"$(python3 -c '{}')\"",
+    ],
+)
+def test_beside_a_command_that_may_run_the_note_it_stays_refused(project: Path, shape: str) -> None:
+    program = 'open("n.md", "w").write("cat *")'
+    assert _bash(project, shape.format(program)) is Decision.DENY

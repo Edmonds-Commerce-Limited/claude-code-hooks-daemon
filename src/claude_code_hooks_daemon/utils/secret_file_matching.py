@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
 from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
@@ -2851,7 +2852,7 @@ class _GlobExpansionGate:
             if token not in self._unquoted:
                 return True
         if not self._globs_resolved:
-            view = unexpanded_globs_masked(self._command)
+            view = unexpanded_globs_masked(self._command, whole_command=self._whole_command)
             if view != self._command:
                 self._globs_expanded = set(self._tokenise(view))
             self._globs_resolved = True
@@ -2860,7 +2861,9 @@ class _GlobExpansionGate:
         if token not in self._globs_expanded:
             return True
         if self._doubly_masked is None:
-            both = _without_text_operands(unexpanded_globs_masked(self._command))
+            both = _without_text_operands(
+                unexpanded_globs_masked(self._command, whole_command=self._whole_command)
+            )
             self._doubly_masked = set(self._tokenise(both))
         return token not in self._doubly_masked
 
@@ -2920,7 +2923,7 @@ def _text_a_shell_reads_unquoted(command: str) -> str:
     return "\n".join(unquoted)
 
 
-def unexpanded_globs_masked(command: str) -> str:
+def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str:
     """``command`` with each glob character bash never expands as a pathname replaced.
 
     Offsets are kept, and every other character is left as written, so the words
@@ -2942,7 +2945,8 @@ def unexpanded_globs_masked(command: str) -> str:
     whichever shell reads them (GitHub #842), so they are masked in either case.
     A quoted value the command only prints or compares (:func:`printed_value_spans`)
     is text while no second shell is named, and so is what only Python reads in a
-    Python program (:func:`literal_glob_offsets`).
+    Python program (:func:`literal_glob_offsets`). Only in a ``whole_command`` may such a
+    program write its text into a note: a statement cut out of one does not show what runs it.
     """
     out = list(command)
     if not _names_a_second_shell(command):
@@ -2964,7 +2968,7 @@ def unexpanded_globs_masked(command: str) -> str:
             for position in range(start, end):
                 if command[position] in _GLOB_CHARACTERS:
                     out[position] = _UNEXPANDED_GLOB_STAND_IN
-        for position in literal_glob_offsets(command):
+        for position in literal_glob_offsets(command, whole_command=whole_command):
             out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
@@ -4287,6 +4291,10 @@ def iter_protected_mentions(
         effective = effective_cwds(command, cwd)
     else:
         effective = ()
+    # GitHub #1170: after a first `cd` that succeeds, a wildcard opens nothing of the folder
+    # the command started in. A plain name is still judged from there too.
+    moved = after_leading_moves(command, cwd) if whole_command and context == "bash" else None
+    glob_bases = effective if moved is None else effective_cwds(moved[1], moved[0])
     stem_pairs = _pattern_literal_stems(patterns)
     tokens = _mention_token_stream(
         command,
@@ -4370,7 +4378,7 @@ def iter_protected_mentions(
             context=context,
             expands_globs=functools.partial(glob_gate.expands, word),
             is_quoted_literal=functools.partial(glob_gate.is_quoted_literal, word),
-            effective_cwds=effective,
+            effective_cwds=glob_bases if _is_glob_shaped(word) else effective,
             index=index,
             default_globs=default_globs,
             dots_hidden=dots_hidden,

@@ -31,6 +31,11 @@ _OTHER_SIGN: Final = re.compile(r"[|&(){}<#]")
 _COMPUTED: Final = re.compile(r"[$`]")
 
 
+def is_note(name: str) -> bool:
+    """Whether ``name`` is a plain name of a file people read and nothing runs."""
+    return re.fullmatch(_NOTE, name) is not None and name.rsplit("/", 1)[-1].lower() != _PROGRAM
+
+
 def without_note_redirections(text: str) -> str:
     """``text``, the whole command, offsets kept, with each redirection into a note blanked.
 
