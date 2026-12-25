@@ -75,10 +75,20 @@ def test_a_failure_leaves_the_old_script_and_no_other_file(
     ]
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="only root can write a file it does not own back")
-def test_a_script_of_another_user_stays_that_users(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("user", "handed_over"), [(0, True), (1000, False)])
+def test_root_gives_the_new_script_to_the_owner_of_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user: int, handed_over: bool
+) -> None:
     target = tmp_path / "stop"
     target.write_text("echo old\n")
-    os.chown(target, 12345, 12345)
+    old = target.stat()
+    given: list[tuple[str, int, int]] = []
+
+    def chown(path: Path, uid: int, gid: int) -> None:
+        given.append((path.read_text(), uid, gid))
+
+    monkeypatch.setattr(os, "geteuid", lambda: user)
+    monkeypatch.setattr(os, "chown", chown)
     replace_script(target, "echo new\n")
-    assert (target.stat().st_uid, target.stat().st_gid) == (12345, 12345)
+    assert given == ([("echo new\n", old.st_uid, old.st_gid)] if handed_over else [])
+    assert target.read_text() == "echo new\n"

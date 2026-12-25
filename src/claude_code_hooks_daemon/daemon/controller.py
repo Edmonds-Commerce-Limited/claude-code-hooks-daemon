@@ -478,7 +478,7 @@ class DaemonController:
         self._publish_claude_md_notices(all_handlers, claude_md_injector.current_notices)
 
         def inject_claude_md() -> None:
-            claude_md_injector.inject()
+            claude_md_injector.inject(reusable_config)
 
         # Sync daemon-shipped agent assets with the gating config (Plan 00279):
         # enabled + missing/outdated deploys, disabled + present logs a removal

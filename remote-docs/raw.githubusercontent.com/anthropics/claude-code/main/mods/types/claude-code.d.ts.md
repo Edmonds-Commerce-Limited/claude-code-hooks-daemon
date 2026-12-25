@@ -1,8 +1,8 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-25T07:51:55.253168+00:00'
+fetched_at: '2026-12-25T17:25:09.977123+00:00'
 fidelity: converted
-source_sha256: a75ed4a39766180f8d9a00a6723847566250388671f1429a132762c70e2a0737
+source_sha256: 9e05ea5a310e3516d31ed13b2dc0dee56bd7e4e324c854096f0734f92893e5c4
 licence: unreviewed
 stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (text)
@@ -15488,6 +15488,8 @@ declare module 'claude-code' {
            * For a call that errored, was refused or an abort cut, it is the text
            * the model read (an `isInterrupted` call: the abort's own). An expanded
            * group's rows draw it inline; a standalone row's is its own `ToolResult`.
+           *
+           * A Read's `file.base64` can be empty, for example after a resume.
            */
           output?: unknown;
           /**
@@ -21833,6 +21835,9 @@ declare module 'claude-code' {
        * stores none; `text` is what the model read either way. Where a
        * `session.append` hook rewrote the result, it is the record less its text,
        * and it is a `tool.run` answer's `content` where that was recorded.
+       *
+       * A Read's `file.base64` can be empty, for example after a resume. Use
+       * `$.session.messages({ as: "api" })` for an image or PDF still in context.
        */
       result?: unknown;
       /**
@@ -21929,6 +21934,9 @@ declare module 'claude-code' {
        * and a subagent's transcript stores none; `text` holds either way. Where a
        * `session.append` hook rewrote the result, it is the record less its text,
        * and it is a `tool.run` answer's `content` where that was recorded.
+       *
+       * A Read's `file.base64` can be empty, for example after a resume. Use
+       * `$.session.messages({ as: "api" })` for an image or PDF still in context.
        */
       result?: unknown;
       /**

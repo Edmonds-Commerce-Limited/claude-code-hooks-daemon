@@ -16,7 +16,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.unit.core.test_branch_reject import REASONS, _git, _ledger_line, _tip, config, repo
+from tests.unit.core.test_branch_reject import (
+    REASONS,
+    _git,
+    _ledger_line,
+    _tip,
+    config,
+    repo,
+    window_of,
+)
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
@@ -166,7 +174,7 @@ class TestRate:
             f"branches:\n  reject:\n    refuse_after: {config.refuse_after}\n"
         )
         now = time.time()
-        for _ in range(config.refuse_after):
+        for _ in range(window_of(config)):
             append_ledger(ledger, _ledger_line(branch="gone", removed_at=now - 60))
         code, out, _ = _run(project, capsys)
         assert code == 0

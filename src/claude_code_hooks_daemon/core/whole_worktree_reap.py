@@ -807,6 +807,8 @@ class WholeReap:
             )
         if code not in (0, 1):
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
+        if top is not None:
+            self._refuse_own_refs(admin)
         return admin, top.words() if top else f"{head[:_SHORT]} merged", remove
 
     def _proof_line(
@@ -970,14 +972,19 @@ class WholeReap:
                 f"submodule {self._submodule_name(path, modules)} has its own git dir; "
                 "a per-commit check for submodules is not built, so it is kept"
             )
-        code, refs = self._git(
-            path, "for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"
-        )
-        if code != 0 or refs.strip():
-            raise _Refusal("it holds per-worktree refs (refs/bisect or refs/worktree)")
+        self._refuse_own_refs(path)
         _, sparse = self._git(path, "config", "--get", "core.sparseCheckout")
         if sparse.strip() == "true":
             raise _Refusal("it is a sparse checkout")
+
+    def _refuse_own_refs(self, reads: Path) -> None:
+        """Refuse a worktree with refs of its own; ``reads`` is it or its admin entry."""
+        code, refs = self._git(
+            reads,
+            *("for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"),
+        )
+        if code != 0 or refs.strip():
+            raise _Refusal("it holds per-worktree refs (refs/bisect or refs/worktree)")
 
     def _submodule_name(self, path: Path, modules: Path) -> str:
         """The first submodule's path in the index; its git dir's name when the index names none."""

@@ -72,6 +72,7 @@ from tests.unit.core.test_branch_reject import (
     config,
     repo,
     store,
+    window_of,
 )
 from tests.unit.core.test_branch_reject_recorder import _reply as _verdict_reply
 
@@ -681,7 +682,7 @@ class TestApproval:
         route = _route(repo, store, config)
         with pytest.raises(RejectDeferredError) as deferred:
             approve_removal(
-                repo, "feat", _tip(repo), route, default_ref="main", pending=config.refuse_after
+                repo, "feat", _tip(repo), route, default_ref="main", pending=window_of(config)
             )
         message = str(deferred.value)
         assert "deferred" in message
@@ -700,7 +701,7 @@ class TestADeferredRemoveStaysActionable:
         route = _route(repo, store, config)
         with pytest.raises(RejectDeferredError):
             approve_removal(
-                repo, "feat", _tip(repo), route, default_ref="main", pending=config.refuse_after
+                repo, "feat", _tip(repo), route, default_ref="main", pending=window_of(config)
             )
         return decider, NOW + config.window_days * DAY
 
@@ -790,7 +791,7 @@ class TestADeferredRemoveStaysActionable:
                 _tip(repo),
                 _route(repo, store, config, now=retry),
                 default_ref="main",
-                pending=config.refuse_after,
+                pending=window_of(config),
             )
         held = store.deferral(decider.verdict_id)
         assert held is not None

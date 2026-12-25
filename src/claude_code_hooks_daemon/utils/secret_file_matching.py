@@ -2189,10 +2189,10 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     """
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
-    text = strip_inert_spans(command)
-    if MESSAGE_BODY_PLACEHOLDER not in command:
-        # The mask of a message or its file is no pair of redirections.
-        text = text.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
+    stripped = strip_inert_spans(command)
+    # The mask of a message or its file is no pair of redirections.
+    masked = stripped.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
+    text = stripped if MESSAGE_BODY_PLACEHOLDER in command else masked
     operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
         unrunnable_text_spans(text, _quoted_spans(text))
     )

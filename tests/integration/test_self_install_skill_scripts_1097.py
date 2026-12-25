@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
+
 _ROOT = Path(__file__).resolve().parents[2]
 _SKILL = _ROOT / "src" / "claude_code_hooks_daemon" / "skills" / "hooks-daemon" / "scripts"
 
@@ -67,7 +69,7 @@ def _run(root: Path, script: Path, *args: str) -> subprocess.CompletedProcess[st
         },
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=Timeout.REQUEST_LONG,
         check=False,
     )
 

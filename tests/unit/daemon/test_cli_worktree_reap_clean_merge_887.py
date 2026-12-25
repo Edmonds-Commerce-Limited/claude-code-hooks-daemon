@@ -6,6 +6,7 @@ holds no work of its own. A merge with a resolved conflict or a hand edit is wor
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ from tests.support.done_worktree import (
     run_reap,
     write,
 )
+
+from claude_code_hooks_daemon.core.worktree_side import write_origin_marker
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
 
@@ -120,3 +123,23 @@ def test_a_clean_merge_of_an_unlanded_commit_keeps_the_worktree(
     out = _verdict(repo, whole, capsys)
     assert path.is_dir(), out
     assert "KEEP" in line_for(out), out
+
+
+@pytest.mark.parametrize("own_ref", [None, "refs/worktree/keep", "refs/bisect/bad"])
+@pytest.mark.parametrize("gone", [False, True], ids=["there", "gone"])
+def test_a_ref_of_its_own_keeps_a_worktree_at_an_empty_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], own_ref: str | None, gone: bool
+) -> None:
+    """Such a ref was made on purpose, whether the folder is still there or not (#1174)."""
+    repo, path, _other = _merged_sides(tmp_path)
+    git(path, "commit", "--allow-empty", "-m", "park")
+    if own_ref is not None:
+        git(path, "update-ref", own_ref, "HEAD")
+    _detach(repo, path)
+    if gone:
+        write_origin_marker(repo / ".git", NAME, repo)
+        shutil.rmtree(path)
+    out = _verdict(repo, True, capsys)
+    listed = str(path) in git(repo, "worktree", "list", "--porcelain")
+    assert listed is (own_ref is not None), out
+    assert line_for(out).startswith("REAPED" if own_ref is None else "KEEP"), out

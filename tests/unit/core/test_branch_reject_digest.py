@@ -49,6 +49,7 @@ from tests.unit.core.test_branch_reject import (
     config,
     repo,
     store,
+    window_of,
 )
 
 __all__ = ["config", "repo", "store"]
@@ -222,23 +223,23 @@ class TestBuildDigest:
     def test_the_rate_state_is_reported(
         self, ledger: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        for index in range(config.refuse_after - 1):
+        for index in range(window_of(config) - 1):
             append_ledger(ledger, _ledger_line(f"b{index}"))
         digest = _digest(ledger, store, config)
-        assert digest.removals_in_window == config.refuse_after - 1
+        assert digest.removals_in_window == window_of(config) - 1
         assert digest.deferring is False
 
     def test_a_refusing_route_says_so(
         self, ledger: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        for index in range(config.refuse_after):
+        for index in range(window_of(config)):
             append_ledger(ledger, _ledger_line(f"b{index}"))
         assert _digest(ledger, store, config).deferring is True
 
     def test_the_rate_counts_marked_removals_too(
         self, ledger: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        for index in range(config.refuse_after):
+        for index in range(window_of(config)):
             append_ledger(ledger, _ledger_line(f"b{index}"))
         mark_digest_read(store, _digest(ledger, store, config), now=NOW)
         assert _digest(ledger, store, config).deferring is True

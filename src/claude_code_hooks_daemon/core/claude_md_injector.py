@@ -34,7 +34,7 @@ from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 from claude_code_hooks_daemon.version import __version__
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.config.models import BranchesConfig
+    from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 
 logger = logging.getLogger(__name__)
 
@@ -321,19 +321,24 @@ def block_not_refreshed_reason(
     return reason
 
 
-def _newer_expected_version(project_root: Path) -> str | None:
+def _newer_expected_version(project_root: Path, config: "Config | None" = None) -> str | None:
     """``daemon.expected_version`` when it is newer than this daemon, else ``None``.
 
     The tracked block then belongs to that newer version, and this daemon's own text
     would take it back (GitHub #864). Only NEWER counts: an upgrade restarts the new
     daemon before it records the version, and that restart must write the block.
+    ``config`` is that file as the start has just parsed it; without it the file is read.
     """
     from claude_code_hooks_daemon.install.expected_version import read_expected_version
     from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
 
     expected: str | None = None
     try:
-        expected = read_expected_version(project_root / ".claude" / "hooks-daemon.yaml")
+        expected = (
+            read_expected_version(project_root / ".claude" / "hooks-daemon.yaml")
+            if config is None
+            else config.daemon.expected_version
+        )
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -743,8 +748,11 @@ class ClaudeMdInjector:
         # not re-run it.
         self._formatted_cache: tuple[str, str] | None = None
 
-    def inject(self) -> None:
+    def inject(self, config: "Config | None" = None) -> None:
         """Collect handler guidance and update CLAUDE.md.
+
+        ``config`` is the project's config as the daemon's start parsed it, so that it is
+        not parsed again; without it the file is read.
 
         Silently no-ops if no handlers provide guidance.
         Logs errors but never raises — daemon startup must not fail. What an
@@ -752,7 +760,7 @@ class ClaudeMdInjector:
         ``current_notices()``, computed fresh at each SessionStart.
         """
         try:
-            self._run_inject()
+            self._run_inject(config)
         except OSError as exc:
             log_and_continue(
                 logger,
@@ -774,7 +782,7 @@ class ClaudeMdInjector:
                 ),
             )
 
-    def _run_inject(self) -> None:
+    def _run_inject(self, config: "Config | None") -> None:
         """Execute injection — raises on errors for caller to handle."""
         tiers = self._collect_tiers()
         generated = self._generated_block(tiers)
@@ -790,7 +798,7 @@ class ClaudeMdInjector:
             )
             return
 
-        newer = None if self._on_request else _newer_expected_version(self._workspace_root)
+        newer = None if self._on_request else _newer_expected_version(self._workspace_root, config)
         if newer is not None:
             logger.info(
                 "ClaudeMdInjector: not writing %s: this project expects v%s and this daemon is "

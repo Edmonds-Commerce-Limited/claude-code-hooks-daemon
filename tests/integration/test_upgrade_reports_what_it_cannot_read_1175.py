@@ -100,7 +100,8 @@ def test_a_snapshot_without_a_readable_commit_is_refused(tmp_path: Path) -> None
     result = _bash(f"create_state_snapshot '{project}' '{daemon}' normal", project)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "not a git repository" in result.stderr, "git's own message is shown"
+    # The words differ between git versions.
+    assert "fatal: " in result.stderr, "git's own message is shown"
     assert not (daemon / "untracked").exists()
 
 

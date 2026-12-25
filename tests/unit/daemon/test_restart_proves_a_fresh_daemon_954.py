@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import psutil
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.daemon.cli import cmd_restart
 from claude_code_hooks_daemon.daemon.paths import PidRecord
 
@@ -31,7 +32,7 @@ def args(tmp_path: Path) -> argparse.Namespace:
         ["git", "init", "-q", str(tmp_path)],
         ["git", "-C", str(tmp_path), "remote", "add", "origin", "https://example.test/a.git"],
     ):
-        subprocess.run(command, check=True, timeout=30)
+        subprocess.run(command, check=True, timeout=Timeout.GIT_WORKTREE)
     return argparse.Namespace(project_root=tmp_path)
 
 

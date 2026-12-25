@@ -1,6 +1,6 @@
 # GitHub #1045: the pacing of agreed branch removals is opt-in.
 version: "3.84.0"
-date: "UNRELEASED"
+date: "2026-12-25"
 
 breaking: false
 
