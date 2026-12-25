@@ -22,6 +22,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, TextIO
 
@@ -353,11 +354,18 @@ def _leads_with_a_condition(line: str) -> bool:
     return line.rstrip(_CLOSING_MARKUP).endswith(_LEAD_ENDS) and _CONDITION.search(line) is not None
 
 
+def _directly_above(lines: list[str], command: str) -> list[str]:
+    """The line above each ``command`` line, blank lines passed over."""
+    written = [line for line in lines if line]
+    return [above for above, line in pairwise(written) if line == command]
+
+
 def _refuse_held_paste(text: str, line: str) -> None:
     """Refuse a release line off line 1 when the message holds it back.
 
-    It does when another line holds or negates (ruling 3), or when a line above it hedges or
-    ends in a condition (#1179).
+    It does when another line holds or negates (ruling 3), when a line above it hedges or
+    leads up to it with a condition, or when the line directly above it states a condition,
+    whatever that line ends with (#1179).
     """
     command = line.strip()
     if command == _first_line(text):
@@ -368,7 +376,9 @@ def _refuse_held_paste(text: str, line: str) -> None:
         reason = "the message also says hold, wait or not"
     elif any(_HEDGE_WORDS.search(above) for above in lines[:last]):
         reason = "a line above it says maybe, perhaps, might, could or should we"
-    elif any(_leads_with_a_condition(above) for above in lines[:last]):
+    elif any(_leads_with_a_condition(above) for above in lines[:last]) or any(
+        _CONDITION.search(above) for above in _directly_above(lines, command)
+    ):
         reason = "a line above it makes it depend on something (if, once, when, unless, after)"
     else:
         return

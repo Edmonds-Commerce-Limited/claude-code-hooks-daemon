@@ -20,10 +20,11 @@ any n't contraction (`don't`, `won't`, `shouldn't`, also without the
 apostrophe; any case; a bare `no` does not count, so "no rush" is fine),
 no line above it says `maybe`, `perhaps`, `might`, `could` or `should we`,
 and no sentence above it starts with `if`, `once`, `when`, `unless` or
-`after` and ends its line with a colon or a comma ("Once CI is green:",
-#1179); otherwise the message is refused, naming the line to send as line 1. A
-false refusal costs the human one message; a pasted command accepted by
-mistake would cost a release. The same rule applies to a grant line. While one
+`after` and ends its line with a colon or a comma ("Once CI is green:"); the
+line directly above it, blank lines passed over, may not hold such a sentence
+at all, whatever it ends with ("If CI passes", #1179); otherwise the message
+is refused, naming the line to send as line 1. A false refusal costs the human
+one message; a pasted command accepted by mistake would cost a release. The same rule applies to a grant line. While one
 event's approval is pending (unused and inside its window), no other event's
 approval can replace it. A seat runs
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`, which

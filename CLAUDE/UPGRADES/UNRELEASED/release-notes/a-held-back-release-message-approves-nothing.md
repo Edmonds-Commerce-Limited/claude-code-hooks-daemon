@@ -8,6 +8,6 @@
 
 - A code block ends only at the kind of line that opened it, so a command quoted inside a nested block does not count.
 - `cannot`, and `dont`, `cant` and the like without the apostrophe, hold a release back as `don't` does.
-- A line above the command that says `maybe`, `perhaps`, `might`, `could` or `should we` refuses it. So does one that starts with `if`, `once`, `when`, `unless` or `after` and ends with a colon or a comma, such as "Once CI is green:".
+- A line above the command that says `maybe`, `perhaps`, `might`, `could` or `should we` refuses it. So does one that starts with `if`, `once`, `when`, `unless` or `after` and ends with a colon or a comma, such as "Once CI is green:". Directly above the command such a line refuses it whatever it ends with, as "If CI passes" does.
 
 A command on the first line of the message counts whatever stands below it, as before. The refusal names the line to send.
