@@ -1,8 +1,8 @@
-"""The stray-entry guard reads a path as the shell spells it, and sees a ``touch`` (Plan 00672).
+"""The stray-entry guard reads a path as the shell spells it (Plan 00672).
 
 A brace group names one path for each of its words: read as part of the name, a valid stamp in a
-group was refused as no stamp at all. An entry made with ``touch``, or with ``mkdir`` on a
-variable the command itself sets, went unseen.
+group was refused as no stamp at all. An entry made with ``mkdir`` on a variable the command
+itself sets went unseen. A ``touch`` is not judged: the corpus of ordinary commands holds one.
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ _VALID = f"{_TTL}/{{{_T0 - 9}-a,{_T0 - 9}-b}}"
         f"cd . && mkdir -p {_VALID}",
         f"touch {_TTL}/{_T0 - 30}-work/f",
         f"touch -r untracked/scratch/loose {_TTL}/{_T0 - 30}-work/f",
-        "touch -c untracked/scratch/loose",
-        "touch src/f",
+        "touch untracked/scratch/f",
+        "cd src && touch ../untracked/scratch/f",
         f"D={_TTL}/{_T0 - 9}-a; mkdir -p $D/sub",
         'mkdir "$D"',
     ],
@@ -46,10 +46,6 @@ def test_a_valid_entry_is_allowed_in_silence(project: Path, command: str) -> Non
         (f"mkdir -p {_TTL}/{{{_T0 - 9}-a,b}}", f"{_TTL}/b"),
         (f"mkdir -p {_TTL}/{{a,b}}", f"{_TTL}/a"),
         (f"echo x > {_TTL}/{{{_T0 - 9}-a,b}}/f", f"{_TTL}/b"),
-        ("touch untracked/scratch/f", "untracked/scratch/f"),
-        ("touch src/f untracked/scratch/f", "untracked/scratch/f"),
-        ("touch -d yesterday untracked/scratch/f", "untracked/scratch/f"),
-        ("cd src && touch ../untracked/scratch/f", "untracked/scratch/f"),
         ("D=untracked/scratch/d; mkdir $D", "untracked/scratch/d"),
         ('D=untracked/scratch/d && mkdir -p "$D/sub"', "untracked/scratch/d"),
         ('D=untracked/scratch/d; cd . && mkdir "$D"', "untracked/scratch/d"),

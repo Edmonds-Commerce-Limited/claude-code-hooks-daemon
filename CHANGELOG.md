@@ -17,7 +17,7 @@ _Minor release: the secret guard warns where it cannot tell what a command reads
 
 - The guard for quarantined review files judges a command by the file it names, whatever the program is, and warns on a tree it cannot place.
 
-- `touch` counts as making a scratch entry, and a folder made through a variable the same command sets is judged by its value. An entry outside the four time-limit folders is refused for both.
+- A folder made through a variable the same command sets is judged by its value, so a scratch entry outside the four time-limit folders is refused there too.
 
 ### Fixed
 
