@@ -236,6 +236,12 @@ def _read_steps(command: str, steps: list[SimpleCommand], start: Path) -> _Readi
                 unplaced = True
             else:
                 writes.append(_Write(paths, path_is_dir(places[0], unreadable_means=False)))
+    # What is made before the first move, in a substitution too, has one certain place.
+    move = _MOVES.search(command)
+    for folder in _folders(command[: move.start()], start) if move else ():
+        if Path(folder).name not in seen:
+            seen.add(Path(folder).name)
+            writes.append(_Write((folder,)))
     named = {written for _path, written in whole.written_as} | set(whole.unresolved)
     lost = not (named | {Path(folder).name for folder in whole_folders}) <= seen
     return _Reading(writes, unplaced or lost)

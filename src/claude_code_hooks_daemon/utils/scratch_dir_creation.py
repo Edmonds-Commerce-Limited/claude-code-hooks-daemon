@@ -2,11 +2,11 @@
 
 Read by the PreToolUse ``R-SCRATCH-UNOWNED-ENTRY`` rule. Recognised: ``mkdir``, ``install -d``/``-D``,
 ``git clone``, ``git init``, ``git worktree add``, a recursive ``cp`` or
-``rsync``, ``tar`` extraction, ``unzip``, ``mktemp -d``, and ``mv``/``ln -s``
-of an existing directory. A ``touch`` counts too: the empty file it makes is an
-entry no redirect shows. The shared wrapper table is peeled (``timeout``,
+``rsync``, ``tar`` extraction, ``unzip``, and ``mv``/``ln -s`` of an existing
+directory. ``touch`` and ``mktemp`` count too, for a file as well: it is an entry
+no redirect shows. The shared wrapper table is peeled (``timeout``,
 ``sudo``, ``env``, ``command`` ...) and a ``bash -c`` body is scanned as a
-command of its own.
+command of its own, and so is a command substitution.
 
 ``cd``/``pushd`` move the working directory for the statements after them,
 and a ``( ... )`` subshell restores it. A path the scan cannot place (``$VAR``,
@@ -27,8 +27,10 @@ from typing import Final, TextIO, cast
 from claude_code_hooks_daemon.utils.linear_shlex import LinearShlex
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    UnplaceableSubstitutionError,
     command_word,
     peel_command_wrappers,
+    substitution_inner_spans,
 )
 from claude_code_hooks_daemon.utils.simple_commands import (
     SimpleCommand,
@@ -41,6 +43,10 @@ Resolver = Callable[[str], Target]
 
 _PUNCTUATION: Final[str] = ";&|()\n"
 _MAX_NESTING: Final[int] = 3
+#: The name ``mktemp`` fills in when it is given none.
+_MKTEMP_TEMPLATE: Final[str] = "tmp.XXXXXXXXXX"
+#: How many substitutions are placed after a ``cd``: each reads the text before it.
+_MAX_PLACED: Final[int] = 32
 _EXEC_PREFIXES: Final[frozenset[str]] = frozenset({"exec", "time", "builtin"})
 _ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _REDIRECT_ALONE: Final[re.Pattern[str]] = re.compile(r"\d*(?:[<>]{1,2}|&>>?|>&|<&|>\|)")
@@ -368,16 +374,37 @@ def _tar(args: list[str], resolve: Resolver) -> list[Target]:
 
 
 def _mktemp(args: list[str], resolve: Resolver) -> list[Target]:
-    if not any(a in ("-d", "--directory") or re.fullmatch(r"-[a-z]*d[a-z]*", a) for a in args):
-        return []
-    tmpdir = _option_value(args, frozenset({"-p", "--tmpdir"}))
-    if tmpdir is not None:
-        return [resolve(tmpdir)]
-    found = _positionals(args, frozenset({"-p", "--suffix"}))
-    if found and "/" in found[0]:
-        path = resolve(found[0])
-        return [None if path is None else path.parent]
-    return []
+    """The entry ``mktemp`` makes, a file or a directory, named by its template.
+
+    One made in ``$TMPDIR`` (no folder and no template, or ``-t``) is no target.
+    """
+    folder: str | None = None
+    found: list[str] = []
+    in_tmpdir = False
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            found.extend(words)
+        elif word in ("--dry-run", "--help", "--version"):
+            return []
+        elif word == "--suffix":
+            next(words, None)
+        elif word == "--tmpdir":
+            in_tmpdir = True
+        elif word.startswith("--tmpdir="):
+            folder = word.partition("=")[2]
+        elif word.startswith("-") and not word.startswith("--") and word != "-":
+            flags, takes_folder, glued = word[1:].partition("p")
+            if "u" in flags:
+                return []
+            in_tmpdir = in_tmpdir or "t" in flags
+            if takes_folder:
+                folder = glued or next(words, None)
+        elif not word.startswith("--"):
+            found.append(word)
+    if folder:
+        return [resolve(f"{folder}/{found[0] if found else _MKTEMP_TEMPLATE}")]
+    return [resolve(found[0])] if found and not in_tmpdir else []
 
 
 def _touch(args: list[str], resolve: Resolver) -> list[Target]:
@@ -415,6 +442,24 @@ def _resolver(cwd: Target) -> Resolver:
     return resolve
 
 
+def _moved_to(args: list[str], current: Target) -> Target:
+    """Where ``cd`` with ``args`` leaves a shell that is in ``current``."""
+    operands = _positionals(args, frozenset())
+    if not operands:
+        return Path.home()
+    return None if operands[0] == "-" else _resolver(current)(operands[0])
+
+
+def _through(separator: str, current: Target, saved: list[Target]) -> Target:
+    """The directory after ``separator``: a ``( ... )`` subshell restores it."""
+    for char in separator:
+        if char == "(":
+            saved.append(current)
+        elif char == ")" and saved:
+            current = saved.pop()
+    return current
+
+
 def _scan(command: str, cwd: Target, depth: int) -> Iterator[Target]:
     """Every creation target in ``command``, following ``cd`` and subshells.
 
@@ -422,6 +467,7 @@ def _scan(command: str, cwd: Target, depth: int) -> Iterator[Target]:
     directory anywhere, and the cap guard fails toward detecting.
     """
     current = cwd
+    moved = False
     saved: list[Target] = []
     try:
         for raw, separator in _statements(command):
@@ -429,22 +475,54 @@ def _scan(command: str, cwd: Target, depth: int) -> Iterator[Target]:
             if words:
                 name, args = command_word(words[0]), words[1:]
                 if name in ("cd", "pushd"):
-                    operands = _positionals(args, frozenset())
-                    if not operands:
-                        current = Path.home()
-                    elif operands[0] == "-":
-                        current = None
-                    else:
-                        current = _resolver(current)(operands[0])
+                    moved = True
+                    current = _moved_to(args, current)
                 else:
                     yield from _targets(name, words, current, depth)
-            for char in separator:
-                if char == "(":
-                    saved.append(current)
-                elif char == ")" and saved:
-                    current = saved.pop()
+            current = _through(separator, current, saved)
     except UnparseableCommand:
         yield None
+        return
+    yield from _substituted(command, cwd, moved, depth)
+
+
+def _directory_after(text: str, cwd: Target) -> Target:
+    """Where the complete statements of ``text``, the start of a command, leave the shell."""
+    current = cwd
+    saved: list[Target] = []
+    try:
+        for raw, separator in _statements(text):
+            words = _command_words(raw)
+            if separator and words and command_word(words[0]) in ("cd", "pushd"):
+                current = _moved_to(words[1:], current)
+            current = _through(separator, current, saved)
+    except UnparseableCommand:
+        # The text ends inside the quotes around the substitution: what came before counts.
+        return current
+    return current
+
+
+def _substituted(command: str, cwd: Target, moved: bool, depth: int) -> Iterator[Target]:
+    """The targets of every command substitution, a double-quoted one too."""
+    text = _strip_heredocs(command)
+    try:
+        spans = substitution_inner_spans(text)
+    except UnplaceableSubstitutionError:
+        yield None
+        return
+    end = placed = 0
+    for start, stop in sorted(spans):
+        if start < end:
+            continue
+        end = stop
+        if depth >= _MAX_NESTING:
+            yield None
+        else:
+            place = cwd
+            if moved:
+                placed += 1
+                place = _directory_after(text[:start], cwd) if placed <= _MAX_PLACED else None
+            yield from _scan(text[start:stop], place, depth + 1)
 
 
 def _targets(name: str, words: list[str], cwd: Target, depth: int) -> list[Target]:
@@ -470,8 +548,9 @@ def _all_targets(command: str, cwd: Path) -> list[Target]:
 
 def directory_creating_targets(command: str, cwd: Path) -> tuple[Path, ...]:
     """Every directory ``command`` would create (or create inside) that the scan
-    can place, normalised, in order."""
-    return tuple(target for target in _all_targets(command, cwd) if target is not None)
+    can place, normalised, in order, each once."""
+    placed = (target for target in _all_targets(command, cwd) if target is not None)
+    return tuple(dict.fromkeys(placed))
 
 
 def creates_directory_under(command: str, cwd: Path, roots: Iterable[Path]) -> bool:
