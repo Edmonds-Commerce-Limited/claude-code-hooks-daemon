@@ -60,7 +60,10 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline,
 )
 from claude_code_hooks_daemon.utils.expanded_variable_values import expanded_glob_words
-from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
+from claude_code_hooks_daemon.utils.find_expression import (
+    FIND_NAME_TESTS,
+    find_regex_operand_indexes,
+)
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
     grammar_for,
@@ -83,6 +86,7 @@ from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
     groups_are_code,
     literal_glob_offsets,
+    literal_group_offsets,
 )
 from claude_code_hooks_daemon.utils.quoted_groups import (
     letters_around,
@@ -2044,9 +2048,9 @@ _GH_HEAD: Final[str] = "gh"
 _TEXT_CONSUMER_HEADS: Final[frozenset[str]] = (
     _ECHO_HEADS | _GREP_HEADS | _AWK_HEADS | frozenset({_RG_HEAD, _GH_HEAD})
 )
-#: Assignments in front of a command that change only how it compares and prints text;
+#: An assignment in front of a command that changes only how it compares and prints text;
 #: any other (``PATH=``) may change which program its name is.
-_LOCALE_ASSIGNMENTS: Final = re.compile(r"\s*(?:(?:LC_[A-Z]+|LANG|LANGUAGE)=[\w.@-]*\s+)+")
+_LOCALE_ASSIGNMENT: Final = re.compile(r"\s*(?:LC_[A-Z]+|LANG|LANGUAGE)=[\w.@-]*\s+")
 #: Text consumers whose quoted operand never reaches their output (it is the
 #: matched content of the files read), the only ones relaxed inside a
 #: substitution. Not ``rg`` (``-r`` prints its replacement text). ``awk`` prints its
@@ -2063,11 +2067,12 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
 )
-#: The words of an ``awk`` command before its program: only ``-F`` and ``-v``, whose value
-#: stays a word that is judged on its own.
-_AWK_BEFORE_PROGRAM: Final = re.compile(
-    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-[Fv]\s*(?:'[^']*'|"[^"]*"|[^\s'"])+)*\s+$"""
-)
+#: The name of an ``awk`` command, an option that may stand before its program (the value of
+#: a ``-v`` stays a word that is judged on its own), and one piece of such an option's value.
+_AWK_NAME: Final = re.compile(r"(?:^|[\s/(`])[gm]?awk(?=\s)")
+_AWK_OPTION: Final = re.compile(r"\s+-[Fv]\s*(?=\S)")
+_AWK_VALUE_PIECE: Final = re.compile(r"""'[^']*'|"[^"]*"|[^\s'"]+""")
+_BLANK_END: Final = re.compile(r"\s+\Z")
 #: A string of an ``awk`` program.
 _AWK_STRING: Final = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 #: A rule of an ``awk`` program with its action, up to the action's opening brace.
@@ -2240,6 +2245,28 @@ def _awk_prints_nothing(quoted: str) -> bool:
     return True
 
 
+def _ends_before_an_awk_program(text: str) -> bool:
+    """Whether ``text`` ends where the program of an ``awk`` command stands.
+
+    Only ``-F`` and ``-v`` may be before it. They are read piece by piece and no place is read
+    twice, so a long line costs no more than its length.
+    """
+    seen: set[int] = set()
+    for name in _AWK_NAME.finditer(text):
+        position = name.end()
+        while position not in seen:
+            seen.add(position)
+            option = _AWK_OPTION.match(text, position)
+            if option is None:
+                if _BLANK_END.match(text, position) is not None:
+                    return True
+                break
+            position = option.end()
+            while piece := _AWK_VALUE_PIECE.match(text, position):
+                position = piece.end()
+    return False
+
+
 def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     """Whether ``segment[start:end]`` is an ``awk`` program that cannot print its own text.
 
@@ -2248,7 +2275,7 @@ def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     """
     program = segment[start + 1 : end - 1]
     return (
-        _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
+        _ends_before_an_awk_program(segment[:start])
         and (
             _awk_prints_nothing(segment[start:end])
             or not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
@@ -2476,7 +2503,8 @@ def _find_regex_spans(segment: str) -> list[tuple[int, int]]:
     ``-iregex`` operand of a ``find`` that runs nothing on what it finds (ledger
     00474 N124). The operand is a regular expression matched against paths,
     like a grep pattern, never a path. ``-name`` / ``-path`` operands are
-    globs and stay judged as such."""
+    globs and stay judged as such, except one with a blank in it: it would be
+    cut there and its pieces judged as words of their own (GitHub #1165)."""
     spans = shell_word_spans(segment)
     words = [segment[start:end] for start, end in spans]
     find_index = next(
@@ -2484,11 +2512,42 @@ def _find_regex_spans(segment: str) -> list[tuple[int, int]]:
     )
     if find_index is None:
         return []
+    found = words[find_index:]
+    regexes = find_regex_operand_indexes(found)
+    names = [
+        index
+        for index in find_regex_operand_indexes(found, FIND_NAME_TESTS)
+        if any(char.isspace() for char in found[index])
+    ]
     return [
         spans[find_index + index]
-        for index in find_regex_operand_indexes(words[find_index:])
-        if _is_literal_quoted_word(words[find_index + index])
+        for index in sorted({*regexes, *names})
+        if _is_literal_quoted_word(found[index])
     ]
+
+
+def _git_search_value_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of each literal-quoted search value of a git
+    history command: ``--grep="a b"``, ``'--grep=a b'``, ``-S 'a b'`` (GitHub #1165).
+
+    git matches the value against messages, names or content and opens no file by it."""
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    found: list[tuple[int, int]] = []
+    for index, (word, (start, end)) in enumerate(zip(words, spans, strict=True)):
+        if not _is_literal_quoted_word(word):
+            continue
+        before = segment[:start]
+        bare = word.lstrip("'\"")
+        prefix = next((p for p in _GIT_SEARCH_ATTACHED_PREFIXES if bare.startswith(p)), None)
+        if _ends_in_git_search_option(before, words[:index]) or (
+            prefix is not None
+            and _git_option_takes_search_value(
+                before, words[:index], prefix.rstrip("="), separate=False
+            )
+        ):
+            found.append((start, end))
+    return found
 
 
 def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
@@ -2496,12 +2555,14 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
     text operand in it; ``segment`` begins at ``offset`` in the command. No
     operands unless the command word is a pure text consumer."""
     head = segment_command_word(segment) or ""
-    locale = _LOCALE_ASSIGNMENTS.match(segment)
-    if locale is not None:
-        behind = segment_command_word(segment[locale.end() :]) or ""
+    command_start = 0
+    while assignment := _LOCALE_ASSIGNMENT.match(segment, command_start):
+        command_start = assignment.end()
+    if command_start:
+        behind = segment_command_word(segment[command_start:]) or ""
         head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
-        git_grep_spans = _git_grep_pattern_spans(segment)
+        git_grep_spans = _git_grep_pattern_spans(segment) or _git_search_value_spans(segment)
         # git grep prints matched content, like grep, so it is judged as grep.
         return (_GIT_GREP_SUBCOMMAND, [(offset + s, offset + e) for s, e in git_grep_spans])
     if head == _FIND_HEAD:
@@ -4630,6 +4691,8 @@ def _without_quoted_extglob_text(command: str) -> str:
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     if second_shell:
         return "".join(out)
+    for offset in literal_group_offsets(command):
+        out[offset] = _UNEXPANDED_GLOB_STAND_IN
     for offset, word, _ in _python_programs_with_groups("".join(shown)):
         for opening in GROUP_OPENING.finditer(word):
             out[offset + opening.start()] = _UNEXPANDED_GLOB_STAND_IN

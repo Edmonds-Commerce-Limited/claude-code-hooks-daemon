@@ -101,6 +101,21 @@ def literal_glob_offsets(command: str) -> Iterator[int]:
                 yield start + offset
 
 
+def literal_group_offsets(command: str) -> Iterator[int]:
+    """The offset in ``command`` of each group opener only Python reads, as no glob (#1107).
+
+    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is.
+    """
+    if _PYTHON not in command or GROUP_OPENING.search(command) is None:
+        return
+    for start, end, writes_a_file in python_programs(command):
+        source = command[start:end]
+        if writes_a_file or _code_offsets(source) is None or not _keeps_its_text(source):
+            continue
+        for opening in GROUP_OPENING.finditer(source):
+            yield start + opening.start()
+
+
 def groups_are_code(source: str) -> bool:
     """Whether each ``*(`` of ``source`` is Python's own: it parses, and no text in it holds one.
 

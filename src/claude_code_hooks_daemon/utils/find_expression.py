@@ -18,6 +18,10 @@ FIND_EXEC_TERMINATORS: Final[frozenset[str]] = frozenset({";", "+"})
 #: The `find` tests whose operand is a regular expression matched against the
 #: whole path, never a path to open.
 FIND_REGEX_TESTS: Final[frozenset[str]] = frozenset({"-regex", "-iregex"})
+#: The `find` tests whose operand is a glob matched against a name, a path or a link's text.
+FIND_NAME_TESTS: Final[frozenset[str]] = frozenset(
+    {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-lname", "-ilname"}
+)
 #: The `find` action that removes what it finds.
 FIND_DELETE_ACTION: Final[str] = "-delete"
 
@@ -35,8 +39,10 @@ def find_exec_end(
     return next((i for i in range(start, len(words)) if words[i] in terminators), None)
 
 
-def find_regex_operand_indexes(words: Sequence[str]) -> list[int]:
-    """Indexes of the regular-expression operands of a ``find`` command.
+def find_regex_operand_indexes(
+    words: Sequence[str], tests: frozenset[str] = FIND_REGEX_TESTS
+) -> list[int]:
+    """Indexes of the operands of ``tests``, the regular expressions by default, in a ``find``.
 
     ``words`` is the whole command, ``find`` first. Empty when it is not a
     ``find`` command, and also when it acts on what it finds: it runs another
@@ -48,4 +54,4 @@ def find_regex_operand_indexes(words: Sequence[str]) -> list[int]:
         return []
     if any(word in FIND_EXEC_ACTIONS or word == FIND_DELETE_ACTION for word in words):
         return []
-    return [index + 1 for index, word in enumerate(words[:-1]) if word in FIND_REGEX_TESTS]
+    return [index + 1 for index, word in enumerate(words[:-1]) if word in tests]
