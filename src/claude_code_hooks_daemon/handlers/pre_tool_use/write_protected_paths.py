@@ -344,7 +344,18 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
         "check-ignore",
         "cat-file",
         "diff-tree",
+        "diff-index",
+        "diff-files",
         "shortlog",
+        "cherry",
+        "merge-base",
+        "rev-list",
+        "for-each-ref",
+        "show-ref",
+        "describe",
+        "name-rev",
+        "ls-remote",
+        "branch",
     }
 )
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
