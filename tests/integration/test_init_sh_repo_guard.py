@@ -29,6 +29,8 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _INIT_SH: Final[Path] = _REPO_ROOT / ".claude" / "init.sh"
 
@@ -173,3 +175,95 @@ class TestTheGuardIsScopedToThisRepository:
             "init.sh refused a project whose remote is not the hooks-daemon "
             f"repo. That would break ordinary client installs. Emitted: {combined!r}"
         )
+
+
+class TestAFailedGitIsNotAnAnswer:
+    """GitHub #1175: "no such origin" and "git could not say" are told apart."""
+
+    @staticmethod
+    def _failing_git(tmp_path: Path, message: str, status: int) -> dict[str, str]:
+        folder = tmp_path / "bin"
+        folder.mkdir()
+        fake = folder / "git"
+        fake.write_text(f"#!/bin/bash\necho '{message}' >&2\nexit {status}\n", encoding="utf-8")
+        fake.chmod(0o755)
+        return {"PATH": f"{folder}:/usr/bin:/bin:/usr/local/bin"}
+
+    @staticmethod
+    def _ask(project: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        """The function's status, and an unnamed-event answer in the not-installed state."""
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'source "{project / ".claude" / "init.sh"}"; answer=0; '
+                'is_hooks_daemon_repo || answer=$?; echo "answer=$answer"; '
+                "_HOOKS_DAEMON_NOT_INSTALLED=true; emit_hook_error SessionStart x y",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_SOURCE_TIMEOUT_SECONDS,
+            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(project), **(env or {})},
+            check=False,
+        )
+
+    @pytest.mark.parametrize("status", [128, 127, 1])
+    def test_a_failed_git_is_said_and_does_not_block(self, tmp_path: Path, status: int) -> None:
+        project = _throwaway_repo(tmp_path, _UNRELATED_REMOTE)
+        env = self._failing_git(tmp_path, "fatal: detected dubious ownership", status)
+
+        result = self._ask(project, env)
+
+        assert "answer=2" in result.stdout, result.stdout + result.stderr
+        assert "detected dubious ownership" in result.stderr
+        assert _REPO_DETECTED_CODE not in result.stdout + result.stderr
+        assert "scripts/bootstrap-self-install.sh" in result.stdout
+        assert "detected dubious ownership" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("message", "status"),
+        [
+            ("error: No such remote 'origin'".replace("'", ""), 2),
+            ("fatal: No such remote origin", 128),
+        ],
+    )
+    def test_no_origin_is_an_answer(self, tmp_path: Path, message: str, status: int) -> None:
+        project = _throwaway_repo(tmp_path, _UNRELATED_REMOTE)
+
+        result = self._ask(project, self._failing_git(tmp_path, message, status))
+
+        assert "answer=1" in result.stdout, result.stdout + result.stderr
+        assert "could not read" not in result.stdout + result.stderr
+
+    def test_the_real_git_without_an_origin(self, tmp_path: Path) -> None:
+        project = _throwaway_repo(tmp_path, _UNRELATED_REMOTE)
+        _git(project, "remote", "remove", "origin")
+
+        result = self._ask(project)
+
+        assert "answer=1" in result.stdout, result.stdout + result.stderr
+        assert "could not read" not in result.stdout + result.stderr
+
+    def test_a_warning_that_names_the_daemon_is_not_the_origin(self, tmp_path: Path) -> None:
+        project = _throwaway_repo(tmp_path, _UNRELATED_REMOTE)
+        env = self._failing_git(tmp_path, "warning: /x/claude-code-hooks-daemon/c: denied", 0)
+        fake = tmp_path / "bin" / "git"
+        fake.write_text(
+            fake.read_text(encoding="utf-8").replace("exit 0", f"echo {_UNRELATED_REMOTE}"),
+            encoding="utf-8",
+        )
+
+        assert "answer=1" in self._ask(project, env).stdout
+
+    def test_the_daemon_repository_is_still_refused_with_a_warning(self, tmp_path: Path) -> None:
+        project = _throwaway_repo(tmp_path, _HOOKS_DAEMON_REMOTE)
+        env = self._failing_git(tmp_path, "warning: something else", 0)
+        fake = tmp_path / "bin" / "git"
+        fake.write_text(
+            fake.read_text(encoding="utf-8").replace("exit 0", f"echo {_HOOKS_DAEMON_REMOTE}"),
+            encoding="utf-8",
+        )
+
+        result = _source(project, env)
+
+        assert _REPO_DETECTED_CODE in result.stdout + result.stderr
