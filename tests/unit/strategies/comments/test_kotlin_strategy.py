@@ -26,7 +26,7 @@ def test_syntax_is_kotlin_syntax() -> None:
 
 def test_a_backslash_ends_a_raw_string() -> None:
     """A raw string has no escapes, so its closing quotes close it."""
-    source = 'val a = """C:\\dir\\"""\nval b = 1 // a comment\n'
+    source = 'val a = """C:\\dir\\"""\nval b = 1 // a comment\nval c = """d"""\n'
     spans = extract_comment_spans(source, KotlinCommentStrategy().syntax)
     assert [span.text for span in spans] == ["// a comment"]
 
