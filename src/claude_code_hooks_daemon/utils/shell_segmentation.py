@@ -1785,6 +1785,8 @@ def strip_quoted_heredoc_bodies(
     depth_tracker = _SubstitutionDepthTracker(command)
     newline_tracker = _LastNewlineTracker(command)
     fds_may_run = _FD_PROCESS_PATTERN.search(command) is not None
+    # Asked once: it reads the whole command, which may hold thousands of heredocs.
+    message_sink = _TEAMCHAT_COMMAND in command and teamchat_is_unshadowed(command)
     pieces: list[str] = []
     copied_to = 0
     for heredoc in _quoted_heredocs(command):
@@ -1803,6 +1805,7 @@ def strip_quoted_heredoc_bodies(
             text_readers_only,
             prose_sinks,
             extra_sinks,
+            message_sink,
         ):
             continue
         if not _downstream_is_all_data_sinks(
@@ -1845,6 +1848,7 @@ def _receiver_is_data_sink(
     text_readers_only: bool = False,
     prose_sinks: bool = False,
     extra_sinks: frozenset[str] = frozenset(),
+    message_sink: bool = False,
 ) -> bool:
     """Does the command feeding ``heredoc`` only READ it?
 
@@ -1894,7 +1898,7 @@ def _receiver_is_data_sink(
         text_readers_only,
         prose_sinks,
         extra_sinks,
-        message_sink=text_readers_only and _teamchat_is_unshadowed(command),
+        message_sink=message_sink,
     )
 
 
@@ -1906,7 +1910,7 @@ _TEAMCHAT_REBIND_OR_SUBSTITUTION = re.compile(
 )
 
 
-def _teamchat_is_unshadowed(command: str) -> bool:
+def teamchat_is_unshadowed(command: str) -> bool:
     """True when nothing in ``command`` rebinds ``teamchat`` or runs its output.
 
     A quoted-delimiter heredoc body is text bash never reads as shell, so prose
@@ -2040,12 +2044,12 @@ def _stage_is_inert_sink(
     nothing: a ``gh`` command group reading its stdin as a body, and a text
     reader whose every written file is ``.md``.
 
-    ``message_sink`` (GitHub #970) lets a teamchat message-verb stage count as a
-    text reader. Only the stage that RECEIVES the heredoc may claim it, and only
-    where :func:`_teamchat_is_unshadowed` holds for the whole command.
+    ``message_sink`` (GitHub #970, #830) lets a teamchat message-verb stage count as a
+    reader, with ``text_readers_only`` and without. Only the stage that RECEIVES the heredoc may claim it, and only
+    where :func:`teamchat_is_unshadowed` holds for the whole command.
     """
     word = _segment_command_word(stage)
-    if text_readers_only and word == _TEAMCHAT_COMMAND and _TEAMCHAT_COMMAND not in extra_sinks:
+    if word == _TEAMCHAT_COMMAND and _TEAMCHAT_COMMAND not in extra_sinks:
         # A teamchat message verb posts its stdin; the closed grammar of the
         # message sink decides, so `teamchat run` and any odd flag keep the body judged.
         from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage

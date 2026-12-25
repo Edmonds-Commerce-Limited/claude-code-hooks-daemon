@@ -84,5 +84,5 @@ def test_the_rebind_check_is_linear_on_many_blank_lines() -> None:
     """A long run of blank lines before a word costs time in proportion to its length."""
     command = "\n" * 50_000 + "x && teamchat say --to someone"
     started = time.monotonic()
-    shell_segmentation._teamchat_is_unshadowed(command)
+    shell_segmentation.teamchat_is_unshadowed(command)
     assert time.monotonic() - started < scaled_seconds(1.0)

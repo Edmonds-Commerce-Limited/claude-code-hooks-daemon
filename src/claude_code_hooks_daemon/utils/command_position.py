@@ -41,7 +41,10 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     strip_reserved_word_prefix,
 )
 from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
-from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
+from claude_code_hooks_daemon.utils.message_sink import (
+    MESSAGE_SINK_HEAD,
+    is_message_sink_stage,
+)
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -52,6 +55,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     shell_word_spans,
     split_unquoted_spans,
     strip_inert_spans,
+    teamchat_is_unshadowed,
 )
 
 #: Separators that end one command and start the next. Longest first, so `&&`
@@ -393,7 +397,8 @@ def command_position_view(
 
     ``message_receivers`` (Plan 00651 P1, opt-in) also counts a bare teamchat
     message verb (:func:`message_sink.is_message_sink_stage`) as a pipeline
-    stage that runs nothing, so `printf '...' | teamchat reply ...` is data.
+    stage that runs nothing, so `printf '...' | teamchat reply ...` is data, and so
+    are the verb's own words (#830).
     """
     if runs_written_script(command):
         return command
@@ -402,6 +407,7 @@ def command_position_view(
     spans = _segment_spans(stripped)
     segments = [stripped[start:end] for start, end in spans]
     expanded = _expanded_names(command)
+    posts_words = message_receivers and teamchat_is_unshadowed(command)
     pieces: list[str] = []
     previous_end = 0
     for index, (start, end) in enumerate(spans):
@@ -418,6 +424,7 @@ def command_position_view(
                 data_heads,
                 expanded,
                 message_receivers=message_receivers,
+                posts_words=posts_words,
             )
         )
         previous_end = end
@@ -729,6 +736,11 @@ _PRINTED_REFERENCE = re.compile(
     r"(?P<q>\"?)\$(?:(?P<bare>[A-Za-z_][A-Za-z0-9_]*)|\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\})(?P=q)"
 )
 
+#: A whole word that is one variable in double quotes: `"$m"`, `"${m}"`.
+_QUOTED_REFERENCE = re.compile(
+    r'(?<=\s)"\$(?P<brace>\{)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?(brace)\})"(?=\s|$)'
+)
+
 #: Characters that make a word more than literal text (a quote is checked separately).
 _UNLITERAL_WORD_CHARS: str = "$`\\"
 
@@ -1012,9 +1024,11 @@ def _narrow(
     expanded: frozenset[str] = frozenset(),
     *,
     message_receivers: bool = False,
+    posts_words: bool = False,
 ) -> str:
     """``segment`` with the text it cannot run blanked; ``expanded`` names the
-    variables the whole command expands (:func:`_assigns_expanded_variable`)."""
+    variables the whole command expands (:func:`_assigns_expanded_variable`), and
+    ``posts_words`` says that `teamchat` is the program of that name."""
     if _runs_gh(segment):
         # `gh api` prints the text it sent back, so where its output may run, the text may.
         return _narrow_gh_prose(segment, api_fields=not (may_run_output or keep_text))
@@ -1035,6 +1049,8 @@ def _narrow(
             )
         ):
             return segment
+        return f" {head} {_DATA_PLACEHOLDER} "
+    if posts_words and not (may_run_output or keep_text) and _posts_its_words(segment):
         return f" {head} {_DATA_PLACEHOLDER} "
     if not (may_run_output or keep_text) and _is_script_interpreter(head):
         return _blank_script_arguments(segment)
@@ -1266,8 +1282,19 @@ def _narrow_gh_prose(segment: str, *, api_fields: bool) -> str:
     return _blank_flag_values(segment, spans, resolved, _GH_PROSE_FLAGS)
 
 
+def _posts_its_words(segment: str) -> bool:
+    """Whether ``segment`` is a teamchat message verb whose words are literals or, in
+    double quotes, one variable each: teamchat posts them and runs none (#830)."""
+    if MESSAGE_SINK_HEAD not in segment:
+        return False
+    return is_message_sink_stage(_QUOTED_REFERENCE.sub(_DATA_PLACEHOLDER, segment))
+
+
 def _published_names(segment: str) -> list[str]:
-    """The variable of each title/body/notes value of a `gh` segment that is one variable."""
+    """The variable of each title/body/notes value of a `gh` segment, and of each word of
+    a teamchat message verb, that is one variable."""
+    if _posts_its_words(segment):
+        return [match.group("name") for match in _QUOTED_REFERENCE.finditer(segment)]
     if not _runs_gh(segment):
         return []
     raw = [segment[start:end] for start, end in shell_word_spans(segment)]
@@ -1283,13 +1310,16 @@ def _published_names(segment: str) -> list[str]:
 
 
 def _without_published_assignments(command: str) -> str:
-    """``command`` with the literal of each variable that only `gh` publishes blanked (#737).
+    """``command`` with the literal of each variable that only `gh` (#737) or teamchat
+    (#830) publishes blanked.
 
     `T="..."; gh issue create --title "$T"` runs none of T's words. Every expansion of the
     name in the text must be such a value: one more, wherever it stands, or an indirect
     `${!n}`, may run the words, so the assignment is kept as written.
     """
-    if _GH not in command or _INDIRECT_EXPANSION in command:
+    if _INDIRECT_EXPANSION in command or not (
+        _GH in command or (MESSAGE_SINK_HEAD in command and teamchat_is_unshadowed(command))
+    ):
         return command
     spans = _segment_spans(command)
     published = Counter(
