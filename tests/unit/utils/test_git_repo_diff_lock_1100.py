@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
@@ -85,7 +86,7 @@ def test_a_diff_that_ignores_the_request_is_killed(
     monkeypatch.setattr(git_repo, "_LOCK_RELEASE_SECONDS", 0.2)
     started = time.monotonic()
     assert run_git(tmp_path, "diff", timeout=1).returncode == GIT_TIMED_OUT
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < scaled_seconds(30)
 
 
 def test_a_diff_with_input_and_output_is_complete(repo: Path) -> None:

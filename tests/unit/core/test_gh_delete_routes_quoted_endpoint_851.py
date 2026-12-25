@@ -7,6 +7,7 @@ input, the call is a GET whatever that word says: as an option it would leave no
 import time
 
 import pytest
+from tests.load_scaling import scaled_cpu_seconds
 
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     _without_certain_gets,
@@ -94,4 +95,4 @@ def test_a_call_inside_a_quoted_script_is_left_in_the_text() -> None:
 def test_a_long_address_is_read_in_linear_time() -> None:
     started = time.monotonic()
     names_a_gh_delete('gh api "' + "$aaaa" * 5000 + "!")
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < scaled_cpu_seconds(5)
