@@ -2458,8 +2458,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             is None
             for side in sides
         ):
-            verdicts = [self._judge_bash(side, patterns, cwd, stdin_depth) for side in sides]
-            return next((v for v in verdicts if v is not None and v[2] != _ADVISORY_ROUTE), None)
+            judged = [self._judge_bash(side, patterns, cwd, stdin_depth) for side in sides]
+            verdicts = [verdict for verdict in judged if verdict is not None]
+            # A refusal of either side first, then a warning about one.
+            return min(verdicts, key=lambda verdict: verdict[2] == _ADVISORY_ROUTE, default=None)
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
         # so neither may clear a command holding one (release review F2).

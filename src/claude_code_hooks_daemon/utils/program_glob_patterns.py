@@ -1,8 +1,9 @@
 """The file patterns a program in a command hands to its own language's glob (GitHub #1160).
 
 No shell expands ``glob.glob('dem*')``, but Python does, so the pattern reaches the files that
-``cat dem*`` reaches. Read by spelling, for every language with a call of that name: the text of
-a program can stand in any quotes or in a heredoc, and escaped quotes are read as quotes.
+``cat dem*`` reaches. Only what an interpreter is given as a program is searched
+(:func:`~claude_code_hooks_daemon.utils.program_texts.program_texts`), by spelling, for every
+language with a call of that name; escaped quotes are read as quotes.
 
 A pattern of stars alone (``glob('*')``, ``Path('lib').rglob('*')``) lists a folder, as
 ``os.listdir`` and ``find`` do, and spells no name: it is left out. So is a pattern the program
@@ -11,6 +12,8 @@ computes.
 
 import re
 from typing import Final
+
+from claude_code_hooks_daemon.utils.program_texts import program_texts
 
 _INTERPRETER: Final = re.compile(r"\b(?:python|ruby|node|deno|bun|perl|php)")
 _CALL_NAME: Final = "lob"
@@ -35,7 +38,8 @@ def program_glob_patterns(command: str) -> list[str]:
     ):
         return []
     found: dict[str, None] = {}
-    for call in _CALL.finditer(_ESCAPED_QUOTE.sub("", command)):
+    programs = "\n;\n".join(program_texts(command))
+    for call in _CALL.finditer(_ESCAPED_QUOTE.sub("", programs)):
         pattern = call["pattern"]
         if call["name"] == _EVERY_FOLDER_CALL:
             pattern = _EVERY_FOLDER + pattern

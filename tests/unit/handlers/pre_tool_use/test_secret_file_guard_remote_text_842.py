@@ -64,6 +64,17 @@ def _verdict(root: Path, command: str) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def test_a_warning_about_the_remote_text_is_kept(project: Path) -> None:
+    remote = 'python3 -c "print(100*(d[1]))"; d=$(mktemp -d); cd "$d" && grep -rn foo .'
+    for command in (remote, f"ssh host '{remote}'"):
+        handler = SecretFileGuardHandler()
+        event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(project)}
+        assert handler.matches(event), command
+        result = handler.handle(event)
+        assert result.decision is Decision.ALLOW
+        assert result.context or result.reason
+
+
 @pytest.mark.parametrize("command", _ONLY_TEXT)
 def test_a_product_in_the_remote_text_is_allowed(project: Path, command: str) -> None:
     assert _verdict(project, command) is Decision.ALLOW

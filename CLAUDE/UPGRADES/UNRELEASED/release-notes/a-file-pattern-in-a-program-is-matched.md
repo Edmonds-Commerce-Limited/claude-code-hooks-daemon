@@ -7,4 +7,6 @@
 
 It reads the quoted pattern given to `glob`, `iglob`, `rglob`, `globSync` and `Dir[…]`, in Python, Ruby, Node, Perl and PHP, on the command line and in a heredoc, with the folder of a `Path('…')` before it.
 
+Only what an interpreter is given counts: its program option, its input, or a file the same command writes and runs. Searching for such a call with `grep`, or printing one, is not refused.
+
 **Still allowed:** a pattern of stars alone, such as `glob('*')` or `rglob('*')`. It lists a folder as `os.listdir` and `find` do and names no file. **Not seen:** a pattern the program puts together itself.

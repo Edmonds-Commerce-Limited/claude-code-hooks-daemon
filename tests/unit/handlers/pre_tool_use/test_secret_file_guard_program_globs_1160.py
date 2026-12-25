@@ -44,6 +44,12 @@ _REACHES_NONE = [
     "ruby -e 'puts Dir.glob(\"src/*.py\")'",
     "grep -rn \"glob('dem*')\" src",
     "cat > note.md <<'E'\nIn python glob.glob('dem*') reaches it.\nE",
+    # The word python beside a glob call that is only text.
+    "git grep -n \"glob.glob('dem*')\" -- python",
+    "grep -rn \"glob('dem*')\" src/python",
+    "python3 -m pytest -q; grep -n \"glob('dem*')\" x.py",
+    "echo \"python glob('dem*')\"",
+    "cat > t.py <<'E'\n# python\nprint(glob.glob('dem*'))\nE",
 ]
 
 
