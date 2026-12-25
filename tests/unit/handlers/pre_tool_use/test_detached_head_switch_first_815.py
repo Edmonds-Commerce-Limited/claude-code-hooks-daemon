@@ -39,6 +39,9 @@ def _refused(repo: Path, command: str) -> bool:
         "git switch -q main && git merge --ff-only origin/main",
         "git checkout main && git merge --ff-only origin/main",
         "git checkout main && git add f && git commit -m x",
+        "git checkout main && git checkout HEAD -- f && git commit -m x",
+        "git switch -c new && git checkout main -- f && git commit -m x",
+        "git checkout -b new && git checkout -- f g && git commit -m x",
     ],
 )
 def test_a_commit_on_the_branch_switched_to_is_allowed(detached: Path, command: str) -> None:
@@ -57,6 +60,8 @@ def test_a_commit_on_the_branch_switched_to_is_allowed(detached: Path, command: 
         "git -C other switch main && git commit -m x",
         "git switch main && git switch --detach main && git commit -m x",
         "git switch -c new && git checkout --detach && git commit -m x",
+        "git switch -c new && git checkout main~0 -- && git commit -m x",
+        "git switch -c new && git switch --detach -- main && git commit -m x",
     ],
 )
 def test_a_commit_that_may_be_made_on_a_detached_head_stays_refused(

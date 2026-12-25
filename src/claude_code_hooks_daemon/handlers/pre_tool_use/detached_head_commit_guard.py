@@ -350,6 +350,11 @@ def _switches_to_a_branch(run: GitInvocation, directory: Path) -> bool:
     return len(names) == 1 and names[0][:1] != "-" and _is_local_branch(directory, names[0])
 
 
+def _checks_out_files(run: GitInvocation) -> bool:
+    """True for ``git checkout [<commit>] -- <path>...``, which writes files and leaves HEAD."""
+    return run.subcommand == "checkout" and "--" in run.arguments and run.arguments[-1] != "--"
+
+
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
     """Refuse ``git commit`` on a detached HEAD, outside an operation that needs it."""
 
@@ -396,7 +401,7 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
             if _creates_and_switches(run) or _switches_to_a_branch(run, directory):
                 branched.add(directory)
                 continue
-            if run.subcommand in _CREATING_FLAGS:
+            if run.subcommand in _CREATING_FLAGS and not _checks_out_files(run):
                 # Any other switch or checkout may take HEAD off the branch again.
                 branched.discard(directory)
             authoring = _authors_on_head(run, chain_moves_ref, directory)
