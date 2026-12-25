@@ -722,11 +722,14 @@ class HandedFolder:
 
     ``program`` is where the command word may lie, empty or holding None when that is not
     known. ``reads`` are the trees ``word`` names, or None when it cannot be placed.
+    ``moved`` says that the run starts in a directory nobody knows (GitHub #990), so a
+    relative ``word`` may name another tree than ``reads``.
     """
 
     program: tuple[str | None, ...]
     word: str
     reads: tuple[Read, ...] | None
+    moved: bool = False
 
 
 @fails_closed
@@ -1253,6 +1256,7 @@ def _takes_next_word(word: str) -> bool:
 
 _SHELL_STDIN_LETTER: Final[str] = "s"
 _HERE_STRING: Final[str] = "<<<"
+_HERE_STRING_WORD: Final[re.Pattern[str]] = re.compile(r"\d*<<<")
 _HEREDOC: Final[str] = "<<"
 _ECHO: Final[str] = "echo"
 _PRINTF: Final[str] = "printf"
@@ -2252,7 +2256,7 @@ def _command_reads(
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
         # GitHub #988: a file the run's output is redirected to is written, never read.
-        handed = _without_output_redirections(_before_background(words[1:]))
+        handed = _without_unread_redirections(_before_background(words[1:]))
         folders = _handed_folders.get()
         operands = path_operands(handed)
         if folders is None:
@@ -4146,7 +4150,8 @@ def _handed_folder(
     places = () if moved_unknown else tuple(_place(program, base) for base in bases)
     unlisted = _unplaced_reads.set(None)
     try:
-        return HandedFolder(places, value, tuple(_reads_from_each((value,), bases)))
+        reads = tuple(_reads_from_each((value,), bases))
+        return HandedFolder(places, value, reads, moved_unknown)
     except ReadRootDeadlineError:
         raise
     except UncertainReadRootError as exc:
@@ -4156,7 +4161,7 @@ def _handed_folder(
             reason="an argument that cannot be placed is handed to the caller, which warns",
             level=logging.DEBUG,
         )
-        return HandedFolder(places, value, None)
+        return HandedFolder(places, value, None, moved_unknown)
     finally:
         _unplaced_reads.reset(unlisted)
 
@@ -4187,15 +4192,21 @@ def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
         _unplaced_reads.reset(unlisted)
 
 
-def _without_output_redirections(arguments: list[str]) -> list[str]:
-    """``arguments`` less each output redirection and the file it names (``> f``, ``2>&1``, ``&>f``).
+def _without_unread_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` less each redirection that reads no file, with its word.
 
-    An input redirection (``<``, ``<&``, ``<>``) is kept: the file it names is read.
+    That is an output redirection (``> f``, ``2>&1``, ``&>f``) and a here-string, whose word
+    is text (GitHub #990). An input redirection (``<``, ``<&``, ``<>``) is kept: the file it
+    names is read.
     """
     kept: list[str] = []
     index = 0
     while index < len(arguments):
         word = arguments[index]
+        here_string = _HERE_STRING_WORD.match(word)
+        if here_string is not None:
+            index += 1 if here_string.end() < len(word) else 2
+            continue
         if _BARE_REDIRECTION.fullmatch(word) and _is_output_redirection(word):
             index += 2
             continue

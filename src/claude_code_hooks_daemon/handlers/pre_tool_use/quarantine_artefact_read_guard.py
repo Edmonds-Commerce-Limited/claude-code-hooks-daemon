@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import re
 from typing import Any, Final, NamedTuple
 
@@ -195,6 +196,23 @@ _NAMED_CAUSE: Final[str] = (
     "is quarantined, so its content is never read into this context. Its summary is the "
     "paired `*-opus-security-SUMMARY*` artefact."
 )
+
+
+def _may_name_a_holder(word: str, index: ProtectedFileIndex) -> bool:
+    """Could the relative ``word``, read from some directory, name a folder above an artefact?
+
+    After a move nobody can place, warning on every relative word would warn on each
+    ``cd "$D" && python3 manage.py migrate`` (GitHub #990). ``.`` and ``..`` name any folder.
+    """
+    if posixpath.isabs(word):
+        return False
+    named = [part for part in posixpath.normpath(word).split("/") if part not in (".", "..")]
+    size = len(named)
+    for entry in index.files:
+        above = f"{index.project_root}/{entry.relpath}".split("/")[:-1]
+        if any(above[at : at + size] == named for at in range(len(above) - size + 1)):
+            return True
+    return False
 
 
 class _UnplacedOperandsError(Exception):
@@ -733,6 +751,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         )
         if given_reach is not None:
             raise _HandedFolderError(given_reach[1])
+        unplaced.extend(
+            folder.word
+            for folder in folders
+            if folder.moved and _may_name_a_holder(folder.word, index)
+        )
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
             raise _ScanStoppedError(stopped[0])
