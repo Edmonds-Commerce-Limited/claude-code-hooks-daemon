@@ -9,4 +9,6 @@ It reads the quoted pattern given to `glob`, `iglob`, `rglob`, `globSync` and `D
 
 Where the command names an interpreter, everything in it counts except known text: what `grep`, `rg`, `git` and `gh` are given, what `echo` or `printf` only prints, and a heredoc that is only written or recorded. Text that is piped to another program, kept in a variable, or written to a file the same command then uses still counts.
 
-**Still allowed:** a pattern of stars alone, such as `glob('*')` or `rglob('*')`. It lists a folder as `os.listdir` and `find` do and names no file. **Not seen:** a pattern the program puts together itself.
+**Still allowed:** a pattern of stars alone, such as `glob('*')` or `rglob('*')`. It lists a folder as `os.listdir` and `find` do and names no file. **Not seen:** a pattern the program puts together itself, a program that `echo` writes to a file which the same command then names only by a pattern, a variable or its folder (`python3 *.py`), and a program in git's `-c core.pager`.
+
+**Refused though it opens nothing:** such a pattern in an argument that is only text to the program, as in `python3 x.py --note "glob('dem*')"`, or in a variable that is printed beside a Python command.
