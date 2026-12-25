@@ -9,28 +9,27 @@ each language strategy supplies only ``forbidden_patterns``.
 
 This is regex/line-based text scanning, not a real tokenizer -- the same
 precision level as ``qa_suppression``/``security_antipattern`` elsewhere in
-this codebase. A comment marker inside a string literal (e.g. ``"a # b"`` in
-Python) can be misread as opening a comment; this is a documented, accepted
+this codebase. A LINE-comment marker inside a string literal (e.g. ``"a # b"``
+in Python) can be misread as opening a comment; this is a documented, accepted
 limitation, not a defect to silently "fix" with a full parser per language.
 
-The one bounded exception is a block/doc opener with NO closing delimiter
-later in the content: valid code never has one, so it is a marker inside a
-string (``"src/*.rs"``) and yields no span. Scanning resumes on the next line
-as code, so a misread never runs to the end of the file. A marker whose closer
-does appear later is still read as a comment, up to that closer.
+A block/doc opener is held to more, because a misread one runs over the code
+after it, up to the next closer. One inside a quoted literal on its line
+(``"src/*.rs"``) opens nothing (GitHub #1159), and neither does any marker
+inside a literal that runs over several lines (``syntax.spanning_strings``).
+An opener with NO closing delimiter later in the content is no comment either:
+valid code never has one. Scanning resumes on the next line as code.
 
 That rule holds for a whole file only. An ``Edit`` ``new_string`` is a
 fragment: it routinely opens a block, JSDoc or docstring comment whose closer
 stays in the untouched file. A caller scanning a fragment passes
 ``unterminated_is_comment=True`` and the unclosed opener runs to the end of
-the fragment as a comment -- unless the opener sits inside a quoted literal on
-its line (``glob("dist/*.js")``, ``Accept: "*/*"``), which is a string, not a
-comment, in a fragment as in a whole file.
+the fragment as a comment.
 """
 
 from dataclasses import dataclass, replace
 
-from claude_code_hooks_daemon.strategies.comments.syntax import CommentSyntax
+from claude_code_hooks_daemon.strategies.comments.syntax import CommentSyntax, SpanningString
 
 
 @dataclass(frozen=True)
@@ -100,6 +99,17 @@ def extract_comment_spans(
         line = lines[index]
         delimiter_hit = _find_first_delimiter(line, delimiters)
         marker_hit = _find_first_marker(line, syntax.line_prefixes)
+
+        code_end = min(
+            (hit.position for hit in (delimiter_hit, marker_hit) if hit is not None),
+            default=len(line),
+        )
+        string_end = _spanning_string_end(lines, index, code_end, syntax.spanning_strings)
+        if string_end is not None:
+            # The rest of the closing line is code again; the string's part is blanked.
+            index, column = string_end
+            lines[index] = " " * column + lines[index][column:]
+            continue
 
         if delimiter_hit is not None and (
             marker_hit is None or delimiter_hit.position <= marker_hit.position
@@ -186,10 +196,12 @@ def _find_first_marker(line: str, markers: tuple[str, ...]) -> _MarkerHit | None
 def _find_first_delimiter(
     line: str, delimiters: tuple[tuple[str, str], ...]
 ) -> _DelimiterHit | None:
-    """Return the EARLIEST occurrence of any block/doc delimiter START on ``line``."""
+    """Return the EARLIEST block/doc delimiter START on ``line`` outside a quoted literal."""
     best: _DelimiterHit | None = None
     for start, end in delimiters:
         position = line.find(start)
+        while position != -1 and _is_inside_string(line, position):
+            position = line.find(start, position + 1)
         if position == -1:
             continue
         if best is None or position < best.position:
@@ -234,7 +246,7 @@ def _consume_delimited(
         collected.append(lines[cursor])
         cursor += 1
 
-    if unterminated_is_comment and not _is_inside_string(first_line, hit.position):
+    if unterminated_is_comment:
         span = CommentSpan(
             text="\n".join(collected),
             start_line=start_index,
@@ -245,6 +257,50 @@ def _consume_delimited(
     return None, start_index + 1
 
 
+def _spanning_string_end(
+    lines: list[str], index: int, code_end: int, strings: tuple[SpanningString, ...]
+) -> tuple[int, int] | None:
+    """Where a literal that opens in ``lines[index][:code_end]`` and leaves the line ends.
+
+    The result is the line of its closing quote and the column behind it, None when no
+    literal leaves the line. A quote that closes nowhere opens none.
+    """
+    line = lines[index]
+    cursor = 0
+    while strings and cursor < code_end:
+        opened = next((s for s in strings if line.startswith(s.quote, cursor)), None)
+        if opened is not None:
+            behind = cursor + len(opened.quote)
+            closer = _find_spanning_closer(line, behind, opened)
+            if closer is None:
+                for later in range(index + 1, len(lines)):
+                    closer = _find_spanning_closer(lines[later], 0, opened)
+                    if closer is not None:
+                        return later, closer + len(opened.quote)
+                cursor = behind
+            else:
+                cursor = closer + len(opened.quote)
+            continue
+        if line[cursor] in "\"'":
+            closing = _find_closing_quote(line, cursor)
+            cursor = cursor if closing is None else closing
+        cursor += 1
+    return None
+
+
+def _find_spanning_closer(line: str, start: int, string: SpanningString) -> int | None:
+    """The first position of ``string``'s closing quote in ``line`` from ``start``."""
+    cursor = start
+    while cursor < len(line):
+        if string.escapes and line[cursor] == "\\":
+            cursor += 2
+        elif line.startswith(string.quote, cursor):
+            return cursor
+        else:
+            cursor += 1
+    return None
+
+
 def _is_inside_string(line: str, position: int) -> bool:
     """Return True when ``line[position]`` sits inside a quoted literal on ``line``.
 
@@ -253,9 +309,8 @@ def _is_inside_string(line: str, position: int) -> bool:
     follows on the line (see :func:`_find_closing_quote`), and ``position`` is
     inside it only when that closer lies AFTER ``position``. A Rust lifetime,
     a regex literal holding a quote, or an apostrophe in a trailing comment
-    therefore never turns a real comment opener into a string. Literals
-    spanning lines are not tracked: this shares the extractor's line-based
-    precision.
+    therefore never turns a real comment opener into a string. A literal that
+    spans lines is found by :func:`_spanning_string_end`.
     """
     cursor = 0
     while cursor < position:

@@ -1,3 +1,3 @@
 """Version information for Claude Code Hooks Daemon."""
 
-__version__ = "3.81.2"
+__version__ = "3.82.0"

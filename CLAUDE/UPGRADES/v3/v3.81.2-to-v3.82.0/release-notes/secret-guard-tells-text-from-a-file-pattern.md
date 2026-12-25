@@ -10,4 +10,6 @@
 - **A regular expression with alternatives in an `awk` program**: `awk '/x(15|16)\*\*/' notes.md`.
 - **Python source given by `-c` or by a heredoc with a quoted delimiter**, when no shell can read it. The strings in it stay judged if the program expands patterns, starts commands or writes files.
 
+**Not covered yet**, so still refused in such a folder: a git pathspec such as `':(glob)*'`, a `case` in a script written by a heredoc with an unquoted delimiter or by `printf`, and some regular expressions given to Python's `re.sub`.
+
 A pattern bash does expand is judged as before, also right beside such text: `cat *`, `x='*'; cat $x`, `case "$1" in *) cat *;; esac`.

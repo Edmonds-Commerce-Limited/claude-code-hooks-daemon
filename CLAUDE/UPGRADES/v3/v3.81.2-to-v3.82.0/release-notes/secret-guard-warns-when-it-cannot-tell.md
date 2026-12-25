@@ -10,5 +10,6 @@
 - **`cd -` and `cd ~-` count as unknown folders.** A relative search after one of them warns. So does a relative glob or link the guard could not follow to its end.
 - **A link or a work tree only the shell knows warns.** Examples are `ln -s "$X" l && cat l/n.md`, `git -C "$X" grep x`, and a `..` after a wildcard (`grep -r x */../src`).
 - **A clean absolute path after an unknown `cd` warns too**, although it does not depend on the `cd`. A protected one there is refused as before.
+- **A very short glob such as `cat .*v` is refused only when it reaches a protected file.**
 - **The quarantine guard warns in the same way** on a tree it cannot place. It still refuses an operand of a program run that it cannot model.
 - **Every warning is logged with its cause**, so a doubt that comes up often can be found in the daemon log and reported.

@@ -4,7 +4,7 @@ from claude_code_hooks_daemon.strategies.comments.javascript_strategy import (
     JavaScriptCommentStrategy,
 )
 from claude_code_hooks_daemon.strategies.comments.protocol import CommentStrategy
-from claude_code_hooks_daemon.strategies.comments.syntax import SLASH_DOC_SYNTAX
+from claude_code_hooks_daemon.strategies.comments.syntax import TEMPLATE_LITERAL_SYNTAX
 
 
 def test_implements_protocol() -> None:
@@ -20,7 +20,7 @@ def test_extensions() -> None:
 
 
 def test_syntax_is_slash_doc_syntax() -> None:
-    assert JavaScriptCommentStrategy().syntax is SLASH_DOC_SYNTAX
+    assert JavaScriptCommentStrategy().syntax is TEMPLATE_LITERAL_SYNTAX
 
 
 def test_skip_directories_nonempty() -> None:

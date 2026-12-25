@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 from collections.abc import Iterator, Mapping
 from typing import Final
@@ -20,6 +21,8 @@ from claude_code_hooks_daemon.utils.shell_expansion import python_programs
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 _PYTHON: Final = "python"
+#: What opens one of bash's extended groups, as in ``*(a|b)``.
+GROUP_OPENING: Final = re.compile(r"[?*+@!](?=\()")
 
 #: What a program may take from a module. ``None``: anything, as the module holds no other module
 #: and nothing that opens, runs or expands a name.
@@ -96,6 +99,33 @@ def literal_glob_offsets(command: str) -> Iterator[int]:
         for offset in found:
             if source[offset] in _GLOB_CHARACTERS:
                 yield start + offset
+
+
+def groups_are_code(source: str) -> bool:
+    """Whether each ``*(`` of ``source`` is Python's own: it parses, and no text in it holds one.
+
+    A string or a comment is text another program may still expand, so one with a group
+    opener leaves the whole program judged. So does one with any glob character, unless the
+    program expands, runs and writes none of its text: ``glob.glob("d*")`` beside a product.
+    """
+    try:
+        tree = ast.parse(source)
+        texts = [
+            token.string
+            for token in tokenize.generate_tokens(io.StringIO(source).readline)
+            if token.type == tokenize.COMMENT
+        ]
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+        tree, texts = None, []
+    if tree is None:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            value = node.value
+            texts.append(value if isinstance(value, str) else value.decode("latin-1"))
+    if any(GROUP_OPENING.search(text) for text in texts):
+        return False
+    return all(_GLOB_CHARACTERS.isdisjoint(text) for text in texts) or _keeps_its_text(source)
 
 
 def _code_offsets(source: str) -> list[int] | range | None:

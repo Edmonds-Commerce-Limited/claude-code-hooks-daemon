@@ -57,6 +57,10 @@ HANDED_ON = {
     "exported function": "f() { echo @; }; export -f f; bash -c 'f' | x",
     "function exported by an option": "set -a; f() { echo @; }; ./y | x",
     "function exported by a later option": "set -e -a; f() { echo @; }; env y | x",
+    "function exported by options in one word": "f() { echo @; }; set -eua; ./y | x",
+    "function exported on the next line": "f() { echo @; }; set -e\\\n -a; ./y | x",
+    "function exported after a word": "f() { echo @; }; set -o pipefail -a; ./y | x",
+    "function exported by a second set": "f() { echo @; }; set -e; set -a; ./y | x",
     "function exported by a declaration": "f() { echo @; }; declare -fx f; ./y | x",
     "brace in a comment": "f() { # ; }\n:; echo @\n}; x $(f)",
     "quote in a comment": "f() { # don't\n:; echo @\n}; x $(f)",
@@ -90,6 +94,9 @@ SHOWN = {
     "beside a piped path": "f() { echo @; }; f; /usr/bin/y 'c' | x",
     "beside a comment": "f() { echo @; } # a }\nf",
     "length of a variable": "f() { echo @; y ${#a} $#; }; f",
+    "options that export nothing": "f() { echo @; }; f; set -e -o pipefail",
+    "an option of the next command": "f() { echo @; }; f; set -e; ls -a",
+    "a word that ends like set": "f() { echo @; }; f; reset -a",
     "quote in a comment and no group": "echo @ # don't",
 }
 
@@ -126,6 +133,9 @@ def test_output_that_is_only_shown(text: str) -> None:
         "f() { echo @; }; x $(" + "a=b " * 40_000 + "y)",
         "f() { echo @; }; " + "export " * 40_000,
         "f() { echo @; }; " + "set " * 40_000,
+        "f() { echo @; }; set" + "\tx" * 40_000,
+        "f() { echo @; }; set " + "!x " * 40_000,
+        "f() { echo @; }; set " + "-set " * 40_000,
     ],
     ids=[
         "nested groups",
@@ -136,6 +146,9 @@ def test_output_that_is_only_shown(text: str) -> None:
         "many assignments",
         "many exports",
         "many sets",
+        "many options after tabs",
+        "many options",
+        "many options that end in set",
     ],
 )
 def test_a_long_text_costs_little(text: str) -> None:

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/env-vars.md
-fetched_at: '2026-12-24T11:18:29.072632+00:00'
+fetched_at: '2026-12-25T02:21:00.879201+00:00'
 fidelity: converted
 source_sha256: 3778dc8526d646f5e3ba59b396eb6903956de056421bda73dc4878e738097753
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

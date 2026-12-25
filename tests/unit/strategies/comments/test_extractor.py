@@ -12,10 +12,12 @@ from claude_code_hooks_daemon.strategies.comments.extractor import (
     extract_comment_spans,
 )
 from claude_code_hooks_daemon.strategies.comments.syntax import (
+    GO_SYNTAX,
     PHP_SYNTAX,
     PYTHON_SYNTAX,
     SLASH_DOC_SYNTAX,
     SLASH_SYNTAX,
+    TEMPLATE_LITERAL_SYNTAX,
     CommentSyntax,
 )
 
@@ -163,14 +165,9 @@ class TestUnterminatedOpeners:
         assert len(spans) == 1
         assert spans[0].text == "// line comment"
 
-    def test_closer_on_a_later_line_makes_it_a_comment_as_before(self) -> None:
-        # A marker in a string that IS bounded by a later closer is still read as a
-        # comment: the documented, accepted limitation.
+    def test_a_closer_on_a_later_line_does_not_make_a_string_a_comment(self) -> None:
         content = 'let p = "a' + "/" + '*b";\nlet q = 1;\n*/\n'
-        spans = extract_comment_spans(content, SLASH_SYNTAX)
-        assert len(spans) == 1
-        assert spans[0].start_line == 0
-        assert spans[0].end_line == 2
+        assert extract_comment_spans(content, SLASH_SYNTAX) == []
 
     def test_fragment_mode_reads_unterminated_block_opener_to_the_end(self) -> None:
         content = "code();\n/*\n * one\n * two\n"
@@ -248,6 +245,77 @@ class TestUnterminatedOpeners:
         spans = extract_comment_spans(content, SLASH_SYNTAX)
         assert [(s.start_line, s.end_line) for s in spans] == [(0, 3)]
         assert spans[0].text == "/*\n * one\n * two\n */"
+
+
+#: The syntaxes whose literal may span lines, with the quote that does it.
+_SPANNING = [
+    pytest.param(GO_SYNTAX, "`", id="go-raw"),
+    pytest.param(TEMPLATE_LITERAL_SYNTAX, "`", id="js-template"),
+    pytest.param(SLASH_DOC_SYNTAX, '"""', id="java-text-block"),
+    pytest.param(SLASH_SYNTAX, '"""', id="swift-multi-line"),
+]
+
+
+class TestOpenersInsideAString:
+    """A block opener in a string opens no comment, whatever follows it (GitHub #1159)."""
+
+    @pytest.mark.parametrize("fragment", [False, True], ids=["whole-file", "fragment"])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            'a := "ls src/*"\nfoo()\nb := "*/ done"\n',
+            'a := "/* x */"\n',
+            "a := `src/*`\nfoo()\nb := `*/`\n",
+            'a := "it is \\"quoted\\" src/*"\nfoo()\n',
+        ],
+        ids=["closer-in-a-later-string", "both-in-one-string", "backticks", "escaped-quote"],
+    )
+    def test_a_quoted_opener_yields_no_span(self, content: str, fragment: bool) -> None:
+        assert extract_comment_spans(content, GO_SYNTAX, unterminated_is_comment=fragment) == []
+
+    def test_a_real_comment_behind_the_string_on_its_line_is_read(self) -> None:
+        spans = extract_comment_spans('a("src/*"); /* real\n more */\nb()\n', SLASH_SYNTAX)
+        assert [(s.text, s.start_line, s.end_line) for s in spans] == [("/* real\n more */", 0, 1)]
+
+    @pytest.mark.parametrize("fragment", [False, True], ids=["whole-file", "fragment"])
+    @pytest.mark.parametrize(("syntax", "quote"), _SPANNING)
+    @pytest.mark.parametrize("closer", ["", 'x = "*/"\n'], ids=["no-closer", "later-closer"])
+    def test_an_opener_on_an_inner_line_of_a_string_yields_no_span(
+        self, syntax: CommentSyntax, quote: str, closer: str, fragment: bool
+    ) -> None:
+        content = f"s = {quote}first\nls src/*\nhttp://x\nlast{quote}\nfoo()\n{closer}"
+        assert extract_comment_spans(content, syntax, unterminated_is_comment=fragment) == []
+
+    @pytest.mark.parametrize(("syntax", "quote"), _SPANNING)
+    def test_comments_after_a_string_over_lines_are_read(
+        self, syntax: CommentSyntax, quote: str
+    ) -> None:
+        content = f"s = {quote}a/*\nb{quote} // tail\n/* own\n block */\n"
+        spans = extract_comment_spans(content, syntax)
+        assert [(s.text, s.start_line) for s in spans] == [("// tail", 1), ("/* own\n block */", 2)]
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "// a lone ` in a comment\n/* real */\n// another ` here\n",
+            "/* a lone ` in a block */\n/* real */\n// another ` here\n",
+        ],
+    )
+    def test_a_quote_in_a_comment_opens_no_string(self, content: str) -> None:
+        texts = [s.text for s in extract_comment_spans(content, GO_SYNTAX)]
+        assert "/* real */" in texts
+        assert len(texts) == 3
+
+    def test_a_quote_that_never_closes_opens_no_string(self) -> None:
+        spans = extract_comment_spans("a ` b\n/* real */\n", GO_SYNTAX)
+        assert [s.text for s in spans] == ["/* real */"]
+
+    def test_a_backslash_ends_no_raw_string_early_and_escapes_in_a_template(self) -> None:
+        raw = "s := `a\nb\\`\n/* real */\nt := `c`\n"
+        assert [s.text for s in extract_comment_spans(raw, GO_SYNTAX)] == ["/* real */"]
+        template = "s = `a\nb\\` src/*\nc`\n/* real */\n"
+        spans = extract_comment_spans(template, TEMPLATE_LITERAL_SYNTAX)
+        assert [s.text for s in spans] == ["/* real */"]
 
 
 class TestDocComments:

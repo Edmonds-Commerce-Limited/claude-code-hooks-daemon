@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-24T11:18:56.862926+00:00'
+fetched_at: '2026-12-25T02:21:16.278027+00:00'
 fidelity: converted
-source_sha256: 9c3ea76d1e4d951827f1855e7e24e3199fd7583c104d7b47820cd2368bc016a8
+source_sha256: a75ed4a39766180f8d9a00a6723847566250388671f1429a132762c70e2a0737
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -21021,6 +21021,8 @@ declare module 'claude-code' {
       /**
        * Refuses the call: the model receives the text as an error result.
        * Absent when the call was answered.
+       *
+       * Keep text from files, pages and command output out of it.
        *
        * Returned after the tool answered without error it withholds that
        * result and undoes nothing: in its place the model reads `<tool> ran,

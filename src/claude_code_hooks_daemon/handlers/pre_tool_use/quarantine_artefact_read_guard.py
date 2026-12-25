@@ -470,6 +470,15 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
             try:
                 literal = sfm.find_protected_mention_strict(command, self._effective_globs())
+            except _BUDGET_STOPS as stop:
+                # GitHub #994: every word's spelling was compared before any was placed, so a
+                # stop on time or size here is the first scan's doubt again, not a finding.
+                log_and_continue(
+                    logger,
+                    stop,
+                    reason="the literal re-check stopped on the same time or size limit; the index is asked next",
+                )
+                literal = None
             except ResolutionFailedError:
                 # Plan 00623: a word the re-check cannot place is a finding, not "unjudged".
                 logger.exception("quarantine_artefact_read_guard: the literal re-check failed")
