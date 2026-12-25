@@ -11,6 +11,7 @@ A bisect exempts nothing, and ``rebase --abort/--quit`` writes no commit.
 
 A ``git switch -c`` or ``git checkout -b`` earlier in the same ``&&`` chain, in the same
 directory, moves HEAD onto a branch before the commit runs, so that commit is not refused.
+The same holds for a switch to a local branch that exists (GitHub #815).
 
 Read-only detached use (status, log, diff, a test run) never matches. A directory
 that cannot be placed or read is not judged, so the guard never blocks on a guess.
@@ -90,6 +91,9 @@ _CREATING_FLAGS: Final[dict[str, frozenset[str]]] = {
     "switch": frozenset({"c", "C", "--create", "--force-create"}),
     "checkout": frozenset({"b", "B"}),
 }
+
+#: The options of a switch to a branch that change only what it prints.
+_QUIET_OPTIONS: Final[frozenset[str]] = frozenset({"-q", "--quiet"})
 
 #: ``git rebase`` options that take a separate value word.
 _REBASE_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
@@ -253,7 +257,11 @@ def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:
     needed = _REBASE_ROOT_OPERANDS if root else _REBASE_BRANCH_OPERANDS
     if len(operands) < needed:
         return False
-    found = run_git(directory, "show-ref", "--verify", "--quiet", branch_ref(operands[needed - 1]))
+    return _is_local_branch(directory, operands[needed - 1])
+
+
+def _is_local_branch(directory: Path, name: str) -> bool:
+    found = run_git(directory, "show-ref", "--verify", "--quiet", branch_ref(name))
     return found.returncode == 0
 
 
@@ -334,6 +342,14 @@ def _creates_and_switches(run: GitInvocation) -> bool:
     )
 
 
+def _switches_to_a_branch(run: GitInvocation, directory: Path) -> bool:
+    """True for ``git switch <branch>`` and ``git checkout <branch>`` of an existing local branch."""
+    if run.subcommand not in _CREATING_FLAGS:
+        return False
+    names = [word for word in run.arguments if word not in _QUIET_OPTIONS]
+    return len(names) == 1 and names[0][:1] != "-" and _is_local_branch(directory, names[0])
+
+
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
     """Refuse ``git commit`` on a detached HEAD, outside an operation that needs it."""
 
@@ -357,7 +373,7 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         if not command:
             return False
         cwd = Path(str(hook_input.get(HookInputField.CWD) or Path.cwd()))
-        # Directories where an earlier ``&&``-chained step created and switched to a branch.
+        # Directories where an earlier ``&&``-chained step put HEAD on a branch.
         branched: set[Path] = set()
         steps = simple_commands(command)
         chain_moves_ref = any(
@@ -377,9 +393,12 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
             ):
                 continue
             directory = invocation_directory(run, cwd)
-            if _creates_and_switches(run):
+            if _creates_and_switches(run) or _switches_to_a_branch(run, directory):
                 branched.add(directory)
                 continue
+            if run.subcommand in _CREATING_FLAGS:
+                # Any other switch or checkout may take HEAD off the branch again.
+                branched.discard(directory)
             authoring = _authors_on_head(run, chain_moves_ref, directory)
             if (
                 authoring is not None

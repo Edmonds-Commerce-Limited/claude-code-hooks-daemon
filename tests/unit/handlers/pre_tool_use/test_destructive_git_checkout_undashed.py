@@ -1062,15 +1062,17 @@ class TestReviewMinorTheReadingIsBounded:
         _allowed(handler, "git checkout side", repo)
         one_switch = len(calls)
         calls.clear()
-        # Fourth review: a switch after another switch is judged against a HEAD the
-        # first one moved, so the chain is denied, and still without asking git again.
-        _denied(
-            handler,
-            " && ".join(["git checkout side"] * 50),
-            repo,
-            RuleID.GIT_CHECKOUT_DISCARD,
-        )
-        assert len(calls) <= one_switch
+        # A local branch behind a plain switch is read as it is alone (GitHub #815), after
+        # three questions asked once: can the place be read, is it a branch, does a fetch
+        # write local branches.
+        _allowed(handler, " && ".join(["git checkout side"] * 50), repo)
+        assert len(calls) <= one_switch + 3
+        calls.clear()
+        # Fourth review: a name read from the HEAD the first one moved is denied. Whether
+        # the place can be read is asked once for all fifty.
+        chain = " && ".join(["git checkout side", *["git checkout HEAD~1"] * 50])
+        _denied(handler, chain, repo, RuleID.GIT_CHECKOUT_DISCARD)
+        assert len(calls) <= one_switch + 1
 
     def test_matches_and_handle_share_one_reading(
         self, handler: DestructiveGitHandler, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -1083,7 +1085,7 @@ class TestReviewMinorTheReadingIsBounded:
 
         monkeypatch.setattr(destructive_git, "run_git", recording)
         # The first switch is read through git; the second is denied, as it runs after it.
-        hook_input = _hook_input("git checkout v1 && git checkout side", repo)
+        hook_input = _hook_input("git checkout v1 && git checkout side~1", repo)
         assert handler.matches(hook_input) is True
         reading = len(calls)
         assert reading > 0
@@ -1570,7 +1572,8 @@ class TestASafetyPreludeIsNotAStateChange:
     @pytest.mark.parametrize(
         "command",
         [
-            "set -euo pipefail; git fetch -q && git checkout side",
+            "set -euo pipefail; git fetch -q && git checkout side~1",
+            "set -euo pipefail; git fetch -q origin a:side && git checkout side",
             'set -euo pipefail; echo "$(git branch topic side)"; git checkout topic',
         ],
     )
