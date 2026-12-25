@@ -367,6 +367,8 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
 GIT_SCAN_JUDGED_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"rm", "mv"})
 _GIT: Final[str] = "git"
+_GIT_INIT: Final[str] = "init"
+_GIT_DIRECTORY: Final[str] = ".git"
 #: A text that may hold a command substitution, and so has a second view to judge.
 _HOLDS_SUBSTITUTION: Final[re.Pattern[str]] = re.compile(r"\$\(|`")
 _EVAL: Final[str] = "eval"
@@ -463,6 +465,13 @@ _CAUSE_HIDDEN_TAIL: Final[str] = (
 _REPHRASE: Final[str] = (
     "Write the command out plainly (no unclosed quotes, long brace groups or computed "
     "destinations) so the guard can read it, or name the protected path literally"
+)
+
+#: Added to a refusal of a command that reaches a listed path without spelling it.
+_NOT_WRITTEN_OUT: Final[str] = (
+    "\n\nThe command does not write this path out. It is refused because a word of it (a "
+    "directory such as `.`, a wildcard, a variable or a substitution) may reach the path. "
+    "Name the exact files instead, or run the parts one by one to see which one it is."
 )
 
 _RULE: Final[Rule] = Rule(
@@ -1209,6 +1218,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         # A quoted-delimiter body fed to a command that only reads it is data:
         # bash never brace-expands it. A body a shell or interpreter runs stays.
         command = strip_quoted_heredoc_bodies(_DECLARATION_PREFIX_RE.sub(r"\1", command))
+        # A message a teamchat verb posts is data too, so a seat can report a refusal (#1109).
+        command = strip_quoted_heredoc_bodies(command, text_readers_only=True)
         try:
             variants = list(brace_variants(command))
         except TooManyToEnumerateError:
@@ -1713,6 +1724,11 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if option in read_options:
                 skip_value = not equals
                 continue
+            if command.verb == _GIT and git_subcommand(command) == _GIT_INIT:
+                glob = self._git_init_naming(operand, where)
+                if glob is not None:
+                    return glob
+                continue
             if command.verb == _GIT:
                 glob = self._git_operand_naming(
                     operand, roots, base, untrusted, narrowed=_narrows_a_pathspec(command)
@@ -1741,6 +1757,19 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if command.verb != _GIT and unquote(word) in SCAN_JUDGED_VERBS:
                 return self._rescanned(text_from(command.words, position), where)
         return None
+
+    def _git_init_naming(
+        self, operand: str, where: tuple[str, Sequence[str], bool, dict[str, Any]]
+    ) -> str | None:
+        """The glob a word of ``git init`` names: it creates the directory it is given and
+        ``.git`` in it, and leaves every file already there alone."""
+        base, roots, untrusted, _hook_input = where
+        if any(char in operand for char in _EXPANSION_CHARS) or _WILDCARDS.search(operand):
+            return self._operand_naming(operand, roots, base, untrusted, parent=True, dotted=True)
+        path = str(Path(base) / operand.rpartition("=")[2])
+        return self._protecting(path, roots, directories=False) or self._protecting(
+            str(Path(path) / _GIT_DIRECTORY), roots
+        )
 
     def _git_operand_naming(
         self,
@@ -1882,7 +1911,12 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if cause is not None:
                 return unknown_verdict_allow("write_protected_paths", cause, _REPHRASE)
             return GatingResult(decision=Decision.ALLOW)
-        return GatingResult.deny(f"{RuleFormatter().verbose(_RULE)}\n\nPROTECTED PATH: {glob}")
+        reason = f"{RuleFormatter().verbose(_RULE)}\n\nPROTECTED PATH: {glob}"
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+            pattern = _name_pattern(glob) or _directory_pattern(glob)
+            if pattern is None or pattern.search(_command_text(hook_input)) is None:
+                reason += _NOT_WRITTEN_OUT
+        return GatingResult.deny(reason)
 
     # ------------------------------------------------------------------
     # Guidance and acceptance
