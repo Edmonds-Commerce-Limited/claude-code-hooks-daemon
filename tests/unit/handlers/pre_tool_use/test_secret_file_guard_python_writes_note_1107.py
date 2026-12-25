@@ -63,8 +63,10 @@ OTHER = [
 @pytest.mark.parametrize("program", NOTE)
 @pytest.mark.parametrize(
     "shape",
-    ["python3 -c '{}'", "cd scripts && python3 -c '{}'", "python3 - <<'E'\n{}\nE\n"]
-    + [
+    [
+        "python3 -c '{}'",
+        "cd scripts && python3 -c '{}'",
+        "python3 - <<'E'\n{}\nE\n",
         "python3 -c '{}' && wc -l n.md",
         "grep -n x n.md; python3 -c '{}'",
         "python3 - <<'E'\n{}\nE\nwc -l n.md\n",

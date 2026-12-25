@@ -5574,7 +5574,8 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-        if not is_quoted_literal():
+        # The word of `$*/a` arrives here as `*/a`: no glob, yet a path through a variable.
+        if "/" in token or not is_quoted_literal():
             return _overflow_mention(token, effective_cwds, patterns, project_root)
     return None
 
