@@ -1,4 +1,12 @@
 {
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "branch": "release/3.82.0",
+      "seat": "dev",
+      "reason": "release in progress",
+      "set_at": "2026-12-25T02:20:23Z",
+      "tip": "cbf1eda072ed9d2ccaa157ec5bf720103fc19a5b"
+    }
+  ]
 }
