@@ -32,6 +32,7 @@ from claude_code_hooks_daemon.install.background_sync import (
 from claude_code_hooks_daemon.install.expected_version import read_expected_version
 from claude_code_hooks_daemon.install.install_stamp import InstallStamp, read_install_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.deployed_version import read_installed_source_version
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
@@ -69,6 +70,7 @@ _REMOTE_ONLY_CWD: Final[Path] = Path("/")
 
 #: The tracked script, in the project's .claude/, that syncs the clone.
 _PROVISION_SCRIPT_NAME: Final[str] = "provision.sh"
+_RESTART_COMMAND: Final[str] = ".claude/hooks-daemon/bin/hooks-daemon restart"
 
 _DEFAULT_CACHE_TTL_HOURS: Final[int] = 24
 
@@ -486,16 +488,25 @@ class VersionCheckHandler(SessionStartHandlerBase):
         session-start forwarder has started the sync in the background (Plan
         00477 Task 5.2); this reports it, and its outcome at every later session
         start. A downgrade is never synced automatically: the notice names what a
-        human runs.
+        human runs. A clone that is already at the expected version needs only a
+        restart of the daemon, whichever environment synced it (GitHub #1173).
         """
+        on_disk = read_installed_source_version(ProjectContext.daemon_untracked_dir().parent)
+        if on_disk == expected:
+            return self._old_process_lines(expected)
         is_upgrade = self._compare_versions(__version__, expected)
         direction = "UPGRADE" if is_upgrade else "DOWNGRADE"
+        installed = (
+            f"Installed and running: v{__version__}."
+            if on_disk is None or on_disk == __version__
+            else f"Running: v{__version__}; the clone on disk is at v{on_disk}."
+        )
         lines = [
             f"⚠️  HOOKS DAEMON VERSION DRIFT: running v{__version__}, "
             f"this project expects v{expected} ({direction})",
             "",
             f"Expected version: v{expected} (daemon.expected_version in .claude/hooks-daemon.yaml).",
-            f"Installed and running: v{__version__}. The clone under .claude/hooks-daemon/ is "
+            f"{installed} The clone under .claude/hooks-daemon/ is "
             "gitignored and per-checkout, so a pull that changes the expected version does "
             "not change it.",
         ]
@@ -512,7 +523,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
             lines += self._background_sync_lines(expected)
         lines += [
             "",
-            "A restart cannot fix this: it runs the same installed version.",
+            "A restart cannot fix this: it runs the version of the clone on disk.",
             ("TO SYNC BY HAND" if background else "TO SYNC")
             + ", a person or an agent runs, from the project root: bash .claude/provision.sh",
             f"Provision checks out exactly v{expected}, runs that release's pre-deploy gate "
@@ -533,6 +544,19 @@ class VersionCheckHandler(SessionStartHandlerBase):
         return lines
 
     @staticmethod
+    def _old_process_lines(expected: str) -> list[str]:
+        """The notice for a clone at ``expected`` that an older process still serves."""
+        return [
+            f"⚠️  HOOKS DAEMON NEEDS A RESTART: running v{__version__}, "
+            f"this project expects v{expected}",
+            "",
+            f"The clone on disk is already at v{expected}, so there is nothing to sync. Only this "
+            f"daemon process is from before the change; it keeps serving v{__version__} until it "
+            "is restarted.",
+            f"Restart it: {_RESTART_COMMAND}",
+        ]
+
+    @staticmethod
     def _background_sync_lines(expected: str) -> list[str]:
         """Report the background sync to ``expected``: started, under way, or its outcome.
 
@@ -547,12 +571,14 @@ class VersionCheckHandler(SessionStartHandlerBase):
         if record is None:
             return [
                 "",
-                f"🔄 BACKGROUND SYNC STARTED: this session start launched provision to bring "
+                f"🔄 BACKGROUND SYNC LAUNCHED: this session start ran provision to bring "
                 f"the daemon to v{expected}, outside the hook "
                 f"(log: {log_path(untracked, expected)}).",
                 f"v{running} keeps serving until the new daemon is ready; the sync then "
                 f"restarts it at v{expected}. Nothing to do now: if the sync fails, every "
                 "session start says so, with the command to run.",
+                "It has recorded nothing yet. It ends without a record, and a later session start "
+                "tries again, when another update holds the lock or no daemon runs from the clone.",
             ]
         if record.status is SyncStatus.RUNNING:
             return [
@@ -577,7 +603,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
             return [
                 "",
                 f"⛔ BACKGROUND SYNC TO v{expected} recorded success, yet this daemon still "
-                f"runs v{running}. Restart it: .claude/hooks-daemon/bin/hooks-daemon restart",
+                f"runs v{running}. Restart it: {_RESTART_COMMAND}",
                 retry,
             ]
         return [

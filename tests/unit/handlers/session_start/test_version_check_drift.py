@@ -351,7 +351,7 @@ def upgrade_config(tmp_path: Path) -> Path:
 class TestAPulledUpgradeIsReportedAsSyncingInTheBackground:
     """Plan 00477 Task 5.2: the session-start forwarder starts the sync; this reports it."""
 
-    def test_the_first_session_says_the_sync_has_been_started(
+    def test_the_first_session_says_the_sync_has_been_launched(
         self,
         handler: VersionCheckHandler,
         new_session_input: dict[str, Any],
@@ -361,7 +361,9 @@ class TestAPulledUpgradeIsReportedAsSyncingInTheBackground:
         with _patched(upgrade_config):
             text = _text(handler.handle(new_session_input))
 
-        assert "BACKGROUND SYNC STARTED" in text
+        assert "BACKGROUND SYNC LAUNCHED" in text
+        assert "BACKGROUND SYNC STARTED" not in text, "nothing on disk says it began"
+        assert "has recorded nothing yet" in text
         assert str(log) in text
         assert f"v{_RUNNING} keeps serving" in text
         assert "nothing has been changed" not in text.lower()
@@ -424,3 +426,52 @@ class TestAPulledUpgradeIsReportedAsSyncingInTheBackground:
 
         assert "recorded success" in text
         assert "bash .claude/provision.sh" in text
+
+
+def _clone_at(config: Path, version: str) -> None:
+    """The clone on disk (the parent of the daemon's untracked directory) at ``version``."""
+    version_py = config.parent / "src" / "claude_code_hooks_daemon" / "version.py"
+    version_py.parent.mkdir(parents=True)
+    version_py.write_text(f'__version__ = "{version}"\n')
+
+
+class TestACloneAlreadyAtTheExpectedVersionNeedsOnlyARestart:
+    """GitHub #1173: another environment synced the shared clone; this process is the old one."""
+
+    @pytest.mark.parametrize("expected", ["3.68.0", "3.55.0"])
+    @pytest.mark.parametrize("state", [None, "status=synced\n", "status=failed\ndetail=x\n"])
+    def test_the_notice_names_the_restart_and_no_sync(
+        self,
+        handler: VersionCheckHandler,
+        new_session_input: dict[str, Any],
+        tmp_path: Path,
+        expected: str,
+        state: str | None,
+    ) -> None:
+        config = _config(tmp_path, f'  expected_version: "{expected}"\n')
+        _provision_sh(config)
+        _clone_at(config, expected)
+        if state is not None:
+            _record(config, expected, state)
+        with _patched(config):
+            text = _text(handler.handle(new_session_input))
+
+        assert f"running v{_RUNNING}" in text and f"v{expected}" in text
+        assert ".claude/hooks-daemon/bin/hooks-daemon restart" in text
+        assert "BACKGROUND SYNC" not in text
+        assert "restart cannot fix" not in text
+        assert "bash .claude/provision.sh" not in text
+
+    def test_a_clone_at_neither_version_still_needs_the_sync(
+        self,
+        handler: VersionCheckHandler,
+        new_session_input: dict[str, Any],
+        upgrade_config: Path,
+    ) -> None:
+        _clone_at(upgrade_config, "3.64.0")
+        with _patched(upgrade_config):
+            text = _text(handler.handle(new_session_input))
+
+        assert "BACKGROUND SYNC LAUNCHED" in text
+        assert "bash .claude/provision.sh" in text
+        assert "the clone on disk is at v3.64.0" in text
