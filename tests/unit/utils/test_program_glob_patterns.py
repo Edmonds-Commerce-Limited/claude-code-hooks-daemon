@@ -57,6 +57,7 @@ def test_what_names_no_file_is_not(command: str) -> None:
     assert program_glob_patterns(command) == []
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize(
     "piece",
     ["glob(", "glob( ", "Path('", "Path('a').", "Path('a').glob('", "Dir[", "'", '\\"', " "],

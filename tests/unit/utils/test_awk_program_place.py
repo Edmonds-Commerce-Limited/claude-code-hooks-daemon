@@ -48,6 +48,7 @@ def test_no_program_stands_next(text: str) -> None:
     assert not _ends_before_an_awk_program(text)
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("repeated", ["\t-F!", " -F awk", " awk", " -F''"])
 def test_a_long_line_is_read_in_linear_time(repeated: str) -> None:
     started = time.monotonic()
