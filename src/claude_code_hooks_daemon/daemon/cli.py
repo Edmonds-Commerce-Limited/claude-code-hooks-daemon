@@ -3255,6 +3255,10 @@ def _warn_if_qa_run_in_progress(args: argparse.Namespace) -> None:
     )
 
 
+#: The kernel counts a process's start in clock ticks from a boot time in whole seconds.
+_START_TIME_ROUNDING: Final[float] = 1.0
+
+
 def cmd_restart(args: argparse.Namespace) -> int:
     """Restart daemon (stop + start).
 
@@ -3272,6 +3276,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
     # Query current mode before stopping (best-effort, ignore failures)
     pre_mode = _get_current_mode(args)
 
+    asked_at = time.time()
+
     # Stop daemon. If stop fails the old daemon may still be alive; starting
     # then would hit cmd_start's REUSE gate ("Daemon already running", exit 0)
     # and restart would FALSELY report success while the OLD code keeps
@@ -3288,6 +3294,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
     # Start daemon
     time.sleep(0.5)  # Brief delay between stop and start
     result = cmd_start(args)
+    if result == 0:
+        result = _started_since(args, asked_at)
 
     # After successful start, print mode advisory if non-default mode was lost
     if result == 0 and pre_mode is not None:
@@ -3296,6 +3304,42 @@ def cmd_restart(args: argparse.Namespace) -> int:
         _warn_if_venv_not_built_for_source(get_project_path(getattr(args, "project_root", None)))
 
     return result
+
+
+def _started_since(args: argparse.Namespace, asked_at: float) -> int:
+    """0 when the daemon now running started after ``asked_at``, 1 when it did not.
+
+    ``cmd_start`` reuses a live daemon and returns 0 (GitHub #954). One a hook started
+    behind the stop is fresh; one older than the restart runs the code it was started with.
+    A start time nobody may read proves neither, so it is said and does not fail the restart.
+    """
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
+    record = read_pid_record(str(_resolve_pid_path(args, project_path)), verify_daemon=True)
+    if record is None:
+        return 0
+    try:
+        started = psutil.Process(record.pid).create_time()
+    except psutil.NoSuchProcess:
+        print(
+            f"ERROR: the new daemon (PID {record.pid}) exited right after its start; see 'logs'",
+            file=sys.stderr,
+        )
+        return 1
+    except psutil.AccessDenied:
+        print(
+            f"WARNING: the start time of the daemon (PID {record.pid}) could not be read, so "
+            "it is not proven to be a new one",
+            file=sys.stderr,
+        )
+        return 0
+    if started >= asked_at - _START_TIME_ROUNDING:
+        return 0
+    print(
+        f"ERROR: the daemon that answers (PID {record.pid}) was already running before this "
+        "restart, so it may run old code or config; run 'restart' again",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _warn_if_venv_not_built_for_source(project_root: Path) -> None:

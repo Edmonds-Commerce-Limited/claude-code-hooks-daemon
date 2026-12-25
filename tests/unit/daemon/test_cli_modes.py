@@ -351,10 +351,12 @@ class TestCmdRestartModeAdvisory:
         checks its venv. Unpatched, that loads this checkout's own
         ``.claude/hooks-daemon.yaml`` and venv lock, so these tests depended on
         the repository they ran in (and failed whenever that load did, e.g.
-        under a module-scoped ``--cov``). The venv check has its own tests.
+        under a module-scoped ``--cov``). The venv check and the proof that the
+        daemon is a new one have their own tests.
         """
         with (
             patch("claude_code_hooks_daemon.daemon.cli.get_project_path", return_value=Path("/p")),
+            patch("claude_code_hooks_daemon.daemon.cli._started_since", return_value=0),
             patch("claude_code_hooks_daemon.daemon.cli._warn_if_venv_not_built_for_source"),
         ):
             yield
