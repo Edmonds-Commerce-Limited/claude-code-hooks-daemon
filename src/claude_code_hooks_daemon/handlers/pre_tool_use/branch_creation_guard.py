@@ -19,6 +19,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    known_variables,
+    substitute_known_variables,
+)
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     SimpleCommand,
@@ -281,6 +286,32 @@ _READ_ONLY_ROUTE = (
     f"{', '.join(READ_ONLY_TOOL_NAMES)} and Bash; so does any non-isolated dispatch "
     "while an authorised release is in flight."
 )
+
+
+def _placed_creations(command: str) -> list[Creation]:
+    """The branches ``command`` creates, each folder read with the variables it sets (#1078)."""
+    creations = created_branches(command)
+    known = known_variables(command) if creations and "$" in command else {}
+    if not known:
+        return creations
+
+    def filled(word: str) -> str:
+        value = substitute_known_variables(word, known) if "$" in word else None
+        return word if value is None else value
+
+    return [
+        replace(
+            creation,
+            invocation=replace(
+                creation.invocation,
+                directory=tuple(
+                    None if step is None else filled(step) for step in creation.invocation.directory
+                ),
+                global_options=tuple(map(filled, creation.invocation.global_options)),
+            ),
+        )
+        for creation in creations
+    ]
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
@@ -588,7 +619,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         # One branch per command may join a stack at the cap: a second one is judged before the
         # first exists, so git cannot show that the two share a start (GitHub #1169).
         first = True
-        for creation in created_branches(command):
+        for creation in _placed_creations(command):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
                 self._foreign.append(directory)
@@ -691,13 +722,28 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         """The directory a git run acts in, or ``cwd`` when it cannot be placed."""
         return cwd if placement_problem(run, cwd) else invocation_directory(run, cwd)
 
+    def _unplaced_lines(self, hook_input: dict[str, Any]) -> list[str]:
+        """What a refusal adds when a creation's folder is not known: whose pool it counted."""
+        if self._is_isolated_dispatch(hook_input):
+            return []
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        for creation in _placed_creations(get_bash_command(hook_input) or ""):
+            problem = placement_problem(creation.invocation, cwd)
+            if problem is not None:
+                return [
+                    f"The folder this branch is made in could not be placed ({problem}), so "
+                    "this project's branches were counted. For a branch in another repository, "
+                    "run the command with that folder's path written out."
+                ]
+        return []
+
     def _practice_advisories(self, hook_input: dict[str, Any]) -> list[str]:
         """Branch-practice advice for a git command: recovery-copy names, nested worktrees."""
         if self._is_isolated_dispatch(hook_input):
             return []
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
         lines: list[str] = []
-        for creation in created_branches(get_bash_command(hook_input) or ""):
+        for creation in _placed_creations(get_bash_command(hook_input) or ""):
             advice = recovery_copy_advisory(creation.name)
             if advice is not None:
                 lines.append(advice)
@@ -729,7 +775,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         ours = self._common_dir(self._project_root())
         refused: list[str] = []
         command = get_bash_command(hook_input) or ""
-        for creation in created_branches(command):
+        for creation in _placed_creations(command):
             directory = self._creation_directory(creation.invocation, cwd)
             theirs = self._common_dir(directory)
             if ours is not None and theirs is not None and theirs != ours:
@@ -767,6 +813,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 self._formatter.headline(self._single_branch_rule),
                 "",
                 f"Refused: {', '.join(f'`{name}`' for name in refused)}.",
+                *self._unplaced_lines(hook_input),
             ]
         )
         return GatingResult(decision=Decision.DENY, reason=reason)
@@ -804,6 +851,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     self._formatter.headline(rule),
                     "",
                     *lines,
+                    *self._unplaced_lines(hook_input),
                     f"Re-check every blocker and its fix at any time: `{preflight}`",
                 ]
             )
