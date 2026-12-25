@@ -7,7 +7,7 @@ A daemon started before an upgrade goes on serving the old code, and every line 
 import argparse
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tests.unit.daemon.test_cli_status_install_stamp import (
@@ -66,6 +66,6 @@ def test_an_unknown_version_is_said(
 
 def test_the_daemon_answers_with_its_own_version(tmp_path: Path) -> None:
     config = DaemonConfig(socket_path=tmp_path / "d.sock", pid_file_path=tmp_path / "d.pid")
-    daemon = HooksDaemon(config=config, controller=object())
+    daemon = HooksDaemon(config=config, controller=MagicMock(spec=[]))
     response = daemon._handle_system_request({"action": "health"}, None)
     assert response["result"]["version"] == __version__

@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
 
 _REWRITTEN = [
@@ -49,7 +50,11 @@ def test_a_heredoc_that_expands_nothing_gets_a_quoted_delimiter(
 def test_bash_prints_the_same_for_both(command: str, expected: str) -> None:
     printed = [
         subprocess.run(
-            ["bash", "-c", text], capture_output=True, check=True, timeout=30, text=True
+            ["bash", "-c", text],
+            capture_output=True,
+            check=True,
+            timeout=Timeout.REQUEST_DEFAULT,
+            text=True,
         ).stdout
         for text in (command, expected)
     ]

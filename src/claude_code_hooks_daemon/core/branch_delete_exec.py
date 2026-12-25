@@ -103,18 +103,20 @@ def _remove_branch_config(repo: Path, name: str) -> None:
     if not any(key.startswith(prefix) for key in listing.stdout.splitlines()):
         return
     section = f"branch.{name}"
+    detail = ""
     for wait in (*_CONFIG_LOCK_WAITS, None):
         result = run_git(repo, "config", "--remove-section", section, timeout=Timeout.GIT_CONTEXT)
         if result.returncode == 0:
             return
-        if wait is None or _CONFIG_LOCKED not in result.stderr:
+        detail = result.stderr.strip()
+        if wait is None or _CONFIG_LOCKED not in detail:
             break
         _sleep(wait)
     logger.warning(
         "branch %s removed, but its config section could not be removed: %s. A later branch of "
         "that name would inherit it; remove it with: git config --remove-section %s",
         name,
-        result.stderr.strip() or "no detail",
+        detail or "no detail",
         shlex.quote(section),
     )
 

@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_checkouts import (
+    Checkout,
     CheckoutUndecidableError,
     enclosing_checkout,
 )
@@ -101,6 +102,7 @@ def _source_folder(address: str, git_dir: Path) -> Path | None:
     if not named.is_dir():
         return None
     decided = True
+    found: Checkout | None = None
     try:
         found = enclosing_checkout(named)
     except CheckoutUndecidableError as exc:
