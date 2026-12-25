@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -2065,6 +2066,65 @@ def _pending_decider_refusal(
 
 
 @dataclass(frozen=True)
+class SpentDecision:
+    """A vote-3 ``remove`` no delete can use: used, expired, or on another inventory.
+
+    It belongs to a round that is over, so the vote on its tip opens again (GitHub #1123).
+    """
+
+    verdict: Verdict
+    #: Why no delete can use it.
+    problems: tuple[str, ...]
+
+    @property
+    def since(self) -> float:
+        """Where the next round starts: just after this decision."""
+        return math.nextafter(self.verdict.issued_at, math.inf)
+
+    @property
+    def evidence(self) -> str:
+        """The old decision, quoted to the voters of the next round."""
+        return (
+            f"vote 3 answered remove on {_date(self.verdict.issued_at)} "
+            f"({self.verdict.reason}), and that decision cannot be used: "
+            f"{'; '.join(self.problems)}; so this work is voted on again"
+        )
+
+
+def spent_decision(
+    store: RejectStore,
+    verdicts: Iterable[Verdict],
+    *,
+    remote: str,
+    problems_of: Callable[[Verdict], Sequence[str]],
+) -> SpentDecision | None:
+    """The last vote-3 ``remove`` among ``verdicts`` (one tip's) whose round is over.
+
+    The latest one is spent when ``problems_of`` finds a reason no delete can use it. Any one
+    is spent once a request for its tip was made after it: that request opened the next round,
+    whatever has changed since. A rival decider's request is older than the decision, so
+    :func:`_check_sole_decider` still sees both.
+    """
+    removes = sorted(
+        (v for v in verdicts if v.vote == VOTE_DECIDE and v.overall == DECISION_REMOVE),
+        key=lambda v: v.issued_at,
+        reverse=True,
+    )
+    for verdict in removes:
+        problems = tuple(problems_of(verdict)) if verdict is removes[0] else ()
+        if not problems and any(
+            request.tip == verdict.tip
+            and request.remote == remote
+            and request.created_at > verdict.issued_at
+            for request in store.requests()
+        ):
+            problems = ("a later vote was opened on this tip",)
+        if problems:
+            return SpentDecision(verdict, problems)
+    return None
+
+
+@dataclass(frozen=True)
 class VotePlan:
     """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
 
@@ -2085,13 +2145,16 @@ def plan_vote(
     decider_required: str = "",
     now: float | None = None,
     keep_days: int | None = None,
+    problems_of: Callable[[Verdict], Sequence[str]] | None = None,
 ) -> VotePlan:
     """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
 
     First the work's completion records (:func:`vote_epoch`, D7): a live one refuses
     for the same WORK; an overdue one starts a new round, in which only votes from
     after its date count and its record is quoted as evidence. ``now`` defaults to the
-    clock and ``keep_days`` to the default keep date rule.
+    clock and ``keep_days`` to the default keep date rule. ``problems_of`` names what stops a
+    delete from using a verdict; a vote-3 ``remove`` it finds unusable is history in the same
+    way (:func:`spent_decision`). Without it every ``remove`` counts as usable.
     """
     epoch = vote_epoch(
         store,
@@ -2100,6 +2163,14 @@ def plan_vote(
         remote=remote,
         now=datetime.now(tz=UTC).timestamp() if now is None else now,
         days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
+    )
+    in_round = [
+        v for v in store.verdicts_for(branch, tip, remote=remote) if v.issued_at >= epoch.since
+    ]
+    spent = (
+        None
+        if problems_of is None
+        else spent_decision(store, in_round, remote=remote, problems_of=problems_of)
     )
     plan = _next_vote(
         store,
@@ -2110,11 +2181,10 @@ def plan_vote(
         decider_required=decider_required,
         since=epoch.since,
         live_refusal=epoch.refusal,
+        spent=spent,
     )
-    if not epoch.evidence:
-        return plan
-    evidence = f"{plan.evidence}; {epoch.evidence}" if plan.evidence else epoch.evidence
-    return replace(plan, evidence=evidence)
+    history = (epoch.evidence, spent.evidence if spent is not None else "")
+    return replace(plan, evidence="; ".join(each for each in (plan.evidence, *history) if each))
 
 
 def _next_vote(
@@ -2127,10 +2197,13 @@ def _next_vote(
     decider_required: str,
     since: float,
     live_refusal: str,
+    spent: SpentDecision | None,
 ) -> VotePlan:
     """The vote of :func:`plan_vote` within one round (votes from ``since`` on).
 
-    A vote-3 decision on the tip is final, either way. Vote 3 is required after a vote-2
+    A vote-3 decision on the tip is final, either way, but for a ``spent`` one: then only
+    votes after it count, while reviews that ended with no verdict count from ``since``, so
+    a vote that opens again gets no new attempts. Vote 3 is required after a vote-2
     keep, after a concession while ``decider_required`` names unresolved review threads
     (D5), after a withdrawn vote-2 verdict, which counts as keep, and once vote 2 has
     ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which also counts as keep (D6).
@@ -2146,7 +2219,7 @@ def _next_vote(
             f"vote 3 answered complete on tip {tip[:12]}; that decision is final for this "
             "tip: finish the work and merge it"
         )
-    if any(v.overall == DECISION_REMOVE for v in decided):
+    if spent is None and any(v.overall == DECISION_REMOVE for v in decided):
         raise RejectRefusedError(
             f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
@@ -2158,14 +2231,18 @@ def _next_vote(
         raise RejectRefusedError(pending)
     if live_refusal:
         raise RejectRefusedError(live_refusal)
-    defences = sorted((v for v in on_tip if v.vote == VOTE_DEFEND), key=lambda v: v.issued_at)
+    opened = since if spent is None else spent.since
+    defences = sorted(
+        (v for v in on_tip if v.vote == VOTE_DEFEND and v.issued_at >= opened),
+        key=lambda v: v.issued_at,
+    )
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
-    kept_on_tip = any(k.tip == tip and k.recorded_at >= since for k in store.keeps())
+    kept_on_tip = any(k.tip == tip and k.recorded_at >= opened for k in store.keeps())
     if keeps:
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
         plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
-    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=since):
+    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=opened):
         why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
         plan = VotePlan(
             VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
@@ -3261,8 +3338,8 @@ def issue_requests(
     if route.default_ref is None:
         raise RejectError("a review request needs the resolved default branch")
     default_ref = route.default_ref
-    # Read only to refuse on a damaged ledger before anything is stored.
-    read_ledger_entries(route.ledger_path)
+    # Read first: a damaged ledger refuses before anything is stored.
+    entries = read_ledger_entries(route.ledger_path)
     tip = branch_tip(repo, branch, remote=remote)
     default_sha = _resolve(repo, _full_ref(default_ref))
     also = without_subject(route.also_refs, branch)
@@ -3283,6 +3360,12 @@ def issue_requests(
         decider_required=decider_required,
         now=route.now,
         keep_days=route.completion_days,
+        problems_of=_usability(
+            repo,
+            route,
+            used_state(entries, route.store, now=route.now, config=route.config, remote=remote),
+            default_ref,
+        ),
     )
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
@@ -3828,6 +3911,78 @@ def _verdict_refusal(verdicts: Sequence[Verdict], problems: Mapping[str, list[st
     )
 
 
+def _usability(
+    repo: Path, route: RejectRoute, used: UsedState, default_ref: str
+) -> Callable[[Verdict], list[str]]:
+    """What stops a delete from using a verdict, as :func:`verdict_problems` finds it now."""
+
+    def problems_of(verdict: Verdict) -> list[str]:
+        return verdict_problems(
+            verdict,
+            repo=repo,
+            store=route.store,
+            default_ref=default_ref,
+            now=route.now,
+            consumed=used.verdict_ids,
+            consumed_agents=used.agent_ids,
+            config=route.config,
+            also=route.also_refs,
+        )
+
+    return problems_of
+
+
+def _way_on(
+    route: RejectRoute,
+    unusable: Verdict,
+    *,
+    decider_required: str,
+    problems_of: Callable[[Verdict], Sequence[str]],
+) -> str:
+    """What to do about a tip whose verdict is ``unusable``: a new vote, or why none opens.
+
+    The vote planner is asked, so a refusal never names a request that would be refused.
+    """
+    try:
+        plan = plan_vote(
+            route.store,
+            unusable.branch,
+            unusable.tip,
+            unusable.inventory,
+            remote=unusable.remote,
+            decider_required=decider_required,
+            now=route.now,
+            keep_days=route.completion_days,
+            problems_of=problems_of,
+        )
+    except RejectRefusedError as exc:
+        way_on = str(exc)
+    else:
+        way_on = f"run `branch-reject request` again: it opens a new vote {plan.vote} on this tip"
+    return way_on
+
+
+def _removed_before(
+    entries: Sequence[LedgerEntry], store: RejectStore, branch: str, tip: str, *, remote: str
+) -> str:
+    """That ``branch`` was removed at ``tip`` before, with the date; empty when it was not."""
+    cancelled = store.cancelled()
+    times = [
+        line.removed_at
+        for line in effective_removals(entries)
+        if (line.branch, line.tip, line.remote) == (branch, tip, remote)
+    ]
+    times += [
+        record.removed_at
+        for record in store.consumed()
+        if (record.branch, record.tip, record.remote) == (branch, tip, remote)
+        and record.removal not in cancelled
+    ]
+    if not times:
+        return ""
+    return f"{branch} was removed at this tip on {_date(max(times))} and is there again"
+
+
 def _validated(
     verdicts: Sequence[Verdict],
     repo: Path,
@@ -3839,18 +3994,9 @@ def _validated(
     valid: list[Verdict] = []
     requests: list[RejectRequest] = []
     problems: dict[str, list[str]] = {}
+    problems_of = _usability(repo, route, used, default_ref)
     for verdict in verdicts:
-        found = verdict_problems(
-            verdict,
-            repo=repo,
-            store=route.store,
-            default_ref=default_ref,
-            now=route.now,
-            consumed=used.verdict_ids,
-            consumed_agents=used.agent_ids,
-            config=route.config,
-            also=route.also_refs,
-        )
+        found = problems_of(verdict)
         if found:
             problems[verdict.verdict_id] = found
             continue
@@ -3895,6 +4041,7 @@ def _agreed_verdicts(
 
     Only the current round counts (:func:`vote_epoch`): a live completion record
     refuses for the same work, and votes from before an overdue record's date are history.
+    So are those up to a vote-3 ``remove`` no delete can use (:func:`spent_decision`).
     """
     every = route.store.verdicts_for(branch, tip, remote=remote)
     epoch = vote_epoch(
@@ -3919,14 +4066,26 @@ def _agreed_verdicts(
         raise RejectRefusedError(epoch.refusal)
     if not on_tip:
         raise RejectRefusedError("no reviewer verdict is on file for this tip")
+    since = epoch.since
+    problems_of = _usability(repo, route, used, default_ref)
+    spent = spent_decision(route.store, decided, remote=remote, problems_of=problems_of)
+    if spent is not None:
+        since = spent.since
+        on_tip = [v for v in on_tip if v.issued_at >= since]
+        decided = [v for v in decided if v.issued_at >= since]
+        if not on_tip:
+            old = spent.verdict
+            refusal = _verdict_refusal([old], {old.verdict_id: list(spent.problems)})
+            way_on = _way_on(route, old, decider_required=decider_required, problems_of=problems_of)
+            raise RejectRefusedError(f"{refusal}; {way_on}")
     if decided:
         valid, requests, problems = _validated(decided, repo, route, used, default_ref)
         if not valid:
             raise RejectRefusedError(_verdict_refusal(decided, problems))
-        _check_sole_decider(route.store, valid[0], remote=remote, since=epoch.since)
+        _check_sole_decider(route.store, valid[0], remote=remote, since=since)
         return valid[:1], requests[:1]
-    kept = any(k.tip == tip and k.recorded_at >= epoch.since for k in route.store.keeps()) or bool(
-        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND, since=epoch.since)
+    kept = any(k.tip == tip and k.recorded_at >= since for k in route.store.keeps()) or bool(
+        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND, since=since)
     )
     if kept or any(
         v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
@@ -3943,7 +4102,10 @@ def _agreed_verdicts(
         )
     valid, requests, problems = _validated(on_tip, repo, route, used, default_ref)
     if not valid:
-        raise RejectRefusedError(_verdict_refusal(on_tip, problems))
+        way_on = _way_on(
+            route, on_tip[-1], decider_required=decider_required, problems_of=problems_of
+        )
+        raise RejectRefusedError(f"{_verdict_refusal(on_tip, problems)}; {way_on}")
     set_problems = verdict_set_problems(valid, required=DEFENDERS_PER_VOTE)
     if set_problems:
         raise RejectRefusedError("; ".join(set_problems))
@@ -3990,16 +4152,22 @@ def approve_removal(
     used = used_state(entries, route.store, now=route.now, config=route.config, remote=remote)
     used = replace(used, removals=used.removals + pending)
     default_sha = _resolve(repo, _full_ref(default_ref))
-    valid, requests = _agreed_verdicts(
-        repo,
-        branch,
-        tip,
-        route,
-        used,
-        default_ref=default_ref,
-        remote=remote,
-        decider_required=decider_required,
-    )
+    try:
+        valid, requests = _agreed_verdicts(
+            repo,
+            branch,
+            tip,
+            route,
+            used,
+            default_ref=default_ref,
+            remote=remote,
+            decider_required=decider_required,
+        )
+    except RejectRefusedError as exc:
+        again = _removed_before(entries, route.store, branch, tip, remote=remote)
+        if not again:
+            raise
+        raise RejectRefusedError(f"{exc}; {again}") from exc
     stated: list[str] = []
     for request in requests:
         if request.reasons and request.reasons not in stated:
