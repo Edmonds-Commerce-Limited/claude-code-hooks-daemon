@@ -67,6 +67,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
@@ -2116,7 +2117,7 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     return head in _GREP_HEADS
 
 
-def _without_text_operands(command: str) -> str:
+def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     """``command`` with every quoted operand of a pure text consumer replaced
     by a placeholder: a ``grep``/``rg``/``awk`` pattern, ``echo``/``printf``
     arguments, a ``gh`` body or title, a ``-m`` message and the body of a
@@ -2136,11 +2137,14 @@ def _without_text_operands(command: str) -> str:
     substitution only the operands of ``grep`` (:data:`_SEARCH_HEADS`), whose
     output is matched content rather than the pattern, are relaxed. A
     text the scanner cannot place with certainty is judged at top level only.
+
+    Only in a ``whole_command`` is text echoed into a note relaxed (GitHub #842): a
+    statement cut out of one does not show what runs the note later.
     """
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
     text = strip_inert_spans(command)
-    operands = _text_operand_spans(text, 0, 0).union(
+    operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
         unrunnable_text_spans(text, _quoted_spans(text))
     )
     pieces: list[str] = []
@@ -2177,6 +2181,7 @@ def _text_operand_spans(
     *,
     never_reread: bool = False,
     handed_on: bool = False,
+    whole_command: bool = False,
 ) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
     at ``offset`` in the whole command.
@@ -2215,9 +2220,16 @@ def _text_operand_spans(
     operands: dict[tuple[int, int], str] = {}
     programs: list[tuple[int, int, bool]] = []
     rereads = OperandRereads(text, inner_regions)
+    # GitHub #842: a note is no script.
+    noted = (
+        without_note_redirections(text)
+        if whole_command and not _names_a_second_shell(text)
+        else text
+    )
     output: PrintedOutput | None = None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
+        writes_a_file = _redirects_to_a_file(noted[region_start:region_end])
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
         for position, (start, end) in enumerate(segments):
             segment = region[start:end]
@@ -2238,8 +2250,7 @@ def _text_operand_spans(
             if never_reread and head in _AWK_HEADS and _awk_hands_text_on(segment):
                 spans = []
             if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
-                _redirects_to_a_file(region)
-                or not _only_sent_text_filters_follow(region, segments, position)
+                writes_a_file or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
             program = _shell_dash_c_program_span(segment, head)
@@ -2253,7 +2264,7 @@ def _text_operand_spans(
                     handed_on
                     or region_start > 0
                     or output.is_reused(at)
-                    or _redirects_to_a_file(region)
+                    or writes_a_file
                     or not _only_sent_text_filters_follow(region, segments, position)
                 )
                 if goes_on and head in _ECHO_HEADS:
@@ -2610,8 +2621,10 @@ class _GlobExpansionGate:
         command: str,
         tokenise: Callable[[str], Iterable[str]],
         expanded_words: frozenset[str] = frozenset(),
+        whole_command: bool = False,
     ) -> None:
         self._command = command
+        self._whole_command = whole_command
         self._tokenise = tokenise
         self._expanded_words = expanded_words
         self._expandable: set[str] | None = None
@@ -2645,7 +2658,7 @@ class _GlobExpansionGate:
         if token in self._expanded_words:
             return True
         if not self._resolved:
-            view = _without_text_operands(self._command)
+            view = _without_text_operands(self._command, whole_command=self._whole_command)
             if view != self._command:
                 self._expandable = set(self._tokenise(view))
             self._resolved = True
@@ -4108,6 +4121,7 @@ def iter_protected_mentions(
             normalised_words=None,
         ),
         expanded_words,
+        whole_command=whole_command,
     )
     # Own live finding (team-lead's 1 MB timing follow-up to review 3): real
     # content is full of REPEATED short tokens (log lines, minified code,
@@ -4258,6 +4272,25 @@ def iter_protected_mentions(
         inside = [word for words in found.values() for word in words if word not in outside]
         return {**found, None: inside}
 
+    @functools.cache
+    def words_beside_quoted_groups() -> frozenset[str] | None:
+        """The words of the command without its quoted groups; None when it has none."""
+        if _names_a_second_shell(command):
+            return None
+        quoted = quoted_groups(command, computed=False)
+        if not quoted:
+            return None
+        beside = _blanked(command, [(q.start, q.end) for q in quoted])
+        return frozenset(
+            _mention_token_stream(
+                beside,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=False,
+                normalised_words=None,
+            )
+        ).union(expanded_words)
+
     def names_a_protected_file(word: str) -> bool:
         """Whether what is known of the computed group ``word`` names a protected file."""
         filled = with_known_values(word, command)
@@ -4370,6 +4403,11 @@ def iter_protected_mentions(
         if views_only and pattern != PROCESS_VIEW_PATTERN:
             continue
         if pattern not in (None, PROCESS_VIEW_PATTERN) and context == "bash":
+            if not token.strip(_GROUP_OPENERS):
+                # The stream cuts `x)?(b` at its parentheses; the group is judged whole.
+                beside = words_beside_quoted_groups()
+                if beside is not None and token not in beside:
+                    continue
             # The whole assignment is a word of this stream too (GitHub #1133).
             doubt = computed_group_doubt(quoted_group_words().get(token, []))
             if doubt is not None:
@@ -4430,6 +4468,8 @@ def _without_quoted_extglob_text(command: str) -> str:
     return "".join(out)
 
 
+#: The characters before the parenthesis of an extglob group.
+_GROUP_OPENERS: Final = "?*+@!"
 #: Why a computed group in a quoted value was not judged (GitHub #1133).
 _COMPUTED_GROUP: Final = "the text of the group is only known when it runs"
 
@@ -5438,6 +5478,13 @@ def _find_protected_mention_strict(
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
                 return matched, token
+    # GitHub #1133: `?` cut out of a quoted `(x)?(y)` is no word a link's name could match.
+    quoted = [] if _names_a_second_shell(command) else quoted_groups(command, computed=False)
+    tokens = [
+        (token, start)
+        for token, start in tokens
+        if token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted)
+    ]
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():
         return _strict_link_mention(command, tokens, patterns, project_root, cwd, index)

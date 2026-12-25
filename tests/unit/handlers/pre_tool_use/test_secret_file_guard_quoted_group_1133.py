@@ -20,6 +20,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_text_is_no_glob_113
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.utils import link_index
 
 __all__ = ["project", "top_level"]
 
@@ -102,3 +103,40 @@ def test_what_may_be_a_protected_name_is_refused(top_level: Path, command: str) 
 def test_a_group_whose_text_is_known_and_harmless_is_silent(top_level: Path) -> None:
     decision, said = _said('y=foo; P="(x)?($y)"; echo "$P"', top_level)
     assert (decision, said) == (Decision.ALLOW, "")
+
+
+@pytest.fixture
+def one_letter_link(project: Path) -> Path:
+    """A link to the protected file whose name a bare `?` matches."""
+    (project / "l").symlink_to(project / "x" / "sub" / _PROTECTED)
+    link_index.reset_link_indexes()
+    link_index.prewarm(str(project))
+    link_index.wait_for_link_index(60.0)
+    return project
+
+
+@pytest.mark.parametrize("command", _UNKNOWN)
+def test_the_opener_of_a_group_is_no_word_of_its_own(one_letter_link: Path, command: str) -> None:
+    decision, said = _said(command, one_letter_link)
+    assert decision is Decision.ALLOW, said
+
+
+def test_a_known_group_beside_the_link_is_silent(one_letter_link: Path) -> None:
+    decision, said = _said('P="(x)?(b)"; grep -E "$P" c/clean.txt', one_letter_link)
+    assert (decision, said) == (Decision.ALLOW, "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ?",
+        'P="(x)?($y)"; cat ?',
+        'P="(x)?($y)"; cat $P',
+        'P="(x)?(b)"; cat $P',
+        'P="(x)?(l)"; cat ?(l)',
+        "P='(x)?(b)'; bash -c \"cat $P\"",
+    ],
+)
+def test_the_same_opener_outside_the_quotes_is_judged(one_letter_link: Path, command: str) -> None:
+    decision, said = _said(command, one_letter_link)
+    assert decision is Decision.DENY, said

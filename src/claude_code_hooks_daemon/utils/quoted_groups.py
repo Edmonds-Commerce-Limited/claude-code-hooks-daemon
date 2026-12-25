@@ -44,8 +44,8 @@ class QuotedGroup(NamedTuple):
     end: int
 
 
-def quoted_groups(text: str) -> list[QuotedGroup]:
-    """Each quoted value with a computed group that nothing expands."""
+def quoted_groups(text: str, *, computed: bool = True) -> list[QuotedGroup]:
+    """Each quoted value with a group that nothing expands: a computed one, or any."""
     if _OPENER.search(text) is None or names_earlier_text(text):
         return []
     scan = scan_heredocs(text)
@@ -58,7 +58,7 @@ def quoted_groups(text: str) -> list[QuotedGroup]:
         name, at = found.group("name"), found.start("name")
         group = "single" if found.group("single") is not None else "double"
         value = found.group(group)
-        if _OPENER.search(value) is None or _COMPUTED.search(value) is None:
+        if _OPENER.search(value) is None or (computed and _COMPUTED.search(value) is None):
             continue
         if not masked.startswith(name + "=", at) or any(a <= at < b for a, b in bodies):
             continue
