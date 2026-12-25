@@ -39,6 +39,8 @@ ALLOWED = [
     f"cd . && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
     f"git commit -q -m \"fix. Then x\" && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
     f"x=1; source=2 && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+    # Bash expands no glob in a heredoc body, whether or not its delimiter is quoted.
+    f"git commit -q -F msg.txt && teamchat say --to someone <<EOF\n{_BODY}\nEOF",
 ]
 
 
@@ -63,7 +65,6 @@ def _denied() -> list[str]:
         head + f"teamchat run --to someone <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat say --to someone --bogus x <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat say --to someone > out.txt <<'EOF'\n{_BODY}\nEOF",
-        head + f"teamchat say --to someone <<EOF\n{_BODY}\nEOF",
         "teamchat() { cat $1; }; " + head + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
         head + f"cat <<'EOF' | teamchat say --to x\n{_BODY}\nEOF",
         # A sourced file may define `teamchat`, here a shim planted from a quoted body

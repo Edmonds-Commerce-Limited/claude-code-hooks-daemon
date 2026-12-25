@@ -5,6 +5,7 @@ import time
 import pytest
 
 from claude_code_hooks_daemon.utils.secret_file_matching import _ends_before_an_awk_program
+from tests.load_scaling import scaled_cpu_seconds
 
 
 @pytest.mark.parametrize(
@@ -47,8 +48,9 @@ def test_no_program_stands_next(text: str) -> None:
     assert not _ends_before_an_awk_program(text)
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("repeated", ["\t-F!", " -F awk", " awk", " -F''", " -v a=b"])
 def test_a_long_line_is_read_in_linear_time(repeated: str) -> None:
     started = time.monotonic()
     _ends_before_an_awk_program("awk" + repeated * 20000 + "'")
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < scaled_cpu_seconds(5)

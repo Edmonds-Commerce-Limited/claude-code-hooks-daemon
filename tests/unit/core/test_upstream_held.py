@@ -194,10 +194,16 @@ class TestAtTheRemoval:
         self, fork: Path, store: RejectStore, tmp_path: Path
     ) -> None:
         verdict = self._verdict(fork, store)
+        held = _git(fork, "rev-parse", _REF)
         _git(fork, "switch", "-q", "-c", "more", _REF)
         _commit(fork, "lib/three.py", "three = 3\n", "Upstream three")
-        _git(fork, "push", "-q", str(tmp_path / "upstream.git"), "more:main")
+        # Moved on the upstream's side: some versions of git move the tracking ref when a
+        # push names the path of a configured remote.
+        _git(tmp_path / "upstream.git", "fetch", "-q", str(fork), "more:main")
         _git(fork, "switch", "-q", "main")
+        assert (
+            _git(fork, "rev-parse", _REF) == held
+        ), "the tracking ref must be behind for this test"
 
         (problem,) = git_problems(verdict, fork, "main")
         assert "git fetch upstream" in problem

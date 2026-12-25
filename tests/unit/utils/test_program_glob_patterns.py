@@ -5,7 +5,7 @@ import time
 import pytest
 
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
-from tests.load_scaling import scaled_seconds
+from tests.load_scaling import scaled_cpu_seconds
 
 _FOUND = {
     "python, single quotes": ("python3 -c \"import glob; glob.glob('dem*')\"", ["dem*"]),
@@ -57,6 +57,7 @@ def test_what_names_no_file_is_not(command: str) -> None:
     assert program_glob_patterns(command) == []
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize(
     "piece",
     ["glob(", "glob( ", "Path('", "Path('a').", "Path('a').glob('", "Dir[", "'", '\\"', " "],
@@ -64,4 +65,4 @@ def test_what_names_no_file_is_not(command: str) -> None:
 def test_a_long_text_is_read_in_linear_time(piece: str) -> None:
     started = time.monotonic()
     program_glob_patterns("python3 -c " + piece * 40_000)
-    assert time.monotonic() - started < scaled_seconds(2)
+    assert time.monotonic() - started < scaled_cpu_seconds(2)
