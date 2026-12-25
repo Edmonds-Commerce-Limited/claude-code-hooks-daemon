@@ -1270,7 +1270,8 @@ _HARMLESS_DUP_TARGETS: Final[frozenset[str]] = frozenset({"1", "2", "-"})
 #: - `set`: shell options, except `-x`/`xtrace`, whose trace expands PS4;
 #: - `export`: plain `NAME` or `NAME=value` operands only -- no option
 #:   (`-f` exports functions) and no subscript (`a[$(x)]=1`);
-#: - `mkdir`, `ls`, `cat`, `grep`, `sleep`: create, list or read files;
+#: - `mkdir`, `ls`, `cat`, `grep`, `head`, `tail`, `wc`, `stat`, `sleep`: create, list
+#:   or read files;
 #: - Python (:data:`_PYTHON_INTERPRETER_RE`), which can do nothing the
 #:   exempted program cannot.
 #:
@@ -1294,6 +1295,10 @@ _INERT_HEADS: Final[frozenset[str]] = frozenset(
         "ls",
         "cat",
         "grep",
+        "head",
+        "tail",
+        "wc",
+        "stat",
         "sleep",
     }
 )

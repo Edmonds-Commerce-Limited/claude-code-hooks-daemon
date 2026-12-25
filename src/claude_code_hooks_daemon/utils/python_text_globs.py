@@ -14,10 +14,11 @@ import ast
 import io
 import re
 import tokenize
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import Final
 
-from claude_code_hooks_daemon.utils.note_redirections import is_note
+from claude_code_hooks_daemon.utils.note_redirections import is_note, runs_no_file
 from claude_code_hooks_daemon.utils.shell_expansion import python_programs
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
@@ -108,12 +109,17 @@ _LEADS_ELSEWHERE: Final = frozenset(
     | {"stderr", "stdout"}
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
-#: A command that is one Python program, behind at most one ``cd``: what is before it and
-#: behind it. Nothing else is there to run what the program writes.
-_ONLY_A_PROGRAM_BEFORE: Final = re.compile(
-    r"""\s*(?:cd [\w./-]+ && )?python[0-9.]*[ ]+(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\1\n)"""
+#: A redirection beside the program may put the note into a file that is run.
+_REDIRECTION: Final = ">"
+#: How a program that is a command of its own begins and ends: what the shell reads before
+#: it and behind it is ``others``.
+_PROGRAM_BEGINS: Final = re.compile(
+    r"""(?P<others>(?:[\s\S]*(?:&&|[;\n]))?\s*)"""
+    r"""python[0-9.]*[ ]+(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\2\n)"""
 )
-_ONLY_A_PROGRAM_BEHIND: Final = re.compile(r"""['"]?\s*|\n?\w+\s*""")
+_PROGRAM_ENDS: Final = re.compile(
+    r"""(?:['"]|\n?\w+(?=\s*\n|\s*\Z))?(?P<others>\s*(?:(?:&&|\|\||[;\n])[\s\S]*)?)"""
+)
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
 
@@ -127,16 +133,26 @@ def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterat
         found = _code_offsets(source)
         if found is None:
             continue
-        alone = (
-            whole_command
-            and _ONLY_A_PROGRAM_BEFORE.fullmatch(command, 0, start) is not None
-            and _ONLY_A_PROGRAM_BEHIND.fullmatch(command, end) is not None
-        )
-        if not writes_a_file and _keeps_its_text(source, may_write_notes=alone):
+        unread = whole_command and _nothing_runs_a_note_beside(command, start, end)
+        if not writes_a_file and _keeps_its_text(source, may_write_notes=unread):
             found = range(len(source))
         for offset in found:
             if source[offset] in _GLOB_CHARACTERS:
                 yield start + offset
+
+
+def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
+    """Whether every other command beside the program at ``start`` to ``end`` runs no file."""
+    before = _PROGRAM_BEGINS.fullmatch(command, 0, start)
+    behind = _PROGRAM_ENDS.fullmatch(command, end)
+    return (
+        before is not None
+        and behind is not None
+        and all(
+            _REDIRECTION not in others and runs_no_file(others)
+            for others in (before["others"], behind["others"])
+        )
+    )
 
 
 def literal_group_offsets(command: str) -> Iterator[int]:
@@ -202,11 +218,15 @@ def _code_offsets(source: str) -> list[int] | range | None:
 def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
     """Whether the program expands, runs and writes none of the text it holds.
 
-    With ``may_write_notes`` it may write to files that are notes by their literal names
-    (GitHub #1107): Markdown holds many a ``*``, and nothing runs it.
+    With ``may_write_notes`` it may write to files that are notes by their literal names, or
+    by a variable that holds one (GitHub #1107): Markdown holds many a ``*``, and nothing
+    runs it.
     """
     tree = ast.parse(source)
-    writing = _WRITING_METHODS if may_write_notes and _writes_only_notes(tree) else frozenset()
+    notes = _names_of_notes(tree) if may_write_notes else frozenset()
+    writing = (
+        _WRITING_METHODS if may_write_notes and _writes_only_notes(tree, notes) else frozenset()
+    )
     modules: dict[str, str] = {}
     #: The names read as the base of an attribute, and ``open`` where it is called to read.
     placed: set[int] = set()
@@ -234,7 +254,7 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
                     return False
                 placed.add(id(node.value))
         elif isinstance(node, ast.Call) and (
-            _opens_to_read(node) or (writing and _opens_a_note(node))
+            _opens_to_read(node) or (writing and _opens_a_note(node, notes))
         ):
             placed.add(id(node.func))
         elif isinstance(node, ast.keyword) and node.arg in (None, _FILE_KEYWORD):
@@ -252,7 +272,45 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
     )
 
 
-def _writes_only_notes(tree: ast.Module) -> bool:
+def _names_of_notes(tree: ast.Module) -> frozenset[str]:
+    """The variables that hold the name of a note wherever they are read: set once in the
+    whole program, by a statement of its own, to a literal text."""
+    bound = Counter(name for node in ast.walk(tree) for name in _bound_by(node))
+    return frozenset(
+        target.id
+        for statement in tree.body
+        if isinstance(statement, ast.Assign) and _is_note_name(statement.value)
+        for target in statement.targets
+        if isinstance(target, ast.Name) and bound[target.id] == 1
+    )
+
+
+def _bound_by(node: ast.AST) -> Iterator[str]:
+    """The names ``node`` itself sets or deletes, or declares as another scope's."""
+    if isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load):
+            yield node.id
+    elif isinstance(node, ast.arg):
+        yield node.arg
+    elif isinstance(node, ast.alias):
+        yield node.asname or node.name.split(".")[0]
+    elif isinstance(node, ast.Global | ast.Nonlocal):
+        yield from node.names
+    elif isinstance(node, ast.MatchMapping):
+        yield node.rest or ""
+    elif isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ClassDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        yield node.name or ""
+
+
+def _writes_only_notes(tree: ast.Module, notes: frozenset[str]) -> bool:
     """Whether each file the program can write to is named, and by its name is a note.
 
     ``open`` is looked at where it is called. A ``Path`` can be written to wherever it goes,
@@ -261,7 +319,7 @@ def _writes_only_notes(tree: ast.Module) -> bool:
     made: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _named(node.func) == _PATH:
-            if len(node.args) != 1 or node.keywords or not _is_note_name(node.args[0]):
+            if len(node.args) != 1 or node.keywords or not _is_note_name(node.args[0], notes):
                 return False
             made.add(id(node.func))
         elif _leads_elsewhere(node):
@@ -296,17 +354,20 @@ def _named(node: ast.expr) -> str | None:
     return node.attr if isinstance(node, ast.Attribute) else None
 
 
-def _is_note_name(node: ast.expr) -> bool:
+def _is_note_name(node: ast.expr, notes: frozenset[str] = frozenset()) -> bool:
+    """Whether ``node`` is a note's name written out, or a variable of ``notes``."""
+    if isinstance(node, ast.Name):
+        return node.id in notes
     return isinstance(node, ast.Constant) and isinstance(node.value, str) and is_note(node.value)
 
 
-def _opens_a_note(call: ast.Call) -> bool:
-    """Whether ``call`` is ``open(name, mode)`` of a note, both written out."""
+def _opens_a_note(call: ast.Call, notes: frozenset[str]) -> bool:
+    """Whether ``call`` is ``open(name, mode)`` of a note, the mode written out."""
     return (
         isinstance(call.func, ast.Name)
         and call.func.id == _OPEN
         and len(call.args) == 2
-        and _is_note_name(call.args[0])
+        and _is_note_name(call.args[0], notes)
         and isinstance(call.args[1], ast.Constant)
         and call.args[1].value in _WRITE_MODES
         and all(keyword.arg in _TEXT_KEYWORDS for keyword in call.keywords)

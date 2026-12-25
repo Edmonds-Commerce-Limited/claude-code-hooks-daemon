@@ -25,6 +25,8 @@ NOTE = [
     'from pathlib import Path\nPath("n.md").write_text("a * b")',
     'import pathlib\np = pathlib.Path("n.md")\np.write_text(p.read_text().replace("* x", "- x"))',
     'open("n.md", "w", encoding="utf-8").write("a * b")',
+    'p = "n.md"\nt = open(p).read()\nopen(p, "w").write(t + "a ** b")',
+    'from pathlib import Path\nname = "docs/n.md"\nPath(name).write_text("a * b")',
 ]
 
 OTHER = [
@@ -33,6 +35,14 @@ OTHER = [
     'open("CMakeLists.txt", "w").write("cat *")',
     'import sys\nopen(sys.argv[1], "w").write("cat *")',
     'name = "n.sh"\nopen(name, "w").write("cat *")',
+    'p = "n.md"\np = "n.sh"\nopen(p, "w").write("cat *")',
+    'p = "n.md"\np += ".sh"\nopen(p, "w").write("cat *")',
+    'p = "n.md"\nfor p in ["n.sh"]:\n    open(p, "w").write("cat *")',
+    'p = "n.md"\ndef f(p):\n    open(p, "w").write("cat *")\nf("n.sh")',
+    'p = "n.md"\nif (p := "n.sh"):\n    open(p, "w").write("cat *")',
+    'p = "n.md"\nmatch "n.sh":\n    case p:\n        open(p, "w").write("cat *")',
+    'if 1:\n    p = "n.md"\nopen(p, "w").write("cat *")',
+    'p = q = "n.md"\nopen(p + ".sh", "w").write("cat *")',
     'open("n.md", "w").write("x")\nopen("n.sh", "w").write("cat *")',
     'from pathlib import Path\nPath("n.sh").write_text("cat *")',
     'from pathlib import Path\n(Path("n.md").parent / "n.sh").write_text("cat *")',
@@ -52,7 +62,14 @@ OTHER = [
 
 @pytest.mark.parametrize("program", NOTE)
 @pytest.mark.parametrize(
-    "shape", ["python3 -c '{}'", "cd scripts && python3 -c '{}'", "python3 - <<'E'\n{}\nE\n"]
+    "shape",
+    ["python3 -c '{}'", "cd scripts && python3 -c '{}'", "python3 - <<'E'\n{}\nE\n"]
+    + [
+        "python3 -c '{}' && wc -l n.md",
+        "grep -n x n.md; python3 -c '{}'",
+        "python3 - <<'E'\n{}\nE\nwc -l n.md\n",
+        "head -3 n.md && python3 - <<'E'\n{}\nE\ngrep -n bold n.md && tail -2 n.md; stat n.md\n",
+    ],
 )
 def test_a_star_written_into_a_note_is_text(project: Path, program: str, shape: str) -> None:
     assert _bash(project, shape.format(program)) is Decision.ALLOW
@@ -70,6 +87,15 @@ def test_a_star_that_may_be_run_later_stays_refused(project: Path, program: str)
         "python3 -c '{}'; . ./n.md",
         "python3 -c '{}' | bash",
         "python3 -c '{}'\nsh n.md",
+        "python3 -c '{}' && wc -l n.md && bash n.md",
+        "python3 -c '{}' && cat n.md | bash",
+        "python3 -c '{}' && git -c core.pager=./n.md log",
+        "python3 -c '{}'; ls $(bash n.md)",
+        "python3 -c '{}'; cat n.md > n.sh; ./n.sh",
+        "python3 -c '{}'; cat n.md > n.sh",
+        "python3 -c '{}' & bash n.md",
+        "python3 - <<'E'\n{}\nE\nbash n.md\n",
+        "python3 - <<'E'\n{}\nE\nwc -l n.md\n. ./n.md\n",
         "bash -c \"$(python3 -c '{}')\"",
     ],
 )
