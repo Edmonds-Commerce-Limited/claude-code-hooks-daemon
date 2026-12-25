@@ -2564,8 +2564,9 @@ class BranchEvacuationConfig(BaseModel):
 class BranchCleanupAfterMergeConfig(BaseModel):
     """``branches.cleanup_after_merge``: what happens to a branch once merged.
 
-    ``regenerable`` names the ignored stores ``branch-sweep --clean`` may lose
-    when it removes a linked worktree (dialect: ``utils/regenerable_paths``).
+    ``regenerable`` names the ignored stores a typed ``git worktree remove`` may lose
+    without being refused (dialect: ``utils/regenerable_paths``). The daemon's own
+    removals do not read it (``branch_cleanup.removal_regenerable``).
     """
 
     model_config = ConfigDict(extra="forbid")

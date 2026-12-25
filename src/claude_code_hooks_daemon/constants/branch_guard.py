@@ -18,6 +18,14 @@ JUST_STARTED_FLOOR_SECONDS: Final[int] = 15 * 60
 #: without it the printed line fails when copied.
 REASONS_ARGUMENT: Final[str] = "--reasons '<why it holds no value>'"
 
+#: What keeps a worktree from an automatic removal (``branch_cleanup.removal_regenerable``),
+#: for the help of the verbs that remove one.
+IGNORED_FILES_KEEP_A_WORKTREE: Final[str] = (
+    "A worktree is kept for any ignored file in it, except an empty folder, a link into the "
+    "main checkout, an unchanged seeded copy and files the daemon itself made; no setting "
+    "widens this"
+)
+
 #: The vote line, with a branch-name placeholder, for prose that names the route.
 VOTE_REQUEST_LINE: Final[str] = f"branch-reject request <name> {REASONS_ARGUMENT}"
 

@@ -9,9 +9,8 @@ cannot disagree about what is safe:
   removes a worktree: ``git worktree remove`` deletes ignored files, and that loss
   is issue #155. It advises instead.
 - ``branch-sweep --clean`` deletes the merged tier too, printing
-  the same report lines, and removes a linked worktree only when it is clean and every
-  ignored file in it lies under a regenerable store
-  (``branches.cleanup_after_merge.regenerable``).
+  the same report lines, and removes a linked worktree only when it is clean and holds
+  no ignored file a removal would lose (:func:`removal_regenerable`).
 
 Ancestry is the only proof either runs, so only a merged branch can ever be deleted
 here.

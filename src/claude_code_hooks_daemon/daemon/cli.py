@@ -63,7 +63,11 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
-from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    IGNORED_FILES_KEEP_A_WORKTREE,
+    REASONS_ARGUMENT,
+    VOTE_REQUEST_LINE,
+)
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
 from claude_code_hooks_daemon.constants.permissions import FileMode
@@ -15443,8 +15447,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Actually remove the worktrees the predicate cleared, and their branches. "
-            "A worktree holding ignored content a removal would lose (scratch notes, "
-            "anything outside branches.cleanup_after_merge.regenerable) is kept"
+            f"{IGNORED_FILES_KEEP_A_WORKTREE}. --whole removes such files with it"
         ),
     )
     parser_worktree_reap.add_argument(
@@ -16070,8 +16073,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--apply",
         action="store_true",
         help=f"With --clean: delete, in batches of {BULK_BATCH_SIZE}, printing a restore line per branch "
-        "and making one remote push per batch, removing a linked worktree "
-        "only when it holds nothing outside branches.cleanup_after_merge.regenerable. An "
+        "and making one remote push per batch, removing a linked worktree with its branch. "
+        f"{IGNORED_FILES_KEEP_A_WORKTREE}. An "
         "interrupted run is resumed by running the same command again",
     )
     parser_branch_sweep.add_argument(
