@@ -68,6 +68,8 @@
 # and `git checkout --ours/--theirs` discards the other side's entries.
 
 set -euo pipefail
+# A git hook names its own repository in these, and they win over git -C.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 readonly COUNTER_KEY="hooksdaemon.latestPlanNumber"
 readonly NUMBER_WIDTH=5

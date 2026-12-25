@@ -1,0 +1,44 @@
+"""Which output redirections write a note, and when nothing can run it (GitHub #842)."""
+
+import pytest
+
+from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("echo 'a' > notes.txt", "echo 'a'"),
+        ("echo 'a' >>out/run.log; date", "echo 'a' ; date"),
+        ("echo 'a' > 'my.md' 2>&1", "echo 'a' 2>&1"),
+        ("echo 'a' > a.txt; echo 'b' >> a.txt", "echo 'a' ; echo 'b'"),
+        ("echo 'x > b.txt' > a.txt", "echo 'x > b.txt'"),
+    ],
+)
+def test_a_note_nothing_else_names_is_left_out(text: str, left: str) -> None:
+    answer = without_note_redirections(text)
+    assert len(answer) == len(text)
+    assert answer.split() == left.split()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "echo 'a' > run.sh",
+        "echo 'a' > run",
+        "echo 'a' > a.txt.sh",
+        "echo 'a' > a.txt$x",
+        "echo 'a' > \"$x.txt\"",
+        "echo 'a' >& a.txt",
+        "echo 'a' &> a.txt",
+        "echo 'a' <> a.txt",
+        "echo 'a' >| a.txt",
+        "echo 'a' > a.txt; . ./a.txt",
+        "echo 'a' > a.txt; . a*",
+        "echo 'a' > a.txt; . \"$f\"",
+        "echo 'a' > a.txt; . `ls`",
+        "echo 'x > a.txt'",
+    ],
+)
+def test_any_other_redirection_is_kept(text: str) -> None:
+    assert without_note_redirections(text) == text
