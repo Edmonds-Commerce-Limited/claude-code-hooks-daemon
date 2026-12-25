@@ -32,6 +32,10 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
         'gh api "$base/jobs" 2>&1 | grep x',
         'for p in 1 2; do timeout 25 gh api "$base/jobs?page=$p" 2>/dev/null; done',
         "gh api \"$u\" -H 'Accept: application/vnd.github.raw'",
+        'gh api "$(cat f)"',
+        'gh api "repos/o/n/git/tags/$(git rev-parse v1)"',
+        'gh api "repos/o/n/git/commits/$(git rev-parse "$t^{commit}")" --jq .sha',
+        'x=$(gh api "repos/o/n/git/tags/$(git rev-parse v1)"); echo "$x"',
     ],
 )
 def test_a_certain_get_is_no_delete(command: str) -> None:
@@ -63,7 +67,10 @@ def test_a_certain_get_is_no_delete(command: str) -> None:
         'gh api "$u" -f x=y',
         'gh api "$u" --input body',
         'gh api "$u" -H "X-HTTP-Method-Override: DELETE"',
-        'gh api "$(cat f)"',
+        'gh api "repos/o/n/$(gh api -X DELETE repos/o/n/git/refs/heads/x)"',
+        'gh api "repos/o/n/$(gh api $v)"',
+        'gh api "repos/o/n/$(git rev-parse v1)" -X DELETE',
+        "gh api repos/o/n/$(cat f)",
         'gh api "$u" --jq "$(cat f)" $x',
         'gh api "$u" | xargs gh api -X DELETE',
         'gh api "$u" && gh api -X DELETE "$v"',

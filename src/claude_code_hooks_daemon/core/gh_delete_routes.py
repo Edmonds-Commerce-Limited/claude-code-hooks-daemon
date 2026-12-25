@@ -2221,10 +2221,16 @@ def _reads_as_text(statement: Sequence[str]) -> bool:
 
 
 _PLAIN_WORD: Final[str] = r"[A-Za-z0-9_./:,@%+=][A-Za-z0-9_./:,@%+=-]*"
-#: One double-quoted word whose expansions are plain names, so it stays one word. It does not
-#: open with a ``-``: a word that is an option only through its variable leaves no endpoint.
+#: A substitution that runs plain words. What it runs is judged as a command of its own.
+_PLAIN_SUBSTITUTION: Final[str] = (
+    r"\$\((?:[A-Za-z0-9_./:,@%+=^~{}$ \t-]|\"[A-Za-z0-9_./:,@%+=^~{}$-]*\")+\)"
+)
+#: One double-quoted word whose expansions are plain names or substitutions, so it stays one
+#: word. It does not open with a ``-``: a word that is an option only through its expansion
+#: leaves no endpoint.
 _QUOTED_WORD: Final[str] = (
-    r'"(?!-)(?:[A-Za-z0-9_./:,@%+=?&-]|\$[A-Za-z0-9_]+(?![A-Za-z0-9_])|\$\{[A-Za-z0-9_]+\})+"'
+    r'"(?!-)(?:[A-Za-z0-9_./:,@%+=?&-]|\$[A-Za-z0-9_]+(?![A-Za-z0-9_])|\$\{[A-Za-z0-9_]+\}'
+    rf'|{_PLAIN_SUBSTITUTION})+"'
 )
 _LITERAL_VALUE: Final[str] = rf"(?:{_PLAIN_WORD}|'[^']*'|\"[^\"$`\\]*\"|{_QUOTED_WORD})"
 #: The ``gh api`` options that leave the call a GET.
@@ -2250,7 +2256,8 @@ def _without_certain_gets(command: str) -> str:
     """``command`` with each ``gh api`` call that is a GET for certain made one neutral word.
 
     A call counts only where the shell reads it as it stands: outside every quote, and in
-    no heredoc, whose body another shell may read by other rules.
+    no heredoc, whose body another shell may read by other rules. What a substitution in it
+    runs stays in the text, as a command after it.
     """
     if "<<" in command:
         return command
@@ -2262,6 +2269,8 @@ def _without_certain_gets(command: str) -> str:
         if _QUOTING.search(before) and found.end("lead") not in word_starts:
             continue
         kept = before + _PRINTED_WORD
+        for inner in re.finditer(_PLAIN_SUBSTITUTION, found.group()):
+            kept += f"; {inner.group()[2:-1]}"
         position = found.end()
     return kept + command[position:]
 
