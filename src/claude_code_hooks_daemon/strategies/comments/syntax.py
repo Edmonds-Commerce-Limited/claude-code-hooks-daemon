@@ -12,6 +12,19 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class SpanningString:
+    """A string literal that may run over several lines.
+
+    Attributes:
+        quote: The token that opens and closes it.
+        escapes: Whether a backslash inside it escapes the next character.
+    """
+
+    quote: str
+    escapes: bool
+
+
+@dataclass(frozen=True)
 class CommentSyntax:
     """One language's comment syntax, expressed as pure data.
 
@@ -37,6 +50,8 @@ class CommentSyntax:
             ``package `` clause) is the package doc comment and is exempt
             from ``comment_size`` like any other API documentation. A blank
             line between block and clause detaches it, as in ``go doc``.
+        spanning_strings: The string literals that may run over several lines.
+            A comment marker on any of their lines is text.
     """
 
     line_prefixes: tuple[str, ...] = ()
@@ -44,12 +59,16 @@ class CommentSyntax:
     doc_delimiters: tuple[tuple[str, str], ...] = ()
     doc_requires_line_start: bool = False
     package_clause_prefix: str = ""
+    spanning_strings: tuple[SpanningString, ...] = ()
 
 
 # ── Shared syntax families (Plan 00208) ──────────────────────────────────
 # One instance per DISTINCT comment syntax; many languages share one, which
 # is exactly why this lives in its own module instead of being repeated
 # inside each language's strategy file.
+
+#: ``"""``: a text block in Java and C#, a multi-line string in Kotlin, Swift and Dart.
+_TRIPLE_QUOTED = SpanningString(quote='"""', escapes=True)
 
 # Shell/Bash/Ruby/YAML: '#' line comments only, no block-comment syntax.
 HASH_SYNTAX = CommentSyntax(line_prefixes=("#",))
@@ -82,6 +101,7 @@ PHP_SYNTAX = CommentSyntax(
 SLASH_SYNTAX = CommentSyntax(
     line_prefixes=("//",),
     block_delimiters=(("/*", "*/"),),
+    spanning_strings=(_TRIPLE_QUOTED,),
 )
 
 # Go: '//' line, '/* */' block; the block above the `package` clause is the
@@ -90,11 +110,21 @@ GO_SYNTAX = CommentSyntax(
     line_prefixes=("//",),
     block_delimiters=(("/*", "*/"),),
     package_clause_prefix="package ",
+    spanning_strings=(SpanningString(quote="`", escapes=False),),
 )
 
-# JS/TS, Java, Kotlin: '//' line, '/* */' block, '/** */' JSDoc/Javadoc/KDoc.
+# Java, Kotlin: '//' line, '/* */' block, '/** */' Javadoc/KDoc.
 SLASH_DOC_SYNTAX = CommentSyntax(
     line_prefixes=("//",),
     block_delimiters=(("/*", "*/"),),
     doc_delimiters=(("/**", "*/"),),
+    spanning_strings=(_TRIPLE_QUOTED,),
+)
+
+# JS/TS: the same comments with '/** */' as JSDoc, and template literals.
+TEMPLATE_LITERAL_SYNTAX = CommentSyntax(
+    line_prefixes=("//",),
+    block_delimiters=(("/*", "*/"),),
+    doc_delimiters=(("/**", "*/"),),
+    spanning_strings=(SpanningString(quote="`", escapes=True),),
 )
