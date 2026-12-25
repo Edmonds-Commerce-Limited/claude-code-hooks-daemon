@@ -62,11 +62,32 @@ _NOTHING: Final = re.compile(r"\s*(?:$|[;&|(){}\n`#])")
 #: Commands that run a text, which may call a function.
 _RUNS_TEXT: Final = SHELL_NAMES | {"eval", "trap", "source", ".", "mapfile", "readarray"}
 #: What lets a program that is started call the functions, or a word stand for another.
-_EXPORT_WORDS: Final = re.compile(
-    r"\b(?:export|declare|typeset|allexport|alias)\b|\bset(?:\s+(?!set\b)[^\s;]+)*?\s+-\w*a"
-)
+_EXPORT_WORDS: Final = re.compile(r"\b(?:export|declare|typeset|allexport|alias)\b")
+_WORD: Final = re.compile(r"[^\s;]+|;")
+_ENDS_IN_SET: Final = re.compile(r"\bset\Z")
+_BEGINS_WITH_SET: Final = re.compile(r"set\b")
+_EXPORTS_ALL: Final = re.compile(r"-\w*a")
 #: In place of a function's name: any of them.
 _ANY: Final = "*"
+
+
+def _exports_functions(text: str) -> bool:
+    """Whether ``text`` may hand its functions to a program: ``export``, ``set -a`` and such.
+
+    The options of ``set`` are read word by word: one pattern over all of them repeats a
+    group that holds a repeat.
+    """
+    if _EXPORT_WORDS.search(text) is not None:
+        return True
+    options = False
+    for found in _WORD.finditer(text):
+        word = found.group()
+        if options and _EXPORTS_ALL.match(word) is not None:
+            return True
+        options = _ENDS_IN_SET.search(word) is not None or (
+            options and word != ";" and _BEGINS_WITH_SET.match(word) is None
+        )
+    return False
 
 
 @dataclass
@@ -129,7 +150,7 @@ class PrintedOutput:
         return bool(self._functions) and (
             self._uneven
             or any(token[1] in ("<<", "<<-") for token in self._tokens)
-            or _EXPORT_WORDS.search(text) is not None
+            or _exports_functions(text)
         )
 
     @staticmethod

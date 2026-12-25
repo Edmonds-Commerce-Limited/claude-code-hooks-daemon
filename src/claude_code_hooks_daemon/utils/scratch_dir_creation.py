@@ -3,8 +3,8 @@
 Read by the PreToolUse ``R-SCRATCH-UNOWNED-ENTRY`` rule. Recognised: ``mkdir``, ``install -d``/``-D``,
 ``git clone``, ``git init``, ``git worktree add``, a recursive ``cp`` or
 ``rsync``, ``tar`` extraction, ``unzip``, and ``mv``/``ln -s`` of an existing
-directory. ``touch`` and ``mktemp`` count too, for a file as well: it is an entry
-no redirect shows. The shared wrapper table is peeled (``timeout``,
+directory. ``mktemp`` counts too, for a file as well: it is an entry no redirect
+shows. The shared wrapper table is peeled (``timeout``,
 ``sudo``, ``env``, ``command`` ...) and a ``bash -c`` body is scanned as a
 command of its own, and so is a command substitution.
 
@@ -88,9 +88,6 @@ _INSTALL_VALUE_OPTIONS: Final[frozenset[str]] = _COPY_VALUE_OPTIONS | {
     "-g",
     "--group",
 }
-_TOUCH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
-    {"-d", "--date", "-r", "--reference", "-t", "--time"}
-)
 _RSYNC_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
     {"-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--files-from", "-T"}
 )
@@ -407,12 +404,6 @@ def _mktemp(args: list[str], resolve: Resolver) -> list[Target]:
     return [resolve(found[0])] if found and not in_tmpdir else []
 
 
-def _touch(args: list[str], resolve: Resolver) -> list[Target]:
-    if _has_flag(args, ("--no-create",), "c"):
-        return []
-    return [resolve(p) for p in _positionals(args, _TOUCH_VALUE_OPTIONS)]
-
-
 _MAKERS: Final[dict[str, Callable[[list[str], Resolver], list[Target]]]] = {
     "mkdir": lambda args, resolve: [
         resolve(p) for p in _positionals(args, frozenset({"-m", "--mode", "-Z"}))
@@ -425,7 +416,6 @@ _MAKERS: Final[dict[str, Callable[[list[str], Resolver], list[Target]]]] = {
     "install": _install,
     "unzip": _unzip,
     "tar": _tar,
-    "touch": _touch,
     "mktemp": _mktemp,
 }
 

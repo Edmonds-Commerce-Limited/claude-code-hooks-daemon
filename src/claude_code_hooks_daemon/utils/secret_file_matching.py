@@ -163,6 +163,24 @@ def process_view_mode(mode: ProcessViewMode) -> Iterator[None]:
         _PROCESS_VIEW_MODE.reset(token)
 
 
+_CLOSED_FOLDERS_AS_WRITTEN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "secret_file_matching_closed_folders_as_written", default=False
+)
+
+
+@contextlib.contextmanager
+def closed_folders_as_written() -> Iterator[None]:
+    """Judge a word in a folder this process may not look into by its spelling, for the block.
+
+    Where a link in there leads stays unknown, so the caller must say so if nothing is found.
+    """
+    token = _CLOSED_FOLDERS_AS_WRITTEN.set(True)
+    try:
+        yield
+    finally:
+        _CLOSED_FOLDERS_AS_WRITTEN.reset(token)
+
+
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
 MODE_ADDITIVE: Final[str] = "additive"
 MODE_REPLACE: Final[str] = "replace"
@@ -8994,7 +9012,8 @@ def _realpath_if_resolvable(token: str, word: str | None = None) -> str | None:
     that fails for any reason other than "no such path" is unresolvable when
     the shell could still open ``word`` itself (it fits PATH_MAX and NAME_MAX
     relative to the shell's own cwd), so it raises
-    :class:`ResolutionFailedError`. A word the kernel could not resolve either
+    :class:`ResolutionFailedError`, but for a closed folder inside
+    :func:`closed_folders_as_written`. A word the kernel could not resolve either
     (over-long prose, a NUL) is no path, and costs one call.
     """
     if not token or not _could_name_a_path(token):
@@ -9004,6 +9023,7 @@ def _realpath_if_resolvable(token: str, word: str | None = None) -> str | None:
     except OSError as exc:
         if (
             exc.errno in _NO_SUCH_PATH_ERRNOS
+            or (exc.errno == errno.EACCES and _CLOSED_FOLDERS_AS_WRITTEN.get())
             or not _kernel_could_resolve(word or token)
             # A base whose own name is past NAME_MAX cannot be one the shell is in.
             or not components_fit_name_max(token)

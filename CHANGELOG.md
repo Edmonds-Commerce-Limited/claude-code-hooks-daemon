@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.82.0] - 2026-12-25
+
+_Minor release: the secret guard warns where it cannot tell what a command reads, and refuses only what it finds (#965, #1033, #1075). Ordinary text with a `*` or a `[` in it is no longer taken for a file pattern (#842). Read the cost in the release notes: a protected file reached in a way the guard cannot see is no longer stopped._
+
+### Changed
+
+- A command the secret guard cannot fully work out runs with a warning that names the word and the cause, where it was refused before. A protected path written out in the command is still refused, whatever else in it is unknown, and so is a recursive read the guard can place over a protected file. What such a command reads can reach the session's transcript (#965, #1033, #1075).
+
+- The guard for quarantined review files judges a command by the file it names, whatever the program is, and warns on a tree it cannot place.
+
+- A folder made through a variable the same command sets is judged by its value, so a scratch entry outside the four time-limit folders is refused there too.
+
+### Fixed
+
+- The secret guard reads as text what bash never expands to a file name: the patterns of `case` and `[[ ]]`, a quoted value that is only printed or compared, an alternation in an `awk` program, and Python source no shell can read (#842).
+
+- A word with both a bracket and a backslash is no longer read as any file name, so a line such as `s[:a]+'x\n'` in a Python heredoc passes (#842).
+
+- Escaped backticks in a double-quoted `gh` body or commit message, a `gh` title that quotes a git command, and a `gh api` text field filled from a file are read as text by the destructive git guard (#735, #737, #757).
+
+- Each name of a brace group is judged on its own when scratch entries are made, so several valid ones in one command are allowed.
+
+- A program run without arguments no longer makes two guards fail and refuse the command as a system error (#1134).
+
 ## [3.81.2] - 2026-12-24
 
 _Patch release: removing a large finished worktree is no longer cut off after 30 seconds, and a worktree left half deleted is finished instead of stopping the whole cleanup (#1149). Anyone whose `worktree-reap --reap --whole` stopped with an error should upgrade and run it again._
