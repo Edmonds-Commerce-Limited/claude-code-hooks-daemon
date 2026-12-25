@@ -42,6 +42,7 @@ from pathlib import Path, PurePath
 from typing import Final, Protocol
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GitResult,
@@ -55,6 +56,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_repo import run_git as _run_git
 
 logger = logging.getLogger(__name__)
+
+#: How a keep reason names a commit that goes with the worktree's own record.
+_OWN_RECORD_ONLY: Final[str] = "is held only by its own record"
 
 #: Every git call of this module runs with these, so text it parses never depends on
 #: the locale (``LANGUAGE`` is blanked: with ``LC_ALL=C`` git ignores it anyway).
@@ -1023,6 +1027,24 @@ def unique_commit_reason(
     )
 
 
+def own_record_way_out(worktree: Path, reason: str) -> str:
+    """What clears a keep ``reason`` of :func:`unique_commit_reason`, as text to follow it.
+
+    Empty for a reason that names no commit: what could not be read has no such route. The
+    whole reap pins what the HEAD reflog names, so a commit only a per-worktree ref holds
+    needs a tag there too.
+    """
+    if _OWN_RECORD_ONLY not in reason:
+        return ""
+    where = shlex.quote(str(worktree))
+    return (
+        f". Keep such a commit with `git -C {where} tag --no-sign <name> <commit>`; or, when "
+        f"the worktree's own work has landed, remove it with "
+        f"`{whole_reap_command(worktree.name)}`, which keeps the commits its HEAD reflog names "
+        "for 14 days (one that only a per-worktree ref holds needs the tag first)"
+    )
+
+
 def gone_unique_commit_reason(
     repo: Path,
     recorded: Path,
@@ -1101,9 +1123,7 @@ def _unique_admin_commit(
             return "its commits could not be compared with the landing targets (git failed)"
         unheld = unlanded
     if unheld:
-        return (
-            f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"
-        )
+        return f"commit {unheld[0]} {_OWN_RECORD_ONLY} (HEAD, reflog or per-worktree refs)"
     return None
 
 
