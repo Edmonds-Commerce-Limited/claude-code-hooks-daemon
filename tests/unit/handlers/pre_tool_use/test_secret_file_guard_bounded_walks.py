@@ -275,12 +275,13 @@ class TestProcSelf:
     def test_a_proc_path_that_is_not_self_is_allowed(self, project: Project) -> None:
         assert _bash_decision(project, "cat /proc/version") is Decision.ALLOW
 
+    @pytest.mark.parametrize("delimiter", ["'EOF'", "EOF"])
     @pytest.mark.parametrize("view", ["{self}/cwd/flink", "{fd}/2"])
-    def test_a_view_in_a_quoted_heredoc_body_written_to_markdown_is_allowed(
-        self, project: Project, view: str
+    def test_a_view_in_a_heredoc_body_that_expands_nothing_written_to_markdown_is_allowed(
+        self, project: Project, view: str, delimiter: str
     ) -> None:
         """Release 3.76.0 F2: prose written to a .md file opens none of its words."""
-        command = f"cat > {project.root}/n.md <<'EOF'\nsee {view}\nEOF\n"
+        command = f"cat > {project.root}/n.md <<{delimiter}\nsee {view}\nEOF\n"
         assert _bash_decision(project, _views(command)) is Decision.ALLOW
 
     @pytest.mark.parametrize("view", ["{self}/cwd/flink", "{fd}/2"])
@@ -302,7 +303,7 @@ class TestProcSelf:
             "grep -n 'see {self}/cwd/flink' readme.txt; cat {self}/cwd/flink",
             "bash <<'EOF'\ncat {self}/cwd/flink\nEOF\n",
             "cat <<'EOF' | bash\ncat {self}/cwd/flink\nEOF\n",
-            "cat > {root}/n.md <<EOF\nsee {self}/cwd/flink\nEOF\n",
+            "cat > {root}/n.md <<EOF\n$(cat {self}/cwd/flink)\nEOF\n",
             "cat > {root}/x.py <<'EOF'\nP = '{self}/cwd/flink'\nEOF\n",
             "cat > {root}/n.md <<'EOF'\nsee {self}/cwd/flink\nEOF\ncat {self}/cwd/flink",
             "tee {root}/n.md {root}/x.sh <<'EOF'\ncat {self}/cwd/flink\nEOF\n",
