@@ -1,0 +1,23 @@
+# GitHub #1054 and #1045: the waiting removal records have a command of their
+# own, and an agreed branch removal is paced only where a project asks for it.
+version: "3.84.0"
+
+truth_changes:
+  - topic: git-safety
+    id: removal-ledger-tracked
+    was: >
+      While `.claude/branch-removals.jsonl` is tracked, the pending records in
+      `untracked/branch-removals.pending.jsonl` are copied into the tracked
+      ledger by hand, in a commit of your own.
+    now: >
+      `hooks-daemon branch-reject fold` appends the pending records to the
+      tracked ledger, with `--into <worktree>` to the copy in a linked
+      worktree. You commit the ledger.
+  - topic: git-safety
+    id: agreed-removal-window
+    was: >
+      After ten branch removals in seven days, a further removal the vote
+      agreed on waits until the window clears.
+    now: >
+      A removal the vote agreed on goes ahead at once, however many there were.
+      Only a project that sets `branches.reject.refuse_after` paces them.

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.84.0] - 2026-12-25
 
-_Minor release: the commit checks reach commits in linked worktrees, plumbing commits and amended ones (#1088, #1087, #1089). The guards refuse much less ordinary work, and many refusals now name the way on. Upgrades and the installer say what failed (#1175). An agreed branch removal no longer waits for a window (#1045)._
+_Minor release: some commit checks now reach a commit in a linked worktree, a plumbing commit, or the whole of an amended one (#1088, #1087, #1089). The guards refuse much less ordinary work, and many refusals now name the way on. Upgrades and the installer say what failed (#1175). An agreed branch removal no longer waits for a window (#1045)._
 
 ### Added
 
@@ -23,7 +23,7 @@ _Minor release: the commit checks reach commits in linked worktrees, plumbing co
 
 - The default of `branches.reject.refuse_after` is no limit, where it was 10. A branch removal the vote agreed on goes ahead at once; set the key to 10 to keep the old pacing (#1045).
 
-- The commit checks also judge a commit in a linked worktree (#1088), one made with `git write-tree` and `git commit-tree` (#1087), and the whole of an amended commit (#1089).
+- `staged_lint_gate` and `remote_docs_commit_gate` also judge a commit in a linked worktree (#1088). These two, the scan for blocked terms and the conflict-marker check also judge one made with `git write-tree` and `git commit-tree` (#1087). The scan for blocked terms reads the whole of an amended commit (#1089).
 
 - The scan for blocked terms reads a commit message file after a move into another folder, on standard input, and behind a joined `-F` (#1176). It says so when a commit records a Git LFS pointer, whose content it cannot read (#1086).
 
@@ -31,9 +31,9 @@ _Minor release: the commit checks reach commits in linked worktrees, plumbing co
 
 - `lint_on_edit` refuses an `Edit` only for the `shellcheck` and `ruff` findings it brings in (#1095), refuses no script for a finding of the level `info` or `style` (#1081), and shows findings in the scratch folder as a note (#1080).
 
-- A script or program that is handed a folder with a quarantined file runs with a warning instead of a refusal (#1082). A script behind `uv run`, `npx`, `awk -f` and the like now draws the same warning (#935), and so does one after a `cd` that only the running shell can place (#990).
+- A script or program that is handed a folder with a quarantined file runs with a warning instead of a refusal (#1082). A script behind `uv run`, `npx`, `awk -f` and the like now draws the same warning (#935), and so does one after a `cd` that only the running shell can place, when the relative folder it is handed could hold a quarantined file (#990).
 
-- `worktree-reap` removes a finished detached worktree at a clean merge of merged work (#887) or at an empty commit, and the whole form removes any finished worktree with only empty commits above its merged work (#1174).
+- `worktree-reap` removes a finished detached worktree at a clean merge of merged work (#887) or at an empty commit, and the whole form removes any finished worktree with only empty commits above its merged work, unless its own `refs/worktree/` or `refs/bisect/` names such a commit (#1174).
 
 - `branch-sweep --clean --remote` and `delete-branch --remote-only` keep the head branch of an open pull request when only a release line holds its commits (#966).
 
@@ -41,11 +41,11 @@ _Minor release: the commit checks reach commits in linked worktrees, plumbing co
 
 - `restart` fails when the daemon that answers was already running before it, and when the new one exits at once (#954).
 
-- An upgrade stops before it changes anything when it cannot read the project's config, name the installed commit or write its snapshot (#1175). It refuses a checkout of the daemon's own repository before it moves it (#1098).
+- An upgrade stops before it changes anything when it cannot read the project's config, and before it deploys anything when git cannot name the installed commit or a state snapshot it takes cannot be written (#1175). It refuses a checkout of the daemon's own repository before it moves it (#1098).
 
 - `mkplan.bash` and `mkroutine.bash` check that they work in the project's own repository, and stop before they write anything when they cannot confirm that (#1148).
 
-- A `/release` message with a hedge, a hold or a condition above the command, or with the command quoted in a nested code block, approves nothing (#1179).
+- A `/release` message with a hedge, a hold or a condition above the command, or with the command quoted in a nested code block, approves nothing (#1179). A command on the first line counts as before, whatever stands below it.
 
 ### Fixed
 
