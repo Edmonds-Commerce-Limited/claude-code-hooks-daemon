@@ -232,6 +232,19 @@ def _quoted(text: str) -> str:
     return first_line[:_QUOTE_MAX_CHARS] + _QUOTE_ELLIPSIS
 
 
+def _quoted_token(token: str) -> str:
+    """The matched word as a deny reason quotes it: a long one by both of its ends.
+
+    A pattern is matched against the last path part of a word, so the end of a long word
+    is what explains the refusal, and its start is what the caller finds it by (#1047).
+    """
+    first_line = _redacted_line(token)
+    if len(first_line) <= _QUOTE_MAX_CHARS:
+        return first_line
+    half = _QUOTE_MAX_CHARS // 2
+    return first_line[:half] + _QUOTE_ELLIPSIS + first_line[-half:]
+
+
 def _wrapper(subcommand: str) -> str:
     """The daemon wrapper invocation for this install mode (project-root relative).
 
@@ -3053,7 +3066,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             where = _token_position(
                 haystack, token, any_shell=bool(path) and not path.endswith(_BASH_EXTENSION)
             )
-            message += "\n" + line.format(where=where, token=_quoted(token))
+            message += "\n" + line.format(where=where, token=_quoted_token(token))
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 
