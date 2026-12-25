@@ -7,6 +7,7 @@ import time
 import pytest
 
 from claude_code_hooks_daemon.utils.expanded_variable_values import expanded_glob_words
+from tests.load_scaling import scaled_seconds
 
 #: ``(shell text, the glob words its variables expand to)``.
 CASES = {
@@ -217,4 +218,4 @@ class TestCost:
     def test_a_long_text_is_read_in_linear_time(self, text: str) -> None:
         started = time.monotonic()
         expanded_glob_words(text)
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < scaled_seconds(10)
