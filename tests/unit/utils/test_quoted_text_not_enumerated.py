@@ -74,6 +74,14 @@ _TEXT_OPERAND_COMMANDS = {
     "rg -e escaped dot-star with a character class": r"rg -e '\.\*[A-Za-z]' src",
     "egrep escaped dot-star with a character class": r"egrep '\.\*[A-Za-z]' f",
     "grep -E anchored dot-star": r"grep -E '^\..*pass' f",
+    "GitHub 842 grep pattern after the end of the options": (
+        "make | grep -E -- 'ok|: .*detail|FAIL'"
+    ),
+    "GitHub 842 rg pattern after the end of the options": "make | rg -- 'ok|: .*detail|FAIL'",
+    "GitHub 842 awk program after the end of the options": "make | awk -- '/ok|: .*detail|FAIL/'",
+    "GitHub 842 pattern after the end of the options in a substitution": (
+        "n=$(make | grep -cE -- 'ok|: .*detail|FAIL')"
+    ),
     "grep --regexp attached value": r"grep --regexp='\.\*[A-Za-z]' f",
     "grep --regexp separate value": r"grep --regexp '\.\*[A-Za-z]' f",
     "rg --regexp attached value": r"rg --regexp='.*Foo' src",
@@ -307,6 +315,8 @@ class TestWhatStillDenies:
         [
             f"grep x {_PREFIX}*",
             f"grep '.*x' {_PREFIX}*",
+            f"grep -- '.*x' {_PREFIX}*",
+            f"grep -- '.*x' '{_PROTECTED}'",
             f"grep --regexp='.*x' {_PREFIX}*",
             f"grep -e '\\.\\*[A-Za-z]' {_PREFIX}*",
             f"rg -e '.*Foo' {_PREFIX}*",

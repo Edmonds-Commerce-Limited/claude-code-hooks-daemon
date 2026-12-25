@@ -2137,8 +2137,8 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     if head in _ECHO_HEADS:
         return True
     # A long option's separate value may be a glob the tool applies itself
-    # (`grep --include GLOB`), and `rg -g GLOB` does the same.
-    if previous.startswith("--") and "=" not in previous:
+    # (`grep --include GLOB`), and `rg -g GLOB` does the same. A bare `--` takes none.
+    if previous.startswith("--") and previous != "--" and "=" not in previous:
         return False
     if head == _RG_HEAD:
         return not (previous.startswith("-") and previous.endswith("g"))
