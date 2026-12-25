@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
+from claude_code_hooks_daemon.utils.comment_patterns import with_comment_patterns_blanked
 from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
@@ -387,6 +388,8 @@ def _judged_bash_command(command: str) -> str:
         return sink
     # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
     command = with_plain_heredocs_quoted(command)
+    # GitHub #1163: a star in a comment is expanded nowhere.
+    command = with_comment_patterns_blanked(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -2800,6 +2803,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if is_shell_extension or is_shebang_shell:
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
+                if is_whole:
+                    # GitHub #1163: a star in a comment is expanded nowhere. An Edit's fragment
+                    # that looks like a comment may stand inside a string of the file.
+                    text = with_comment_patterns_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(

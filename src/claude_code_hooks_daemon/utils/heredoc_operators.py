@@ -204,12 +204,16 @@ class HeredocScan:
     bash removes, plus those in quoted strings and quoted bodies whose removal
     moves no boundary. Kept: one in a comment, one that stopped the scan, and
     one in a quoted body whose removal would change which line closes it.
+
+    ``comments`` are the spans of the comments bash skips, each from its ``#``
+    to the end of its text. None is reported that ends past ``stopped_at``.
     """
 
     heredocs: list[Heredoc] = field(default_factory=list)
     breaks: list[int] = field(default_factory=list)
     stopped_at: int | None = None
     continuations: list[int] = field(default_factory=list)
+    comments: list[tuple[int, int]] = field(default_factory=list)
 
 
 def find_heredoc_operators(line: str) -> list[HeredocOperator]:
@@ -227,7 +231,11 @@ def find_heredoc_operators(line: str) -> list[HeredocOperator]:
 def _fresh_scan(scan: HeredocScan) -> HeredocScan:
     """``scan`` with its own lists, for a caller of the memoised :func:`scan_heredocs`."""
     return HeredocScan(
-        list(scan.heredocs), list(scan.breaks), scan.stopped_at, list(scan.continuations)
+        list(scan.heredocs),
+        list(scan.breaks),
+        scan.stopped_at,
+        list(scan.continuations),
+        list(scan.comments),
     )
 
 
@@ -325,6 +333,7 @@ class _Scanner:
         self._continuations: set[int] = set()
         self._heredocs: list[Heredoc] = []
         self._breaks: list[int] = []
+        self._comments: list[tuple[int, int]] = []
         self._stopped_at: int | None = None
         #: ``keep_quoted``: the quoting a shell running the quoted body being read is in.
         self._body_quoting = _ScriptQuoting()
@@ -402,7 +411,8 @@ class _Scanner:
             heredocs = [heredoc for heredoc in heredocs if heredoc.closer_end <= stopped_at]
             later = (i for i in range(stopped_at, end) if self._text[i] == _NEWLINE)
             breaks = sorted({*(b for b in breaks if b < stopped_at), *later})
-        return HeredocScan(heredocs, breaks, stopped_at, sorted(self._continuations))
+        comments = [span for span in self._comments if stopped_at is None or span[1] <= stopped_at]
+        return HeredocScan(heredocs, breaks, stopped_at, sorted(self._continuations), comments)
 
     # -- contexts ----------------------------------------------------------
 
@@ -668,6 +678,7 @@ class _Scanner:
         end = len(self._text) if end < 0 else end
         if self._backticks:
             end = min(end, self._backticks[-1].end)
+        self._comments.append((index, end))
         self._index = end
 
     def _backtick(self, frame: _Frame) -> bool:
