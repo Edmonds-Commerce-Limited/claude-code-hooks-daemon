@@ -29,6 +29,8 @@ HARMLESS = [
     "cd sub; wc -l *",
     "cd sub\nwc -l *",
     "(cd sub && wc -l *)",
+    "mkdir out && cd out && wc -l *",
+    "mkdir -p out/a && cd out/a && touch x && wc -l *",
 ]
 
 REACHING = [
@@ -44,6 +46,12 @@ REACHING = [
     "bash -c 'cd sub'; wc -l *",
     "cd sub & wc -l *",
     "cd sub | wc -l *",
+    "mkdir out && cd out; wc -l *",
+    "mkdir out && wc -l *",
+    "mkdir out && cd out && wc -l ../*",
+    "mkdir out && cd out && cd .. && wc -l *",
+    "mkdir out && cd out && cp ../* . && wc -l *",
+    "mkdir -p real && cd real && wc -l *",
 ]
 
 

@@ -14,12 +14,17 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 
+_SIGN: Final = r"[ \t]*(?P<sign>&&|;(?!;)|\n)"
 #: A ``cd`` to one literal folder and the sign that ends it. After ``;`` or a line break the
 #: rest also runs when ``cd`` failed, so the folder must exist whichever sign it is.
 _MOVE: Final = re.compile(
     r"\s*cd[ \t]+(?:'(?P<single>[\w./@%+,: -]+)'|\"(?P<double>[\w./@%+,: -]+)\""
-    r"|(?P<bare>[\w./@%+,:-]+))[ \t]*(?:&&|;(?!;)|\n)"
+    r"|(?P<bare>[\w./@%+,:-]+))" + _SIGN
 )
+_NAME: Final = r"(?:'[\w./@%+,: -]+'|\"[\w./@%+,: -]+\"|[\w./@%+,:][\w./@%+,:-]*)"
+#: A ``mkdir`` of literal folders. One that is not there yet is made empty, so ``cd`` into it
+#: that must succeed (``&&``) leaves the first folder just as well.
+_MAKE: Final = re.compile(rf"\s*mkdir(?P<parents>[ \t]+-p)?(?P<names>(?:[ \t]+{_NAME})+)" + _SIGN)
 #: A group that is the whole command, and holds no other.
 _WHOLE_GROUP: Final = re.compile(r"\s*\((?P<body>[^()]*)\)\s*")
 _QUOTES: Final = str.maketrans("", "", "'\"\\")
@@ -31,6 +36,20 @@ _MAY_RETURN: Final = re.compile(
 )
 
 
+def _made_folders(make: re.Match[str], base: str | None) -> set[str]:
+    """The folders ``make`` names, seen from ``base``; with ``-p`` those above them too."""
+    made: set[str] = set()
+    for name in re.findall(_NAME, make.group("names")):
+        named = name.strip("'\"")
+        if base is None and not named.startswith("/"):
+            continue
+        folder = Path(os.path.normpath(Path(base or "/") / named))
+        made.add(str(folder))
+        if make.group("parents"):
+            made.update(str(above) for above in folder.parents)
+    return made
+
+
 def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None:
     """The folder ``command`` is in once its first moves have run, and the text that follows.
 
@@ -39,14 +58,28 @@ def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None
     group = _WHOLE_GROUP.fullmatch(command)
     rest = command if group is None else group.group("body")
     folder: str | None = None
-    while (move := _MOVE.match(rest)) is not None:
-        target = move.group(move.lastgroup or "bare")
+    made: set[str] = set()
+    ahead = rest
+    while True:
+        make = _MAKE.match(ahead)
+        if make is not None:
+            made |= _made_folders(make, folder or cwd)
+            ahead = ahead[make.end() :]
+            continue
+        move = _MOVE.match(ahead)
+        if move is None:
+            break
+        target = move.group("single") or move.group("double") or move.group("bare")
         if target.startswith("-") or (cwd is None and not target.startswith("/")):
             break
         reached = os.path.normpath(Path(folder or cwd or "/") / target)
-        if not path_is_dir(reached, unreadable_means=False) or not os.access(reached, os.X_OK):
+        is_new = reached in made and move.group("sign") == "&&" and not os.path.lexists(reached)
+        if not is_new and (
+            not path_is_dir(reached, unreadable_means=False) or not os.access(reached, os.X_OK)
+        ):
             break
-        folder, rest = reached, rest[move.end() :]
+        ahead = ahead[move.end() :]
+        folder, rest = reached, ahead
     if folder is None or _MAY_RETURN.search(rest.translate(_QUOTES)) is not None:
         return None
     return folder, rest
