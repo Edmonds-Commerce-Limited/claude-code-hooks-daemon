@@ -1134,9 +1134,12 @@ ensure_normal_mode_only "$PROJECT_ROOT"
 # Deliberately NOT a `--show-toplevel` string comparison: that mis-fires
 # whenever symlinks make two spellings of the same path differ.
 # Pinned by tests/integration/test_upgrade_sh_daemon_dir_detection.py.
-DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix 2>/dev/null)" \
-    || fail_fast "Daemon directory is not a git repository: $DAEMON_DIR"
+DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix)" \
+    || fail_fast "git could not read the daemon directory as a repository (its message is above): $DAEMON_DIR"
 if [ -n "$DAEMON_DIR_PREFIX" ]; then
+    if [ -e "$DAEMON_DIR/.git" ] && ! git --git-dir="$DAEMON_DIR/.git" rev-parse --git-dir > /dev/null; then
+        fail_fast "The daemon directory $DAEMON_DIR holds a .git that git does not accept as a repository (its message is above), so git answers for the repository above it. Nothing was changed. Repair the clone or reinstall the daemon"
+    fi
     fail_fast "Daemon directory is not the root of its own git repository: $DAEMON_DIR (it sits ${DAEMON_DIR_PREFIX%/} inside a repository rooted above it, so upgrading here would modify THAT repository). Reinstall the daemon into $DAEMON_DIR."
 fi
 
@@ -1197,7 +1200,7 @@ fi
 # Get current git ref for rollback: the tag when HEAD has one, else the commit. With
 # neither, a later rollback has nothing to return to, so stop here (GitHub #1175).
 if ! ROLLBACK_REF=$(git -C "$DAEMON_DIR" describe --tags --exact-match 2>/dev/null) \
-    && ! ROLLBACK_REF=$(git -C "$DAEMON_DIR" rev-parse --short HEAD); then
+    && ! ROLLBACK_REF=$(git -C "$DAEMON_DIR" rev-parse --short --verify 'HEAD^{commit}'); then
     fail_fast "git could not name the current commit of $DAEMON_DIR (the cause is above), so a failed upgrade could not be rolled back. The upgrade did not start"
 fi
 

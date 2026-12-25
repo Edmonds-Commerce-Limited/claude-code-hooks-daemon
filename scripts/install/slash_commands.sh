@@ -66,7 +66,7 @@ deploy_slash_commands() {
 
     local deployed_count=0
 
-    for source_file in $command_files; do
+    while IFS= read -r source_file; do
         local file_name
         file_name=$(basename "$source_file")
         local target_file="$target_commands_dir/$file_name"
@@ -98,7 +98,7 @@ deploy_slash_commands() {
         fi
 
         deployed_count=$((deployed_count + 1))
-    done
+    done <<< "$command_files"
 
     print_success "Deployed $deployed_count slash command(s)"
     return 0
@@ -175,7 +175,7 @@ list_slash_commands() {
     fi
 
     print_info "Slash commands:"
-    for cmd_file in $command_files; do
+    while IFS= read -r cmd_file; do
         local cmd_name
         cmd_name=$(basename "$cmd_file" .md)
 
@@ -187,7 +187,7 @@ list_slash_commands() {
         else
             echo "  /$cmd_name"
         fi
-    done
+    done <<< "$command_files"
 
     return 0
 }

@@ -161,11 +161,37 @@ def test_a_linked_script_stays_a_link(project: Path, daemon: Path, tmp_path: Pat
     assert elsewhere.read_text() != _OLD
 
 
-def test_a_failed_copy_leaves_the_old_script(project: Path) -> None:
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_failed_copy_leaves_the_old_script(project: Path, tmp_path: Path, linked: bool) -> None:
     hook = _deployed(project)[0]
+    if linked:
+        hook.rename(tmp_path / "shared-hook")
+        hook.symlink_to(tmp_path / "shared-hook")
     _bash(
         "replace_file.sh",
         f"if replace_file_with '{hook}' false; then exit 1; fi",
     )
     assert hook.read_text() == _OLD
     assert [entry.name for entry in hook.parent.iterdir() if entry.name.startswith(".")] == []
+
+
+def test_a_project_path_with_a_space_is_one_path(tmp_path: Path) -> None:
+    project = tmp_path / "my project"
+    daemon = project / ".claude" / "hooks-daemon"
+    (daemon / ".claude" / "hooks").mkdir(parents=True)
+    (daemon / ".claude" / "commands").mkdir()
+    (daemon / ".claude" / "commands" / "one.md").write_text("one\n")
+    for name in _HOOKS:
+        shutil.copy(_REPO_ROOT / ".claude" / "hooks" / name, daemon / ".claude" / "hooks" / name)
+    for name in ("init.sh", "provision.sh"):
+        shutil.copy(_REPO_ROOT / name, daemon / name)
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+
+    _bash("hooks_deploy.sh", f"deploy_all_hooks '{project}' '{daemon}' normal ''")
+    for name in _HOOKS:
+        (project / ".claude" / "hooks" / name).chmod(0o644)
+    _bash("hooks_deploy.sh", f"set_hook_permissions '{project}'")
+    _bash("slash_commands.sh", f"deploy_slash_commands '{project}' '{daemon}' normal")
+
+    assert all(os.access(script, os.X_OK) for script in _deployed(project)[:-1])
+    assert (project / ".claude" / "commands" / "one.md").read_text() == "one\n"

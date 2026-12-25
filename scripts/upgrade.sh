@@ -1179,7 +1179,8 @@ except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
     if [ "$_config_status" -eq 3 ]; then
         _config_status=0
         SELF_INSTALL=$(awk '
-            $1 == "self_install_mode:" && tolower($2) == "true" { found = 1 }
+            { sub(/(^|[ \t])#.*/, ""); gsub(/["\047]/, ""); line = tolower($0) }
+            line ~ /(^|[{, \t])self_install_mode[ \t]*:[ \t]*(true|yes|on)([ \t,}\r]|$)/ { found = 1 }
             END { print (found ? "true" : "false") }
         ' "$_PROJECT_CONFIG") || _config_status=$?
     fi
@@ -1239,8 +1240,12 @@ fi
 # Deliberately NOT a `--show-toplevel` string comparison: that mis-fires
 # whenever symlinks make two spellings of the same path differ.
 # Pinned by tests/integration/test_upgrade_sh_daemon_dir_detection.py.
-DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix 2>/dev/null)" \
-    || _fail "Daemon directory is not a git repository: $DAEMON_DIR"
+DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix)" \
+    || _fail "git could not read the daemon directory as a repository (its message is above): $DAEMON_DIR"
+if [ -n "$DAEMON_DIR_PREFIX" ] && [ -e "$DAEMON_DIR/.git" ] \
+    && ! git --git-dir="$DAEMON_DIR/.git" rev-parse --git-dir > /dev/null; then
+    _fail "The daemon directory $DAEMON_DIR holds a .git that git does not accept as a repository (its message is above), so git answers for the repository above it. Nothing was changed. Repair the clone or reinstall the daemon"
+fi
 [ -z "$DAEMON_DIR_PREFIX" ] || _fail \
     "Daemon directory is not the root of its own git repository: $DAEMON_DIR (it sits ${DAEMON_DIR_PREFIX%/} inside a repository rooted above it, so upgrading here would modify THAT repository). Reinstall the daemon into $DAEMON_DIR."
 _ok "Daemon directory: $DAEMON_DIR"

@@ -31,13 +31,17 @@ replace_file_with() {
     local target="$1"
     shift
 
-    if [ -L "$target" ]; then
-        "$@" > "$target" || return 1
-        return 0
-    fi
-
     local staged
     staged="$(dirname "$target")/.$(basename "$target").$$.tmp"
+    if [ -L "$target" ]; then
+        # The file behind the link is written only once the new content is complete.
+        if "$@" > "$staged" && cat "$staged" > "$target"; then
+            rm -f "$staged"
+            return 0
+        fi
+        rm -f "$staged"
+        return 1
+    fi
     # The copy carries the old file's mode and owner; its content is replaced next.
     if [ -f "$target" ] && ! cp -p "$target" "$staged"; then
         rm -f "$staged"
