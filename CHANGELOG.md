@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.83.1] - 2026-12-25
 
-_Patch release: the upgrade's cleanup of old snapshots could delete a folder outside the daemon when the project path contains a space or a glob character (#1177). Every release since February 2026 has this fault. If your path has such a character, upgrade straight to this release or a later one._
+_Patch release: an upgrade could delete a folder outside the daemon when the project path contains a space, a tab, a line break or a glob character (#1177). Every release since February 2026 has this fault. If your path has such a character, upgrade straight to this release or a later one._
 
 ### Fixed
 
 - The cleanup of old snapshots at the end of an upgrade removes only snapshots. With a space, a tab, a line break or one of the characters `[`, `]`, `?`, `*` in the project path, it could delete a folder beside the project, or the snapshots of a neighbouring project, from the fourth upgrade on (#1177).
+- The removal of outdated venvs during an upgrade takes only entries of the daemon's `untracked/` folder. With a tab or a line break in the project path, it could delete a folder beside the project, at any upgrade that found an outdated venv. Releases from v3.70.0 on have this fault (#1177).
 
 ## [3.83.0] - 2026-12-25
 
