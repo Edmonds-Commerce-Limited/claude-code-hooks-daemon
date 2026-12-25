@@ -2728,7 +2728,7 @@ class _GlobExpansionGate:
             return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
-                self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+                self._unquoted = set(self._tokenise(_text_a_shell_reads_unquoted(self._command)))
             if token not in self._unquoted:
                 return True
         if not self._globs_resolved:
@@ -2767,6 +2767,38 @@ _SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
 def _names_a_second_shell(command: str) -> bool:
     """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
     return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
+
+
+#: How many shells deep a quoted text is read as a program (``bash -c "sh -c '…'"``).
+_PROGRAM_DEPTH: Final = 3
+#: A quoted text holding none of these is one word, not a command with an operand.
+_PROGRAM_BREAKS: Final = frozenset(" \t\n<>;|&(`")
+
+
+def _text_a_shell_reads_unquoted(command: str) -> str:
+    """``command`` with its quoted text masked, then each program a second shell may read.
+
+    To a second shell a quoted text is a command with quotes of its own, so a pattern bare in
+    it is expanded, wherever else the same word stands quoted (GitHub #1162).
+    """
+    unquoted = [mask_quoted(command, keep_double=False)]
+    if not _names_a_second_shell(command):
+        return unquoted[0]
+    texts = [command]
+    for _ in range(_PROGRAM_DEPTH):
+        texts = [
+            (
+                text[start + 1 : end].replace('\\"', '"')
+                if text[start] == '"'
+                else text[start + 1 : end]
+            )
+            for text in texts
+            for start, end in _quoted_spans(text)
+        ]
+        # A text of one word is an argument, and what is asked about is that very word.
+        texts = [text for text in texts if any(char in _PROGRAM_BREAKS for char in text)]
+        unquoted.extend(mask_quoted(text, keep_double=False) for text in texts)
+    return "\n".join(unquoted)
 
 
 def unexpanded_globs_masked(command: str) -> str:
