@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.83.0] - 2026-12-25
+
+_Minor release: the automatic cleanup also removes a finished worktree on a detached HEAD, one day after a notice names it (#1155), and `worktree-reap --whole` lists what it would remove (#1140). The secret guard refuses a file pattern in a Python, Ruby or Node program that reaches a protected file (#1160), and takes much less ordinary text for a file pattern (#842, #1125, #1163). Read "Newly refused" in the release notes before you upgrade._
+
+### Added
+
+- `worktree-reap --whole` without `--reap` is the dry run of `--reap --whole`: one line per worktree, with the reason it goes or stays (#1140).
+
+- A branch with hundreds of commits can be put to the removal vote. Commits another remote holds are left out, a long list goes into a file, and one line of the answer can cover many items (#1127).
+
+- `hooks-daemon status` prints the version the running daemon has loaded, and warns when the code on disk is another one (#1085).
+
+### Changed
+
+- The automatic cleanup removes a done, clean and idle worktree on a detached HEAD inside the main checkout's folder, 24 hours after a hygiene line that was shown names it. `git worktree lock <path>` keeps it (#1155).
+
+- `worktree-reap --reap --whole` removes a done worktree whose loose files lose nothing, one inside another, and one whose branch was voted away (#1073, #644, #1161).
+
+- The secret guard matches a file pattern given to `glob` and its like in Python, Ruby, Node, Perl and PHP against the protected files, and refuses one that reaches a protected file (#1160). It also judges a bare pattern in a `bash -c`, `eval` or `ssh` program beside its own quoted spelling (#1162).
+
+- An entry that `mktemp` makes in the scratch folder needs a time limit like any other (#1143).
+
+- A sub-agent whose write was refused may not make the same edit in a clone it creates afterwards (#1111).
+
+- The reasons given to `branch-reject request` are checked against the project's text rules before they are stored (#1152).
+
+- A worktree removal no longer counts a tag or ref that the same command deletes or moves as holding the worktree's commit (#1121).
+
+- `git stash push -m "$(git stash list)"` is refused; the listing inside it let it through before (#1114).
+
+- `mkplan.bash` stops when the repository around a project copy ignores that copy, where it took a number from that repository before (#1148).
+
+- The dry run of `branch-sweep --clean` says "would delete the branch …". A script that looks for the old words needs the new ones (#1093).
+
+### Fixed
+
+- The secret guard no longer takes these for a file pattern: a star in a shell comment (#1163), a quoted awk negation beside a redirection or a script (#1125), shell arithmetic (#1132), an awk program in a substitution, a search pattern after `--`, an unquoted heredoc that expands nothing, text echoed into a note, and a name a search leaves out (all #842).
+
+- The secret guard judges the quoted command of `ssh` like the same command run locally (#842), warns on a computed group in a quoted value instead of refusing (#1133), and reads a trimmed variable as the variable.
+
+- The quarantine guard refuses neither a run for an option that names a folder (#1082) nor a search of an unpacked folder because its scan stopped (#994).
+
+- The guard for write-protected paths allows git queries over a loop variable (#1026) and `gofmt` without `-w` (#1124).
+
+- The git guards allow `git checkout --detach` after another checkout (#1074), choosing a side of a conflict with line-ending attributes (#1115), the stash listing in a substitution (#1114), a search pattern with an escaped bar (#757), a text field of `gh api` that quotes a command (#735), and chained or redirected GraphQL queries (#851).
+
+- The comment guards read no comment opener inside a string (#1159). `error_hiding_blocker` allows a silenced command whose exit status is tested, a restored line (#1076), and a discarded Go value known to be no error (#335). `sed_blocker` allows a message that only names the editor (#1153).
+
+- `delete-branch` waits for a slow `git status` (#1116) and for a locked git config (#1110), and is no longer held by a background command that has ended (#1126).
+
+- A branch review that gives no verdict says why (#903), and a removal decision that cannot be used opens a new vote (#1123).
+
+- Expired scratch is removed before the cleanup counts finished worktrees, and that count stops after 20 seconds (#1142). The session's own scratch directory passes a session-id pattern (#1141).
+
+- The deployed scripts ignore an inherited `GIT_DIR`, so a plan number or a remote no longer lands in another repository (#1158).
+
+- `regenerate-docs` and `generate-docs` work in a linked worktree of a client project (#1151).
+
+- `plan_number_helper` judges each statement on its own (#1120), and two `cron-pause` commands at the same moment both stand (#1070).
+
 ## [3.82.0] - 2026-12-25
 
 _Minor release: the secret guard warns where it cannot tell what a command reads, and refuses only what it finds (#965, #1033, #1075). Ordinary text with a `*` or a `[` in it is no longer taken for a file pattern (#842). Read the cost in the release notes: a protected file reached in a way the guard cannot see is no longer stopped._
