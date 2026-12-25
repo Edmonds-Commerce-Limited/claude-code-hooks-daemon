@@ -156,6 +156,19 @@ class ClassifiesToolUnavailable(Protocol):
 
 
 @runtime_checkable
+class NamesUnavailableCause(Protocol):
+    """Optional capability: names WHY the tool could not judge a file.
+
+    For a strategy whose tool may print other lines, such as a deprecation warning, above
+    the one that stopped it (GitHub #1068).
+    """
+
+    def tool_unavailable_cause(self, output: str) -> str:
+        """The cause in an output :class:`ClassifiesToolUnavailable` recognised, on one line."""
+        ...
+
+
+@runtime_checkable
 class ClassifiesMidEditOutput(Protocol):
     """Optional capability: a strategy that can tell "half an edit" from "wrong".
 

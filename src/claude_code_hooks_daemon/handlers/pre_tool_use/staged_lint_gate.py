@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     resolve_lint_executable,
     resolve_wrapped_tool,
     session_path_from_hook_input,
+    unavailable_reason,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -489,9 +490,10 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             # commit -- the same classification lint_on_edit applies.
             logger.warning(
                 "staged_lint_gate: %s was NOT checked: %s could not analyse it, "
-                "which is not a finding about the file",
+                "which is not a finding about the file: %s",
                 file_path,
                 parts[0],
+                unavailable_reason(strategy, output),
             )
             return None
         diagnosis = output.strip() or f"exit code {result.returncode}"

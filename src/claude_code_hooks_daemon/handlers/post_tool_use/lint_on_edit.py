@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     resolve_lint_executable,
     resolve_wrapped_tool,
     session_path_from_hook_input,
+    unavailable_reason,
 )
 from claude_code_hooks_daemon.strategies.lint.edit_comparison import (
     introduced_findings,
@@ -539,7 +540,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                     # more than one cause, and telling a Go user to "install go"
                     # when go is installed sends them somewhere there is nothing
                     # to find.
-                    reason = error_output.strip().splitlines()[0] if error_output.strip() else ""
+                    reason = unavailable_reason(strategy, error_output)
                     return BlockingResult(
                         decision=Decision.ALLOW,
                         context=[

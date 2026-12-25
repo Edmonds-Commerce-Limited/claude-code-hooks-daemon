@@ -192,6 +192,15 @@ class AnsibleLintStrategy:
         errors = [line for line in lines if line.startswith(_ERROR_PREFIXES)]
         return bool(errors) and all(_VAULT_FILE_MISSING.match(line) for line in errors)
 
+    def tool_unavailable_cause(self, output: str) -> str:
+        """The missing key file, whatever warnings stand above it, and what that means."""
+        lines = _ANSI_ESCAPE.sub("", output).splitlines()
+        cause = next((line.strip() for line in lines if _VAULT_FILE_MISSING.match(line)), "")
+        return (
+            f"{cause}; no play is checked in this checkout until that file is there "
+            "(a linked worktree does not carry an untracked one)"
+        )
+
     def command_values(self, file_path: str) -> dict[str, str]:
         """The file the syntax check is pointed at (the ``{playbook}`` placeholder).
 
