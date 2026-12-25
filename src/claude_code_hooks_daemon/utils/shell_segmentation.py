@@ -847,10 +847,10 @@ _MESSAGE_BODY_PATTERN = re.compile(
 )
 
 #: What an inert message value is replaced with.
-_MESSAGE_BODY_PLACEHOLDER = "<REDACTED>"
+MESSAGE_BODY_PLACEHOLDER = "<REDACTED>"
 #: The word a caller that parses the stripped text puts in the placeholder's place, as
 #: the placeholder's angle brackets would read as a redirection.
-MESSAGE_BODY_WORD: Final[str] = _MESSAGE_BODY_PLACEHOLDER.strip("<>")
+MESSAGE_BODY_WORD: Final[str] = MESSAGE_BODY_PLACEHOLDER.strip("<>")
 
 #: Commands whose `-m`/`--message`/`-F`/`--file` argument is human-authored
 #: PROSE rather than an operand (Plan 00222); `-b`/`--body` is prose for `gh`
@@ -1492,7 +1492,7 @@ def strip_message_bodies(command: str, *, gh_bodies: bool = True) -> str:
                 return match.group(0)
         if value_can_substitute(match.group("value")):
             return match.group(0)
-        return f"{match.group('flag')}{match.group('sep')}{_MESSAGE_BODY_PLACEHOLDER}"
+        return f"{match.group('flag')}{match.group('sep')}{MESSAGE_BODY_PLACEHOLDER}"
 
     return _MESSAGE_BODY_PATTERN.sub(_blank_if_inert, command)
 

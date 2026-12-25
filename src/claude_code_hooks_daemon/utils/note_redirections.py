@@ -24,7 +24,35 @@ _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
 _DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
 #: Commands that run no file, whatever their words are.
-_HARMLESS: Final = frozenset({"cat", "cd", "date", "echo", "mkdir", "printf", "true"})
+_HARMLESS: Final = frozenset(
+    {
+        "cat",
+        "cd",
+        "date",
+        "echo",
+        "false",
+        "grep",
+        "head",
+        "ls",
+        "mkdir",
+        "printf",
+        "pwd",
+        "rm",
+        "sleep",
+        "stat",
+        "tail",
+        "test",
+        "touch",
+        "true",
+        "wc",
+    }
+)
+#: Subcommands of the same kind, where they stand right behind the command: an option between
+#: them (``git -c``) may name a program.
+_HARMLESS_BELOW: Final = {
+    "git": frozenset({"add", "commit", "diff", "log", "rm", "show", "status"}),
+    "gh": frozenset({"issue", "pr", "release"}),
+}
 #: A note given to a command as its input, at the end of it.
 _FED_NOTE: Final = re.compile(rf"(?<![<0-9])<[ \t]*(?:{_NOTE}|'{_NOTE}'|\"{_NOTE}\")\s*\Z")
 _SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
@@ -43,7 +71,7 @@ def without_note_redirections(text: str) -> str:
     """``text``, the whole command, offsets kept, with each redirection into a note blanked.
 
     So is a note a teamchat message verb posts (GitHub #740). It comes back as it is unless
-    every command in it is such a verb or one of :data:`_HARMLESS`.
+    every command in it is such a verb or runs no file (:func:`_is_harmless`).
     """
     if ">" not in text:
         return text
@@ -74,6 +102,12 @@ def _without_posted_notes(text: str) -> str:
     return text
 
 
+def _is_harmless(words: list[str]) -> bool:
+    """Whether the command that begins with ``words`` runs no file, whatever follows them."""
+    below = _HARMLESS_BELOW.get(words[0], frozenset())
+    return words[0] in _HARMLESS or (len(words) > 1 and words[1] in below)
+
+
 def _runs_no_file(text: str) -> bool:
     """Whether every command of ``text`` is known, by its first word as written, to run none."""
     if _COMPUTED.search(mask_quoted(text, keep_double=True)) is not None:
@@ -84,8 +118,8 @@ def _runs_no_file(text: str) -> bool:
         *(found.span() for found in _SEPARATOR.finditer(signs)),
         (len(text),) * 2,
     ]:
-        words = text[start:end].split(maxsplit=1)
-        if words and words[0] not in _HARMLESS and not is_message_sink_stage(text[start:end]):
+        words = text[start:end].split(maxsplit=2)
+        if words and not _is_harmless(words) and not is_message_sink_stage(text[start:end]):
             return False
         if _OTHER_SIGN.search(signs, start, end) is not None:
             return False

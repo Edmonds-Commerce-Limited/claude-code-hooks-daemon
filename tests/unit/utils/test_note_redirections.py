@@ -48,7 +48,7 @@ def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
         "echo 'a' > sub/cmakelists.txt",
         # A command that is not known to run nothing, however it is written.
         "echo 'a' > a.txt; . ./a.txt",
-        "echo 'a' > a.txt; ls",
+        "echo 'a' > a.txt; make",
         "echo 'a' > a.txt; cat a.txt | sh",
         "echo 'a' > a.txt; cat < a.txt",
         "echo 'a' > a.txt; teamchat run sh < a.txt",

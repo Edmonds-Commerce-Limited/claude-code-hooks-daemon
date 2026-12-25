@@ -85,3 +85,86 @@ def test_text_written_to_a_note_is_no_file_pattern(top_level: Path, command: str
 def test_any_other_target_or_use_is_still_judged(top_level: Path, command: str) -> None:
     decision, said = _said(command, top_level)
     assert decision is Decision.DENY, said
+
+
+_TEXT = "printf '%s\\n' '* a point' > notes.txt"
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "ls",
+        "ls -la notes.txt",
+        "touch other.txt",
+        "sleep 1",
+        "rm notes.txt",
+        "wc -l notes.txt",
+        "head -n 3 notes.txt",
+        "tail -n 3 notes.txt",
+        "grep -c point notes.txt",
+        "stat notes.txt",
+        "test -s notes.txt",
+        "pwd",
+        "git status",
+        "git status --short",
+        "git add notes.txt",
+        "git commit -F notes.txt",
+        "git diff --stat",
+        "git log -1",
+        "gh issue comment 5 --body-file notes.txt",
+        "gh pr create --title x --body-file notes.txt",
+    ],
+)
+def test_a_command_that_runs_no_file_may_stand_beside_the_note(
+    top_level: Path, beside: str
+) -> None:
+    for command in (
+        f"{_TEXT} && {beside}",
+        f"{beside}; {_TEXT}",
+        f"echo hi && {beside} && {_TEXT}",
+    ):
+        assert _said(command, top_level) == (Decision.ALLOW, ""), command
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "bash notes.txt",
+        "mv notes.txt run.sh",
+        "cp notes.txt run.sh",
+        "xargs ls < notes.txt",
+        "git",
+        "git -c alias.x='!sh notes.txt' x",
+        "git -c core.pager='sh notes.txt' log",
+        "git bisect run sh notes.txt",
+        "git grep -Osh cat -- notes.txt",
+        "git rebase -x 'sh notes.txt' main",
+        "git submodule foreach sh ../notes.txt",
+        "git add notes.txt | sh",
+        "gh alias import notes.txt",
+        "gh own-extension notes.txt",
+        "ls $(cat notes.txt)",
+        "rm -f other.txt; sh notes.txt",
+        "find . -name 'notes.txt' -exec sh {} +",
+        "git commit -F notes.txt; sh notes.txt",
+        "echo 'cat *' <REDACTED> run.sh",
+    ],
+)
+def test_a_command_that_may_run_it_keeps_the_text_judged(top_level: Path, beside: str) -> None:
+    decision, said = _said(f"{_TEXT}; {beside}", top_level)
+    assert decision is Decision.DENY, said
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf 'cat *' > .git/hooks/pre-commit && git commit -m x",
+        "printf 'cat *' > .husky/pre-commit; git commit -m x",
+        "printf '[core] pager = cat *' > .git/config && git log",
+        "printf '[core] pager = cat *' >> .gitconfig; git log",
+        "printf '* diff=x' > .gitattributes; git diff",
+    ],
+)
+def test_a_file_git_runs_or_obeys_is_no_note(top_level: Path, command: str) -> None:
+    decision, said = _said(command, top_level)
+    assert decision is Decision.DENY, said

@@ -108,6 +108,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     COMMAND_WRAPPERS,
+    MESSAGE_BODY_PLACEHOLDER,
     UnplaceableSubstitutionError,
     mask_quoted,
     peel_command_wrappers,
@@ -2189,6 +2190,9 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
     text = strip_inert_spans(command)
+    if MESSAGE_BODY_PLACEHOLDER not in command:
+        # The mask of a message or its file is no pair of redirections.
+        text = text.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
     operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
         unrunnable_text_spans(text, _quoted_spans(text))
     )
