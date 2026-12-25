@@ -1,7 +1,7 @@
 """The file patterns a program in a command hands to its own language's glob (GitHub #1160).
 
 No shell expands ``glob.glob('dem*')``, but Python does, so the pattern reaches the files that
-``cat dem*`` reaches. Only what an interpreter is given as a program is searched
+``cat dem*`` reaches. Every text but what is known to be text alone is searched
 (:func:`~claude_code_hooks_daemon.utils.program_texts.program_texts`), by spelling, for every
 language with a call of that name; escaped quotes are read as quotes.
 

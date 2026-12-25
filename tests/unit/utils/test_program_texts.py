@@ -43,6 +43,33 @@ _GIVEN_TO_AN_INTERPRETER = {
     "another host": f"ssh host 'python3 -c \"{_CODE}\"'",
     "a heredoc for a shell": f"bash <<'E'\npython3 -c '{_CODE}'\nE",
     "a script it then runs": f"cat > t.sh <<'E'\npython3 -c '{_CODE}'\nE\nbash t.sh",
+    "in brackets": f'(python3 -c "{_CODE}")',
+    "in brackets after an assignment": f"x=1; (ruby -e '{_CODE}')",
+    "a heredoc in a substitution": f"x=$(python3 - <<'E'\n{_CODE}\nE\n)",
+    "a heredoc for another host": f"ssh h python3 - <<'E'\n{_CODE}\nE",
+    "a heredoc for a container": f"docker exec -i c python3 - <<'E'\n{_CODE}\nE",
+    "a heredoc for a runner": f"uv run python - <<'E'\n{_CODE}\nE",
+    "a heredoc for an unknown wrapper": f"somewrap python3 - <<'E'\n{_CODE}\nE",
+    "printed into a file it runs": f'echo "{_CODE}" > t.py; python3 t.py',
+    "formatted into a file it runs": f"printf '%s' \"{_CODE}\" > t.py && uv run t.py",
+    "printed through tee": f'echo "{_CODE}" | tee t.py; python3 t.py',
+    "a file run as a module": f"cat > t.py <<'E'\n{_CODE}\nE\npython3 -m t",
+    "in a variable": f'P="{_CODE}"; python3 -c "$P"',
+    "in an exported variable": f'export P="{_CODE}"; python3 -c "$P"',
+    "a variable printed into it": f'P="{_CODE}"; echo "$P" | python3',
+    "in a variable, printed": f'P=$(echo "{_CODE}"); python3 -c "$P"',
+    "in its environment": f'P="{_CODE}" python3 -c "run(P)"',
+    "a group printed into it": f'{{ echo "{_CODE}"; }} | python3',
+    "a subshell printed into it": f'(echo a; echo "{_CODE}") | python3',
+    "a loop printed into it": f'for f in a; do echo "{_CODE}"; done | python3',
+    "a file that is a substitution": f'python3 <(echo "{_CODE}")',
+    "printed as its program": f'python3 -c "$(echo "{_CODE}")"',
+    "a heredoc as its program": f"python3 -c \"$(cat <<'E'\n{_CODE}\nE\n)\"",
+    "printed twice, then run": f"echo \"$(cat <<'E'\n{_CODE}\nE\n)\" | python3",
+    "run inside a message": f"git commit -m \"$(python3 -c '{_CODE}')\"",
+    "handed to a substitution": f'echo "{_CODE}" > >(python3)',
+    "git runs it": f"git bisect run python3 -c '{_CODE}'",
+    "an argument of a script": f"python3 x.py '{_CODE}'",
 }
 
 _ONLY_TEXT = {
@@ -56,7 +83,16 @@ _ONLY_TEXT = {
     "written, and another program runs": f"cat > t.py <<'E'\n{_CODE}\nE\npython3 -m mypy src",
     "written and staged": f"cat > t.py <<'E'\n# python\n{_CODE}\nE\ngit add t.py",
     "a message": f"git commit -m 'python: {_CODE}'",
-    "an argument of a script": f"python3 x.py '{_CODE}'",
+    "searched for in a substitution": f'n=$(grep -c "{_CODE}" x.py); python3 -c "print($n)"',
+    "searched for in brackets": f'(cd python && grep -n "{_CODE}" x.py)',
+    "searched for and counted": f'grep -rn "{_CODE}" python | sort | wc -l',
+    "searched for in a loop": f'for f in python/*; do grep -n "{_CODE}" "$f"; done',
+    "searched for under a time limit": f'timeout 20 rg "{_CODE}" python',
+    "a message in a heredoc": f"git commit -m \"$(cat <<'E'\npython {_CODE}\nE\n)\"",
+    "a printed message": f'gh issue comment 1 --body "$(echo "python {_CODE}")"',
+    "printed twice": f"echo \"$(cat <<'E'\npython {_CODE}\nE\n)\"",
+    "printed into notes": f'echo "python {_CODE}" >> notes.md; python3 x.py',
+    "printed, then something else is piped": f'echo "{_CODE}"; cat x.json | python3 -m json.tool',
 }
 
 
@@ -78,7 +114,8 @@ def test_a_command_that_cannot_be_read_is_a_program_as_a_whole() -> None:
 
 
 @pytest.mark.parametrize(
-    "piece", ["python3 -c 'a'; ", "bash -c 'a b'; ", "(", "$(", "'", '"', "a "]
+    "piece",
+    ["python3 -c 'a'; ", "bash -c 'a b'; ", "(", "$(", "$(a) ", "echo a > b; ", "'", '"', "a "],
 )
 def test_a_long_command_is_read_in_linear_time(piece: str) -> None:
     started = time.monotonic()

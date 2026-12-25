@@ -1,29 +1,36 @@
-"""The program texts a command gives to an interpreter (GitHub #1160).
+"""What of a command an interpreter may be given as a program (GitHub #1160).
 
-A rule for what a program does must read programs only: ``grep -n "glob('dem*')" python/`` holds
-the same words and runs none of them. A text is a program where an interpreter gets it with its
-program option (``python3 -c``, ``ruby -e``), on its input (a heredoc, ``<<<``, a pipe from
-``echo``), or as a file the command writes from a heredoc and then runs. A text another shell
-gets is read as a command of its own.
+A rule for what a program does must not read text only: ``grep -n "glob('dem*')" python/`` holds
+the same words and runs none of them. Every part of a command counts as program text except what
+is known to be text:
 
-A text is given back as written, with what follows it in its statement, so a caller searches it
-and does not parse it. A command whose substitutions cannot be placed is given back whole.
+- the words of a program that only searches or records text (``grep``, ``rg``, ``git``, ``gh``);
+- the words of ``echo`` and ``printf``, unless something may run them: another program they are
+  piped to, the words a substitution puts them in, or a file they are written to that the
+  command uses;
+- the body of a heredoc that only such readers get, on the same terms.
+
+So a wrapper or an interpreter this module does not know stays judged. A substitution is a
+command of its own, wherever it stands; what it prints is text where the words around it are
+(``git commit -m "$(cat <<'E'``). The texts are given back as written, for a caller that
+searches them. A command whose substitutions cannot be placed is given back whole.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    DATA_SINKS,
     UnplaceableSubstitutionError,
     heredoc_consumers,
     iter_shell_words,
-    resolve_shell_word,
     segment_command_word,
     split_unquoted,
     substitution_inner_spans,
@@ -33,31 +40,35 @@ logger = logging.getLogger(__name__)
 
 _STATEMENT_ENDS: Final = ("&&", "||", ";", "\n")
 _PIPE: Final = ("|",)
-#: How many shells deep a text is read (``ssh h "bash -c '…'"``).
-_DEPTH: Final = 3
+#: Stands where a substitution was cut out, with its number: one word, and no file's name.
+_CUT: Final = "\ue000{}\ue000"
+_CUT_NUMBER: Final = re.compile("\ue000([0-9]{1,9})\ue000")
 
-#: Each interpreter with the option that gives it a program.
-_PROGRAM_OPTIONS: Final = (
-    (re.compile(r"(?:python|pypy)[\d.]*"), re.compile(r"-[A-Za-z]*c")),
-    (re.compile(r"(?:ruby|perl)[\d.]*"), re.compile(r"-[A-Za-z]*[eE]")),
-    (re.compile(r"(?:node|nodejs|bun|deno)[\d.]*"), re.compile(r"eval$|--eval|--print|-[ep]+")),
-    (re.compile(r"php[\d.]*"), re.compile(r"-r")),
+_SEARCHES_OR_RECORDS: Final = frozenset(
+    {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "git", "gh"}
 )
-_SHELLS: Final = re.compile(
-    r"(?:a|ba|da|k|mk|z|fi)?sh|eval|watch|ssh|su|xargs|parallel|flock|script|tmux|screen"
+#: The ways ``git`` runs a command it is given.
+_GIT_RUNS: Final = re.compile(r"\b(?:bisect|foreach|filter-branch)\b|--exec|\balias\.")
+_PRINTS: Final = frozenset({"echo", "printf"})
+#: Commands that run neither their input nor a file they are given.
+_RUNS_NOTHING: Final = (
+    DATA_SINKS
+    | _SEARCHES_OR_RECORDS
+    | _PRINTS
+    | {"ls", "rm", "chmod", "touch", "mkdir", "cd", "stat", "file", "black", "ruff", "mypy"}
 )
-_READS_TEXT: Final = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "git", "gh"})
-_PRINTS_TEXT: Final = frozenset({"echo", "printf"})
-_INPUT_STRING: Final = "<<<"
+_HANDED_ON: Final = ">("
+#: The first stage of a pipeline that ends a group, whose earlier statements print into it too.
+_GROUP_END: Final = re.compile(r"\A\s*(?:done|fi|esac)\b|[)}]\s*\Z")
 _WRITTEN_FILE: Final = re.compile(r"(?:>>?|\btee(?:[ \t]+-a)?)[ \t]*(?P<file>[^\s;|&<>()]+)")
-_QUOTES: Final = str.maketrans("", "", "'\"")
+_PUNCTUATION: Final = "(){}'\""
 
 
 def program_texts(command: str) -> list[str]:
-    """Each text of ``command`` some interpreter runs as a program."""
+    """Each text of ``command`` that is not known to be text alone."""
     texts = [command]
     try:
-        texts = list(dict.fromkeys(_programs(command, _DEPTH)))
+        texts = list(_Reader(command).texts())
     except UnplaceableSubstitutionError as exc:
         log_and_continue(
             logger,
@@ -68,97 +79,128 @@ def program_texts(command: str) -> list[str]:
     return texts
 
 
-def _base(word: str) -> str:
-    return word.translate(_QUOTES).rsplit("/", 1)[-1]
+def _names(word: str) -> set[str]:
+    """The base name of ``word`` without its quotes, and that name without its ending."""
+    base = word.strip(_PUNCTUATION).rsplit("/", 1)[-1].strip(_PUNCTUATION)
+    return {base, base.rpartition(".")[0] or base} - {""}
 
 
-def _program_option(name: str) -> re.Pattern[str] | None:
-    """The program option of the interpreter ``name``, or ``None`` for another command."""
-    for interpreter, option in _PROGRAM_OPTIONS:
-        if interpreter.fullmatch(name):
-            return option
-    return None
+def _read_as_text(stages: list[str]) -> bool:
+    """Whether every one of the ``stages`` something is piped to only reads it."""
+    return all(segment_command_word(stage) in _RUNS_NOTHING for stage in stages)
 
 
-def _programs(command: str, depth: int) -> Iterator[str]:
-    if depth == 0:
-        return
-    heredocs = scan_heredocs(command).heredocs
-    pieces: list[str] = []
-    index = 0
-    for heredoc in heredocs:
-        pieces.append(command[index : heredoc.body_start])
-        index = max(index, heredoc.closer_end)
-    outer = "".join([*pieces, command[index:]])
-    texts = [outer, *(outer[start:end] for start, end in substitution_inner_spans(outer))]
-    pipelines = [
-        split_unquoted(statement, _PIPE)
-        for text in texts
-        for statement in split_unquoted(text, _STATEMENT_ENDS)
-    ]
-    for stages in pipelines:
-        yield from _in_pipeline(stages, depth)
-    if not heredocs:
-        return
-    run_files = _run_files(pipelines)
-    for heredoc, consumers in zip(heredocs, heredoc_consumers(command, heredocs), strict=True):
-        line_start = command.rfind("\n", 0, heredoc.operator.start) + 1
-        opening = command[line_start : heredoc.body_start]
-        written = {_base(match["file"]) for match in _WRITTEN_FILE.finditer(opening)}
-        names = [name for name in consumers if name is not None]
-        body = command[heredoc.body_start : heredoc.closer_start]
-        if any(_program_option(name) for name in names) or written & run_files:
-            yield body
-        if any(_SHELLS.fullmatch(name) for name in names) or written & run_files:
-            yield from _programs(body, depth - 1)
+def _written_files(text: str) -> set[str]:
+    return set().union(*(_names(match["file"]) for match in _WRITTEN_FILE.finditer(text)))
 
 
-def _in_pipeline(stages: list[str], depth: int) -> Iterator[str]:
-    """The programs in one pipeline's own words."""
-    printed: list[str] = []
-    for stage in stages:
+@dataclass
+class _Open:
+    """A command text being cut free of the substitutions in it: what is left up to ``index``."""
+
+    index: int
+    end: int
+    pieces: list[str] = field(default_factory=list)
+
+
+class _Reader:
+    """The pipelines of one command, and which of its files and prints something may run."""
+
+    def __init__(self, command: str) -> None:
+        self._command = command
+        self._heredocs = scan_heredocs(command).heredocs
+        pieces: list[str] = []
+        #: Where each heredoc's operator stands once the bodies are cut out.
+        self._operators: list[int] = []
+        index = cut = 0
+        for heredoc in self._heredocs:
+            self._operators.append(heredoc.operator.start - cut)
+            if heredoc.body_start < index:
+                continue
+            pieces.append(command[index : heredoc.body_start])
+            cut += heredoc.closer_end - heredoc.body_start
+            index = heredoc.closer_end
+        outer = "".join([*pieces, command[index:]])
+        #: The substitutions, each after the one around it, numbered from 1; 0 is the command.
+        self._inner = sorted(substitution_inner_spans(outer), key=lambda span: (span[0], -span[1]))
+        #: Each pipeline as its stages, and the number of the text it stands in.
+        self._pipelines = [
+            (split_unquoted(statement, _PIPE), number)
+            for number, text in enumerate(self._commands(outer))
+            for statement in split_unquoted(text, _STATEMENT_ENDS)
+        ]
+        self._used: set[str] = set()
+        #: Whether what a group or a redirection of the whole shell prints may be run.
+        self._output_may_run = _HANDED_ON in outer
+        for stages, _number in self._pipelines:
+            if _GROUP_END.search(stages[0]) and not _read_as_text(stages[1:]):
+                self._output_may_run = True
+            for stage in stages:
+                if segment_command_word(stage) in _RUNS_NOTHING:
+                    continue
+                for word in iter_shell_words(stage):
+                    self._used |= _names(word or "")
+        #: The numbers of the texts whose output nothing runs.
+        self._prints_text = {0}
+        for stages, number in self._pipelines:
+            for stage in stages:
+                if self._holds_text(stage, stages, number):
+                    self._prints_text.update(int(cut[1]) for cut in _CUT_NUMBER.finditer(stage))
+
+    def _commands(self, outer: str) -> Iterator[str]:
+        """The command with its substitutions cut out, then each of them the same way."""
+        whole = _Open(0, len(outer))
+        read: list[_Open] = [whole]
+        around: list[_Open] = [whole]
+        for start, end in self._inner:
+            while end > around[-1].end:
+                around.pop()
+            outside = around[-1]
+            outside.pieces += [outer[outside.index : start], _CUT.format(len(read))]
+            outside.index = end
+            inside = _Open(start, end)
+            read.append(inside)
+            around.append(inside)
+        for text in read:
+            yield "".join([*text.pieces, outer[text.index : text.end]])
+
+    def _holds_text(self, stage: str, stages: list[str], number: int) -> bool:
+        """Whether the words of ``stage``, which stands in the text of that number, are only text."""
         head = segment_command_word(stage)
-        if head in _READS_TEXT:
-            continue
-        if head in _PRINTS_TEXT:
-            printed.append(stage)
-            continue
-        words = [word for word in iter_shell_words(stage) if word is not None]
-        bases = [_base(word) for word in words]
-        for position, name in enumerate(bases):
-            option = _program_option(name)
-            if option is not None:
-                yield from printed
-                given = _after_option(words[position + 1 :], option)
-                if given:
-                    yield given
-                break
-        if any(_SHELLS.fullmatch(name) for name in bases):
-            given_to_print = (word for text in printed for word in iter_shell_words(text))
-            for word in (*words, *given_to_print):
-                inner = None if word is None else resolve_shell_word(word)
-                if inner is not None and any(char.isspace() for char in inner):
-                    yield from _programs(inner, depth - 1)
+        if head in _SEARCHES_OR_RECORDS:
+            return _GIT_RUNS.search(stage) is None
+        return (
+            head in _PRINTS
+            and number in self._prints_text
+            and not self._output_may_run
+            and _read_as_text(stages[1:])
+            and self._used.isdisjoint(_written_files(" | ".join(stages)))
+        )
 
-
-def _after_option(words: list[str], option: re.Pattern[str]) -> str:
-    """The words from the program option or an input string on, or nothing."""
-    for index, word in enumerate(words):
-        if option.match(word) or word.startswith(_INPUT_STRING):
-            return " ".join(words[index:])
-    return ""
-
-
-def _run_files(pipelines: Iterable[list[str]]) -> frozenset[str]:
-    """The base name of each file an interpreter or a shell is given, or that is itself run."""
-    found: set[str] = set()
-    for stage in (stage for stages in pipelines for stage in stages):
-        words = [_base(word) for word in iter_shell_words(stage) if word is not None]
-        head = segment_command_word(stage)
-        if head is not None:
-            found.add(head)
-        if head not in _READS_TEXT and any(
-            _program_option(name) or _SHELLS.fullmatch(name) for name in words
+    def texts(self) -> Iterator[str]:
+        for stages, number in self._pipelines:
+            yield from (stage for stage in stages if not self._holds_text(stage, stages, number))
+        if not self._heredocs:
+            return
+        consumers = heredoc_consumers(self._command, self._heredocs)
+        for heredoc, operator, words in zip(
+            self._heredocs, self._operators, consumers, strict=True
         ):
-            found.update(words)
-    return frozenset(found)
+            if not self._is_text(heredoc, operator, words):
+                yield self._command[heredoc.body_start : heredoc.closer_start]
+
+    def _is_text(self, heredoc: Heredoc, operator: int, consumers: tuple[str | None, ...]) -> bool:
+        """Whether only readers of text get the heredoc, and no file it is written to is used."""
+        line_start = self._command.rfind("\n", 0, heredoc.operator.start) + 1
+        opening = self._command[line_start : heredoc.body_start]
+        return (
+            all(word in _RUNS_NOTHING for word in consumers)
+            and not self._output_may_run
+            and self._number_at(operator) in self._prints_text
+            and self._used.isdisjoint(_written_files(opening))
+        )
+
+    def _number_at(self, offset: int) -> int:
+        """The number of the innermost text that holds ``offset``."""
+        numbered = enumerate(self._inner, start=1)
+        return max((n for n, (start, end) in numbered if start <= offset < end), default=0)
