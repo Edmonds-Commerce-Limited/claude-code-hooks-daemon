@@ -35,6 +35,7 @@ last two part of this ONE guard rather than a sibling):
 """
 
 import logging
+import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -292,6 +293,10 @@ _DIFF_HUNK_PREFIX: Final[str] = "@@"
 # commit, the working tree against HEAD for `git commit -a`.
 _INDEX_TARGET: Final[str] = "--cached"
 _WORKING_TREE_TARGET: Final[str] = "HEAD"
+# The words `rev-list --parents` prints for a commit that has one parent.
+_COMMIT_AND_ONE_PARENT: Final[int] = 2
+# What an amending commit keeps of the commit it replaces: that commit against its parent.
+_REPLACED_COMMIT_TARGET: Final[str] = "replaced"
 _DIFF_HEADER_PREFIX: Final[str] = "diff --git "
 _DIFF_ADDED_PREFIX: Final[str] = "+"
 _DIFF_FILE_HEADER_PREFIX: Final[str] = "+++ "
@@ -488,7 +493,9 @@ class _ScanPass(NamedTuple):
     directory. ``skip`` leaves out paths another pass answers for: under
     ``--include`` the index pass must not read a named path's staged content,
     which the commit replaces with the working tree's. ``env`` points git at the
-    index a same-command ``git add`` leaves (ledger 00474 N246).
+    index a same-command ``git add`` leaves (ledger 00474 N246). ``base`` is the
+    tree the commit is compared with: HEAD, or for an amending commit the parent
+    of the commit it replaces (#1089).
     """
 
     target: str
@@ -496,6 +503,33 @@ class _ScanPass(NamedTuple):
     directory: Path | None = None
     skip: frozenset[str] = frozenset()
     env: Mapping[str, str] | None = None
+    base: str | None = None
+
+    def diff_target(self) -> tuple[str, ...]:
+        """The ``git diff`` words that ask for this pass."""
+        if self.base is None:
+            return (self.target,)
+        if self.target == _INDEX_TARGET:
+            return (_INDEX_TARGET, self.base)
+        if self.target == _REPLACED_COMMIT_TARGET:
+            return (self.base, _WORKING_TREE_TARGET)
+        return (self.base,)
+
+
+def _amended_base(repo_root: Path) -> str | None:
+    """The tree an amended commit of ``repo_root`` adds to; None to compare with HEAD.
+
+    HEAD's parent, or the empty tree when HEAD is the first commit. A merge is compared
+    with HEAD: against one parent it would show everything the other one brought.
+    """
+    line = run_git(repo_root, "rev-list", "--parents", "-n", "1", "HEAD")
+    commits = line.stdout.split() if line.returncode == 0 else []
+    if len(commits) == _COMMIT_AND_ONE_PARENT:
+        return commits[1]
+    if len(commits) != 1:
+        return None
+    empty = run_git(repo_root, "hash-object", "-t", "tree", os.devnull)
+    return (empty.stdout.strip() or None) if empty.returncode == 0 else None
 
 
 class _Haystack(NamedTuple):
@@ -1389,7 +1423,15 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         haystacks: list[_Haystack] = []
         with simulated_staging(reading, directory, repo_root) as env:
             facts = commit_facts(reading, repo_root, directory, index_env=env)
-            for scan in self._recorded_passes(commits_all, reading.form, facts):
+            passes = self._recorded_passes(commits_all, reading.form, facts)
+            base = _amended_base(repo_root) if reading.form.amend else None
+            if base is not None:
+                passes = [scan._replace(base=base) for scan in passes]
+                if all(scan.target == _WORKING_TREE_TARGET and scan.pathspecs for scan in passes):
+                    # The paths it does not name stay as the replaced commit has them.
+                    named = facts.named_paths() or frozenset()
+                    passes.append(_ScanPass(target=_REPLACED_COMMIT_TARGET, skip=named, base=base))
+            for scan in passes:
                 haystacks.extend(
                     self._scan_staged_paths(
                         repo_root, scan, self._select_staged_paths(repo_root, scan)
@@ -1516,7 +1558,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             *_DIFF_FLAGS,
             f"--diff-filter={_DIFF_FILTER}",
             NO_RELATIVE,
-            scan.target,
+            *scan.diff_target(),
             *pathspec_args,
             env=scan.env,
         )
@@ -1618,7 +1660,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 *_DIFF_FLAGS,
                 f"--diff-filter={_DIFF_FILTER}",
                 NO_RELATIVE,
-                scan.target,
+                *scan.diff_target(),
             ]
             if chunk:
                 args += [_END_OF_OPTIONS, *chunk]

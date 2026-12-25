@@ -566,6 +566,8 @@ _INCLUDE_MIN_PREFIX: Final[int] = len("inc")
 _INCLUDE_SHORT_LETTER: Final[str] = "i"
 _PATHSPEC_FILE_LONG_NAME: Final[str] = "pathspec-from-file"
 _PATHSPEC_FILE_MIN_PREFIX: Final[int] = len("pathspec-fr")
+_AMEND_LONG_NAME: Final[str] = "amend"
+_AMEND_MIN_PREFIX: Final[int] = len("am")
 
 
 @dataclass(frozen=True)
@@ -582,11 +584,14 @@ class CommitForm:
 
     ``pathspec_from_file`` means the named paths are in a file the command line
     does not carry, so the recorded tree cannot be stated from it.
+
+    ``amend`` means the commit replaces HEAD, so its parent is HEAD's (#1089).
     """
 
     pathspecs: tuple[str, ...] = ()
     include: bool = False
     pathspec_from_file: bool = False
+    amend: bool = False
 
 
 def _long_option_is(option: str, name: str, minimum_prefix: int) -> bool:
@@ -629,12 +634,20 @@ def commit_includes_index(options: list[str]) -> bool:
 
 def _names_a_pathspec_file(options: list[str]) -> bool:
     """Whether an option before ``--`` is ``--pathspec-from-file``."""
+    return _has_long_option(options, _PATHSPEC_FILE_LONG_NAME, _PATHSPEC_FILE_MIN_PREFIX)
+
+
+def _amends(options: list[str]) -> bool:
+    """Whether an option before ``--`` is ``--amend``."""
+    return _has_long_option(options, _AMEND_LONG_NAME, _AMEND_MIN_PREFIX)
+
+
+def _has_long_option(options: list[str], name: str, minimum_prefix: int) -> bool:
+    """Whether a word before ``--`` spells the long option ``name``."""
     for option in options:
         if option == _PATHSPEC_SEPARATOR:
             return False
-        if option.startswith(_LONG_PREFIX) and _long_option_is(
-            option, _PATHSPEC_FILE_LONG_NAME, _PATHSPEC_FILE_MIN_PREFIX
-        ):
+        if option.startswith(_LONG_PREFIX) and _long_option_is(option, name, minimum_prefix):
             return True
     return False
 
@@ -654,6 +667,7 @@ def extract_commit_form(command: str) -> CommitForm:
         pathspecs=tuple(commit_pathspecs(options)),
         include=commit_includes_index(options),
         pathspec_from_file=_names_a_pathspec_file(options),
+        amend=_amends(options),
     )
 
 
@@ -793,6 +807,7 @@ def _form_of(run: GitInvocation) -> CommitForm:
         pathspecs=tuple(commit_pathspecs(options)),
         include=commit_includes_index(options),
         pathspec_from_file=_names_a_pathspec_file(options),
+        amend=_amends(options),
     )
 
 
@@ -823,6 +838,7 @@ def _combined_form(runs: Sequence[CommitRun]) -> CommitForm:
     return CommitForm(
         pathspecs=tuple(pathspecs),
         pathspec_from_file=any(run.form.pathspec_from_file for run in runs),
+        amend=any(run.form.amend for run in runs),
     )
 
 
