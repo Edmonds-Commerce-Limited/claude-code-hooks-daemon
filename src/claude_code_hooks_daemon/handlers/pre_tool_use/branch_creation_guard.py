@@ -270,6 +270,8 @@ def _is_value_of(operand: str, previous: str, options: frozenset[str]) -> bool:
     return any(operand.startswith(f"{option}=") for option in options if option.startswith("--"))
 
 
+#: How many (session, repository) pairs are remembered before the memory starts afresh.
+_MAX_FOREIGN_TOLD = 256
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
 _READ_ONLY_ROUTE = (
     "A dispatch with no worktree isolation still passes when the agent cannot write: "
@@ -299,6 +301,10 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._created: list[tuple[Path, str]] = []
         #: The (directory, name, proof) rescues the current call admitted, to be recorded.
         self._rescued: list[tuple[Path, str, RescueProof]] = []
+        #: The directories of other repositories the current call makes a branch in.
+        self._foreign: list[Path] = []
+        #: The (session, repository) pairs already told that no cap applies there.
+        self._foreign_told: set[tuple[str, str]] = set()
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
@@ -530,6 +536,26 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         theirs = self._common_dir(directory)
         return ours is not None and theirs is not None and theirs != ours
 
+    def _foreign_advisories(self, hook_input: dict[str, Any]) -> list[str]:
+        """What a session is told once about each other repository it makes a branch in (#1112)."""
+        session = str(hook_input.get(HookInputField.SESSION_ID) or "")
+        lines: list[str] = []
+        for directory in self._foreign:
+            told = (session, str(self._common_dir(directory)))
+            if told in self._foreign_told:
+                continue
+            if len(self._foreign_told) >= _MAX_FOREIGN_TOLD:
+                self._foreign_told.clear()
+            self._foreign_told.add(told)
+            root = self._project_root()
+            shown = directory.relative_to(root) if directory.is_relative_to(root) else directory
+            lines.append(
+                f"`{shown}` is another repository: its branches are not counted here, and this "
+                "project's branch caps do not apply there. Keep to that repository's own rules, "
+                "and finish or remove what you create in it."
+            )
+        return lines
+
     def _pool_cwd(self, hook_input: dict[str, Any]) -> Path:
         """The directory whose pools new work is counted against: the project's own.
 
@@ -561,6 +587,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         for creation in created_branches(command):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
+                self._foreign.append(directory)
                 continue
             if self._is_authorised_release(creation.name):
                 continue
@@ -744,6 +771,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.DENY, reason=reason)
         self._created = []
         self._rescued = []
+        self._foreign = []
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
@@ -767,6 +795,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         if failure is not None:
             reason = "\n".join([self._formatter.headline(self._rule), "", failure])
             return GatingResult(decision=Decision.DENY, reason=reason)
+        lines += self._foreign_advisories(hook_input)
         return GatingResult(decision=Decision.ALLOW, context=list(dict.fromkeys([*lines, *advice])))
 
     def get_claude_md(self) -> str | None:
@@ -799,7 +828,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to merge its work or file it for the no-value vote "
             f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested. Starting new work is refused by the OPEN pool alone, at the same count "
+            "nested; a branch made in another repository inside the project (a submodule, a "
+            "clone) is not counted, and that is said once a session. Starting new work is refused by the OPEN pool alone, at the same count "
             "as a branch creation (block mode: `branches.wip.cap` plus `wip.creation_grace`): "
             "any Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`). The "
             "parked and merged pools, dormancy and the ledger refuse a branch creation only. "
