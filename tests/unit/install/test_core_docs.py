@@ -257,3 +257,32 @@ class TestTheSeedContent:
     @pytest.mark.parametrize("name", CORE_DOC_NAMES)
     def test_it_invites_project_content(self, name: str) -> None:
         assert "Project-specific" in override_seed_content(name)
+
+
+class TestCopiesLeftAtTheDefaultPlaceAreNamed:
+    """GitHub #892: ``workflow_docs`` moved, and nothing refreshes the copies it left behind."""
+
+    def test_a_copy_left_behind_is_reported_and_kept(self, tmp_path: Path) -> None:
+        deploy_core_docs(tmp_path)
+        left = tmp_path / "CLAUDE" / "core" / "Worktree.core.md"
+        left.write_text("an old release\n")
+
+        result = deploy_core_docs(tmp_path, "docs/agent")
+
+        said = [line for line in result.messages if "CLAUDE/core/Worktree.core.md" in line]
+        assert len(said) == 1
+        assert "docs/agent/core/Worktree.core.md" in said[0]
+        assert "remove" in said[0]
+        assert left.read_text() == "an old release\n", "the project removes a tracked file, not us"
+
+    def test_nothing_is_said_when_no_copy_was_left(self, tmp_path: Path) -> None:
+        result = deploy_core_docs(tmp_path, "docs/agent")
+        assert not [line for line in result.messages if "CLAUDE/core/" in line]
+
+    @pytest.mark.parametrize("docs_dir", ["CLAUDE", "CLAUDE/", "./CLAUDE"])
+    def test_the_default_place_is_never_its_own_leftover(
+        self, tmp_path: Path, docs_dir: str
+    ) -> None:
+        deploy_core_docs(tmp_path)
+        result = deploy_core_docs(tmp_path, docs_dir)
+        assert not [line for line in result.messages if "left behind" in line]

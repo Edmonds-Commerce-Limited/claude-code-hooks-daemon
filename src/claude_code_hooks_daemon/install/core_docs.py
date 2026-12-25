@@ -339,8 +339,27 @@ def deploy_core_docs(
             (override_filenames or {}).get(name, f"{name}.md"),
             result,
         )
+        _report_left_behind(project_root, name, docs_dir, result)
 
     return result
+
+
+def _report_left_behind(
+    project_root: Path, name: str, docs_dir: str, result: CoreDocsResult
+) -> None:
+    """Name a core document at the default place when the project deploys to another one.
+
+    No deploy refreshes it any more, so it goes stale and says so nowhere (GitHub #892).
+    It is a tracked file of the project, so it is named here and removed by the project.
+    """
+    if PurePosixPath(docs_dir) == PurePosixPath(PROJECT_DOCS_DIR):
+        return
+    left = f"{CORE_DOCS_DIR}/{name}{CORE_SUFFIX}"
+    if (project_root / left).is_file():
+        result.messages.append(
+            f"{left} is left behind by an earlier deploy and is not refreshed: remove it, and "
+            f"point any document that names it at {docs_dir}/{_CORE_DIR_BASENAME}/{name}{CORE_SUFFIX}"
+        )
 
 
 def deploy_core_docs_if_enabled(project_root: Path, config_path: Path) -> CoreDocsResult:
