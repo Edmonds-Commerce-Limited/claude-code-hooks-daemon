@@ -57,6 +57,8 @@ _SCALING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"add", "remove"})
 #: killed mid-write orphans ``index.lock``, and a fetch or push on a loaded host
 #: is not a hang.
 _SCALING_SINGLE_VERBS: Final[frozenset[str]] = frozenset({"commit", "fetch", "push"})
+#: Git's global options whose value is the next word.
+_OPTIONS_WITH_A_VALUE: Final[frozenset[str]] = frozenset({"-C", "-c"})
 _SCALER: Final[str] = "scaled_timeout"
 #: The one-line wrappers over ``scaled_timeout``: name -> the file (relative to
 #: the scan root) that defines it. A call is trusted only in that file or in a
@@ -146,10 +148,18 @@ def _names_scaling_verb(function: ast.FunctionDef | ast.AsyncFunctionDef) -> boo
 
 
 def _carries_single_verb(call: ast.Call) -> bool:
-    """Whether this one git runner call is itself a commit, fetch or push."""
-    return any(
-        isinstance(arg, ast.Constant) and arg.value in _SCALING_SINGLE_VERBS for arg in call.args
-    )
+    """Whether this one git runner call is itself a commit, fetch or push.
+
+    The verb is the first literal word that is no global option or its value: in
+    ``cat-file commit HEAD`` the second word names a kind of object.
+    """
+    is_value = False
+    for arg in call.args:
+        word = arg.value if isinstance(arg, ast.Constant) else None
+        if isinstance(word, str) and not is_value and not word.startswith("-"):
+            return word in _SCALING_SINGLE_VERBS
+        is_value = word in _OPTIONS_WITH_A_VALUE
+    return False
 
 
 def _runner_name(call: ast.Call) -> str | None:
