@@ -86,6 +86,8 @@ def test_a_search_that_does_not_is_refused_in_every_shape(judge, flags, tail) ->
     [
         f"git --literal-pathspecs grep word -- . ':!{_GLOB}'",
         f"GIT_LITERAL_PATHSPECS=1 git grep word -- . ':!{_GLOB}'",
+        f"export GIT_LITERAL_PATHSPECS=1; git grep word -- . ':!{_GLOB}'",
+        f"export A=1 GIT_GLOB_PATHSPECS=1 && git grep word -- . ':!{_GLOB}'",
         f"grep -r word . ':!{_GLOB}'",
         f"git grep word -- ':!{_GLOB}'; cat reports/{_GLOB}",
         f"git grep word -- ':!{_GLOB}' && git grep word",
@@ -106,3 +108,25 @@ def test_the_exclusion_counts_from_where_git_runs(judge, tmp_path: Path) -> None
 @pytest.mark.parametrize("verb", ["diff", "log -p", "show HEAD"])
 def test_an_exclusion_is_no_mention_for_the_other_git_commands(judge, verb) -> None:
     assert judge(f"git {verb} -- . ':!{_GLOB}'") == judge(f"git {verb} -- .")
+
+
+@pytest.mark.parametrize("tail", _TAILS)
+@pytest.mark.parametrize("flags", _FLAGS)
+def test_git_takes_the_exclusion_without_the_separator(judge, flags, tail) -> None:
+    """With no ``--`` git reads a word with a wildcard, or one that exists, as a pathspec."""
+    found = {spec: judge(f"git grep {flags} word {spec}{tail}") for spec in _EXCLUDING}
+    assert set(found.values()) == {"allow"}, found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git grep word 'reports/{_GLOB}' ':!src'",
+        f"git grep -f ':!{_GLOB}' src",
+        f"git grep -lf ':!{_GLOB}' src",
+        f"git show ':!{_GLOB}'",
+        "git grep word ':!src'",
+    ],
+)
+def test_without_the_separator_only_a_pathspec_of_a_search_counts(judge, command) -> None:
+    assert judge(command) == "deny"

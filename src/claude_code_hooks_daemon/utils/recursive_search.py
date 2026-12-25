@@ -2434,7 +2434,10 @@ def _command_reads(
                 base,
                 piped_in=piped_in,
                 relocating_env=relocating_env,
-                redefined=git_pathspec.pathspecs_are_redefined((*assigned, *words)),
+                # An `export` earlier in the command counts, wherever it stands.
+                redefined=git_pathspec.pathspecs_are_redefined(
+                    (*assigned, *words, *tracker.command.split())
+                ),
             )
 
 

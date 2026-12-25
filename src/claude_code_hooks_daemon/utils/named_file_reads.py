@@ -167,11 +167,22 @@ def _without_bodies(words: tuple[str, ...], bodies: Sequence[str]) -> tuple[str,
     return tuple(kept)
 
 
+_GREP: Final[str] = "grep"
+_PATTERN_FILE_OPTION: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*f|--fi")
+
+
 def _without_exclusions(words: tuple[str, ...]) -> tuple[str, ...]:
-    """A git command's ``words`` less the pathspecs behind ``--`` that leave files out."""
-    if _OPTIONS_END not in words:
+    """A git command's ``words`` less the pathspecs that leave files out.
+
+    They stand behind ``--``. ``git grep`` takes them without it as well, unless an option
+    reads its patterns from a file: that word names the file.
+    """
+    if _OPTIONS_END in words:
+        end = words.index(_OPTIONS_END) + 1
+    elif _GREP in words and not any(_PATTERN_FILE_OPTION.match(word) for word in words):
+        end = words.index(_GREP) + 1
+    else:
         return words
-    end = words.index(_OPTIONS_END) + 1
     named = (word for word in words[end:] if not is_exclusion(resolve_shell_word(word) or word))
     return (*words[:end], *named)
 
