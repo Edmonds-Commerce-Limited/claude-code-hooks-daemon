@@ -453,6 +453,7 @@ class Timeout:
     # hang the suite.
     TEST_PRIVILEGED_SETUP = 10
     VALIDATION_CHECK = 5  # 5 seconds (installation validation subprocess)
+    INSTALL_IMPORT_CHECK = 60  # 60 seconds (first import from a fresh venv, slow under load)
     VERSION_CHECK = 5  # 5 seconds (git ls-remote for version check)
     # 10 seconds (`ps -eo ...` for the background harvester). A local process
     # table read returns in milliseconds; the ceiling exists so a wedged `ps` on

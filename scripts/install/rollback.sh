@@ -95,6 +95,19 @@ get_snapshot_dir() {
 }
 
 #
+# _list_hook_scripts() - Print the scripts of a hooks folder, each followed by a NUL
+#
+# The last item is "listed", printed only when find could read everything: a loop reads
+# the list to its end either way, and would take a part of it for all.
+#
+# Args:
+#   $1 - hooks_dir: Path of the folder
+#
+_list_hook_scripts() {
+    find "$1" -maxdepth 1 \( -type f -o -type l \) -print0 && printf 'listed\0'
+}
+
+#
 # _drop_incomplete_snapshot() - Remove a snapshot that could not be completed
 #
 # What is left of it would look like a state to return to.
@@ -262,10 +275,16 @@ EOF
 
     # Backup hook scripts
     if [ -d "$project_root/.claude/hooks" ]; then
-        local hook_file
+        local hook_file listed=no
         while IFS= read -r -d '' hook_file; do
+            if [ "$hook_file" = "listed" ]; then listed=yes; break; fi
             backup_file "$hook_file" "hooks/$(basename "$hook_file")" || return 1
-        done < <(find "$project_root/.claude/hooks" -maxdepth 1 \( -type f -o -type l \) -print0)
+        done < <(_list_hook_scripts "$project_root/.claude/hooks")
+        if [ "$listed" != "yes" ]; then
+            print_error "Could not list the hook scripts in $project_root/.claude/hooks"
+            _drop_incomplete_snapshot "$snapshot_dir"
+            return 1
+        fi
     fi
 
     # Backup root .gitignore (extract daemon-specific entries).
@@ -388,8 +407,9 @@ restore_state_snapshot() {
 
     # Restore hook scripts
     if [ -d "$snapshot_dir/files/hooks" ]; then
-        local hook_file
+        local hook_file listed=no
         while IFS= read -r -d '' hook_file; do
+            if [ "$hook_file" = "listed" ]; then listed=yes; break; fi
             local hook_name
             hook_name=$(basename "$hook_file")
             if ! restore_file_whole "$hook_file" "$project_root/.claude/hooks/$hook_name"; then
@@ -397,7 +417,11 @@ restore_state_snapshot() {
                 return 1
             fi
             print_verbose "Restored: hooks/$hook_name"
-        done < <(find "$snapshot_dir/files/hooks" -maxdepth 1 \( -type f -o -type l \) -print0)
+        done < <(_list_hook_scripts "$snapshot_dir/files/hooks")
+        if [ "$listed" != "yes" ]; then
+            print_error "Could not list the hook scripts in $snapshot_dir/files/hooks"
+            return 1
+        fi
     fi
 
     print_success "State restored from snapshot: $snapshot_id"

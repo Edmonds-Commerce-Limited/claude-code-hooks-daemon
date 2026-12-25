@@ -189,6 +189,34 @@ def test_hook_scripts_below_a_name_with_a_space_are_saved_and_put_back(tmp_path:
     assert hook.read_text(encoding="utf-8") == "old\n"
 
 
+_HALF_LISTED = """find() {
+    case "$1" in
+        */hooks) command find "$@"; echo 'Permission denied' >&2; return 1 ;;
+        *) command find "$@" ;;
+    esac
+}"""
+
+
+@pytest.mark.parametrize("step", ["create", "restore"])
+def test_hook_scripts_that_cannot_be_listed_are_not_taken_for_all(
+    tmp_path: Path, step: str
+) -> None:
+    project, daemon = _worktree_daemon(tmp_path)
+    hook = project / ".claude" / "hooks" / "pre-tool-use"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("old\n", encoding="utf-8")
+    call = f"create_state_snapshot '{project}' '{daemon}' normal"
+    if step == "restore":
+        call = f"restore_state_snapshot '{project}' '{daemon}' {_saved(project, daemon)} normal"
+
+    result = _bash(f"{_HALF_LISTED}\nif ! {call}; then exit 7; fi", project)
+
+    assert result.returncode == 7, result.stdout + result.stderr
+    assert "Could not list the hook scripts" in result.stdout + result.stderr
+    if step == "create":
+        assert list((daemon / "untracked" / "upgrade-snapshots").iterdir()) == []
+
+
 @pytest.mark.parametrize("name", ["hooks-daemon.yaml", "settings.json"])
 def test_a_config_that_cannot_be_put_back_is_reported(tmp_path: Path, name: str) -> None:
     project, daemon = _worktree_daemon(tmp_path)

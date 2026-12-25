@@ -625,7 +625,7 @@ class ClientInstallValidator:
                 [str(venv_python), "-c", "import claude_code_hooks_daemon; print('OK')"],
                 capture_output=True,
                 text=True,
-                timeout=Timeout.VALIDATION_CHECK,
+                timeout=Timeout.INSTALL_IMPORT_CHECK,
                 check=False,
             )
 
@@ -639,7 +639,9 @@ class ClientInstallValidator:
                 )
 
         except subprocess.TimeoutExpired:
-            errors.append("Import verification timed out after 5 seconds")
+            errors.append(
+                f"Import verification timed out after {Timeout.INSTALL_IMPORT_CHECK} seconds"
+            )
         except Exception as e:
             errors.append(f"Failed to verify daemon can import: {e}")
 

@@ -186,7 +186,7 @@ try:
     print('OK')
 except ImportError as e:
     print(f'IMPORT_ERROR: {e}')
-" "$daemon_dir" 2>&1)
+" "$daemon_dir" 2>&1) || import_test="${import_test:-Python ended without a message}"
 
         if [[ "$import_test" == "OK" ]]; then
             print_verbose "Daemon package imports successfully"

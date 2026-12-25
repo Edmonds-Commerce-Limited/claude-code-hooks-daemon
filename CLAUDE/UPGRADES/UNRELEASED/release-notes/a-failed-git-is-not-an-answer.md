@@ -12,8 +12,8 @@ The upgrade scripts follow the same rule:
 
 - An upgrade stops, and changes nothing, when `.claude/hooks-daemon.yaml` is there but cannot be read. Before, it went on as if the project were not the daemon's own repository. A Python without a YAML module is no obstacle: the one key that is needed is then read from its line.
 - An upgrade stops before it deploys anything when git cannot name the installed commit, or when the state snapshot cannot be made. A failed upgrade could not be rolled back then.
-- A state snapshot counts as made only when every file of it was written. Before, a full disk or a file in the way of its folder still ended in "State snapshot created". A rollback now also reports a config file it could not put back.
+- A state snapshot counts as made only when every file of it was written. Before, a full disk or a file in the way of its folder still ended in "State snapshot created". A rollback now also reports a config file it could not put back. The same goes for a hooks folder whose scripts cannot all be listed.
 - When git refuses the daemon's clone, for example because another user owns it, or the clone is damaged, the upgrade shows git's message. Before, it said that the folder is not a git repository.
 - In a project whose path has a space, the snapshot left the hook scripts out, and a rollback did not bring them back. Both work now.
-- **In such a project, the removal of old snapshots after an upgrade could delete a folder outside the project.** The path was split at the space and each part of it was removed: with `/srv/my project`, that is `/srv/my`, if it existed. Nothing outside the snapshot folder is removed now.
 - When the daemon's version cannot be read, the upgrade goes on and shows the cause.
+- When one of the checks around an installation fails, the installer prints the reason. Before, it could stop at that check without a word. The check that imports the daemon now has 60 seconds, not 5, because the first import from a fresh environment takes longer on a busy machine.
