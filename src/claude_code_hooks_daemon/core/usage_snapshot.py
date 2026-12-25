@@ -20,7 +20,9 @@ one per session. Two copies of it exist:
 - in memory, on the :class:`UsageTracker` the data layer owns (the hot copy);
 - in ``{daemon_untracked_dir}/usage-snapshot.json`` (the host-wide copy), so a
   freshly restarted daemon, or a handler asked before any Status event has
-  arrived, still has the last reading.
+  arrived, still has the last reading. The file names the host that wrote it: a
+  container and its host can share a checkout and not the account, so a daemon
+  never falls back to the reading of a daemon on another host (#1166).
 
 **A window past its ``resets_at`` reads as absent.** The percentage stops
 describing the account the moment the window rolls over, and a stale high
@@ -46,9 +48,11 @@ then ``replace``), only when the reading changed or a heartbeat has elapsed
 once per attempt and never raised: the in-memory copy stays authoritative.
 """
 
+import hashlib
 import json
 import logging
 import math
+import socket
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +74,9 @@ SPEND_LIMIT_KEY: Final[str] = "spend_limit"
 _USED_PERCENTAGE: Final[str] = "used_percentage"
 _RESETS_AT: Final[str] = "resets_at"
 _OBSERVED_AT: Final[str] = "observed_at"
+#: The persisted key naming the host whose daemon wrote the file, and its length.
+_WRITER: Final[str] = "writer"
+_WRITER_MARK_CHARS: Final[int] = 16
 
 #: File name of the host-wide copy, directly under the daemon untracked dir.
 STATE_FILE_NAME: Final[str] = "usage-snapshot.json"
@@ -199,8 +206,15 @@ def _live(window: UsageWindow | None, now: float) -> UsageWindow | None:
 _Windows = tuple[UsageWindow | None, UsageWindow | None, UsageWindow | None]
 
 
-def _read_file(state_file: Path) -> _Windows:
-    """The persisted (5h, 7d, spend) windows, or all None when the file is absent or unusable."""
+def _writer_mark() -> str:
+    """This host as the snapshot file names it: a digest, so the file holds no host name."""
+    return hashlib.sha256(socket.gethostname().encode("utf-8")).hexdigest()[:_WRITER_MARK_CHARS]
+
+
+def _read_file(state_file: Path, *, any_writer: bool) -> _Windows:
+    """The persisted (5h, 7d, spend) windows, or all None when the file is absent or unusable.
+
+    So it is for a file a daemon on another host wrote, unless ``any_writer``."""
     try:
         data: Any = json.loads(state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -210,6 +224,9 @@ def _read_file(state_file: Path) -> _Windows:
         return (None, None, None)
     if not isinstance(data, dict):
         return (None, None, None)
+    if not any_writer and data.get(_WRITER, _writer_mark()) != _writer_mark():
+        logger.debug("Usage snapshot of a daemon on another host is not used: %s", state_file)
+        return (None, None, None)
     return (
         _parse_persisted_window(data.get(FIVE_HOUR_KEY)),
         _parse_persisted_window(data.get(SEVEN_DAY_KEY)),
@@ -217,7 +234,7 @@ def _read_file(state_file: Path) -> _Windows:
     )
 
 
-def _write_state_file(state_file: Path, payload: dict[str, dict[str, float | int]]) -> bool:
+def _write_state_file(state_file: Path, payload: dict[str, dict[str, float | int] | str]) -> bool:
     """Atomically replace ``state_file`` with ``payload``; False when the disk refused.
 
     Private temp file then ``replace``, so a concurrent reader (another daemon
@@ -515,7 +532,10 @@ class UsageTracker:
         # change or heartbeat rather than on every Status event.
         self._persisted_key = key
         self._persisted_at = now
-        payload = {name: _window_to_json(window) for name, window in windows if window is not None}
+        payload: dict[str, dict[str, float | int] | str] = {
+            name: _window_to_json(window) for name, window in windows if window is not None
+        }
+        payload[_WRITER] = _writer_mark()
         _write_state_file(state_file, payload)
         if changed and (self._five_hour or self._seven_day):
             _append_history(
@@ -523,7 +543,9 @@ class UsageTracker:
                 _history_record(self._five_hour, self._seven_day, now),
             )
 
-    def latest(self, *, now: float, state_file: Path | None = None) -> UsageSnapshot | None:
+    def latest(
+        self, *, now: float, state_file: Path | None = None, any_writer: bool = False
+    ) -> UsageSnapshot | None:
         """The live usage windows, or None when there are none.
 
         Memory is authoritative once any Status event has been seen. Until
@@ -532,11 +554,14 @@ class UsageTracker:
         Args:
             now: Epoch seconds the caller judges expiry against.
             state_file: Host-wide file to fall back to, or None for memory only.
+            any_writer: Also take a file a daemon on another host wrote. For a report
+                about the checkout; never for a decision about this daemon's sessions,
+                which may be on another account (#1166).
         """
         with self._lock:
             five, seven, spend = self._five_hour, self._seven_day, self._spend_limit
         if five is None and seven is None and spend is None and state_file is not None:
-            five, seven, spend = _read_file(state_file)
+            five, seven, spend = _read_file(state_file, any_writer=any_writer)
         five, seven, spend = _live(five, now), _live(seven, now), _live(spend, now)
         if five is None and seven is None and spend is None:
             return None
