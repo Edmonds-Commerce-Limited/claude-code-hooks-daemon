@@ -46,6 +46,7 @@ from tests.unit.core.test_branch_reject import (
     config,
     repo,
     store,
+    window_of,
 )
 
 __all__ = ["config", "repo", "store"]
@@ -123,7 +124,7 @@ class TestBacklogRemovals:
     def test_a_pool_under_its_cap_defers_the_removal_past_the_limit(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        names = _make_branches(repo, config.refuse_after + 1)
+        names = _make_branches(repo, window_of(config) + 1)
         pool = _Pool(count=CAP - 1)
         route = _route(repo, store, config, pool)
         assert _run(repo, store, route, names, pool) == config.refuse_after
@@ -142,17 +143,17 @@ class TestBacklogRemovals:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         backlog = 3
-        names = _make_branches(repo, backlog + config.refuse_after + 1)
+        names = _make_branches(repo, backlog + window_of(config) + 1)
         pool = _Pool(count=CAP + backlog)
         route = _route(repo, store, config, pool)
-        assert _run(repo, store, route, names, pool) == backlog + config.refuse_after
+        assert _run(repo, store, route, names, pool) == backlog + window_of(config)
         lines = read_ledger(route.ledger_path)
-        assert [line.backlog for line in lines] == [True] * backlog + [False] * config.refuse_after
+        assert [line.backlog for line in lines] == [True] * backlog + [False] * window_of(config)
 
     def test_an_unreadable_pool_counts_the_removal(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        names = _make_branches(repo, config.refuse_after + 1)
+        names = _make_branches(repo, window_of(config) + 1)
         pool = _Pool(count=None)
         route = _route(repo, store, config, pool)
         assert _run(repo, store, route, names, pool) == config.refuse_after
@@ -160,7 +161,7 @@ class TestBacklogRemovals:
     def test_a_route_with_no_pool_reader_counts_the_removal(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        names = _make_branches(repo, config.refuse_after + 1)
+        names = _make_branches(repo, window_of(config) + 1)
         pool = _Pool(count=CAP + 50)
         route = replace(_route(repo, store, config, pool), open_pool=None)
         assert _run(repo, store, route, names, pool) == config.refuse_after
@@ -197,7 +198,7 @@ class TestOldRecordsCount:
         path = repo / config.ledger_path
         line = _ledger_line(removed_at=NOW - HOUR)
         assert "backlog" not in line.to_dict()
-        for _ in range(config.refuse_after):
+        for _ in range(window_of(config)):
             append_ledger(path, _ledger_line(removed_at=NOW - HOUR))
         _make_branches(repo, 1)
         _issue(repo, store, branch="old0", reviewer=_reviewer(agent_id="agent-old0"))
@@ -209,7 +210,7 @@ class TestOldRecordsCount:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         path = repo / config.ledger_path
-        for _ in range(config.refuse_after + 5):
+        for _ in range(window_of(config) + 5):
             append_ledger(path, replace(_ledger_line(removed_at=NOW - HOUR), backlog=True))
         entries = read_ledger_entries(path)
         assert used_state(entries, store, now=NOW, config=config).removals == 0
@@ -224,7 +225,7 @@ class TestPerRemoteScope:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         path = repo / config.ledger_path
-        self._seed(path, "", config.refuse_after, config)
+        self._seed(path, "", window_of(config), config)
         entries = read_ledger_entries(path)
         local = used_state(entries, store, now=NOW, config=config, remote="")
         origin = used_state(entries, store, now=NOW, config=config, remote="origin")
@@ -235,7 +236,7 @@ class TestPerRemoteScope:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         path = repo / config.ledger_path
-        self._seed(path, "origin", config.refuse_after, config)
+        self._seed(path, "origin", window_of(config), config)
         _make_branches(repo, 1)
         _issue(repo, store, branch="old0", reviewer=_reviewer(agent_id="agent-old0"))
         route = _route(repo, store, config, _Pool(count=CAP - 1))

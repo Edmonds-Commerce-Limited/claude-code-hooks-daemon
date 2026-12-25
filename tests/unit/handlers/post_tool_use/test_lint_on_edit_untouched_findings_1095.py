@@ -65,6 +65,7 @@ class TestAFindingTheEditBringsIn:
     def test_it_is_denied_and_named_first(self, tmp_path: Path) -> None:
         result = _edit(tmp_path / "s.bash", _SCRIPT, 'echo "$a"', 'cd "$a"')
         assert result.decision is Decision.DENY
+        assert result.reason is not None
         assert "New in this edit" in result.reason
         named = result.reason.split("New in this edit", 1)[1].split("\n\n", 1)[0]
         assert "line 3" in named
@@ -74,6 +75,7 @@ class TestAFindingTheEditBringsIn:
         before = "import os\n\nx = 1\nprint(x, os)\n"
         result = _edit(tmp_path / "m.py", before, "x = 1\n", "y = 1\n")
         assert result.decision is Decision.DENY
+        assert result.reason is not None
         assert "F821" in result.reason
 
     def test_a_script_that_does_not_parse_is_denied(self, tmp_path: Path) -> None:
@@ -114,6 +116,7 @@ class TestWhatCannotBeCompared:
         with patch(root, return_value=str(tmp_path)):
             result = _edit(scripts / "s.bash", _SCRIPT, "a=old", "a=$HOME", handler)
         assert result.decision is Decision.DENY
+        assert result.reason is not None
         assert "SC2250" in result.reason
         assert "New in this edit" not in result.reason
 

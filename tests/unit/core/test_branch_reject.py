@@ -114,6 +114,12 @@ def store(repo: Path, config: BranchRejectConfig) -> RejectStore:
     return RejectStore(repo / config.state_dir)
 
 
+def window_of(config: BranchRejectConfig) -> int:
+    """How many agreed removals the test's config lets through in one window."""
+    assert config.refuse_after is not None
+    return config.refuse_after
+
+
 def _tip(repo: Path, branch: str = "feat") -> str:
     return _git(repo, "rev-parse", f"refs/heads/{branch}").strip()
 

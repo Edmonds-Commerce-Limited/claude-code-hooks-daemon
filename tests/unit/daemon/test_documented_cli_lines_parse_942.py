@@ -14,7 +14,7 @@ import pytest
 from claude_code_hooks_daemon.daemon.cli import build_parser
 
 _DOCUMENT = Path(__file__).resolve().parents[3] / "CLAUDE" / "development" / "RELEASING.md"
-_CALL = re.compile(r"(?:^|[\s`(\"])(?:\.?/?[\w.-]+/)*bin/hooks-daemon (?P<rest>[a-z][^\n]*)")
+_CALL = re.compile(r"(?:^|[\s`(\"])/?(?:[\w.-]+/)*bin/hooks-daemon (?P<rest>[a-z][^\n]*)")
 _PLACEHOLDER = re.compile(r"<[a-z][^<>]*>")
 _ENDS = {"&&", "||", "|", ";", ">", ">>", ")", "&"}
 

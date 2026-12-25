@@ -47,6 +47,7 @@ def test_empty_commits_are_counted(world: World) -> None:
     _empty(world)
     found = _read(world, merges=False)
     assert found == LandedTop(tip=_tip(world), merged=(merged,), empties=2)
+    assert found is not None
     assert found.words() == (
         f"{merged[:_SHORT]} merged, with 2 empty commits above it ({_tip(world)[:_SHORT]})"
     )
@@ -57,6 +58,7 @@ def test_a_clean_merge_of_merged_commits_is_named(world: World) -> None:
     git(world.work, "merge", "--no-ff", "-m", "bring in two", "two")
     found = _read(world)
     assert found == LandedTop(_tip(world), sides, 0, merge=_tip(world))
+    assert found is not None
     assert found.words() == (
         f"{_tip(world)[:_SHORT]} is a clean merge of {sides[0][:_SHORT]} and "
         f"{sides[1][:_SHORT]}, both merged"
