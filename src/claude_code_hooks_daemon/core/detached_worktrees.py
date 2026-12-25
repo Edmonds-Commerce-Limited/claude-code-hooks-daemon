@@ -6,7 +6,8 @@ one on purpose, so three rules come on top of the ones an agent's worktree has t
 * it lies inside the main checkout's own folder; one outside is a person's to remove;
 * no ignored file would be lost: only its ``untracked/scratch/`` may hold any, and that moves
   into the main checkout for a day;
-* the hygiene line has named it for :data:`NOTICE_SECONDS`, with the command that keeps it.
+* a hygiene line that was shown named it :data:`NOTICE_SECONDS` ago, with the command that
+  keeps it. The day starts when the line is handed out, not when the run wrote it.
 
 The time of the notice is stored, so a restart neither starts the day again nor skips it. A
 record that cannot be read, or that names another worktree at the same path, counts as none.
@@ -19,7 +20,7 @@ import logging
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.blockage_marker import write_json_atomically
 from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
@@ -61,10 +62,18 @@ def _identity(path: Path) -> str:
     return f"{found.st_ino}-{found.st_mtime_ns}"
 
 
+class PendingNotice(NamedTuple):
+    """A done worktree no shown line has named yet, and the directory its notice is stored in."""
+
+    path: Path
+    store: Path
+
+
 class Notices:
     """When each worktree was first named, stored in the daemon's untracked directory."""
 
     def __init__(self, untracked: Path) -> None:
+        self.store = untracked
         self._path = untracked / NOTICE_FILENAME
         self._entries = self._read()
 
@@ -126,8 +135,19 @@ class Notices:
         self._entries = kept
 
 
+def start_days(named: Sequence[PendingNotice], now: float) -> None:
+    """Store that each worktree in ``named`` was shown now; one that fails is named again later."""
+    for path, store in named:
+        try:
+            Notices(store).record(path, now)
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason=f"the notice of {path} is not stored, so it is named again"
+            )
+
+
 def notice_line(path: Path, due_at: float) -> str:
-    """``<path> (after 2026-01-02 03:04 UTC)``: the same text on every run until it goes."""
+    """``<path> (after 2026-01-02 03:04 UTC)``, for the log."""
     return f"{path} (after {datetime.fromtimestamp(due_at, tz=UTC):%Y-%m-%d %H:%M} UTC)"
 
 
@@ -135,7 +155,9 @@ __all__ = [
     "NOTICE_FILENAME",
     "NOTICE_SECONDS",
     "Notices",
+    "PendingNotice",
     "loss_reason",
     "notice_line",
     "outside_reason",
+    "start_days",
 ]

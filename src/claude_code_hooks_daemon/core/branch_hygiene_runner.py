@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import record_open_prs_default
+from claude_code_hooks_daemon.core.detached_worktrees import PendingNotice, start_days
 from claude_code_hooks_daemon.core.disposal_events import EVENTS_FILE_NAME
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.core.idle_agent_worktrees import (
@@ -491,6 +492,7 @@ class HygieneRunner:
         start: Starter = _background,
         clock: Callable[[], float] = time.monotonic,
         interval: float = HYGIENE_INTERVAL_SECONDS,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self._sweep = sweep
         self._owner = owner
@@ -501,10 +503,12 @@ class HygieneRunner:
         self._start = start
         self._clock = clock
         self._interval = interval
+        self._wall = wall
         self._lock = threading.Lock()
         self._last: dict[str, float] = {}
         self._running: set[str] = set()
-        self._reports: dict[str, str] = {}
+        #: The line left for the next prompt, and the worktrees whose day it starts.
+        self._reports: dict[str, tuple[str, tuple[PendingNotice, ...]]] = {}
         #: The last line left per repository: an identical one is never left again (#391).
         self._said: dict[str, str] = {}
         #: The set of scratch entries the last run could not remove: the same set is not repeated.
@@ -588,11 +592,15 @@ class HygieneRunner:
             with self._lock:
                 self._running.discard(key)
                 # A run that changed nothing ("removed nothing; kept N" again) is not news.
-                # A changed set or notice is news even when its line equals an earlier one.
+                # A changed set or notice is news even when its line equals an earlier one,
+                # and so is a worktree whose day no shown line has started (#1155).
                 if line is not None and (
-                    bool(news) or notice is not None or line != self._said.get(key)
+                    bool(news)
+                    or notice is not None
+                    or bool(removal.noticed)
+                    or line != self._said.get(key)
                 ):
-                    self._reports[key] = line
+                    self._reports[key] = (line, removal.named)
                     self._said[key] = line
 
         self._start(job)
@@ -614,10 +622,18 @@ class HygieneRunner:
         return key
 
     def take_report(self, repo: Path) -> str | None:
-        """The one line the last run left for ``repo``, once; None when there is none."""
+        """The one line the last run left for ``repo``, once; None when there is none.
+
+        Handing it out starts the day of each detached worktree it names (GitHub #1155).
+        """
         key = self._key(repo)
         with self._lock:
-            return self._reports.pop(key, None)
+            report = self._reports.pop(key, None)
+        if report is None:
+            return None
+        line, named = report
+        start_days(named, self._wall())
+        return line
 
 
 #: The runner the prompt surface shares across sessions of this daemon.
