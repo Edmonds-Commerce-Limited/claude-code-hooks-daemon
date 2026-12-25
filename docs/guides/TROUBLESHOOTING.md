@@ -766,6 +766,16 @@ When a handler blocks an operation, it provides an explanation and alternatives 
 
 If you believe the block is incorrect, see [Handler Blocking Too Much](#5-handler-blocking-too-much-false-positives).
 
+### Code Mode: a daemon command fails in a folder it was not meant for
+
+With Code Mode on (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`), the shell of the REPL tool keeps its working directory from one command to the next. After a `cd` in one call, a later `bin/hooks-daemon ...` runs in that folder and is not found, or answers for another checkout, such as a linked worktree. Name the folder in the command itself:
+
+```bash
+cd /path/to/project && .claude/hooks-daemon/bin/hooks-daemon status
+```
+
+Claude Code also limits how many hook messages it shows for one script. In a script with many tool calls the later advice of the daemon may not appear. A refusal still stops the call it is about. Split a long script when you need to see every note.
+
 ### Recovery: conflict markers in hook files (a session that blocks every prompt)
 
 **Symptoms**
