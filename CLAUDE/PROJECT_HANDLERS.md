@@ -367,6 +367,35 @@ from claude_code_hooks_daemon.core.utils import (
 )
 ```
 
+### Remote git calls
+
+A handler runs in the daemon process, not in the session's shell. The daemon may have no
+`SSH_AUTH_SOCK` (one started by an upgrade has none), so `git fetch` or `git ls-remote` on an ssh
+remote fails with exit 128 there while the same command works in the shell.
+
+The daemon knows which session a call came from. `remote_git_env()` returns the variables to add
+to the environment of a remote git call: git never prompts, and that session's agent socket is
+used when there is a valid one.
+
+```python
+import os
+import subprocess
+
+from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+result = subprocess.run(
+    ["git", "ls-remote", "--heads", "origin"],
+    cwd=project_root,
+    env={**os.environ, **remote_git_env()},
+    capture_output=True,
+    text=True,
+    timeout=10,
+)
+```
+
+Call it inside `matches()` or `handle()`, in the same thread: outside a hook call there is no
+session to take the socket from. Always give a `timeout`, since a hook waits for the answer.
+
 ### AcceptanceTest
 
 ```python
