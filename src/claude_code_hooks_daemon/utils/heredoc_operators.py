@@ -334,6 +334,8 @@ class _Scanner:
         self._heredocs: list[Heredoc] = []
         self._breaks: list[int] = []
         self._comments: list[tuple[int, int]] = []
+        #: Each `)` that closed a part of a word: ``$( )``, ``$(( ))``, ``<( )``, an array.
+        self._word_closers: set[int] = set()
         self._stopped_at: int | None = None
         #: ``keep_quoted``: the quoting a shell running the quoted body being read is in.
         self._body_quoting = _ScriptQuoting()
@@ -531,6 +533,7 @@ class _Scanner:
         elif char == closer:
             frame.depth -= 1
             if frame.depth == 0:
+                self._word_closers.add(self._index)
                 self._stack.pop()
 
     def _arithmetic(self, frame: _Frame, char: str) -> bool:
@@ -546,6 +549,8 @@ class _Scanner:
             frame.depth -= 1
             if frame.depth == 1:
                 if text.startswith(")", index + 1):
+                    if text.startswith(_ARITHMETIC_OPEN, frame.start):
+                        self._word_closers.add(index + 1)
                     self._stack.pop()
                     self._index += 2
                     return True
@@ -587,7 +592,7 @@ class _Scanner:
         """Is ``index`` at a word start, past any continuation bash removed?"""
         before = self._index_before(index)
         if before < 0 or self._text[before] in COMMENT_PRECEDERS:
-            return not self._is_escaped(before)
+            return before not in self._word_closers and not self._is_escaped(before)
         return frame.context == _BACKTICK and before == frame.start
 
     def _is_escaped(self, index: int) -> bool:
