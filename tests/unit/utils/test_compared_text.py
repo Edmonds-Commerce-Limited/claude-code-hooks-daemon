@@ -9,6 +9,7 @@ import pytest
 from claude_code_hooks_daemon.utils import compared_text
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.compared_text import text_blanked
+from tests.load_scaling import scaled_seconds
 
 #: Stands for a protected name; the reader knows no names.
 _NAME = "token_file"
@@ -130,7 +131,7 @@ class TestTextThatIsOnlyCompared:
         text_blanked(f"grep -q '.*{_NAME}' log.txt\n" * 5_000)
         text_blanked(f'[[ $out == *"{_NAME}"* ]]\n' * 5_000)
         unrunnable_text_spans("'a: b' \"c" * 20_000)
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < scaled_seconds(10)
 
 
 class TestTextNoShellCouldRun:

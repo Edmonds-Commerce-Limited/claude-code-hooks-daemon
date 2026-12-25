@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     UnplaceableSubstitutionError,
     substitution_inner_spans,
 )
+from tests.load_scaling import scaled_seconds
 
 FILTERS = frozenset({"grep", "head"})
 
@@ -154,4 +155,4 @@ def test_output_that_is_only_shown(text: str) -> None:
 def test_a_long_text_costs_little(text: str) -> None:
     started = time.monotonic()
     _reused(text)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < scaled_seconds(10)

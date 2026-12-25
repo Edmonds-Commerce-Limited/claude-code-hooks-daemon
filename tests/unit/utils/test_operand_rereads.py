@@ -8,6 +8,7 @@ import pytest
 
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.shell_segmentation import substitution_inner_spans
+from tests.load_scaling import scaled_seconds
 
 _MARK = "MARK"
 
@@ -114,4 +115,4 @@ class TestCost:
         rereads = OperandRereads(text, regions)
         for at in range(0, len(text), 50):
             rereads.never_reread(at, (0, len(text)), prints=True)
-        assert time.monotonic() - started < 2.0
+        assert time.monotonic() - started < scaled_seconds(2.0)

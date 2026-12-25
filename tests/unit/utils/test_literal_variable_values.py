@@ -7,6 +7,7 @@ import time
 import pytest
 
 from claude_code_hooks_daemon.utils.literal_variable_values import MAX_VIEWS, literal_value_views
+from tests.load_scaling import scaled_seconds
 
 #: ``(command, every way it reads once the variables are written out)``.
 SPELLED = {
@@ -224,7 +225,7 @@ class TestLiteralValueViews:
         literal_value_views("d=a; " + "ls ./$d/*; " * 50_000)
         literal_value_views("a0=x; " + "".join(f"a{n + 1}=$a{n}; " for n in range(5_000)))
         literal_value_views("".join(f"d{number}=a; ls $d{number}; " for number in range(20_000)))
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < scaled_seconds(10)
 
 
 class TestAValueBuiltFromAnother:

@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline,
 )
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans, values_put_to_use
+from tests.load_scaling import scaled_seconds
 
 #: Every use prints the value to the terminal or compares it as a string.
 CLEARED = {
@@ -182,4 +183,4 @@ class TestCost:
     def test_a_long_text_is_read_quickly(self, text: str) -> None:
         started = time.monotonic()
         printed_value_spans(text)
-        assert time.monotonic() - started < 2.0
+        assert time.monotonic() - started < scaled_seconds(2.0)

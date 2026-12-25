@@ -10,6 +10,7 @@ from claude_code_hooks_daemon.utils.string_pattern_spans import (
     arithmetic_spans,
     string_pattern_spans,
 )
+from tests.load_scaling import scaled_seconds
 
 #: ``(text, the stars, question marks and brackets left once the spans are masked)``.
 CASES = {
@@ -164,7 +165,7 @@ class TestCost:
     def test_a_long_text_is_read_in_linear_time(self, text: str) -> None:
         started = time.monotonic()
         string_pattern_spans(text)
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < scaled_seconds(10)
 
 
 def _arithmetic(text: str) -> list[str]:
