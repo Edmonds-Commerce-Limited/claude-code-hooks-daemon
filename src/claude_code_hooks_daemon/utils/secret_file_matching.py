@@ -78,8 +78,14 @@ from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
 from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
+from claude_code_hooks_daemon.utils.quoted_groups import (
+    letters_around,
+    quoted_groups,
+    with_known_values,
+)
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    ComputedGroupError,
     IncompleteScanError,
     LinkUnresolvedError,
     ProcessViewRefusedError,
@@ -4122,6 +4128,7 @@ def iter_protected_mentions(
     # genuinely repeating a word -- changes no verdict it computes.
     mention_cache: dict[str, str | None] = {}
     yielded_tokens: set[str] = set()
+    judged_here: set[str] = set()
     default_globs = _default_globs_for(command)
     dots_hidden = functools.cache(lambda: dot_names_hidden(command))
     views_only = _PROCESS_VIEW_MODE.get() is ProcessViewMode.VIEWS_ONLY
@@ -4243,7 +4250,45 @@ def iter_protected_mentions(
         # stream is judged before that limit, and an extglob word is too.
         extglob_words = _extglob_words(command)
         if extglob_words:
-            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
+            shown = _without_quoted_extglob_text(command)
+            extglob_words = _extglob_words(shown)
+            # GitHub #1133: a computed group in a quoted value nothing expands is judged by
+            # what is known of it, and warns where nothing is.
+            quoted = [] if _names_a_second_shell(command) else quoted_groups(command)
+            if quoted:
+                # The whole assignment is a word of the ordinary stream too.
+                judged_here = {f"{q.name}={command[q.start : q.end]}" for q in quoted}
+                everywhere = extglob_words
+                extglob_words = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
+                for word in everywhere:
+                    if word in extglob_words:
+                        continue
+                    filled = with_known_values(word, command)
+                    if filled is not None:
+                        extglob_words.extend(filled)
+                        continue
+                    around = letters_around(word)
+                    fits = around and _token_mention(
+                        around,
+                        patterns,
+                        stem_pairs,
+                        project_root,
+                        context=context,
+                        effective_cwds=effective,
+                        index=index,
+                        default_globs=default_globs,
+                        dots_hidden=dots_hidden,
+                    )
+                    if fits:
+                        yielded_tokens.add(word)
+                        yield (fits, word)
+                        continue
+                    unresolved = _graver_unresolved(
+                        unresolved,
+                        ComputedGroupError(
+                            word, "a group in a quoted value holds computed text", _COMPUTED_GROUP
+                        ),
+                    )
         for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -4274,6 +4319,8 @@ def iter_protected_mentions(
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
         if read_elsewhere is not None and token not in read_elsewhere:
+            continue
+        if token in judged_here:
             continue
         if token in mention_cache:
             pattern = mention_cache[token]
@@ -4349,6 +4396,18 @@ def _without_quoted_extglob_text(command: str) -> str:
         shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     out = list(command)
     for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
+        out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    return "".join(out)
+
+
+#: Why a computed group in a quoted value was not judged (GitHub #1133).
+_COMPUTED_GROUP: Final = "the text of the group is only known when it runs"
+
+
+def _blanked(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """``text`` with each of ``spans`` replaced by a character no glob holds."""
+    out = list(text)
+    for start, end in spans:
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     return "".join(out)
 

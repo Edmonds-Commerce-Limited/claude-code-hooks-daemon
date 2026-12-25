@@ -1,7 +1,7 @@
 # Callout: a tested exit status and restored text hide no error
 
 **Plan**: 00672
-**Audience**: everyone with `error_hiding_blocker` enabled
+**Audience**: everyone
 
 **`error_hiding_blocker` allows a silenced shell command whose exit status is tested** (issue #1076): `if cmd &>/dev/null; then`, the same with `while` and `until`, and `cmd &>/dev/null || exit 1`. Only the output is thrown away there. A silenced command whose status nobody reads is refused as before, and so is one followed by `|| true` or `|| :`.
 

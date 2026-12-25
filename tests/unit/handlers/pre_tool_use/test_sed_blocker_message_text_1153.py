@@ -69,6 +69,17 @@ def test_text_that_only_names_the_editor_is_allowed(command: str) -> None:
         # The name means something else once the command redefines it.
         f"teamchat() {{ bash; }}\nteamchat say {_RUNS_IT}",
         "teamchat() { bash; }; printf '%s' 'sed -i s/a/b/ f' | teamchat say",
+        # A group hands the text on to what reads the group.
+        f"{{ cat {_RUNS_IT}\n}} | sh",
+        f"( cat {_RUNS_IT}\n) | sh",
+        f"cat() {{ bash; }}\ncat {_RUNS_IT}",
+        f"alias cat=bash\ncat {_RUNS_IT}",
+        f"PATH=.:$PATH\ncat {_RUNS_IT}",
+        f"exec > r.sh\ncat {_RUNS_IT}",
+        f"PATH=. cat {_RUNS_IT}",
+        f"cat {_RUNS_IT}\nbash r.sh",
+        f"cat a-file - {_RUNS_IT}",
+        f"./cat {_RUNS_IT}",
         # What stands beside the message is a command of its own.
         f"teamchat say --to a-seat {_BODY}\nsed -i s/a/b/ f",
         f"sed -i s/a/b/ f && teamchat say --to a-seat {_BODY}",

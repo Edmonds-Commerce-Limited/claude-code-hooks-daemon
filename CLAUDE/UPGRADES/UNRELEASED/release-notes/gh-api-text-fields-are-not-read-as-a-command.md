@@ -1,7 +1,7 @@
 # Callout: a comment sent through `gh api` is read as text
 
 **Plan**: 00672
-**Audience**: everyone whose agents comment on issues or pull requests through `gh api`
+**Audience**: everyone
 
 **The guards no longer read the `title` or `body` field of a `gh api` call as a command** (issue #735). `gh api repos/o/r/issues/1/comments -f body="git push --force is refused here"` was refused, while the same text in `gh issue comment --body` passed.
 

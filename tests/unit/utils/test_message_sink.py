@@ -263,6 +263,7 @@ class TestOnlyPostsLiteralText:
         "command",
         [
             "teamchat report <<'EOF'\nx\nEOF",
+            "timeout 12 teamchat say --to a <<'EOF'\nx\nEOF",
             "printf 'x' | teamchat report",
             "printf '%s' 'x' | timeout 12 teamchat say --to a",
             "echo 'x' | nice teamchat reply an-id\n",

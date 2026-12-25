@@ -1,7 +1,7 @@
 # Callout: separate statements are not one plan number scan
 
 **Plan**: 00672
-**Audience**: everyone with `plan_number_helper` enabled
+**Audience**: everyone
 
 **`plan_number_helper` judges each statement on its own when it looks for an `ls` of the plan directory filtered for numbers** (issue #1120). An `ls` of a scratch file, a `git show` limited to the plan directory and a `git log --grep` with `[^0-9]` were read together as one scan and refused.
 

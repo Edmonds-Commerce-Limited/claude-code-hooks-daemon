@@ -1496,10 +1496,7 @@ def _git_problems(
     held = verdict.inventory.held
     lost = lost_hold(repo, held)
     if lost is not None:
-        return [
-            f"{lost.ref} no longer holds {lost.sha[:12]}, for which {lost.commits} commits were "
-            "left out of the vote; request the vote again"
-        ]
+        return [lost]
     try:
         current = compute_inventory(
             repo, verdict.branch, default_ref, remote=verdict.remote, also=also, held=held

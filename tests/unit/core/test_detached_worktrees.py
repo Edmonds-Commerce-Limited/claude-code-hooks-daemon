@@ -13,11 +13,13 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core import branch_hygiene_runner
-from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
+from claude_code_hooks_daemon.core.branch_handover import WHOLE_LINES, HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner, sweep_handed_over
 from claude_code_hooks_daemon.core.detached_worktrees import (
     NOTICE_FILENAME,
     NOTICE_SECONDS,
+    PendingNotice,
+    start_days,
 )
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.scratch_ttl_runner import TtlRunResult
@@ -38,12 +40,21 @@ def _tree(repo: Path, name: str = "gate-check") -> Path:
     return tree
 
 
-def _run(
+def _sweep(
     repo: Path, now: float, cwds: Callable[[], dict[int, Path]] = _idle, default: str = "main"
 ) -> HandoverRemoval:
     return reap_idle_agent_worktrees(
         repo, CONFIG, default, keep=frozenset(), process_cwds=cwds, now=now
     )
+
+
+def _run(
+    repo: Path, now: float, cwds: Callable[[], dict[int, Path]] = _idle, default: str = "main"
+) -> HandoverRemoval:
+    """A sweep whose line is shown at once."""
+    removal = _sweep(repo, now, cwds, default)
+    start_days(removal.named, now)
+    return removal
 
 
 @pytest.fixture(autouse=True)
@@ -56,8 +67,7 @@ class TestTheNotice:
         tree = _tree(repo)
         first = _run(repo, FIRST)
         assert first.worktrees == ()
-        (line,) = first.noticed
-        assert str(tree) in line
+        assert [notice.path for notice in first.noticed] == [tree]
         summary = first.summary()
         assert summary is not None
         assert str(tree) in summary
@@ -65,10 +75,31 @@ class TestTheNotice:
 
         early = _run(repo, DUE - 3600)
         assert early.worktrees == ()
-        assert early.noticed == first.noticed
+        assert early.noticed == ()
+        assert early.summary() is None
 
         assert _run(repo, DUE).worktrees == (tree,)
         assert not tree.exists()
+
+    def test_a_line_nobody_was_shown_starts_no_day(self, repo: Path) -> None:
+        tree = _tree(repo)
+        _sweep(repo, FIRST)
+        late = _sweep(repo, DUE)
+        assert late.worktrees == ()
+        assert [notice.path for notice in late.noticed] == [tree]
+
+    def test_only_the_worktrees_the_line_names_start_their_day(self, repo: Path) -> None:
+        trees = [_tree(repo, f"done-{number}") for number in range(WHOLE_LINES + 2)]
+        first = _run(repo, FIRST)
+        summary = first.summary() or ""
+        named = {tree for tree in trees if str(tree) in summary}
+        assert len(named) == WHOLE_LINES
+        assert "2 more" in summary
+
+        second = _run(repo, DUE)
+        assert set(second.worktrees) == named
+        assert {notice.path for notice in second.named} == set(trees) - named
+        assert set(_run(repo, DUE + NOTICE_SECONDS + 1).worktrees) == set(trees) - named
 
     def test_a_new_worktree_at_the_same_path_gets_its_own_notice(self, repo: Path) -> None:
         tree = _tree(repo)
@@ -202,6 +233,52 @@ def test_its_scratch_moves_and_is_kept_a_day(repo: Path) -> None:
     assert note.read_text(encoding="utf-8") == "note\n"
 
 
+class TestTheHandOut:
+    """The runner's line waits for the next prompt, which may come days later."""
+
+    def _runner(self, removal: HandoverRemoval, wall: Callable[[], float]) -> HygieneRunner:
+        ticks = iter(range(0, 10**9, 10**6))
+        return HygieneRunner(
+            sweep=lambda repo, config: removal,
+            owner=lambda repo, config, session: HandoverRemoval(),
+            scratch=lambda repo, session: TtlRunResult(),
+            prune=lambda repo: (),
+            record=lambda repo: None,
+            reapable=lambda repo, config, skip: 0,
+            start=lambda job: job(),
+            clock=lambda: float(next(ticks)),
+            wall=wall,
+        )
+
+    def test_the_day_starts_when_the_line_is_taken(self, repo: Path) -> None:
+        tree = _tree(repo)
+        shown = DUE + 5 * 3600
+        runner = self._runner(_sweep(repo, FIRST), lambda: shown)
+        runner.kick(repo, CONFIG)
+        assert _sweep(repo, DUE).worktrees == ()
+
+        assert str(tree) in (runner.take_report(repo) or "")
+
+        assert _sweep(repo, shown + NOTICE_SECONDS - 60).worktrees == ()
+        assert _sweep(repo, shown + NOTICE_SECONDS + 60).worktrees == (tree,)
+
+    def test_a_worktree_named_again_is_said_again(self, repo: Path) -> None:
+        _tree(repo)
+        runner = self._runner(_sweep(repo, FIRST), lambda: FIRST)
+        runner.kick(repo, CONFIG)
+        first = runner.take_report(repo)
+        runner.kick(repo, CONFIG)
+        assert first is not None
+        assert runner.take_report(repo) == first
+
+    def test_a_notice_that_cannot_be_stored_starts_no_day(self, repo: Path, tmp_path: Path) -> None:
+        tree = _tree(repo)
+        blocked = tmp_path / "a-file"
+        blocked.write_text("", encoding="utf-8")
+        start_days((PendingNotice(tree, blocked / "below"),), FIRST)
+        assert _sweep(repo, DUE).worktrees == ()
+
+
 class TestTheNumber:
     def test_a_worktree_the_cleanup_looked_at_is_not_counted_again(self, repo: Path) -> None:
         tree = _tree(repo)
@@ -233,7 +310,8 @@ class TestTheNumber:
     def test_the_sweep_passes_on_the_notice_and_what_it_looked_at(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        idle = HandoverRemoval(noticed=("a notice",), looked=(repo / "one",))
+        notice = PendingNotice(repo / "one", repo)
+        idle = HandoverRemoval(noticed=(notice,), looked=(repo / "one",))
         monkeypatch.setattr(
             branch_hygiene_runner, "reap_idle_agent_worktrees", lambda *_a, **_k: idle
         )

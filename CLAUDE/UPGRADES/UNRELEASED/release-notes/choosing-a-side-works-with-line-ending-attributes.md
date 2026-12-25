@@ -1,7 +1,7 @@
 # Callout: choosing a side of a conflict works with line-ending attributes
 
 **Plan**: 00672
-**Audience**: everyone with `destructive_git` enabled
+**Audience**: everyone
 
 **`git checkout --ours|--theirs <file>` on an untouched conflicted file passes in a repository that sets `text` or `eol=lf`** (issue #1115). With the common line `* text=auto eol=lf` it was always refused.
 

@@ -1,7 +1,7 @@
 # Callout: the stash listing passes inside brackets
 
 **Plan**: 00672
-**Audience**: everyone with `git_stash` enabled
+**Audience**: everyone
 
 **`git_stash` allows `git stash list` and `git stash show` wherever the shell accepts them** (issue #1114): in `$( )`, backticks or brackets, and with an operator directly behind them. They were refused as if they created a stash. A message that only names a stash and goes to a teamchat verb is text and passes too.
 

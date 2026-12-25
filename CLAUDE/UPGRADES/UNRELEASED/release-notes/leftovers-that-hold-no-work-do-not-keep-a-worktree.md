@@ -1,7 +1,7 @@
 # Callout: leftovers that hold no work do not keep a done worktree
 
 **Plan**: 00665
-**Audience**: everyone who cleans up worktrees
+**Audience**: everyone
 
 **`worktree-reap --reap --whole` now removes a done worktree whose loose files lose nothing** (issues #1073, #644). Until now any changed or untracked file kept it. Three kinds no longer do:
 

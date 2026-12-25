@@ -1,7 +1,7 @@
 # Callout: a git query over a loop variable is no write
 
 **Plan**: 00665
-**Audience**: projects that configure `write_protected_paths`
+**Audience**: client projects
 
 **`for b in $(git branch -r); do git cherry main "$b"; done` is no longer refused** as a write to a protected path (issue #1026). The guard cannot place a loop variable filled by a command. It refused any git command given one, unless it knew that the command only reads.
 

@@ -56,13 +56,17 @@ _BLANK: Final[str] = r"(?:[ \t]|\\\n)"
 _REST_OF_COMMAND: Final[str] = (
     rf"(?:{_BLANK}+(?:[\w./:=,+@%-]+|\"[^\"`\\\n(]*\"|'[^'\n]*'|\$\w+|<{_BLANK}*[\w./-]+))*"
 )
-#: The handling that is none: these stay with the redirect they excuse.
-_IGNORED: Final[str] = rf"\|\|{_BLANK}*(?:(?:/usr)?(?:/bin/)?true\b|:(?=[\s;)}}]|$))"
+#: The handling that is none, also in a group, quoted or behind ``command``: these stay
+#: with the redirect they excuse.
+_IGNORED: Final[str] = (
+    rf"\|\|(?:{_BLANK}|\n)*(?:[({{]\s*)*(?:(?:command|builtin){_BLANK}+)*"
+    r"[\\'\"]?(?:(?:/usr)?(?:/bin/)?true|:)['\"]?(?=[\s;&|)}]|$)"
+)
 #: A silenced command whose exit status decides what comes next (#1076): the last command of a
 #: condition, or one before ``&&`` or ``||``. Its output is thrown away, its failure is not.
 _QUIET_TEST: Final[re.Pattern[str]] = re.compile(
     rf"(?P<redirect>&>\s*/dev/null|>\s*/dev/null\s+2>&1){_REST_OF_COMMAND}{_BLANK}*"
-    rf"(?!{_IGNORED})(?:&&|\|\||[;\n]\s*(?:then|do)\b)"
+    rf"(?!{_IGNORED})(?:&&|\|\||[;\n]\s*(?:then|do)(?=[\s;({{]|$))"
 )
 
 

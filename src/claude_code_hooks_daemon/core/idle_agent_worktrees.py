@@ -47,6 +47,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
 )
 from claude_code_hooks_daemon.core.detached_worktrees import (
     Notices,
+    PendingNotice,
     loss_reason,
     notice_line,
     outside_reason,
@@ -218,14 +219,15 @@ def _taken_after_notice(
             judged = reaper.judge(path)
             if not judged.reapable:
                 return HandoverRemoval(kept=(f"{path}: {judged.line}",))
-            due_at = notices.record(path, now)
+            return HandoverRemoval(noticed=(PendingNotice(path, notices.store),))
     except OSError as exc:
         log_and_continue(
-            logger, exc, reason="a worktree whose notice cannot be stored is not removed"
+            logger, exc, reason="a worktree whose notice cannot be read is not removed"
         )
-        return HandoverRemoval(kept=(f"{path}: the notice of its removal could not be stored",))
+        return HandoverRemoval(kept=(f"{path}: the notice of its removal could not be read",))
     if now < due_at:
-        return HandoverRemoval(noticed=(notice_line(path, due_at),))
+        logger.info("detached worktree will be removed: %s", notice_line(path, due_at))
+        return HandoverRemoval()
     outcome = reaper.reap(path)
     if outcome.removed:
         return HandoverRemoval(worktrees=(path,), whole=(outcome.line,))
@@ -287,7 +289,7 @@ def reap_idle_agent_worktrees(
     kept: list[str] = []
     whole: list[str] = []
     waiting: list[Path] = []
-    noticed: list[str] = []
+    noticed: list[PendingNotice] = []
     from claude_code_hooks_daemon.core.whole_worktree_reap import AutomaticWholeReap
 
     reaper = AutomaticWholeReap(

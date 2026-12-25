@@ -69,8 +69,6 @@ def test_a_known_function_of_the_standard_library(statement: str, tmp_path: Path
         'v, _ := answers("x")',
         "at, _ := lookAt(f, m)",
         "x, _ := parts(y)",
-        "v, _ := inv.Flag()",
-        "v, _ := s.inv.Flag()",
     ],
 )
 def test_a_function_of_the_same_package(statement: str, package: Path) -> None:
@@ -93,11 +91,80 @@ def test_a_function_of_the_same_package(statement: str, package: Path) -> None:
         "v, _ := unknown(s)",
         "v, _ := other.answers(s)",
         "v, _ := Flag()",
+        "v, _ := inv.Flag()",
+        "v, _ := s.inv.Flag()",
         'v, _ := answers("x"); w, _ := risky("x")',
     ],
 )
 def test_an_error_or_an_unknown_result_is_refused(statement: str, package: Path) -> None:
     assert _is_refused(statement, package)
+
+
+def _function_is_refused(source: str, where: Path) -> bool:
+    return ErrorHidingBlockerHandler().matches(
+        {
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": str(where / "main.go"),
+                "content": f"package app\n\n{source}\n",
+            },
+        }
+    )
+
+
+_CALL = "v, _ := inv.Flag(); use(v)"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"func f(inv *Inventory) {{ {_CALL} }}",
+        f"func f(inv Inventory) {{ {_CALL} }}",
+        f"func f(a int, inv *Inventory) {{ {_CALL} }}",
+        f"func f(a, inv *Inventory) {{ {_CALL} }}",
+        f"func f(inv, a *Inventory) {{ {_CALL} }}",
+        f"func (inv *Inventory) f() {{ {_CALL} }}",
+        f"func f() {{\n\tvar inv Inventory\n\t{_CALL}\n}}",
+        f"func f() {{\n\tvar inv *Inventory = load()\n\t{_CALL}\n}}",
+        f"func f() {{\n\tinv := &Inventory{{size: 1}}\n\t{_CALL}\n}}",
+        f"func f() {{\n\tinv := Inventory{{}}\n\t{_CALL}\n}}",
+        f"func f(inv *Inventory) {{\n\tinv = other()\n\t{_CALL}\n}}",
+        f"func g(inv *http.Client) {{}}\n\nfunc f(inv *Inventory) {{ {_CALL} }}",
+    ],
+)
+def test_a_method_of_a_receiver_whose_type_is_shown(source: str, package: Path) -> None:
+    assert not _function_is_refused(source, package)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The type is another one, or comes from another package.
+        f"func f(inv *http.Client) {{ {_CALL} }}",
+        f"func f(inv *Other) {{ {_CALL} }}",
+        f"func f(inv []Inventory) {{ {_CALL} }}",
+        "func f(inv *Inventory, inv2 *Other) { v, _ := inv2.Flag() }",
+        # The type is not shown in the function.
+        f"func f() {{ {_CALL} }}",
+        f"var inv *Inventory\n\nfunc f() {{ {_CALL} }}",
+        f"func g(inv *Inventory) {{}}\n\nfunc f() {{ {_CALL} }}",
+        f"func f() {{\n\tinv := load()\n\t{_CALL}\n}}",
+        f"func f() {{\n\tvar inv = load()\n\t{_CALL}\n}}",
+        f"type S struct {{\n\tinv *Inventory\n}}\n\nfunc f() {{ {_CALL} }}",
+        # The name is bound again on the way to the call.
+        f"func f(inv *Inventory) {{\n\tinv, err := http.Get(u)\n\t{_CALL}\n}}",
+        f"func f(inv *Inventory) {{\n\tfor _, inv := range all {{ {_CALL} }}\n}}",
+        f"func f(inv *Inventory) {{\n\tg(func(inv *http.Client) {{ {_CALL} }})\n}}",
+        f"func f(inv *Inventory) {{\n\tg(func(inv, a *http.Client) {{ {_CALL} }})\n}}",
+        f"func f(inv *Inventory) {{\n\tvar inv, a = b()\n\t{_CALL}\n}}",
+        "func f(client *http.Client) { inv := &Inventory{}; v, _ := client.Flag() }",
+        # A field of a receiver that is known is still not known.
+        "func f(inv *Inventory) { v, _ := inv.client.Flag() }",
+        "func f(inv *Inventory) { v, _ := inv.Save() }",
+    ],
+)
+def test_a_method_of_any_other_receiver_is_refused(source: str, package: Path) -> None:
+    assert _function_is_refused(source, package)
 
 
 @pytest.mark.parametrize(
