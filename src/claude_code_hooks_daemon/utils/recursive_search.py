@@ -24,8 +24,9 @@ reason, and two readers of one grammar drift.
 
 Scope, deliberately: literal spellings. A search hidden behind an obfuscated
 command word (``g\\rep``, ``"grep"``, ``$G``) is dismissed (ledger 00474 N152),
-and a producer other than ``find`` feeding ``xargs`` names no root, so the directory
-``xargs`` runs in is judged instead (the paths it will be handed are unknown). Commands
+and a producer other than ``find`` or a search that lists names (``grep -rl x src``)
+feeding ``xargs`` names no root, so the directory ``xargs`` runs in is judged instead
+(the paths it will be handed are unknown). Commands
 that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``cp``,
 ``diff``, ``zip``, ``rsync``, ``git diff --no-index``) are judged the same way as a search.
 """
@@ -193,6 +194,14 @@ _END_OF_OPTIONS: Final[str] = "--"
 _SHELL_COMMAND_FLAG: Final[str] = "-c"
 _EVAL: Final[str] = "eval"
 _XARGS: Final[str] = "xargs"
+#: The options with which a search prints the names of files and no line of them. To ``rg``
+#: ``-L`` means to follow links.
+_NAMES_ONLY_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-l", "--files-with-matches", "--files-without-match", "--name-only"}
+)
+_NAMES_ONLY_FLAGS_NOT_RG: Final[frozenset[str]] = _NAMES_ONLY_FLAGS | {"-L"}
+#: A pathspec that is more than a plain path: magic, or a wildcard that crosses directories.
+_GIT_MATCHED_PATHSPEC: Final[re.Pattern[str]] = re.compile(r"\A:|[*?\[]")
 _XARGS_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
     {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J"}
 )
@@ -2021,7 +2030,7 @@ def _segment_state(
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     """The roots a segment feeds the next one, and the directories it leaves the command in.
 
-    A stage that is not a ``find`` passes the producer's roots on
+    A stage that lists no files passes the producer's roots on
     (``find d | sort | xargs cat``).
     """
     if _DECODED_QUOTING.search(segment):
@@ -2072,7 +2081,7 @@ def _segment_state(
         tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
         return _find_roots(words), current
-    return fed_by, current
+    return _listed_roots(words) or fed_by, current
 
 
 def runs_a_program(words: list[str]) -> bool:
@@ -2347,8 +2356,8 @@ def _command_reads(
             for base in here or (None,):
                 yield from _search_reads(inner_words, base, piped_in=True)
         if _runs_a_reader(inner_words):
-            # Fed by `find`, xargs reads what `find` lists. Fed by anything else the paths are
-            # unknown, so the tree it runs in is judged.
+            # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
+            # paths are unknown, so the tree it runs in is judged.
             yield from _reads_from_each(fed_by or (".",), here)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
@@ -3735,6 +3744,31 @@ def _find_roots(words: list[str]) -> tuple[str, ...]:
             break
         roots.append(word)
     return tuple(roots) or (".",)
+
+
+def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
+    """The roots of a search that prints file NAMES only (``grep -rl x src``), else None.
+
+    Every name it prints lies under a root it was given, so a later ``xargs`` reads nothing
+    outside them. None when that is not certain: an option that cannot be placed, no root
+    given, a moved ``git``, or a pathspec ``git`` matches by its own rules.
+    """
+    found = search_command(words) if _is_search(words) else None
+    if found is None:
+        return None
+    tool, start, relocated = found
+    arguments, command = words[start:], words[start - 1]
+    config = _rg_config_named.get()
+    parsed = parse_arguments(
+        grammar_for(command, git_grep=tool == TOOL_GIT, rg_config=config), arguments
+    )
+    listing = _NAMES_ONLY_FLAGS if tool == TOOL_RG else _NAMES_ONLY_FLAGS_NOT_RG
+    if relocated or parsed.uncertain or not listing.intersection(parsed.flags):
+        return None
+    roots = scan_options(arguments, tool=tool, command=command, rg_config=config).operands
+    if tool == TOOL_GIT and any(_GIT_MATCHED_PATHSPEC.search(root) for root in roots):
+        return None
+    return tuple(roots) or None
 
 
 def _find_execs_a_reader(words: list[str]) -> bool:
