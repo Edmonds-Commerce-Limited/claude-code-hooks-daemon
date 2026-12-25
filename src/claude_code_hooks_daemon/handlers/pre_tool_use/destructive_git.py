@@ -1715,6 +1715,11 @@ def _checkout_command_loss(command: str, cwd: Path, generated: Sequence[str] = (
     """
     steps = simple_commands(command)
     if len(steps) != 1:
+        for other in steps:
+            if other.git is not None and other.git.subcommand == _CHECKOUT:
+                problem = _switch_reading_problem(other.git, cwd)
+                if problem is not None:
+                    return problem
         return "the command runs more than the one `git checkout`"
     step = steps[0]
     if step.git is None or step.git.subcommand != _CHECKOUT:
@@ -2395,6 +2400,12 @@ _UNPATTERNED_RULES: Final[dict[str, str]] = {
 }
 
 
+#: The words of a checkout that names nothing. Not `-b`/`-B`: they take a branch name.
+_NAMELESS_CHECKOUT_WORDS: Final[frozenset[str]] = frozenset(
+    {"-q", "--quiet", "--detach", "--progress", "--no-progress"}
+)
+
+
 def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
     """The operands of a ``git checkout`` that may be a branch switch, else None.
 
@@ -2427,6 +2438,14 @@ def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
                 if letter not in _SWITCH_SHORT_LETTERS:
                     return None
     return tuple(operands)
+
+
+def _names_nothing(run: GitInvocation) -> bool:
+    """Whether the ``git checkout`` ``run`` names no commit, branch or path (GitHub #1074).
+
+    Git then writes no file, so what an earlier statement changed cannot make it a restore.
+    """
+    return all(word in _NAMELESS_CHECKOUT_WORDS for word in run.arguments)
 
 
 def _may_change_what_a_switch_reads(step: SimpleCommand) -> bool:
@@ -4001,7 +4020,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                     if fed and _restores_worktree(run.arguments):
                         found.add(rule)
                     continue
-                if fed or is_stale:
+                if fed or (is_stale and not _names_nothing(run)):
                     found.add(rule)
                     continue
                 readings += 1
