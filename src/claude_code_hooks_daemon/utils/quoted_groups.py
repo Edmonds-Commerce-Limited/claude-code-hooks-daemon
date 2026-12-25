@@ -53,8 +53,7 @@ def quoted_groups(text: str) -> list[QuotedGroup]:
         return []
     bodies = [(heredoc.body_start, heredoc.closer_end) for heredoc in scan.heredocs]
     masked = mask_quoted(text, keep_double=False)
-    expanded: set[str] | None = None
-    groups: list[QuotedGroup] = []
+    candidates: list[QuotedGroup] = []
     for found in _ASSIGNMENT.finditer(text):
         name, at = found.group("name"), found.start("name")
         group = "single" if found.group("single") is not None else "double"
@@ -63,10 +62,17 @@ def quoted_groups(text: str) -> list[QuotedGroup]:
             continue
         if not masked.startswith(name + "=", at) or any(a <= at < b for a, b in bodies):
             continue
-        if expanded is None:
-            expanded = set(expanded_glob_words(text))
-        if expanded.isdisjoint(expanded_glob_words(f"{text}\n: ${name}")):
-            groups.append(QuotedGroup(name, *found.span(group)))
+        candidates.append(QuotedGroup(name, *found.span(group)))
+    # The reader reports no value whose only opener is `+(`, `@(` or `!(`.
+    asked = text
+    for each in reversed(candidates):
+        asked = asked[: each.start] + _ASKED + asked[each.start :]
+    expanded = set(expanded_glob_words(asked)) if candidates else set()
+    groups: list[QuotedGroup] = []
+    for each in candidates:
+        used = set(expanded_glob_words(f"{asked}\n: ${each.name}"))
+        if used and used.isdisjoint(expanded):
+            groups.append(each)
     return groups
 
 

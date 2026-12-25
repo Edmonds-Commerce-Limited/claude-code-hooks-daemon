@@ -41,6 +41,11 @@ _REFUSED = {
     "an unquoted use": 'P="?($y)*"; cat $P',
     "an unquoted use in braces": 'P="?($y)*"\ncp ${P} out/',
     "through a second variable": 'P="?($y)*"; Q=$P; cat $Q',
+    # The other openers hold no glob character of their own.
+    "a plus group": 'P="+(a)$y"; cat $P',
+    "an at group": 'P="@(a|$y)"; cat $P',
+    "a not group": 'P="!(a|$y)"; cat $P',
+    "a plus group through a second variable": 'P="+(a)$y"; Q=$P; cat $Q',
     # 3. The letters around the group already fit a protected name.
     "letters that fit": f'P="{_STEM}?($y)"',
     "letters that fit with the group empty": f'P="{_PROTECTED}?($y)"',
@@ -56,6 +61,21 @@ _REFUSED = {
     "eval": "P='cat ?($y)*'; eval \"$P\"",
     "the operand itself": "shopt -s extglob\ncat ?($y)*",
 }
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'P="(x)?($y)"; grep -E "$P" notes.txt',
+        'P="(x)?($y)"\n[[ $z =~ $P ]] && echo yes',
+        'P="^(a|b)?(${U}[0-9]+)$"; echo ok',
+        f'P="{_PROTECTED}?($y)"; grep -E "$P" notes.txt',
+    ],
+)
+def test_what_reaches_no_file_stays_silent(project: Path, command: str) -> None:
+    """The protected file lies in a subfolder only, so the group names nothing here."""
+    decision, said = _said(command, project)
+    assert (decision, said) == (Decision.ALLOW, "")
 
 
 @pytest.mark.parametrize("command", _UNKNOWN)

@@ -158,6 +158,7 @@ def test_a_method_of_a_receiver_whose_type_is_shown(source: str, package: Path) 
         f"func f(inv *Inventory) {{\n\tg(func(inv, a *http.Client) {{ {_CALL} }})\n}}",
         f"func f(inv *Inventory) {{\n\tvar inv, a = b()\n\t{_CALL}\n}}",
         "func f(client *http.Client) { inv := &Inventory{}; v, _ := client.Flag() }",
+        f"func f(inv *Inventory) {{\n\tvar (\n\t\ta = b()\n\t\tinv = g()\n\t)\n\t{_CALL}\n}}",
         # A field of a receiver that is known is still not known.
         "func f(inv *Inventory) { v, _ := inv.client.Flag() }",
         "func f(inv *Inventory) { v, _ := inv.Save() }",

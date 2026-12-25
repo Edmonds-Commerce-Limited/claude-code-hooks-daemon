@@ -81,7 +81,9 @@ def _receiver_type(name: str, scope: str) -> str | None:
     for found in re.finditer(rf"(?<![\w.]){name}{also}[ \t]*:=", scope):
         if not any(start <= found.start() < end for start, end in literals):
             return None
-    if re.search(rf"\bvar\b[^=\n]*(?<![\w.]){name}{also}[ \t]*=", scope) is not None:
+    group = r"\bvar[ \t]*\((?:[^()]|\([^()]*\))*"
+    untyped = rf"(?:\bvar\b[^=\n]*|{group})(?<![\w.]){name}{also}[ \t]*="
+    if re.search(untyped, scope) is not None:
         return None
     return next(iter(types)) if len(types) == 1 else None
 
