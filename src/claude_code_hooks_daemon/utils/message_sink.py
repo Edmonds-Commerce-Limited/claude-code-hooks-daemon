@@ -82,6 +82,8 @@ _CAT_HEREDOC_PIPE: Final[re.Pattern[str]] = re.compile(
     r" *cat +<<(?P<quote>['\"])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
     r" +\| +(?P<sink>.+)"
 )
+#: A reader that prints or counts its stdin, with letter options only: no file, no redirect.
+_TEXT_SHOWER: Final[re.Pattern[str]] = re.compile(r"(?:cat|wc)(?: +-[A-Za-z]+)*")
 #: What bash treats as blank around a statement; never Unicode whitespace.
 _BASH_BLANKS: Final[str] = " \t\n"
 #: The one pipe a producer may use: a lone ``|`` between spaces.
@@ -244,12 +246,38 @@ def _pipe_view(command: str) -> str | None:
     return _view(sink)
 
 
+def _heredoc_stage(command: str) -> str | None:
+    """The one stage fed by a quoted heredoc that is the WHOLE command, else None."""
+    first, newline, rest = command.partition("\n")
+    tail = _HEREDOC_TAIL.search(first)
+    if tail is None or not newline:
+        return None
+    delimiter = tail.group("single") or tail.group("double")
+    return first[: tail.start()] if _heredoc_ends_command(rest, delimiter) else None
+
+
+def only_shows_literal_text(command: str) -> bool:
+    """Whether the WHOLE command is ``cat`` or ``wc`` of one quoted heredoc.
+
+    Nothing may stand beside it: a group, an earlier function, alias, ``PATH`` or ``exec``
+    decides what reads the text or where it goes.
+
+    Args:
+        command: The whole Bash tool command.
+
+    Returns:
+        True only when the text is printed or counted and nothing else happens.
+    """
+    stage = _heredoc_stage(command)
+    return stage is not None and _TEXT_SHOWER.fullmatch(stage.strip(" ")) is not None
+
+
 def only_posts_literal_text(command: str) -> bool:
     """Whether the WHOLE command posts literal text through a teamchat message verb.
 
-    :func:`message_sink_view`, and also one literal ``printf``/``echo``, or a ``cat``
-    of a quoted heredoc, piped into a verb that may sit behind
-    :data:`RECEIVER_WRAPPERS` (:func:`is_message_sink_stage`). The command can
+    :func:`message_sink_view`, and also a quoted heredoc fed to, or one literal
+    ``printf``/``echo`` or a ``cat`` of a quoted heredoc piped into, a verb that may sit
+    behind :data:`RECEIVER_WRAPPERS` (:func:`is_message_sink_stage`). The command can
     define nothing beside those two stages, so the name is the verb.
 
     Args:
@@ -259,6 +287,9 @@ def only_posts_literal_text(command: str) -> bool:
         True only when nothing in the command can run or open the text.
     """
     if message_sink_view(command) is not None:
+        return True
+    fed = _heredoc_stage(command)
+    if fed is not None and is_message_sink_stage(fed):
         return True
     first, _, rest = command.partition("\n")
     printed = _CAT_HEREDOC_PIPE.fullmatch(first)

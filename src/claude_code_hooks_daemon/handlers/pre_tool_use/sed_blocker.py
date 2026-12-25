@@ -22,13 +22,15 @@ from claude_code_hooks_daemon.core.utils import (
 )
 from claude_code_hooks_daemon.utils.command_evasion import GIT_INVOCATION, RESERVED_WORD_PREFIX
 from claude_code_hooks_daemon.utils.command_position import SEGMENT_SEPARATORS
-from claude_code_hooks_daemon.utils.message_sink import only_posts_literal_text
+from claude_code_hooks_daemon.utils.message_sink import (
+    only_posts_literal_text,
+    only_shows_literal_text,
+)
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     UnplaceableSubstitutionError,
     blank_leading_cd_operand,
     split_unquoted_spans,
-    strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
     substitution_inner_spans,
 )
@@ -165,8 +167,8 @@ class SedBlockerHandler(PreToolUseHandlerBase):
        sed text is never EXECUTED (`cat > NOTES.md <<'EOF'` mentioning sed is
        allowed; a command that actually RUNS sed, or that also writes a
        non-`.md` target, stays denied regardless of this exemption)
-    5. Text that nothing in the command runs: a quoted heredoc whose receivers
-       only read text, or literal text posted through a message verb
+    5. A command that only posts literal text through a message verb, or only
+       prints or counts one quoted heredoc (`cat`, `wc`), with nothing beside it
     Exempts (Write): markdown files (.md) -- documentation can mention sed
 
     Why sed is dangerous for LLMs:
@@ -248,16 +250,13 @@ class SedBlockerHandler(PreToolUseHandlerBase):
         return False
 
     def _only_names_it_in_text(self, command: str) -> bool:
-        """Is every mention inside text that nothing in the command runs, now or later?
+        """Is the WHOLE command one that posts, prints or counts literal text?
 
-        True for literal text posted through a message verb, and for a quoted
-        heredoc whose every receiver reads it as text. A shell, an unknown
-        program, or a file the body is written to (a script may be run later)
-        keeps the text judged.
+        Anything beside that one statement keeps the text judged: a group piped into a
+        shell runs it, and an earlier function, alias, ``PATH`` or ``exec`` changes what
+        reads it or where it goes.
         """
-        if only_posts_literal_text(command):
-            return True
-        return self._sed_pattern.search(strip_never_run_heredoc_bodies(command)) is None
+        return only_posts_literal_text(command) or only_shows_literal_text(command)
 
     def _is_git_command(self, command: str) -> bool:
         """Check if command is a git operation with sed in its arguments.
@@ -538,11 +537,11 @@ class SedBlockerHandler(PreToolUseHandlerBase):
             "(`tee a.md b.sh`) or genuinely RUNS sed (`$(sed -i …)` in an UNQUOTED "
             "heredoc body, or a separate `; sed -i …` after the redirect) is NOT "
             "exempted and stays denied, whatever exemption 1 already covers.\n"
-            "6. Text nothing in the command can run: a quoted heredoc whose every "
-            "receiver only reads text (`cat`, `wc`, a teamchat message verb), or literal "
-            "`printf`/`echo` text piped into a teamchat message verb. So a report ABOUT "
-            "sed can be sent. A shell, an unknown program or a written script keeps the "
-            "text judged.\n\n"
+            "6. The WHOLE command is one quoted heredoc given to `cat`, `wc` or a "
+            "teamchat message verb, or literal `printf`/`echo` text piped into such a "
+            "verb. So a report ABOUT sed can be sent. Anything beside it (a group, a "
+            "second command, a redirect), a shell, or an unknown program keeps the text "
+            "judged.\n\n"
             "**Consequence worth internalising**: exemption 4 is a proxy for 'this looks "
             "read-only', and it is the reason two commands that BOTH cannot modify a file "
             "get opposite verdicts — `cat f | sed 's/x/y/' | grep z` is allowed while "
