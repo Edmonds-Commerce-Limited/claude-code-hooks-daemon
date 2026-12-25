@@ -2235,15 +2235,27 @@ def _proven_remote(
     names = [name for name in names if name not in in_use]
     if not names:
         return {}, problems, {}, {}
-    proof = prove_remote_merged(repo, config.remote, names, default, config)
+    proof = _less_open_pr_heads(
+        repo, config, default, prove_remote_merged(repo, config.remote, names, default, config)
+    )
+    return proof.tips, {**problems, **proof.problems}, proof.evidence, proof.holders
+
+
+def _less_open_pr_heads(
+    repo: Path, config: BranchesConfig, default: str, proof: RemoteProof
+) -> RemoteProof:
+    """``proof`` with each head an open pull request needs as a problem, not a tip (#966)."""
     needed = held_for_open_prs(
         repo,
         config.remote,
         default,
         {name: _line_name(config.remote, proof.holders.get(name), default) for name in proof.tips},
     )
-    tips = {name: tip for name, tip in proof.tips.items() if name not in needed}
-    return tips, {**problems, **proof.problems, **needed}, proof.evidence, proof.holders
+    return replace(
+        proof,
+        tips={name: tip for name, tip in proof.tips.items() if name not in needed},
+        problems={**proof.problems, **needed},
+    )
 
 
 def proven_remote_only(
@@ -2274,8 +2286,9 @@ def judge_remote_branches(
     """Judge each remote branch on its own: ``(proof of the accepted ones, refusal lines)``.
 
     One refused name never refuses another; the whole batch is ``also_deleting`` so no
-    branch vouches for another. Nothing is pushed: :func:`delete_remote_branches` deletes
-    what this accepts, and a dry run reports it.
+    branch vouches for another. The head of an open pull request that only a line holds is
+    refused, as in the sweep (GitHub #966). Nothing is pushed:
+    :func:`delete_remote_branches` deletes what this accepts, and a dry run reports it.
     """
     unique = list(dict.fromkeys(branch_name(name) for name in names))
     refused: list[str] = []
@@ -2288,9 +2301,10 @@ def judge_remote_branches(
             refused.append(f"{config.remote}/{name}: {problem}")
     proof = RemoteProof(tips={}, problems={}, evidence={})
     if judged:
-        proof = prove_remote_merged(
+        merged = prove_remote_merged(
             repo, config.remote, judged, default, config, also_deleting=unique
         )
+        proof = _less_open_pr_heads(repo, config, default, merged)
         refused += [
             f"{config.remote}/{name}: {proof.problems.get(name, 'the proof did not accept it')}"
             for name in judged

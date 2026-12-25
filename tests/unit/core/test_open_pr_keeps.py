@@ -8,7 +8,12 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import open_pr_keeps
-from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    CleanupReport,
+    clean_sweep,
+    delete_remote_branches,
+    judge_remote_branches,
+)
 from claude_code_hooks_daemon.core.branch_open_pr_record import HandedPr
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from tests.unit.core.test_branch_cleanup_remote import _git, _pushed, _remote_branches, bare, repo
@@ -83,6 +88,30 @@ def test_the_dry_run_does_not_offer_it(
     offered = "\n".join(_sweep(line, dry_run=True).commands)
     assert "origin/done" in offered
     assert "origin/topic" not in offered
+
+
+def test_a_delete_by_name_keeps_it_with_the_same_reason(
+    line: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hosted(line, bare, _GITHUB)
+    _answers(monkeypatch, {"topic": _PR, "done": _PR})
+    proof, refused = judge_remote_branches(line, _CONFIG, "main", ["topic", "done"])
+    assert set(proof.tips) == {"done"}
+    report = delete_remote_branches(line, _CONFIG, "main", ["topic", "done"])
+    assert report.deleted_remote == ("origin/done",)
+    assert "topic" in _remote_branches(bare)
+    assert list(report.skipped) == refused
+    [said] = refused
+    assert said.startswith("origin/topic: ") and "#7" in said and _LINE in said
+
+
+def test_a_delete_by_name_without_an_open_pull_request_goes_as_before(
+    line: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hosted(line, bare, _GITHUB)
+    _answers(monkeypatch, {})
+    report = delete_remote_branches(line, _CONFIG, "main", ["topic"])
+    assert report.deleted_remote == ("origin/topic",)
 
 
 @pytest.mark.parametrize("remote", [True, False])
