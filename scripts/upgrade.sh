@@ -31,6 +31,8 @@
 #
 
 set -euo pipefail
+# A git hook names its own repository in these, and they win over git -C.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 # Plan 00376 fresh review BLOCKER 1: a function exported into the environment
 # (BASH_FUNC_*) would shadow the tools the upgrade runs; none is wanted here.

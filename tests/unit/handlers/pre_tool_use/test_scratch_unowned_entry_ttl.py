@@ -201,7 +201,7 @@ class TestAMentionIsNotAWrite:
     def test_an_unresolvable_write_target_beside_a_scratch_path_is_advised(
         self, root: Path
     ) -> None:
-        command = 'D=$(mktemp -d untracked/scratch/XXXX) && echo hi > "$D"/x'
+        command = 'D=$(printf %s untracked/scratch/x) && echo hi > "$D"/x'
 
         result = _handler().handle(_bash(command, root.parent.parent))
 

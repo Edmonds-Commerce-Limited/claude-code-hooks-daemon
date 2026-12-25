@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     undo_detach_note,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
+from claude_code_hooks_daemon.core.detached_worktrees import PendingNotice
 from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_removable
@@ -97,6 +98,15 @@ class HandoverRemoval:
     whole: tuple[str, ...] = ()
     #: The done worktrees a later run removes whole, once nothing uses them.
     waiting: tuple[Path, ...] = ()
+    #: The done detached worktrees no shown line has named yet (GitHub #1155).
+    noticed: tuple[PendingNotice, ...] = ()
+    #: Every worktree the run judged by its path, so that nothing judges it again.
+    looked: tuple[Path, ...] = ()
+
+    @property
+    def named(self) -> tuple[PendingNotice, ...]:
+        """The detached worktrees :meth:`summary` names: showing that line starts their day."""
+        return self.noticed[:WHOLE_LINES]
 
     def summary(self) -> str | None:
         """ONE line: what was removed, how many were kept, and what whole removals delete.
@@ -120,6 +130,14 @@ class HandoverRemoval:
             parts.append(
                 f"{len(self.waiting)} done worktree(s) will be removed whole once nothing uses "
                 f"them and their wait has passed ({names}). For each: {WHOLE_WARNING}."
+            )
+        if self.noticed:
+            more = len(self.noticed) - len(self.named)
+            parts.append(
+                f"{len(self.named)} done worktree(s) on a detached HEAD will be removed 24 hours "
+                f"from now: {'; '.join(str(notice.path) for notice in self.named)}. "
+                "To keep one: `git worktree lock <path>`."
+                + (f" {more} more will be named in a later line." if more else "")
             )
         return tuple(parts)
 

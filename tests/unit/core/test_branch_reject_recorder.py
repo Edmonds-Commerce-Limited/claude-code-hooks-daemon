@@ -680,7 +680,7 @@ class TestRecordReviewStop:
         stop = _stop(reply)
         reason = "reply-mismatch"
         if case == "reply-differs":
-            stop = _stop(reply + "\n")
+            stop = _stop(reply + " and more")
         elif case == "unparseable-reply":
             records = _transcript_records(prompt, "no block here")
             stop = _stop("no block here")

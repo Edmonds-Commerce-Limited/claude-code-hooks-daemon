@@ -40,6 +40,7 @@ with zero configuration.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Final, NamedTuple
 
@@ -63,6 +64,7 @@ from claude_code_hooks_daemon.utils import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
+from claude_code_hooks_daemon.utils.cli_command import daemon_bin_path
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
@@ -188,8 +190,8 @@ _CLOBBER_REDIRECT: Final[str] = ">|"
 _OUTPUT_REDIRECT: Final[str] = ">"
 #: Why a Bash reach is denied: the file is named, whatever the verb.
 _NAMED_CAUSE: Final[str] = (
-    "Cause: a quarantined file is named in this command (or an interactive `git add` could "
-    "show one). The guard judges a command by the file it names, not by its verb; the file "
+    "Cause: a quarantined file is named in this command, or lies in a folder the command "
+    "searches or hands to a script (or an interactive `git add` could show one). The guard judges a command by the file it names, not by its verb; the file "
     "is quarantined, so its content is never read into this context. Its summary is the "
     "paired `*-opus-security-SUMMARY*` artefact."
 )
@@ -208,6 +210,21 @@ class _UnplacedOperandsError(Exception):
         self.reason = (
             f"a script or program was handed {named}, which only the running shell can "
             "place, so whether it reaches a quarantined artefact is not known"
+        )
+
+
+class _OptionFolderError(Exception):
+    """A run is given, as an option's value, a folder that holds an artefact (GitHub #1082).
+
+    Raised once every known read is judged and none reaches an artefact; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, folder: str) -> None:
+        super().__init__(folder)
+        self.reason = (
+            f"a script or program was given `{folder}` as an option's value; that folder holds "
+            "a quarantined artefact, and whether the program prints it is not known"
         )
 
 
@@ -306,6 +323,27 @@ class _ScanStoppedError(Exception):
         self.reason = _BUDGET_STOP_REASON.format(why=why)
 
 
+def _is_own_launcher(places: tuple[str | None, ...]) -> bool:
+    """Is every place the command word may lie at this install's own launcher?
+
+    Judged by real path, never by spelling: in another project ``bin/hooks-daemon`` can
+    be any program (GitHub #1082).
+    """
+    if not places:
+        return False
+    try:
+        own = os.path.realpath(daemon_bin_path())
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="without a project context no launcher is known, so the run is judged as any other",
+            level=logging.DEBUG,
+        )
+        return False
+    return all(place is not None and os.path.realpath(place) == own for place in places)
+
+
 class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
     """Deny reading a quarantined DETAIL artefact from the main context.
 
@@ -366,6 +404,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
         except (
+            _OptionFolderError,
             _UnplacedOperandsError,
             _UnplacedReadError,
             _ScanStoppedError,
@@ -431,6 +470,15 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
             try:
                 literal = sfm.find_protected_mention_strict(command, self._effective_globs())
+            except _BUDGET_STOPS as stop:
+                # GitHub #994: every word's spelling was compared before any was placed, so a
+                # stop on time or size here is the first scan's doubt again, not a finding.
+                log_and_continue(
+                    logger,
+                    stop,
+                    reason="the literal re-check stopped on the same time or size limit; the index is asked next",
+                )
+                literal = None
             except ResolutionFailedError:
                 # Plan 00623: a word the re-check cannot place is a finding, not "unjudged".
                 logger.exception("quarantine_artefact_read_guard: the literal re-check failed")
@@ -635,6 +683,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         # script or program run counts too (GitHub #911): its text is never read.
         unplaced: list[str] = []
         unplaced_reads: list[tuple[str, str]] = []
+        folders: list[recursive_search.OptionFolder] = []
         # Where the command shows every value of its variables, it is read with each.
         reads = [
             read
@@ -645,9 +694,13 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 program_operands=True,
                 unplaced=unplaced,
                 unplaced_reads=unplaced_reads,
+                option_folders=folders,
             )
         ]
-        if not reads:
+        folders = [folder for folder in folders if not _is_own_launcher(folder.program)]
+        unplaced.extend(folder.word for folder in folders if folder.reads is None)
+        given = [read for folder in folders for read in folder.reads or ()]
+        if not reads and not given:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
             if unplaced_reads:
@@ -668,6 +721,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 # The first hit ends the search, so this one is the walk that failed closed.
                 raise _LinkWalkFailedClosedError(failed[0])
             return reached[0]
+        given_reach = recursive_search.protected_reached(
+            given, index, on_stopped=stopped.append, on_fail_closed=stopped.append
+        )
+        if given_reach is not None:
+            raise _OptionFolderError(given_reach[1])
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
             raise _ScanStoppedError(stopped[0])

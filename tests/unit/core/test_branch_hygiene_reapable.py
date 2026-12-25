@@ -64,7 +64,7 @@ class TestTheLineNamesTheVerb:
             scratch=_no_scratch,
             prune=lambda repo: (),
             record=lambda repo: None,
-            reapable=lambda repo, config: 2,
+            reapable=lambda repo, config, skip: 2,
             start=lambda job: job(),
             clock=lambda: 0.0,
         )
@@ -74,7 +74,7 @@ class TestTheLineNamesTheVerb:
         assert VERB in report
 
     def test_a_failing_count_never_stops_the_run(self, tmp_path: Path) -> None:
-        def broken(_repo: Path, _config: BranchesConfig) -> int:
+        def broken(_repo: Path, _config: BranchesConfig, _skip: tuple[Path, ...]) -> int:
             raise RuntimeError("git broke")
 
         runner = HygieneRunner(

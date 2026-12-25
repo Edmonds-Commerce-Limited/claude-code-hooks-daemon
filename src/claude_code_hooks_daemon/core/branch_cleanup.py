@@ -309,7 +309,8 @@ def validated_proof_target(
 
     The proof target is the config's, never the caller's: a caller that may name any
     ref (its own tip, a sha, a sibling holding it) chooses its own proof. Only the
-    default and the declared integration lines (local or remote) qualify.
+    default and the declared integration lines (local or remote) qualify. A line with
+    no local branch may be named without its remote (GitHub #1083).
     """
     allowed = {
         ref if ref.startswith("refs/") else branch_ref(ref)
@@ -318,7 +319,11 @@ def validated_proof_target(
     candidates = (
         [requested]
         if requested.startswith("refs/")
-        else [branch_ref(requested), f"refs/remotes/{requested}"]
+        else [
+            branch_ref(requested),
+            f"refs/remotes/{requested}",
+            f"refs/remotes/{config.remote}/{requested}",
+        ]
     )
     return next((ref for ref in candidates if ref in allowed), None)
 
@@ -1236,11 +1241,23 @@ def _line_name(remote: str, holder: str | None, default: str) -> str:
     return holder.removeprefix(f"{remote}/")
 
 
-def _proof_words(tier: str | None, holder: str) -> str:
-    """How a dry-run line states its proof against ``holder``, the line that proved it."""
-    if tier is None or tier == TIER_MERGED:
+def _proof_words(evidence: str | None, holder: str) -> str:
+    """How a dry-run line states its proof against ``holder``, the line that proved it.
+
+    Evidence other than :data:`TIER_MERGED` is a sentence that names its holders itself.
+    """
+    if evidence is None or evidence == TIER_MERGED:
         return f"proven merged into {holder}"
-    return f"proven {tier} against {holder}"
+    return f"proven: {evidence}"
+
+
+def whole_way_out(held_by: Path) -> str:
+    """The route for a worktree whose leftovers hold no work, for every line that keeps one."""
+    return (
+        "if the work is done and they are ignored files (caches, build output, scratch), files "
+        "a live branch holds unchanged at the same path, or what the daemon generates, "
+        f"`{whole_reap_command(held_by.name)}` removes it whole"
+    )
 
 
 def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = True) -> str:
@@ -1257,10 +1274,7 @@ def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = Tru
             f"would lose: {preview_paths(paths)}"
         )
         if way_out and not failures and not any(p.startswith(_FAILED_MARK) for p in paths):
-            parts.append(
-                "if they are all ignored files (caches, build output, scratch) and the work "
-                f"is done, `{whole_reap_command(held_by.name)}` removes it whole"
-            )
+            parts.append(whole_way_out(held_by))
     parts.extend(failures)
     return "; ".join(parts)
 
@@ -1282,7 +1296,9 @@ def _remove_worktree(
             )
     unique = own_history_reason(repo, path)
     if unique is not None:
-        return f"kept: {unique}"
+        from claude_code_hooks_daemon.core.worktree_side import own_record_way_out
+
+        return f"kept: {unique}{own_record_way_out(path, unique)}"
     budget = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
     result = run_git(repo, *worktree_remove_argv(path), timeout=budget)
     if result.returncode == 0:
@@ -1668,11 +1684,18 @@ def clean_sweep(
             if held_by is not None:
                 warning = f" whole, with {preview_paths(whole)}: {WHOLE_WARNING}" if whole else ""
                 commands.append(f"would remove the worktree {held_by}{warning}")
-            commands.append(
-                f"would delete {name} ({decision.proof_detail()})"
+            proof_words = (
+                decision.proof_detail()
                 if decision.proof == "superseded"
-                else f"would delete {name} (proven merged into {decision.holder})"
+                else f"proven merged into {decision.holder}"
             )
+            # An agent's worktree is named after the branch it was made on (GitHub #1093).
+            untouched = "".join(
+                f"; the worktree {path} is on {branch} and is not touched"
+                for branch, path in worktrees.items()
+                if path.name == name and branch != name
+            )
+            commands.append(f"would delete the branch {name} ({proof_words}){untouched}")
         proven.append(name)
 
     remote_tips: dict[str, str] = {}
@@ -2246,11 +2269,10 @@ def would_delete_lines(config: BranchesConfig, proof: RemoteProof) -> list[str]:
     lines: list[str] = []
     for name, tip in proof.tips.items():
         holder = proof.holders.get(name)
-        held = f", held by {holder}" if holder else ""
-        lines.append(
-            f"Would delete {config.remote}/{name} at {tip[:12]} "
-            f"(proof: {proof.evidence.get(name, 'accepted')}{held})"
-        )
+        evidence = proof.evidence.get(name, "accepted")
+        # Any other evidence names what holds the content; the tip itself is held by nothing.
+        held = f", held by {holder}" if holder and evidence == TIER_MERGED else ""
+        lines.append(f"Would delete {config.remote}/{name} at {tip[:12]} (proof: {evidence}{held})")
     return lines
 
 

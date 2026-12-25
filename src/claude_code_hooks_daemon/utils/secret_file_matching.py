@@ -67,6 +67,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
@@ -77,9 +78,20 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
-from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
+from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
+from claude_code_hooks_daemon.utils.python_text_globs import (
+    GROUP_OPENING,
+    groups_are_code,
+    literal_glob_offsets,
+)
+from claude_code_hooks_daemon.utils.quoted_groups import (
+    letters_around,
+    quoted_groups,
+    with_known_values,
+)
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    ComputedGroupError,
     IncompleteScanError,
     LinkUnresolvedError,
     ProcessViewRefusedError,
@@ -106,7 +118,10 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
     default_glob_semantics,
     dot_names_hidden,
 )
-from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
+from claude_code_hooks_daemon.utils.string_pattern_spans import (
+    arithmetic_spans,
+    string_pattern_spans,
+)
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -2031,8 +2046,8 @@ _TEXT_CONSUMER_HEADS: Final[frozenset[str]] = (
 )
 #: Text consumers whose quoted operand never reaches their output (it is the
 #: matched content of the files read), the only ones relaxed inside a
-#: substitution. Not ``rg`` (``-r`` prints its replacement text) and not ``awk``
-#: (a program prints its string literals).
+#: substitution. Not ``rg`` (``-r`` prints its replacement text). ``awk`` prints its
+#: string literals, so only :func:`_is_silent_awk_program` relaxes its program.
 _SEARCH_HEADS: Final[frozenset[str]] = _GREP_HEADS
 #: ``gh`` flags whose value is prose published as written.
 _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
@@ -2045,6 +2060,14 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
 )
+#: The words of an ``awk`` command before its program; other options may set a variable.
+_AWK_BEFORE_PROGRAM: Final = re.compile(
+    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-F\s*(?:'[^']*'|"[^"]*"|[^\s'"]+))*\s+$"""
+)
+#: A program is looked for in no later quoted operand, so a long list costs little.
+_AWK_LEADING_OPERANDS: Final = 3
+#: What lets an ``awk`` program print text it was given: a string, an argument, a typed regex.
+_AWK_OWN_TEXT_MARKERS: Final[tuple[str, ...]] = ('"', "ARGV", "PROCINFO", "SYMTAB", "@")
 #: Heads whose pattern operand is a regular expression, never a path.
 _REGEX_PATTERN_HEADS: Final[frozenset[str]] = _GREP_HEADS | frozenset({_RG_HEAD})
 _GIT_HEAD: Final[str] = "git"
@@ -2115,8 +2138,8 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     if head in _ECHO_HEADS:
         return True
     # A long option's separate value may be a glob the tool applies itself
-    # (`grep --include GLOB`), and `rg -g GLOB` does the same.
-    if previous.startswith("--") and "=" not in previous:
+    # (`grep --include GLOB`), and `rg -g GLOB` does the same. A bare `--` takes none.
+    if previous.startswith("--") and previous != "--" and "=" not in previous:
         return False
     if head == _RG_HEAD:
         return not (previous.startswith("-") and previous.endswith("g"))
@@ -2125,7 +2148,7 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     return head in _GREP_HEADS
 
 
-def _without_text_operands(command: str) -> str:
+def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     """``command`` with every quoted operand of a pure text consumer replaced
     by a placeholder: a ``grep``/``rg``/``awk`` pattern, ``echo``/``printf``
     arguments, a ``gh`` body or title, a ``-m`` message and the body of a
@@ -2145,11 +2168,14 @@ def _without_text_operands(command: str) -> str:
     substitution only the operands of ``grep`` (:data:`_SEARCH_HEADS`), whose
     output is matched content rather than the pattern, are relaxed. A
     text the scanner cannot place with certainty is judged at top level only.
+
+    Only in a ``whole_command`` is text echoed into a note relaxed (GitHub #842): a
+    statement cut out of one does not show what runs the note later.
     """
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
     text = strip_inert_spans(command)
-    operands = _text_operand_spans(text, 0, 0).union(
+    operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
         unrunnable_text_spans(text, _quoted_spans(text))
     )
     pieces: list[str] = []
@@ -2179,6 +2205,21 @@ def _awk_hands_text_on(command: str) -> bool:
     )
 
 
+def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
+    """Whether ``segment[start:end]`` is an ``awk`` program that cannot print its own text.
+
+    What it prints then comes from its input, so in a substitution the program is a
+    pattern as ``grep``'s is (GitHub #842).
+    """
+    program = segment[start + 1 : end - 1]
+    return (
+        _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
+        and not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
+        # A redirection behind the program is the shell's, and moves only what is printed.
+        and not _awk_hands_text_on(segment[:end])
+    )
+
+
 def _text_operand_spans(
     text: str,
     offset: int,
@@ -2186,6 +2227,8 @@ def _text_operand_spans(
     *,
     never_reread: bool = False,
     handed_on: bool = False,
+    whole_command: bool = False,
+    silent_only: bool = False,
 ) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
     at ``offset`` in the whole command.
@@ -2194,15 +2237,17 @@ def _text_operand_spans(
     counts. ``echo`` and ``awk`` print theirs, so they count only at the top level,
     in no group and with no compound command piped on; ``printf`` never does
     (``-v`` assigns); and an operand of an outer command never reaches into a
-    substitution, whose own commands are read on their own.
+    substitution, whose own commands are read on their own. An ``awk`` program that cannot
+    print its text (:func:`_is_silent_awk_program`) counts in all these places, and with
+    ``silent_only`` nothing else does.
 
     ``echo`` and ``printf`` operands never count where the text comes back as a word: what
     their group, loop or function prints is handed on (:class:`PrintedOutput`, GitHub #1129),
     or the whole program's output is (``handed_on``). Nor does any operand where ``$_`` may
     hold it.
 
-    Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
-    there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
+    Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands and
+    :func:`_is_silent_awk_program` there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
@@ -2223,10 +2268,14 @@ def _text_operand_spans(
         placed = False
     operands: dict[tuple[int, int], str] = {}
     programs: list[tuple[int, int, bool]] = []
+    silent: set[tuple[int, int]] = set()
     rereads = OperandRereads(text, inner_regions)
+    # GitHub #842: a note is no script.
+    noted = without_note_redirections(text) if whole_command else text
     output: PrintedOutput | None = None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
+        writes_a_file = _redirects_to_a_file(noted[region_start:region_end])
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
         for position, (start, end) in enumerate(segments):
             segment = region[start:end]
@@ -2236,6 +2285,16 @@ def _text_operand_spans(
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
             prints = never_reread and (head in _ECHO_HEADS or head in _AWK_HEADS)
+            at = offset + region_start + start
+            unprinted = [
+                span
+                for span in sorted(spans)[:_AWK_LEADING_OPERANDS]
+                if never_reread
+                and head in _AWK_HEADS
+                and _is_silent_awk_program(segment, span[0] - at, span[1] - at)
+                and rereads.never_reread(span[0] - offset, (region_start, region_end), prints=False)
+            ]
+            silent.update(unprinted)
             spans = [
                 span
                 for span in spans
@@ -2247,8 +2306,7 @@ def _text_operand_spans(
             if never_reread and head in _AWK_HEADS and _awk_hands_text_on(segment):
                 spans = []
             if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
-                _redirects_to_a_file(region)
-                or not _only_sent_text_filters_follow(region, segments, position)
+                writes_a_file or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
             program = _shell_dash_c_program_span(segment, head)
@@ -2257,12 +2315,12 @@ def _text_operand_spans(
                     text, inner_regions if placed else None, _SENT_TEXT_FILTERS
                 )
                 # A segment begins before the `{` or `(` that opens its group.
-                at = region_start + start + program[0] if program else spans[0][0] - offset
+                printed_at = region_start + start + program[0] if program else spans[0][0] - offset
                 goes_on = (
                     handed_on
                     or region_start > 0
-                    or output.is_reused(at)
-                    or _redirects_to_a_file(region)
+                    or output.is_reused(printed_at)
+                    or writes_a_file
                     or not _only_sent_text_filters_follow(region, segments, position)
                 )
                 if goes_on and head in _ECHO_HEADS:
@@ -2270,16 +2328,25 @@ def _text_operand_spans(
                 if program is not None:
                     first, last = (region_start + start + edge for edge in program)
                     programs.append((first, last, goes_on))
-            operands.update(dict.fromkeys(spans, head))
+            operands.update(dict.fromkeys([*spans, *unprinted], head))
+            if region_start > 0 and head in _AWK_HEADS:
+                silent.update(
+                    span
+                    for span in sorted(spans)[:_AWK_LEADING_OPERANDS]
+                    if _is_silent_awk_program(segment, span[0] - at, span[1] - at)
+                )
     found: set[tuple[int, int]] = set()
     for (operand_start, operand_end), head in operands.items():
         # By start offset: an outer-pass word can run on past the closing delimiter.
         inside_substitution = any(
             start <= operand_start - offset < end for start, end in inner_regions
         )
-        if inside_substitution and head not in _SEARCH_HEADS:
+        operand = (operand_start, operand_end)
+        if operand not in silent and (
+            silent_only or (inside_substitution and head not in _SEARCH_HEADS)
+        ):
             continue
-        found.add((operand_start, operand_end))
+        found.add(operand)
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
         for program_start, program_end, program_handed_on in programs:
             found |= _text_operand_spans(
@@ -2288,6 +2355,7 @@ def _text_operand_spans(
                 depth + 1,
                 never_reread=never_reread,
                 handed_on=program_handed_on,
+                silent_only=silent_only,
             )
     return found
 
@@ -2619,8 +2687,10 @@ class _GlobExpansionGate:
         command: str,
         tokenise: Callable[[str], Iterable[str]],
         expanded_words: frozenset[str] = frozenset(),
+        whole_command: bool = False,
     ) -> None:
         self._command = command
+        self._whole_command = whole_command
         self._tokenise = tokenise
         self._expanded_words = expanded_words
         self._expandable: set[str] | None = None
@@ -2632,6 +2702,7 @@ class _GlobExpansionGate:
         self._unquoted: set[str] | None = None
         self._globs_expanded: set[str] | None = None
         self._globs_resolved = False
+        self._doubly_masked: set[str] | None = None
 
     def is_sent_text(self, token: str) -> bool:
         """True only when ``token`` occurs solely inside text a sender prints or posts (N757).
@@ -2653,7 +2724,7 @@ class _GlobExpansionGate:
         if token in self._expanded_words:
             return True
         if not self._resolved:
-            view = _without_text_operands(self._command)
+            view = _without_text_operands(self._command, whole_command=self._whole_command)
             if view != self._command:
                 self._expandable = set(self._tokenise(view))
             self._resolved = True
@@ -2665,12 +2736,15 @@ class _GlobExpansionGate:
         A whole quoted word (``cat 'dir/*'``) is passed on as written. So is a glob
         character inside quotes in part of a word (``--format='%G?'``), an escaped
         one, and the ``?`` of a special parameter (``$?``): GitHub #938.
+
+        Occurrences may be literal for different reasons, a ``case`` arm beside a quoted
+        heredoc: neither mask alone hides the word then, both together do (GitHub #842).
         """
         if token in self._expanded_words:
             return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
-                self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+                self._unquoted = set(self._tokenise(_text_a_shell_reads_unquoted(self._command)))
             if token not in self._unquoted:
                 return True
         if not self._globs_resolved:
@@ -2678,7 +2752,14 @@ class _GlobExpansionGate:
             if view != self._command:
                 self._globs_expanded = set(self._tokenise(view))
             self._globs_resolved = True
-        return self._globs_expanded is not None and token not in self._globs_expanded
+        if self._globs_expanded is None:
+            return False
+        if token not in self._globs_expanded:
+            return True
+        if self._doubly_masked is None:
+            both = _without_text_operands(unexpanded_globs_masked(self._command))
+            self._doubly_masked = set(self._tokenise(both))
+        return token not in self._doubly_masked
 
 
 #: A special parameter whose name is a glob character (``$?``, ``$*``): never a pathname glob.
@@ -2702,6 +2783,38 @@ _SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
 def _names_a_second_shell(command: str) -> bool:
     """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
     return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
+
+
+#: How many shells deep a quoted text is read as a program (``bash -c "sh -c '…'"``).
+_PROGRAM_DEPTH: Final = 3
+#: A quoted text holding none of these is one word, not a command with an operand.
+_PROGRAM_BREAKS: Final = frozenset(" \t\n<>;|&(`")
+
+
+def _text_a_shell_reads_unquoted(command: str) -> str:
+    """``command`` with its quoted text masked, then each program a second shell may read.
+
+    To a second shell a quoted text is a command with quotes of its own, so a pattern bare in
+    it is expanded, wherever else the same word stands quoted (GitHub #1162).
+    """
+    unquoted = [mask_quoted(command, keep_double=False)]
+    if not _names_a_second_shell(command):
+        return unquoted[0]
+    texts = [command]
+    for _ in range(_PROGRAM_DEPTH):
+        texts = [
+            (
+                text[start + 1 : end].replace('\\"', '"')
+                if text[start] == '"'
+                else text[start + 1 : end]
+            )
+            for text in texts
+            for start, end in _quoted_spans(text)
+        ]
+        # A text of one word is an argument, and what is asked about is that very word.
+        texts = [text for text in texts if any(char in _PROGRAM_BREAKS for char in text)]
+        unquoted.extend(mask_quoted(text, keep_double=False) for text in texts)
+    return "\n".join(unquoted)
 
 
 def unexpanded_globs_masked(command: str) -> str:
@@ -2754,7 +2867,7 @@ def unexpanded_globs_masked(command: str) -> str:
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
             out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
-    for start, end in string_pattern_spans(command):
+    for start, end in (*string_pattern_spans(command), *arithmetic_spans(command)):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
@@ -4080,10 +4193,14 @@ def iter_protected_mentions(
         normalised_words=normalised_words,
     )
     # GitHub #842: a glob quoted into a variable is expanded where the variable is unquoted.
+    # GitHub #1160: one a program hands to its own glob is expanded by the program.
     expanded_values = ""
     if context == "bash":
         nested = _names_a_second_shell(command)
-        expanded_values = " ".join(expanded_glob_words(command, second_shell=nested))
+        run_text = strip_never_run_heredoc_bodies(command) if "<<" in command else command
+        expanded_values = " ".join(
+            [*expanded_glob_words(command, second_shell=nested), *program_glob_patterns(run_text)]
+        )
     expanded_words: frozenset[str] = frozenset()
     if expanded_values:
         expanded_words = frozenset(
@@ -4106,6 +4223,7 @@ def iter_protected_mentions(
             normalised_words=None,
         ),
         expanded_words,
+        whole_command=whole_command,
     )
     # Own live finding (team-lead's 1 MB timing follow-up to review 3): real
     # content is full of REPEATED short tokens (log lines, minified code,
@@ -4237,6 +4355,92 @@ def iter_protected_mentions(
             found = _overflow_mention(word, effective, patterns, project_root)
         return found
 
+    @functools.cache
+    def quoted_group_words() -> dict[str | None, list[str]]:
+        """The computed groups of each quoted value nothing expands (GitHub #1133).
+
+        Keyed by the assignment as the token stream spells it; None holds those that stand
+        nowhere else in the command.
+        """
+        if _names_a_second_shell(command):
+            return {}
+        quoted = quoted_groups(command)
+        found: dict[str | None, list[str]] = {
+            f"{q.name}={command[q.start : q.end]}": _extglob_words(command[q.start - 1 : q.end + 1])
+            for q in quoted
+        }
+        shown = _without_quoted_extglob_text(command)
+        outside = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
+        inside = [word for words in found.values() for word in words if word not in outside]
+        return {**found, None: inside}
+
+    @functools.cache
+    def words_beside_quoted_groups() -> frozenset[str] | None:
+        """The words of the command without its quoted groups; None when it has none."""
+        if _names_a_second_shell(command):
+            return None
+        quoted = quoted_groups(command, computed=False)
+        if not quoted:
+            return None
+        beside = _blanked(command, [(q.start, q.end) for q in quoted])
+        return frozenset(
+            _mention_token_stream(
+                beside,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=False,
+                normalised_words=None,
+            )
+        ).union(expanded_words)
+
+    @functools.cache
+    def python_programs_with_groups() -> frozenset[str]:
+        """The programs only Python reads that hold a product spelled like a group (#842)."""
+        if _names_a_second_shell(command) or names_earlier_text(command):
+            return frozenset()
+        return frozenset(program for _, _, program in _python_programs_with_groups(command))
+
+    def names_a_protected_file(word: str) -> bool:
+        """Whether what is known of the computed group ``word`` names a protected file."""
+        filled = with_known_values(word, command)
+        if filled is not None:
+            return any(judge_extglob(each) is not None for each in filled)
+        around = letters_around(word)
+        return bool(around) and (
+            _token_mention(
+                around,
+                patterns,
+                stem_pairs,
+                project_root,
+                context=context,
+                effective_cwds=effective,
+                index=index,
+                default_globs=default_globs,
+                dots_hidden=dots_hidden,
+            )
+            is not None
+        )
+
+    def computed_group_doubt(words: list[str]) -> ComputedGroupError | None:
+        """The warning for a finding on the groups ``words``; None when it stays a finding.
+
+        It stays one when the text the command shows, or the letters around a group, name a
+        protected file.
+        """
+        try:
+            if any(names_a_protected_file(word) for word in words):
+                return None
+        except LinkUnresolvedError as exc:
+            log_and_continue(
+                logger, exc, reason="a group that cannot be placed stays the finding it was"
+            )
+            return None
+        if not words:
+            return None
+        return ComputedGroupError(
+            words[0], "a group in a quoted value holds computed text", _COMPUTED_GROUP
+        )
+
     # GitHub #394: the first word that cannot be resolved through a link is held
     # back, so a later real match is reported by its class; it is raised (and
     # denied) only when the scan finds nothing else.
@@ -4256,6 +4460,11 @@ def iter_protected_mentions(
             except LinkUnresolvedError as exc:
                 unresolved = _graver_unresolved(unresolved, exc)
                 continue
+            if pattern is not None and word in quoted_group_words().get(None, ()):
+                doubt = computed_group_doubt([word])
+                if doubt is not None:
+                    unresolved = _graver_unresolved(unresolved, doubt)
+                    continue
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
@@ -4284,6 +4493,8 @@ def iter_protected_mentions(
         else:
             try:
                 pattern = judge(token)
+                if pattern is not None and token in python_programs_with_groups():
+                    pattern = judge(GROUP_OPENING.sub(_UNEXPANDED_GLOB_STAND_IN, token))
                 if pattern is not None and _is_spaced_word(token):
                     # A quoted multi-word argument: its words are judged one by one
                     # (the ordinary stream yields them too), so one that names no
@@ -4302,6 +4513,17 @@ def iter_protected_mentions(
             mention_cache[token] = pattern
         if views_only and pattern != PROCESS_VIEW_PATTERN:
             continue
+        if pattern not in (None, PROCESS_VIEW_PATTERN) and context == "bash":
+            if not token.strip(_GROUP_OPENERS):
+                # The stream cuts `x)?(b` at its parentheses; the group is judged whole.
+                beside = words_beside_quoted_groups()
+                if beside is not None and token not in beside:
+                    continue
+            # The whole assignment is a word of this stream too (GitHub #1133).
+            doubt = computed_group_doubt(quoted_group_words().get(token, []))
+            if doubt is not None:
+                unresolved = _graver_unresolved(unresolved, doubt)
+                continue
         if pattern is not None and token not in yielded_tokens:
             yielded_tokens.add(token)
             yield (pattern, token)
@@ -4332,17 +4554,25 @@ _EXTGLOB_OPERATORS: Final[frozenset[str]] = frozenset("?*+@!")
 _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
 
 
+#: What gives the name ``awk`` another meaning.
+_DEFINES_AWK: Final = re.compile(r"\b[gm]?awk[ \t]*\([ \t]*\)|\bfunction[ \t]+[gm]?awk\b|\balias\b")
+
+
 def _without_quoted_extglob_text(command: str) -> str:
     """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
     extended globs, but a quoted operand reaches awk, grep or echo as written.
-    Nothing is blanked where something may pick the text up again: a second shell,
-    a here-string (``awk`` and ``grep`` print it), or ``$_``. A heredoc body is left
+    Nothing is blanked where something may pick the text up again: a here-string (``awk``
+    and ``grep`` print it), or ``$_``. Beside a second shell only an ``awk`` program is that
+    cannot print its text, unless the command says what ``awk`` is. A heredoc body is left
     as it is, so a script written by one stays judged, and it is hidden while
     operands are looked for: an apostrophe in it opens no quote.
     """
-    if "<<<" in command or names_earlier_text(command) or _names_a_second_shell(command):
+    if "<<<" in command or names_earlier_text(command):
+        return command
+    second_shell = _names_a_second_shell(command)
+    if second_shell and _DEFINES_AWK.search(command) is not None:
         return command
     scan = scan_heredocs(command)
     if scan.stopped_at is not None:
@@ -4352,7 +4582,93 @@ def _without_quoted_extglob_text(command: str) -> str:
         start, end = heredoc.body_start, heredoc.closer_end
         shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     out = list(command)
-    for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
+    for start, end in _text_operand_spans(
+        "".join(shown), 0, 0, never_reread=True, silent_only=second_shell
+    ):
+        out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    if second_shell:
+        return "".join(out)
+    for offset, word, _ in _python_programs_with_groups("".join(shown)):
+        for opening in GROUP_OPENING.finditer(word):
+            out[offset + opening.start()] = _UNEXPANDED_GLOB_STAND_IN
+    return "".join(out)
+
+
+#: The interpreter of a ``python3 -c`` program, bare or with a path before it.
+_PYTHON_HEAD: Final = re.compile(r"(?:.*/)?python[0-9.]*")
+#: The options of ``python`` that take the next word as their value.
+_PYTHON_VALUE_OPTIONS: Final = frozenset({"-W", "-X"})
+_DASH_C: Final = "-c"
+
+
+def _python_programs_with_groups(text: str) -> Iterator[tuple[int, str, str]]:
+    """``(offset, quoted word, program)`` of each ``python -c`` program whose ``*(`` is all code.
+
+    ``100*(d[1])`` is a product there, not bash's ``*( )`` (GitHub #842).
+    """
+    if _DASH_C not in text or "python" not in text or GROUP_OPENING.search(text) is None:
+        return
+    regions = [(0, len(text))]
+    try:
+        regions.extend(substitution_inner_spans(text))
+    except UnplaceableSubstitutionError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a program inside a substitution that cannot be placed stays judged as shell text",
+            level=logging.DEBUG,
+        )
+    for region_start, region_end in regions:
+        in_python = False
+        program_next = value_next = False
+        for start, end in shell_word_spans(text[region_start:region_end]):
+            begin, finish = region_start + start, region_start + end
+            word = text[begin:finish]
+            if program_next:
+                program = _program_with_code_groups(word)
+                if program is not None:
+                    yield begin, word, program
+                in_python = program_next = False
+            elif value_next:
+                value_next = False
+            elif _PYTHON_HEAD.fullmatch(word):
+                in_python = True
+            elif in_python:
+                program_next = word == _DASH_C
+                value_next = word in _PYTHON_VALUE_OPTIONS
+                in_python = word.startswith("-")
+
+
+def _program_with_code_groups(word: str) -> str | None:
+    """The program of the quoted ``word`` when it holds a ``*(`` and each is Python's own code."""
+    # Bash expands a variable inside double quotes, so that program is not shown whole.
+    if not _is_literal_quoted_word(word) or "$" in mask_quoted(word, keep_double=True):
+        return None
+    try:
+        parts = linear_shlex.split(word)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a word whose quotes do not close is no program, so it stays judged",
+            level=logging.DEBUG,
+        )
+        parts = []
+    if len(parts) != 1 or GROUP_OPENING.search(parts[0]) is None:
+        return None
+    return parts[0] if groups_are_code(parts[0]) else None
+
+
+#: The characters before the parenthesis of an extglob group.
+_GROUP_OPENERS: Final = "?*+@!"
+#: Why a computed group in a quoted value was not judged (GitHub #1133).
+_COMPUTED_GROUP: Final = "the text of the group is only known when it runs"
+
+
+def _blanked(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """``text`` with each of ``spans`` replaced by a character no glob holds."""
+    out = list(text)
+    for start, end in spans:
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     return "".join(out)
 
@@ -5353,6 +5669,13 @@ def _find_protected_mention_strict(
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
                 return matched, token
+    # GitHub #1133: `?` cut out of a quoted `(x)?(y)` is no word a link's name could match.
+    quoted = [] if _names_a_second_shell(command) else quoted_groups(command, computed=False)
+    tokens = [
+        (token, start)
+        for token, start in tokens
+        if token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted)
+    ]
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():
         return _strict_link_mention(command, tokens, patterns, project_root, cwd, index)
@@ -5772,6 +6095,12 @@ _STANDALONE_REFERENCE: Final[re.Pattern[str]] = re.compile(
     r"(?<![^\s;&|(<>])(?P<quote>\"?)\$\{(?P<name>BASH_SOURCE)\[[0-9]+\]\}"
     r"(?P=quote)(?![^\s;&|)<>])"
 )
+#: A whole word or assigned value that only trims a variable: ``${wt##*/}``, ``"${f%.md}"``.
+#: What it gives is as unknown as ``$wt``. An ending is kept, as it may spell a name.
+_TRIMMED_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![^\s;&|(<>=])(?P<quote>\"?)\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:##?|%%?)"
+    r"(?:[*?/._:@-]*|(?P<ending>\.[A-Za-z0-9._-]+))\}(?P=quote)(?![^\s;&|)<>])"
+)
 
 
 def _without_parameter_lead_text(command: str) -> str:
@@ -5789,8 +6118,12 @@ def _without_parameter_lead_text(command: str) -> str:
             return found.group(0)
         return rest
 
+    def untrimmed(found: re.Match[str]) -> str:
+        return " ".join(filter(None, (found.group("name"), found.group("ending"))))
+
     return _STANDALONE_REFERENCE.sub(
-        lambda found: found.group("name"), _PARAMETER_LEAD_WORD.sub(rest_of, command)
+        lambda found: found.group("name"),
+        _TRIMMED_REFERENCE.sub(untrimmed, _PARAMETER_LEAD_WORD.sub(rest_of, command)),
     )
 
 

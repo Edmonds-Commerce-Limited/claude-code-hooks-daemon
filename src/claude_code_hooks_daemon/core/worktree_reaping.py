@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     classify_listing,
     holds_other_side_records,
     other_side_note,
+    own_record_way_out,
     read_common_git_dir,
     unique_commit_reason,
 )
@@ -97,7 +98,10 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     checked_out_refusal,
     delete_branches,
 )
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.cli_command import (
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -707,7 +711,8 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
                 KeepReason.UNMERGED,
                 f"commit {sha} is held only by its HEAD reflog, which is deleted with the "
                 f"worktree: run `git branch <name> {sha}` in it so a ref holds it (the branch "
-                "guard admits that as a rescue, whatever the pools hold)",
+                "guard admits that as a rescue, whatever the pools hold), or remove it with "
+                f"`{whole_reap_command(state.path.name)}`, which keeps the commit for 14 days",
             )
         )
 
@@ -1259,7 +1264,7 @@ def reap_worktree(
             state.name,
             removed=False,
             branch_removed=False,
-            detail=f"{state.name}: kept, {unique}",
+            detail=f"{state.name}: kept, {unique}{own_record_way_out(state.path, unique)}",
             blocked=True,
         )
     audit = f" (proof: {proof.describe()})" if proof is not None else ""

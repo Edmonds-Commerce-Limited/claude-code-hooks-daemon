@@ -86,15 +86,16 @@ IDs: R-PIPE-TO-TAIL, R-PIPE-TO-HEAD
 
 `sed` is blocked because Claude gets sed syntax wrong and a single error can silently destroy hundreds of files with no recovery possible.
 
-**THE RULE IS DENY-BY-DEFAULT, NOT A LIST OF BAD PATTERNS.** Any Bash command containing the WORD `sed` is blocked unless it matches one of the five narrow exemptions below. This framing matters: an earlier version of this guidance listed specific blocked shapes, which read as though anything unlisted was fine. It is not — `python3 -c "print('sed')"` is blocked, and so is `xargs sed 's/a/b/'` despite having no `-i`, no command-head position and no pipe stage.
+**THE RULE IS DENY-BY-DEFAULT, NOT A LIST OF BAD PATTERNS.** Any Bash command containing the WORD `sed` is blocked unless it matches one of the six narrow exemptions below. This framing matters: an earlier version of this guidance listed specific blocked shapes, which read as though anything unlisted was fine. It is not — `python3 -c "print('sed')"` is blocked, and so is `xargs sed 's/a/b/'` despite having no `-i`, no command-head position and no pipe stage.
 
-**The five exemptions, in the order they are applied**:
+**The six exemptions**:
 
-1. **None of them apply if sed is EXECUTED.** sed at a command HEAD (start, or after `;`, `&&`, `||`), any flag cluster containing `i`, `e` or `n`, or sed via `xargs`, is blocked no matter what else is in the command. So `grep x f; sed -i 's/a/b/' f` is still denied — the `grep` does not rescue it. Note `sed -n '1,20p' file` prints to stdout and cannot write, and is blocked anyway — DELIBERATELY, and the deny message says so: `-n` and `-i` differ by one character. `Read` with `offset`/`limit` does the same job, as does `awk 'NR>=1 && NR<=20' file`.
+1. **None of 2 to 5 apply if sed is EXECUTED.** sed at a command HEAD (start, or after `;`, `&&`, `||`), any flag cluster containing `i`, `e` or `n`, or sed via `xargs`, is blocked no matter what else is in the command. So `grep x f; sed -i 's/a/b/' f` is still denied — the `grep` does not rescue it. Note `sed -n '1,20p' file` prints to stdout and cannot write, and is blocked anyway — DELIBERATELY, and the deny message says so: `-n` and `-i` differ by one character. `Read` with `offset`/`limit` does the same job, as does `awk 'NR>=1 && NR<=20' file`.
 2. A `git commit`, `git merge -m` or `git tag -m` message mentioning sed (sed must follow the git command with no command separator between; git's own global options such as `git -C <dir> commit` are fine).
 3. A `gh` issue/PR/release body mentioning sed (same separator rule).
 4. The command contains a `grep`, or an `echo` that does not itself carry a `sed 's/…'` substitution.
 5. A heredoc/redirect whose ONLY write target is a `.md` file, and whose sed text is never EXECUTED (`cat > NOTES.md <<'EOF'` mentioning sed in the body is allowed). Checked with the same `get_written_file_paths` accessor `lint_on_edit` uses to find what a Bash command AUTHORS, not a second regex over the raw text — so a command that also writes a non-`.md` target (`tee a.md b.sh`) or genuinely RUNS sed (`$(sed -i …)` in an UNQUOTED heredoc body, or a separate `; sed -i …` after the redirect) is NOT exempted and stays denied, whatever exemption 1 already covers.
+6. The WHOLE command is one quoted heredoc given to `cat`, `wc` or a teamchat message verb, or literal `printf`/`echo` text piped into such a verb. So a report ABOUT sed can be sent. Anything beside it (a group, a second command, a redirect), a shell, or an unknown program keeps the text judged.
 
 **Consequence worth internalising**: exemption 4 is a proxy for 'this looks read-only', and it is the reason two commands that BOTH cannot modify a file get opposite verdicts — `cat f | sed 's/x/y/' | grep z` is allowed while `cat f | sed 's/x/y/' | wc -l` is DENIED. Nothing about writing distinguishes them; only the presence of `grep`.
 
@@ -275,7 +276,9 @@ A `Write`/`Edit` of code that silently swallows errors is blocked. All errors mu
 - Python: bare `except` clauses with an empty body, catching and discarding all exceptions, and `suppress(...)` naming `Exception` or `BaseException` (also in a tuple); a narrow `suppress(OSError)` is allowed
 - Shell: redirecting stderr to `/dev/null` to silence failures, `|| true` to suppress non-zero exit codes
 - JavaScript/TypeScript: empty `catch` blocks that swallow exceptions
-- Go: `if err != nil {}` (empty error check, also when the body is only a comment), and a blank in the LAST position of an assignment from a FUNCTION CALL — `n, _ := strconv.Atoi(s)` — which is where Go returns the error. Not blocked: `_, err :=`, comma-ok forms (`v, _ := m[k]`, `x, _ := y.(T)`), `for i, _ := range`, the explicit `_, _ = f()` discard, and anything inside a comment or string literal.
+- Go: `if err != nil {}` (empty error check, also when the body is only a comment), and a blank in the LAST position of an assignment from a FUNCTION CALL — `n, _ := strconv.Atoi(s)` — which is where Go returns the error. Not blocked: `_, err :=`, comma-ok forms (`v, _ := m[k]`, `x, _ := y.(T)`), `for i, _ := range`, the explicit `_, _ = f()` discard, a call whose last result is known to be no error (`strings.Cut`, `os.LookupEnv`, a function the same package declares with another type last), and anything inside a comment or string literal.
+
+**Not blocked**: a silenced shell command whose exit status is tested (`if cmd &>/dev/null; then`, `cmd &>/dev/null || exit 1`), and a line that `HEAD` holds in the same place, so an Edit can restore tracked text.
 
 **Required action**: Handle errors explicitly — log them, return them to the caller, or propagate them. Silent error suppression masks bugs and makes debugging impossible.
 

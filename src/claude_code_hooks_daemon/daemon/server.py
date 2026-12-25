@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.utils.secret_redaction import (
     redaction_index_map,
 )
 from claude_code_hooks_daemon.utils.ssh_agent import call_bound_to_peer
+from claude_code_hooks_daemon.version import __version__
 
 # Global memory log handler - accessible for log queries
 _memory_log_handler: MemoryLogHandler | None = None
@@ -3038,6 +3039,8 @@ class HooksDaemon:
                 "result": {
                     **self._with_event_socket_skips(health_result),
                     "arrival_paths": self._arrivals.to_dict(),
+                    # Bound at import, so it is the version loaded, not the one installed since.
+                    "version": __version__,
                 }
             }
 

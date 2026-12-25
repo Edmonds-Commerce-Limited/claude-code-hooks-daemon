@@ -66,7 +66,6 @@ _PLAN = "CLAUDE/Plan/00001-topic"
         f"sh scan.sh {_PLAN} mechanics",
         f"bash -e ./scan.sh {_PLAN} mechanics",
         f"python3 scan.py {_PLAN}",
-        f"node scan.js --dir={_PLAN}",
         f"perl scan.sh {_PLAN}",
         f"./scan.sh {_PLAN} mechanics",
         f"timeout 5 ./scan.sh {_PLAN} mechanics",
@@ -83,6 +82,17 @@ def test_a_run_handed_a_directory_holding_an_artefact_is_denied(
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project)
     assert handler.handle(payload).decision == Decision.DENY
+
+
+@pytest.mark.parametrize("option", ["--dir=", "--dir "])
+def test_a_folder_given_as_a_long_options_value_warns(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, option: str
+) -> None:
+    """GitHub #1082: the value of an option names a folder; it is no proof of a read."""
+    payload = _hook_input("Bash", {"command": f"node scan.js {option}{_PLAN}"}, cwd=project)
+    result = handler.handle(payload)
+    assert result.decision == Decision.ALLOW
+    assert _PLAN in result.context[0]
 
 
 def test_a_run_by_absolute_path_is_judged_the_same(

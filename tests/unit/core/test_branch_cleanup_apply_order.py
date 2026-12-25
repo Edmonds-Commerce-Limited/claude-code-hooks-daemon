@@ -95,7 +95,7 @@ class TestApplyJudgesLocalAfterRemote:
         self, repo: Path, bare: Path, merged_agent_branch: str
     ) -> None:
         dry = _sweep(repo, dry_run=True)
-        assert any(c.startswith(f"would delete {_AGENT} ") for c in dry.commands)
+        assert any(c.startswith(f"would delete the branch {_AGENT} ") for c in dry.commands)
         assert any(c.startswith(f"would delete remote origin/{_AGENT} ") for c in dry.commands)
 
         report = _sweep(repo, dry_run=False)

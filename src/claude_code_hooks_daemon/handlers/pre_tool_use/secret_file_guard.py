@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
+from claude_code_hooks_daemon.utils.comment_patterns import with_comment_patterns_blanked
 from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
@@ -104,9 +105,12 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
+from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
+from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    ComputedGroupError,
     IncompleteScanWithCauseError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
@@ -121,6 +125,7 @@ from claude_code_hooks_daemon.utils.script_own_directory import (
     is_makefile_path,
     place_own_directory,
 )
+from claude_code_hooks_daemon.utils.search_exclusions import without_search_exclusions
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
@@ -310,6 +315,10 @@ _STOPPED_WALK_REASON: Final[str] = (
     "what lies behind the links below a recursive read's root, because {why} before "
     "every link was judged (a slow evaluation, or a project too large to walk in time)"
 )
+#: Advisory text for a computed group in a value nothing expands (GitHub #1133).
+_COMPUTED_GROUP_REASON: Final[str] = (
+    "whether `{word}`, a group in a quoted value, spells a protected name, because {why}"
+)
 #: Advisory text for a word read after a move whose link scan stopped on time or size
 #: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
 _UNSCANNED_ON_BUDGET_REASON: Final[str] = (
@@ -377,6 +386,10 @@ def _judged_bash_command(command: str) -> str:
     sink = message_sink_view(command)
     if sink is not None:
         return sink
+    # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
+    command = with_plain_heredocs_quoted(command)
+    # GitHub #1163: a star in a comment is expanded nowhere.
+    command = with_comment_patterns_blanked(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -1774,6 +1787,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except UnscannedWordError as exc:
             logger.info("secret_file_guard: a word follows a move that could not be placed")
             if _is_authored_write(hook_input):
+                if isinstance(exc, ComputedGroupError):
+                    return self._gave_up_finding_or_advisory(
+                        hook_input,
+                        _COMPUTED_GROUP_REASON.format(
+                            word=_quoted(exc.token), why=_redacted_line(exc.why)
+                        ),
+                    )
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
@@ -1784,12 +1804,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 searched = self._budget_stopped_search_finding(hook_input)
                 if searched is not None:
                     return searched
+                template = (
+                    _COMPUTED_GROUP_REASON
+                    if isinstance(exc, ComputedGroupError)
+                    else _UNSCANNED_ON_BUDGET_REASON
+                )
                 return self._gave_up_finding_or_advisory(
                     hook_input,
                     # The word passes the redactor: no secret-list term enters an advisory.
-                    _UNSCANNED_ON_BUDGET_REASON.format(
-                        word=_quoted(exc.token), why=_redacted_line(exc.why)
-                    ),
+                    template.format(word=_quoted(exc.token), why=_redacted_line(exc.why)),
                 )
             return self._found_or_warned(hook_input, _UNPLACED_WORD_REASON, exc, word=exc.token)
         except LinkUnresolvedError as exc:
@@ -2366,6 +2389,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         deadline = deadline_within(
             REDIRECTED_SCRIPT_DEADLINE_SECONDS if stdin_depth else sfm.SCAN_DEADLINE_SECONDS
         )
+        # GitHub #842: what a search leaves out is no mention. The search itself is
+        # judged on the command as written, where a masked value would narrow it.
+        as_written = command
+        command = without_search_exclusions(command)
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
@@ -2412,11 +2439,32 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 command, patterns, deadline=deadline, cwd=cwd, words=shared_words
             )
             if one_liner_mention is None:
-                reached = self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+                reached = self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
                 if reached is not None and reached[2] != _ADVISORY_ROUTE:
                     return reached
                 return interpreted or reached
             return (*one_liner_mention, "bash")
+        # GitHub #842: quotes of the remote text hide from the local reading which words
+        # are text. Each side must be free of any mention before it is judged as its own
+        # command: an exemption that looks at a local file says nothing about the host's.
+        sides = split_remote_command(as_written)
+        if sides is not None and all(
+            sfm.find_protected_mention_detail(
+                without_search_exclusions(side),
+                patterns,
+                deadline=deadline,
+                cwd=cwd,
+                bash_tool_command=True,
+                index=index,
+                whole_command=True,
+            )
+            is None
+            for side in sides
+        ):
+            judged = [self._judge_bash(side, patterns, cwd, stdin_depth) for side in sides]
+            verdicts = [verdict for verdict in judged if verdict is not None]
+            # A refusal of either side first, then a warning about one.
+            return min(verdicts, key=lambda verdict: verdict[2] == _ADVISORY_ROUTE, default=None)
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
         # so neither may clear a command holding one (release review F2).
@@ -2445,18 +2493,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not opens_a_view and sfm.is_exempt_invocation(
             command, self._consumers(), patterns, deadline=deadline, cwd=cwd
         ):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         if not opens_a_view and sfm.is_encrypted_target_invocation(
             command, patterns, cwd=cwd, is_encrypted=self._is_encrypted, deadline=deadline
         ):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         # Plan 00466 niggle (gd5_fp): a grep-family search PATTERN that
         # happens to spell a protected name is not a read of that file
         # -- only a FILE-TARGET argument is (see the function's own
         # docstring for the position-based distinction and every shape
         # this must NOT unlock).
         if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline, cwd=cwd):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         return (mention[0], mention[1], "bash")
 
     def _interpreted_input_mention(
@@ -2755,6 +2803,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if is_shell_extension or is_shebang_shell:
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
+                if is_whole:
+                    # GitHub #1163: a star in a comment is expanded nowhere. An Edit's fragment
+                    # that looks like a comment may stand inside a string of the file.
+                    text = with_comment_patterns_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(

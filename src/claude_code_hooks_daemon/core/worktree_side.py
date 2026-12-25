@@ -42,6 +42,7 @@ from pathlib import Path, PurePath
 from typing import Final, Protocol
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GitResult,
@@ -55,6 +56,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_repo import run_git as _run_git
 
 logger = logging.getLogger(__name__)
+
+#: How a keep reason names a commit that goes with the worktree's own record.
+_OWN_RECORD_ONLY: Final[str] = "is held only by its own record"
 
 #: Every git call of this module runs with these, so text it parses never depends on
 #: the locale (``LANGUAGE`` is blanked: with ``LC_ALL=C`` git ignores it anyway).
@@ -986,6 +990,7 @@ def unique_commit_reason(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None = None,
     landed_on: Sequence[str] = (),
+    dropped: Sequence[str] = (),
 ) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
 
@@ -996,6 +1001,9 @@ def unique_commit_reason(
     commit saved on one (its patch landed, or a clean merge of saved parents; see
     :func:`unlanded_commits`) is not counted as lost either. A comparison git cannot
     answer keeps the worktree.
+
+    ``dropped`` are full names of refs that go with the removal, so they hold nothing: the
+    ones the command that removes the worktree deletes itself (#1121).
 
     A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
     (:data:`_PER_WORKTREE_REFS`), the same record a prune deletes, so this asks the
@@ -1020,6 +1028,25 @@ def unique_commit_reason(
         live_heads_fn=live_heads_fn,
         covered_fn=covered_fn,
         landed_on=landed_on,
+        dropped=dropped,
+    )
+
+
+def own_record_way_out(worktree: Path, reason: str) -> str:
+    """What clears a keep ``reason`` of :func:`unique_commit_reason`, as text to follow it.
+
+    Empty for a reason that names no commit: what could not be read has no such route. The
+    whole reap pins what the HEAD reflog names, so a commit only a per-worktree ref holds
+    needs a tag there too.
+    """
+    if _OWN_RECORD_ONLY not in reason:
+        return ""
+    where = shlex.quote(str(worktree))
+    return (
+        f". Keep such a commit with `git -C {where} tag --no-sign <name> <commit>`; or, when "
+        f"the worktree's own work has landed, remove it with "
+        f"`{whole_reap_command(worktree.name)}`, which keeps the commits its HEAD reflog names "
+        "for 14 days (one that only a per-worktree ref holds needs the tag first)"
     )
 
 
@@ -1031,6 +1058,7 @@ def gone_unique_commit_reason(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None = None,
     landed_on: Sequence[str] = (),
+    dropped: Sequence[str] = (),
 ) -> str | None:
     """:func:`unique_commit_reason` for a registration whose directory ``recorded`` is gone.
 
@@ -1049,6 +1077,7 @@ def gone_unique_commit_reason(
         live_heads_fn=live_heads_fn,
         covered_fn=covered_fn,
         landed_on=landed_on,
+        dropped=dropped,
     )
 
 
@@ -1060,6 +1089,7 @@ def _unique_admin_commit(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None,
     landed_on: Sequence[str],
+    dropped: Sequence[str],
 ) -> str | None:
     """The one judgement behind both callers above, on the admin entry ``admin``."""
     try:
@@ -1076,6 +1106,7 @@ def _unique_admin_commit(
     stale = stale_tracking_refs(repo, timeout, live_heads_fn)
     if isinstance(stale, str):
         return stale
+    stale = (*stale, *dropped)
     listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
@@ -1101,9 +1132,7 @@ def _unique_admin_commit(
             return "its commits could not be compared with the landing targets (git failed)"
         unheld = unlanded
     if unheld:
-        return (
-            f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"
-        )
+        return f"commit {unheld[0]} {_OWN_RECORD_ONLY} (HEAD, reflog or per-worktree refs)"
     return None
 
 

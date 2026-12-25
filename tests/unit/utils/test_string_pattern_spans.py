@@ -6,7 +6,10 @@ import time
 
 import pytest
 
-from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
+from claude_code_hooks_daemon.utils.string_pattern_spans import (
+    arithmetic_spans,
+    string_pattern_spans,
+)
 from tests.load_scaling import scaled_seconds
 
 #: ``(text, the stars, question marks and brackets left once the spans are masked)``.
@@ -163,3 +166,43 @@ class TestCost:
         started = time.monotonic()
         string_pattern_spans(text)
         assert time.monotonic() - started < scaled_seconds(10)
+
+
+def _arithmetic(text: str) -> list[str]:
+    return [text[start:end] for start, end in arithmetic_spans(text)]
+
+
+@pytest.mark.parametrize(
+    ("text", "parts"),
+    [
+        ("echo $((2 * 3))", ["2 * 3"]),
+        ("(( y = 2 * 3 ))", [" y = 2 * 3 "]),
+        ("for ((i = 0; i * 2 < 9; i++)); do :; done", ["i = 0; i * 2 < 9; i++"]),
+        ('echo "a $((n * 2))"', ["n * 2"]),
+        # A substitution in it is a command and has no span.
+        ("echo $(( 2 * $(cat *) ))", [" 2 * ", " "]),
+        ("[[ $((a * b)) == x ]]", ["a * b"]),
+        # `$((` is arithmetic in every shell.
+        ("sh -c x; echo $((2 * 3))", ["2 * 3"]),
+    ],
+)
+def test_arithmetic_has_a_span(text: str, parts: list[str]) -> None:
+    assert _arithmetic(text) == parts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "((cat *) )",
+        "$((cat *) )",
+        "sh -c x; ((cat *))",
+        "#!/bin/sh\n((cat *))",
+        "echo ((2 * 3))",
+        "echo \\$((2 * 3))",
+        "echo '$((2 * 3))'",
+        "alias x=y; echo $((2 * 3))",
+        "echo $((2 * 3",
+    ],
+)
+def test_what_is_not_certainly_arithmetic_has_none(text: str) -> None:
+    assert _arithmetic(text) == []

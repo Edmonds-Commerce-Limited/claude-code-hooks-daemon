@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -75,6 +76,13 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
 )
+from claude_code_hooks_daemon.core.upstream_held import UpstreamHold, lost_hold, upstream_holds
+from claude_code_hooks_daemon.core.vote_listing import (
+    Listing,
+    listing_for,
+    listing_problem,
+    numbers,
+)
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
@@ -107,6 +115,10 @@ VOTE_DEFEND = 2
 VOTE_DECIDE = 3
 VOTES = frozenset({VOTE_DEFEND, VOTE_DECIDE})
 _VOTE_KEY = "vote"
+#: The inventory field for what another remote holds; absent when nothing was left out.
+_HELD_KEY = "held"
+#: The request field for the sha256 of its inventory file; absent when it has none.
+_LISTING_KEY = "listing_sha256"
 
 KIND_COMMIT = "commit"
 KIND_PATH = "path"
@@ -145,6 +157,7 @@ _REMOTE_KEY = "remote"
 _BACKLOG_KEY = "backlog"
 
 _REQUESTS = "requests"
+_LISTINGS = "listings"
 _DISPATCHES = "dispatches"
 _VERDICTS = "verdicts"
 _KEEPS = "keeps"
@@ -340,8 +353,12 @@ def _mapping(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 
 def _schema(data: Mapping[str, Any]) -> None:
-    if _int(data, "schema") != SCHEMA_VERSION:
-        raise RejectError(f"record schema is not {SCHEMA_VERSION}")
+    found = _int(data, "schema")
+    if found != SCHEMA_VERSION:
+        raise RejectError(
+            f"the record has format {found} and this daemon reads format {SCHEMA_VERSION}; "
+            "the repository holding it runs another daemon version"
+        )
 
 
 # --- records -------------------------------------------------------------------------
@@ -353,13 +370,25 @@ class Inventory:
 
     commits: tuple[str, ...]
     paths: tuple[str, ...]
+    #: The refs of other remotes whose commits were left out of the two lists (#1127).
+    held: tuple[UpstreamHold, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"commits": list(self.commits), "paths": list(self.paths)}
+        data: dict[str, Any] = {"commits": list(self.commits), "paths": list(self.paths)}
+        if self.held:
+            data[_HELD_KEY] = [hold.to_dict() for hold in self.held]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Inventory:
-        return cls(commits=_strs(data, "commits"), paths=_strs(data, "paths"))
+        held = data.get(_HELD_KEY, [])
+        if not isinstance(held, list) or not all(isinstance(hold, dict) for hold in held):
+            raise RejectError(f"record field {_HELD_KEY!r} is not a list of objects")
+        try:
+            holds = tuple(UpstreamHold.from_dict(hold) for hold in held)
+        except ValueError as exc:
+            raise RejectError(f"record field {_HELD_KEY!r}: {exc}") from exc
+        return cls(commits=_strs(data, "commits"), paths=_strs(data, "paths"), held=holds)
 
 
 @dataclass(frozen=True)
@@ -516,6 +545,8 @@ class RejectRequest:
     #: answers (empty when vote 2 ended with no verdict, D6).
     vote: int = VOTE_DEFEND
     answers: str = ""
+    #: The sha256 of the file that lists the items (#1127); empty when the prompt does.
+    listing_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -533,6 +564,8 @@ class RejectRequest:
         if self.vote == VOTE_DECIDE:
             payload[_VOTE_KEY] = self.vote
             payload["answers"] = self.answers
+        if self.listing_sha256:
+            payload[_LISTING_KEY] = self.listing_sha256
         return _with_remote(payload, self.remote)
 
     @classmethod
@@ -551,6 +584,7 @@ class RejectRequest:
             reasons=_optional_str(data, "reasons"),
             vote=_vote(data),
             answers=_optional_str(data, "answers"),
+            listing_sha256=_optional_str(data, _LISTING_KEY),
         )
 
 
@@ -697,6 +731,8 @@ class ConsumedRecord:
 #: Why a dispatched reviewer's stop produced no verdict (``failures/<nonce>.json``).
 FAILURE_DAMAGED_TRANSCRIPT = "damaged-transcript"
 FAILURE_REPLY_MISMATCH = "reply-mismatch"
+#: The stop came before the reviewer's last message was in its transcript.
+FAILURE_UNFINISHED_TRANSCRIPT = "unfinished-transcript"
 FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
 #: A vote-3 ``complete`` whose cited completion work is no existing plan or issue (or
 #: could not be checked): a KEEP is only ever recorded with cited work (Plan 00637 D7).
@@ -847,6 +883,25 @@ class RejectStore:
             for path in sorted(directory.glob("*.json"))
             if _ID.fullmatch(path.stem)
         ]
+
+    def listing_path(self, nonce: str) -> Path:
+        """Where the inventory file of the request ``nonce`` is, if it has one (#1127)."""
+        self._check_id(nonce)
+        return self.root / _LISTINGS / f"{nonce}.txt"
+
+    def write_listing(self, listing: Listing) -> None:
+        """Write a request's inventory file; raises RejectError when it cannot."""
+        try:
+            listing.path.parent.mkdir(parents=True, exist_ok=True)
+            listing.path.write_bytes(listing.text.encode("utf-8"))
+        except OSError as exc:
+            raise RejectError(f"could not write {listing.path}: {exc}") from exc
+
+    def listing_problem(self, request: RejectRequest) -> str:
+        """Why the request's inventory file is not the one it was made with, or empty."""
+        if not request.listing_sha256:
+            return ""
+        return listing_problem(self.listing_path(request.nonce), request.listing_sha256)
 
     def write_request(self, request: RejectRequest) -> None:
         self._write(_REQUESTS, request.nonce, request.to_dict())
@@ -1189,6 +1244,9 @@ class RejectRoute:
     #: fetched remote-tracking default and every declared integration line, as refs.
     #: Work on any of them is not the branch's own. See :func:`measurement_refs`.
     also_refs: tuple[str, ...] = ()
+    #: Other configured remotes whose live branches may hold commits of the branch (#1127):
+    #: a request leaves those commits out of what it lists. Empty for a route that deletes.
+    upstream_remotes: tuple[str, ...] = ()
     #: Whether the fetch before reading ``also_refs`` succeeded; the prompt says the
     #: refs are as last fetched when it did not.
     bases_fetched: bool = True
@@ -1203,6 +1261,13 @@ class RejectRoute:
     #: the pool. A removal made while ``count`` is over ``cap`` is a backlog removal.
     #: None (no reader) and a None reading both leave the removal counted.
     open_pool: Callable[[str, str], tuple[int, int] | None] | None = None
+    #: What makes a text unfit for the tracked ledger ("matches ..."), or None when nothing
+    #: does; it never quotes the text. None (no reader) checks nothing.
+    scan_text: Callable[[str], str | None] | None = None
+
+    def text_finding(self, text: str) -> str | None:
+        """What :attr:`scan_text` finds in ``text``; None without a reader."""
+        return None if self.scan_text is None else self.scan_text(text)
 
 
 # --- the inventory -------------------------------------------------------------------
@@ -1258,6 +1323,7 @@ def compute_inventory(
     *,
     remote: str = "",
     also: Sequence[str] = (),
+    held: Sequence[UpstreamHold] = (),
 ) -> Inventory:
     """The unique commits (merges included) and content-unique paths of ``branch``.
 
@@ -1265,8 +1331,10 @@ def compute_inventory(
     #809, #872): the fetched remote default and the declared integration lines. A
     commit is listed only when it is on none of them and patch-equivalent to nothing
     on any of them; a path only when its content is reachable from none of them.
-    ``remote`` names the scope (:func:`subject_ref`). Every git failure raises
-    RejectError: a failed walk must never read as an empty inventory.
+    ``remote`` names the scope (:func:`subject_ref`). ``held`` (#1127) are commits of other
+    remotes' refs, each a base like ``also``, by commit so that a later count is the same.
+    Every git failure raises RejectError: a failed walk must never read as an empty
+    inventory.
     """
     from claude_code_hooks_daemon.daemon import branch_safety
 
@@ -1277,6 +1345,7 @@ def compute_inventory(
     if not base:
         raise RejectError(f"{default} does not resolve to a commit")
     bases = [base, *_also_resolved(repo, without_subject(also, branch), base)]
+    bases += [hold.sha for hold in held if hold.sha not in bases]
     unique_sets: list[set[str]] = []
     for each in bases:
         found = branch_safety.cherry_unique_shas(repo, each, tip, timeout=_git_budget())
@@ -1300,7 +1369,9 @@ def compute_inventory(
         raise RejectError(f"the content walk of {tip_ref} failed: {exc}") from exc
     if not reachable:
         raise RejectError(f"no objects are reachable from {default}; the walk failed")
-    return Inventory(commits=tuple(sorted({*unique, *merges})), paths=tuple(sorted(paths)))
+    return Inventory(
+        commits=tuple(sorted({*unique, *merges})), paths=tuple(sorted(paths)), held=tuple(held)
+    )
 
 
 def is_keep_by_default(path: str) -> bool:
@@ -1422,9 +1493,13 @@ def _git_problems(
         return [
             f"the tip moved: the verdict is for {verdict.tip[:12]}, the branch is at {tip[:12]}"
         ]
+    held = verdict.inventory.held
+    lost = lost_hold(repo, held)
+    if lost is not None:
+        return [lost]
     try:
         current = compute_inventory(
-            repo, verdict.branch, default_ref, remote=verdict.remote, also=also
+            repo, verdict.branch, default_ref, remote=verdict.remote, also=also, held=held
         )
     except RejectError as exc:
         return [f"the inventory could not be recomputed: {exc}"]
@@ -2065,6 +2140,65 @@ def _pending_decider_refusal(
 
 
 @dataclass(frozen=True)
+class SpentDecision:
+    """A vote-3 ``remove`` no delete can use: used, expired, or on another inventory.
+
+    It belongs to a round that is over, so the vote on its tip opens again (GitHub #1123).
+    """
+
+    verdict: Verdict
+    #: Why no delete can use it.
+    problems: tuple[str, ...]
+
+    @property
+    def since(self) -> float:
+        """Where the next round starts: just after this decision."""
+        return math.nextafter(self.verdict.issued_at, math.inf)
+
+    @property
+    def evidence(self) -> str:
+        """The old decision, quoted to the voters of the next round."""
+        return (
+            f"vote 3 answered remove on {_date(self.verdict.issued_at)} "
+            f"({self.verdict.reason}), and that decision cannot be used: "
+            f"{'; '.join(self.problems)}; so this work is voted on again"
+        )
+
+
+def spent_decision(
+    store: RejectStore,
+    verdicts: Iterable[Verdict],
+    *,
+    remote: str,
+    problems_of: Callable[[Verdict], Sequence[str]],
+) -> SpentDecision | None:
+    """The last vote-3 ``remove`` among ``verdicts`` (one tip's) whose round is over.
+
+    The latest one is spent when ``problems_of`` finds a reason no delete can use it. Any one
+    is spent once a request for its tip was made after it: that request opened the next round,
+    whatever has changed since. A rival decider's request is older than the decision, so
+    :func:`_check_sole_decider` still sees both.
+    """
+    removes = sorted(
+        (v for v in verdicts if v.vote == VOTE_DECIDE and v.overall == DECISION_REMOVE),
+        key=lambda v: v.issued_at,
+        reverse=True,
+    )
+    for verdict in removes:
+        problems = tuple(problems_of(verdict)) if verdict is removes[0] else ()
+        if not problems and any(
+            request.tip == verdict.tip
+            and request.remote == remote
+            and request.created_at > verdict.issued_at
+            for request in store.requests()
+        ):
+            problems = ("a later vote was opened on this tip",)
+        if problems:
+            return SpentDecision(verdict, problems)
+    return None
+
+
+@dataclass(frozen=True)
 class VotePlan:
     """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
 
@@ -2085,13 +2219,16 @@ def plan_vote(
     decider_required: str = "",
     now: float | None = None,
     keep_days: int | None = None,
+    problems_of: Callable[[Verdict], Sequence[str]] | None = None,
 ) -> VotePlan:
     """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
 
     First the work's completion records (:func:`vote_epoch`, D7): a live one refuses
     for the same WORK; an overdue one starts a new round, in which only votes from
     after its date count and its record is quoted as evidence. ``now`` defaults to the
-    clock and ``keep_days`` to the default keep date rule.
+    clock and ``keep_days`` to the default keep date rule. ``problems_of`` names what stops a
+    delete from using a verdict; a vote-3 ``remove`` it finds unusable is history in the same
+    way (:func:`spent_decision`). Without it every ``remove`` counts as usable.
     """
     epoch = vote_epoch(
         store,
@@ -2100,6 +2237,14 @@ def plan_vote(
         remote=remote,
         now=datetime.now(tz=UTC).timestamp() if now is None else now,
         days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
+    )
+    in_round = [
+        v for v in store.verdicts_for(branch, tip, remote=remote) if v.issued_at >= epoch.since
+    ]
+    spent = (
+        None
+        if problems_of is None
+        else spent_decision(store, in_round, remote=remote, problems_of=problems_of)
     )
     plan = _next_vote(
         store,
@@ -2110,11 +2255,10 @@ def plan_vote(
         decider_required=decider_required,
         since=epoch.since,
         live_refusal=epoch.refusal,
+        spent=spent,
     )
-    if not epoch.evidence:
-        return plan
-    evidence = f"{plan.evidence}; {epoch.evidence}" if plan.evidence else epoch.evidence
-    return replace(plan, evidence=evidence)
+    history = (epoch.evidence, spent.evidence if spent is not None else "")
+    return replace(plan, evidence="; ".join(each for each in (plan.evidence, *history) if each))
 
 
 def _next_vote(
@@ -2127,10 +2271,13 @@ def _next_vote(
     decider_required: str,
     since: float,
     live_refusal: str,
+    spent: SpentDecision | None,
 ) -> VotePlan:
     """The vote of :func:`plan_vote` within one round (votes from ``since`` on).
 
-    A vote-3 decision on the tip is final, either way. Vote 3 is required after a vote-2
+    A vote-3 decision on the tip is final, either way, but for a ``spent`` one: then only
+    votes after it count, while reviews that ended with no verdict count from ``since``, so
+    a vote that opens again gets no new attempts. Vote 3 is required after a vote-2
     keep, after a concession while ``decider_required`` names unresolved review threads
     (D5), after a withdrawn vote-2 verdict, which counts as keep, and once vote 2 has
     ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which also counts as keep (D6).
@@ -2146,7 +2293,7 @@ def _next_vote(
             f"vote 3 answered complete on tip {tip[:12]}; that decision is final for this "
             "tip: finish the work and merge it"
         )
-    if any(v.overall == DECISION_REMOVE for v in decided):
+    if spent is None and any(v.overall == DECISION_REMOVE for v in decided):
         raise RejectRefusedError(
             f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
@@ -2158,14 +2305,18 @@ def _next_vote(
         raise RejectRefusedError(pending)
     if live_refusal:
         raise RejectRefusedError(live_refusal)
-    defences = sorted((v for v in on_tip if v.vote == VOTE_DEFEND), key=lambda v: v.issued_at)
+    opened = since if spent is None else spent.since
+    defences = sorted(
+        (v for v in on_tip if v.vote == VOTE_DEFEND and v.issued_at >= opened),
+        key=lambda v: v.issued_at,
+    )
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
-    kept_on_tip = any(k.tip == tip and k.recorded_at >= since for k in store.keeps())
+    kept_on_tip = any(k.tip == tip and k.recorded_at >= opened for k in store.keeps())
     if keeps:
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
         plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
-    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=since):
+    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=opened):
         why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
         plan = VotePlan(
             VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
@@ -2201,6 +2352,9 @@ def _next_vote(
 
 VERDICT_BLOCK_START = "BRANCH-REJECT-VERDICT"
 VERDICT_BLOCK_END = "END-BRANCH-REJECT-VERDICT"
+#: With an inventory file: the block line naming its sha256, and a line for a range.
+_INVENTORY_PREFIX = "inventory "
+_ITEMS_PREFIX = "items "
 DECISION_BLOCK_START = "BRANCH-REJECT-DECISION"
 DECISION_BLOCK_END = "END-BRANCH-REJECT-DECISION"
 
@@ -2300,6 +2454,8 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
             "the prompt differs from the one the request printed; pass it byte for byte, "
             "with nothing added or removed"
         )
+    elif listing := store.listing_problem(request):
+        problems.append(listing)
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
@@ -2383,6 +2539,7 @@ _SUPERSEDED = re.compile(
 _USER = "user"
 _ASSISTANT = "assistant"
 _TOOL_RESULT = "tool_result"
+_TOOL_USE = "tool_use"
 _TEXT = "text"
 
 
@@ -2397,10 +2554,15 @@ class TranscriptFacts:
     #: Each distinct ``message.model`` of an ``assistant`` record; "" for a missing one.
     models: tuple[str, ...]
     downgraded: bool
-    #: The text blocks of the last ``assistant`` record that has any, joined by newlines.
+    #: The text blocks of the last ``assistant`` message that has any, joined by newlines.
+    #: A message is written as one record for each block, all with the same message id.
     last_assistant_text: str | None
     #: True when any line is not a JSON object (for one, a half-written tail).
     damaged: bool
+    #: The tool the transcript's last ``assistant`` record calls; empty when it calls none.
+    last_call: str = ""
+    #: True when a tool result is the last thing in it: the message after it is missing.
+    unfinished: bool = False
 
 
 @dataclass(frozen=True)
@@ -2447,6 +2609,18 @@ def _assistant_text(record: Mapping[str, Any]) -> str | None:
     return "\n".join(texts) if texts else None
 
 
+def _called_tool(record: Mapping[str, Any]) -> str:
+    """The name of the last tool an ``assistant`` record calls; empty when it calls none."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    names = [
+        str(block.get("name"))
+        for block in (content if isinstance(content, list) else ())
+        if isinstance(block, dict) and block.get("type") == _TOOL_USE
+    ]
+    return names[-1] if names else ""
+
+
 def read_review_transcript(path: Path) -> TranscriptFacts:
     """Read the WHOLE agent transcript (a downgrade anywhere counts, not just the tail).
 
@@ -2462,7 +2636,10 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
     turns = 0
     models: list[str] = []
     downgraded = damaged = False
-    last: str | None = None
+    texts: list[str] = []
+    text_id: object = None
+    last_call = ""
+    unfinished = False
     for line in lines:
         if not line.strip():
             continue
@@ -2476,6 +2653,8 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
             continue
         if parse_fallback_payload(record) is not None:
             downgraded = True
+        if record.get("type") == _USER and not record.get("isMeta"):
+            unfinished = True
         if _is_human_turn(record):
             turns += 1
             if turns == 1:
@@ -2490,8 +2669,25 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
             # #661: Claude Code writes this on records that are no API response.
             if model != SYNTHETIC_MODEL and model not in models:
                 models.append(model)
-            last = _assistant_text(record) or last
-    return TranscriptFacts(first, turns, tuple(models), downgraded, last, damaged)
+            unfinished = False
+            last_call = _called_tool(record)
+            text = _assistant_text(record)
+            if text:
+                message_id = message.get("id") if isinstance(message, dict) else None
+                if message_id is None or message_id != text_id:
+                    texts = []
+                text_id = message_id
+                texts.append(text)
+    return TranscriptFacts(
+        first_user_text=first,
+        user_turns=turns,
+        models=tuple(models),
+        downgraded=downgraded,
+        last_assistant_text="\n".join(texts) if texts else None,
+        damaged=damaged,
+        last_call=last_call,
+        unfinished=unfinished,
+    )
 
 
 def _parse_tail(tail: str) -> tuple[str, str, tuple[str, ...]]:
@@ -2519,7 +2715,35 @@ def _parse_item(line: str, inventory: Inventory) -> Item:
                 with suppress(RejectRefusedError):
                     decision, reason, cites = _parse_tail(body[len(ref) + 1 :])
                     return Item(kind, ref, decision, reason, cites)
-    raise RejectRefusedError(f"the verdict line {line!r} names nothing in the inventory")
+    # The message reaches the log, so it counts the line and never quotes it.
+    raise RejectRefusedError(
+        f"a line of {len(line)} characters in the verdict block judges nothing in the inventory"
+    )
+
+
+def _parse_items(line: str, request: RejectRequest) -> list[Item]:
+    """The items one verdict line judges: one, or a range of the inventory file's numbers.
+
+    A range never concedes a file that is kept by default: its citation has to be its own.
+    """
+    inventory = request.inventory
+    if not request.listing_sha256 or not line.startswith(_ITEMS_PREFIX):
+        return [_parse_item(line, inventory)]
+    spec, _, tail = line[len(_ITEMS_PREFIX) :].partition(" ")
+    listed = [(KIND_COMMIT, sha) for sha in inventory.commits]
+    listed += [(KIND_PATH, path) for path in inventory.paths]
+    named = numbers(spec, len(listed))
+    if named is None:
+        raise RejectRefusedError(f"an items line names no numbers from 1 to {len(listed)}")
+    decision, reason, cites = _parse_tail(tail)
+    for number in named if len(named) > 1 and decision == DECISION_CONCEDE else ():
+        kind, ref = listed[number - 1]
+        if kind == KIND_PATH and is_keep_by_default(ref):
+            raise RejectRefusedError(
+                f"item {number} is a test, plan, doc or config file; conceding it needs a "
+                "line of its own with its own citation"
+            )
+    return [Item(*listed[number - 1], decision, reason, cites) for number in named]
 
 
 def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item, ...], str]:
@@ -2527,7 +2751,9 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
 
     The reply must end with exactly one verdict block (whitespace only after it), whose
     header names the request's nonce and tip and whose lines each judge a commit or path
-    of the request's inventory. Any keep, on an item or overall, makes the verdict keep.
+    of the request's inventory. When the request has an inventory file, the first line
+    names its sha256 and a line may judge a range (:func:`_parse_items`). Any keep, on an
+    item or overall, makes the verdict keep.
     """
     lines = [line.rstrip() for line in reply.rstrip().split("\n")]
     header = f"{VERDICT_BLOCK_START} nonce={request.nonce} tip={request.tip}"
@@ -2541,8 +2767,13 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
         raise RejectRefusedError("the verdict block has no closing overall line")
     stated = body[-1][len("overall ") :]
     if stated not in DECISIONS:
-        raise RejectRefusedError(f"overall {stated!r} is neither concede nor keep")
-    items = tuple(_parse_item(line, request.inventory) for line in body[:-1])
+        raise RejectRefusedError("the overall line says neither concede nor keep")
+    lines = body[:-1]
+    if request.listing_sha256:
+        if not lines or lines[0] != f"{_INVENTORY_PREFIX}{request.listing_sha256}":
+            raise RejectRefusedError("the verdict does not name the sha256 of this inventory")
+        lines = lines[1:]
+    items = tuple(item for line in lines for item in _parse_items(line, request))
     keep = stated == DECISION_KEEP or any(i.decision == DECISION_KEEP for i in items)
     return items, DECISION_KEEP if keep else DECISION_CONCEDE
 
@@ -2570,7 +2801,7 @@ def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str, 
     if not reason:
         raise RejectRefusedError("the decision block gives no reason")
     if decision not in DECIDER_DECISIONS:
-        raise RejectRefusedError(f"decision {decision!r} is neither remove nor complete")
+        raise RejectRefusedError("the decision line says neither remove nor complete")
     if decision == DECISION_REMOVE:
         if len(body) != 2:
             raise RejectRefusedError("a remove decision block holds only a reason and a decision")
@@ -2610,6 +2841,42 @@ def _identified(
     if dispatch.agent_id and dispatch.agent_id != stop.agent_id:
         return None
     return request
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of ``text`` with neither blank ones nor the whitespace at their ends."""
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+def _mismatch(facts: TranscriptFacts, reply: str) -> tuple[str, str]:
+    """``(failure, detail)`` when ``reply`` is not the transcript's final message; else empty.
+
+    Blank lines and whitespace at the end of a line are no difference: the two sources join
+    the blocks of one message in their own ways. The detail never quotes either text.
+    """
+    if facts.damaged:
+        return FAILURE_DAMAGED_TRANSCRIPT, "a line of the reviewer's transcript is not JSON"
+    written = facts.last_assistant_text or ""
+    if facts.last_assistant_text is not None and _lines(written) == _lines(reply):
+        return "", ""
+    if facts.unfinished:
+        return (
+            FAILURE_UNFINISHED_TRANSCRIPT,
+            "the reviewer's transcript ends in a tool result, so its last message was not "
+            "written yet when it stopped",
+        )
+    same = next(
+        (at for at, (a, b) in enumerate(zip(written, reply, strict=False)) if a != b),
+        min(len(written), len(reply)),
+    )
+    ended = (
+        f"; the reviewer ended in a call of the tool {facts.last_call}" if facts.last_call else ""
+    )
+    return (
+        FAILURE_REPLY_MISMATCH,
+        f"the reply has {len(reply)} characters, the last message in the transcript has "
+        f"{len(written)} characters, and they differ from character {same + 1}{ended}",
+    )
 
 
 def _record_failure(store: RejectStore, request: RejectRequest, reason: str, *, now: float) -> None:
@@ -2661,14 +2928,33 @@ def record_review_stop(
     """
     request = _identified(store, stop, facts)
     if request is None:
+        _LOG.warning(
+            "branch-reject reviewer stop ignored: no request in %s is the one this agent was "
+            "dispatched with",
+            store.root,
+        )
         return STOP_IGNORED
+
+    def ignored(failure: str, detail: str) -> str:
+        """Record why there is no verdict, and name it in the log."""
+        _record_failure(store, request, failure, now=now)
+        _LOG.warning(
+            "branch-reject reviewer stop ignored for request %s: %s (%s)",
+            request.nonce[:12],
+            failure,
+            detail,
+        )
+        return STOP_IGNORED
+
     first = store.mark_stop(request.nonce)
     if not first or stop.stop_hook_active:
         return _withdraw(store, request, now=now)
-    if facts.damaged or facts.last_assistant_text != stop.reply:
-        reason = FAILURE_DAMAGED_TRANSCRIPT if facts.damaged else FAILURE_REPLY_MISMATCH
-        _record_failure(store, request, reason, now=now)
-        return STOP_IGNORED
+    failure, detail = _mismatch(facts, stop.reply)
+    if failure:
+        return ignored(failure, detail)
+    listing = store.listing_problem(request)
+    if listing:
+        return ignored(FAILURE_UNPARSEABLE_REPLY, listing)
     reason = ""
     work = ""
     try:
@@ -2677,15 +2963,13 @@ def record_review_stop(
             overall, reason, work = parse_decision_reply(stop.reply, request)
         else:
             items, overall = parse_verdict_reply(stop.reply, request)
-    except RejectRefusedError:
-        _record_failure(store, request, FAILURE_UNPARSEABLE_REPLY, now=now)
-        return STOP_IGNORED
+    except RejectRefusedError as exc:
+        return ignored(FAILURE_UNPARSEABLE_REPLY, str(exc))
     if work:
         try:
             resolve_citation(work, lookups)
-        except RejectRefusedError:
-            _record_failure(store, request, FAILURE_UNCITED_COMPLETE, now=now)
-            return STOP_IGNORED
+        except RejectRefusedError as exc:
+            return ignored(FAILURE_UNCITED_COMPLETE, str(exc))
     verdict = Verdict(
         verdict_id=request.nonce,
         nonce=request.nonce,
@@ -2717,7 +3001,7 @@ def record_review_stop(
                 branch=request.branch,
                 tip=request.tip,
                 commits=request.inventory.commits,
-                reasons=tuple(kept or (i.reason for i in items)),
+                reasons=tuple(dict.fromkeys(kept or (i.reason for i in items))),
                 recorded_at=now,
             )
         )
@@ -2798,6 +3082,8 @@ def _subject(
     pr_number: int | None,
     retire: bool,
     bases: Sequence[tuple[str, str]] = (),
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> _Subject:
     """What every vote's prompt states about the work; raises on any unquotable text."""
     _check_quotable("branch", branch)
@@ -2834,14 +3120,38 @@ def _subject(
                 "the review prompt cannot quote it, so this branch cannot be reviewed"
             )
     where = "any of those refs" if bases else "the default branch"
-    inventory_lines = [
-        "",
-        f"Commits not on {where}:",
-        *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
-        f"Files whose content exists nowhere on {where}:",
-        *([f"- {path}" for path in paths] or ["- (none)"]),
-    ]
+    if listing is None:
+        items = [
+            f"Commits not on {where}:",
+            *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
+            f"Files whose content exists nowhere on {where}:",
+            *([f"- {path}" for path in paths] or ["- (none)"]),
+        ]
+    else:
+        _check_quotable("inventory file", str(listing.path))
+        items = [
+            f"The branch has {len(commits)} commits not on {where} and {len(paths)} files whose "
+            f"content exists nowhere on {where}. They are listed, one numbered item per line, "
+            f"in the file {listing.path} (sha256 {listing.sha256}). Read the whole file, in "
+            "parts if it is long, before you answer.",
+        ]
+    inventory_lines = ["", *items, *_held_lines(held)]
     return _Subject(described, tuple(route_lines), tuple(inventory_lines))
+
+
+def _held_lines(held: Sequence[UpstreamHold]) -> list[str]:
+    """What was left out of the lists because another remote holds it (#1127)."""
+    lines: list[str] = []
+    for hold in held:
+        _check_quotable("upstream ref", hold.ref)
+        _check_quotable("upstream sha", hold.sha)
+        noun = "commit" if hold.commits == 1 else "commits"
+        lines.append(
+            f"Not listed: {hold.commits} {noun} that `{hold.ref}` holds at {hold.sha}, read from "
+            "that remote for this request. Removing the branch does not lose them, and they "
+            "need no answer."
+        )
+    return lines
 
 
 def _measured_against(
@@ -2902,6 +3212,8 @@ def compose_prompt(
     bases_fetched: bool = True,
     bases_unread: str = "",
     store: Path | None = None,
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
 
@@ -2931,6 +3243,8 @@ def compose_prompt(
         pr_number=pr_number,
         retire=retire,
         bases=bases,
+        held=held,
+        listing=listing,
     )
     for keep in earlier:
         _check_quotable("earlier keep branch", keep.branch)
@@ -2967,17 +3281,31 @@ def compose_prompt(
             *_earlier_review_lines(earlier),
             "A concede verdict must answer each of them.",
         ]
-    lines += [
-        "",
-        "Reply with exactly this block and nothing after it: one line per commit and per "
-        "file listed above, each with a reason. A superseded-by list cites commits or "
-        "paths on the default branch.",
-        f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
-        "commit <sha> concede|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
-        "path <path> concede|keep: <reason> [superseded-by: ...]",
-        "overall concede|keep",
-        VERDICT_BLOCK_END,
-    ]
+    if listing is None:
+        lines += [
+            "",
+            "Reply with exactly this block and nothing after it: one line per commit and per "
+            "file listed above, each with a reason. A superseded-by list cites commits or "
+            "paths on the default branch.",
+            f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
+            "commit <sha> concede|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
+            "path <path> concede|keep: <reason> [superseded-by: ...]",
+        ]
+    else:
+        lines += [
+            "",
+            "Reply with exactly this block and nothing after it. An items line judges the "
+            "items with those numbers (for example `items 1-40,55`) for one shared reason; "
+            f"every number from 1 to {listing.items} is on exactly one line. A test, plan or "
+            "journal file, documentation or configuration is conceded only on a line of its "
+            "own, with its own citation. A superseded-by list cites commits or paths on the "
+            "default branch.",
+            f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
+            f"{_INVENTORY_PREFIX}{listing.sha256}",
+            f"{_ITEMS_PREFIX}<numbers> concede|keep: <reason> "
+            "[superseded-by: commit:<sha> path:<path> ...]",
+        ]
+    lines += ["overall concede|keep", VERDICT_BLOCK_END]
     return "\n".join(lines)
 
 
@@ -3116,6 +3444,14 @@ def _quotable(text: str) -> str:
     )
 
 
+def _defence_lines(defence: Verdict) -> list[str]:
+    """Vote 2's answer to each item, as the decider reads it."""
+    return [
+        f"- {item.kind} {item.ref} {item.decision}: {_quotable(item.reason)}"
+        for item in defence.items
+    ]
+
+
 def compose_decider_prompt(
     *,
     nonce: str,
@@ -3134,6 +3470,8 @@ def compose_decider_prompt(
     bases_fetched: bool = True,
     bases_unread: str = "",
     store: Path | None = None,
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
 
@@ -3155,17 +3493,17 @@ def compose_decider_prompt(
         pr_number=pr_number,
         retire=retire,
         bases=bases,
+        held=held,
+        listing=listing,
     )
     if defence is None:
         vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
     else:
         vote_two = [
             "Vote 2, a defender asked to make the strongest case for keeping the work, "
-            f"answered {defence.overall}:",
-            *(
-                f"- {item.kind} {item.ref} {item.decision}: {_quotable(item.reason)}"
-                for item in defence.items
-            ),
+            f"answered {defence.overall}"
+            + (":" if listing is None else "; its answers are at the end of the inventory file."),
+            *([] if listing is not None else _defence_lines(defence)),
         ]
         if evidence:
             vote_two += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
@@ -3258,17 +3596,26 @@ def issue_requests(
     read; nothing is stored in either case. Never touches the ledger.
     """
     stated = clean_reasons(reasons)
+    finding = route.text_finding(stated)
+    if finding:
+        raise RejectRefusedError(
+            f"the reasons {finding}; reword them, since a removal copies them into the "
+            "tracked ledger"
+        )
     if route.default_ref is None:
         raise RejectError("a review request needs the resolved default branch")
     default_ref = route.default_ref
-    # Read only to refuse on a damaged ledger before anything is stored.
-    read_ledger_entries(route.ledger_path)
+    # Read first: a damaged ledger refuses before anything is stored.
+    entries = read_ledger_entries(route.ledger_path)
     tip = branch_tip(repo, branch, remote=remote)
     default_sha = _resolve(repo, _full_ref(default_ref))
     also = without_subject(route.also_refs, branch)
     bases = resolved_bases(repo, also)
+    held = upstream_holds(
+        repo, branch, tip, [default_sha, *(sha for _, sha in bases)], route.upstream_remotes
+    )
     inventory = compute_inventory(
-        repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases)
+        repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases), held=held
     )
     current = branch_tip(repo, branch, remote=remote)
     moved = (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha)
@@ -3283,14 +3630,30 @@ def issue_requests(
         decider_required=decider_required,
         now=route.now,
         keep_days=route.completion_days,
+        problems_of=_usability(
+            repo,
+            route,
+            used_state(entries, route.store, now=route.now, config=route.config, remote=remote),
+            default_ref,
+        ),
     )
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
     required = DEFENDERS_PER_VOTE
     earlier = related_keeps(branch, tip, inventory, route.store.keeps())
     issued: list[IssuedRequest] = []
+    listings: list[Listing] = []
     for _ in range(required):
         nonce = new_id()
+        defence = plan.answers if plan.vote == VOTE_DECIDE else None
+        listing = listing_for(
+            route.store.listing_path(nonce),
+            [
+                *(f"{KIND_COMMIT} {sha} {_escaped(subject)}" for sha, subject in listed),
+                *(f"{KIND_PATH} {path}" for path in inventory.paths),
+            ],
+            [] if defence is None else ["Vote 2 answered:", *_defence_lines(defence)],
+        )
         if plan.vote == VOTE_DECIDE:
             prompt = compose_decider_prompt(
                 nonce=nonce,
@@ -3309,6 +3672,8 @@ def issue_requests(
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
                 store=route.store.root,
+                held=inventory.held,
+                listing=listing,
             )
         else:
             prompt = compose_prompt(
@@ -3328,6 +3693,8 @@ def issue_requests(
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
                 store=route.store.root,
+                held=inventory.held,
+                listing=listing,
             )
         request = RejectRequest(
             nonce=nonce,
@@ -3342,8 +3709,13 @@ def issue_requests(
             reasons=stated,
             vote=plan.vote,
             answers=plan.answers.verdict_id if plan.answers is not None else "",
+            listing_sha256="" if listing is None else listing.sha256,
         )
         issued.append(IssuedRequest(request=request, prompt=prompt))
+        if listing is not None:
+            listings.append(listing)
+    for listing in listings:
+        route.store.write_listing(listing)
     for item in issued:
         route.store.write_request(item.request)
     return issued
@@ -3828,6 +4200,89 @@ def _verdict_refusal(verdicts: Sequence[Verdict], problems: Mapping[str, list[st
     )
 
 
+def _usability(
+    repo: Path, route: RejectRoute, used: UsedState, default_ref: str
+) -> Callable[[Verdict], list[str]]:
+    """What stops a delete from using a verdict, as :func:`verdict_problems` finds it now."""
+
+    def problems_of(verdict: Verdict) -> list[str]:
+        return verdict_problems(
+            verdict,
+            repo=repo,
+            store=route.store,
+            default_ref=default_ref,
+            now=route.now,
+            consumed=used.verdict_ids,
+            consumed_agents=used.agent_ids,
+            config=route.config,
+            also=route.also_refs,
+        )
+
+    return problems_of
+
+
+def _last_failure(store: RejectStore, tip: str, *, remote: str) -> str:
+    """How the last review of ``tip`` that gave no verdict ended; empty when none did."""
+    failures = [record for record in store.failures() if record.tip == tip]
+    for record in sorted(failures, key=lambda each: each.recorded_at, reverse=True):
+        request = store.read_request(record.nonce)
+        if request is not None and request.remote == remote:
+            return (
+                f"; review {record.nonce[:12]} of it ended with none on "
+                f"{_utc(record.recorded_at)}: {record.reason}"
+            )
+    return ""
+
+
+def _way_on(
+    route: RejectRoute,
+    unusable: Verdict,
+    *,
+    decider_required: str,
+    problems_of: Callable[[Verdict], Sequence[str]],
+) -> str:
+    """What to do about a tip whose verdict is ``unusable``: a new vote, or why none opens.
+
+    The vote planner is asked, so a refusal never names a request that would be refused.
+    """
+    try:
+        plan = plan_vote(
+            route.store,
+            unusable.branch,
+            unusable.tip,
+            unusable.inventory,
+            remote=unusable.remote,
+            decider_required=decider_required,
+            now=route.now,
+            keep_days=route.completion_days,
+            problems_of=problems_of,
+        )
+    except RejectRefusedError as exc:
+        return str(exc)
+    return f"run `branch-reject request` again: it opens a new vote {plan.vote} on this tip"
+
+
+def _removed_before(
+    entries: Sequence[LedgerEntry], store: RejectStore, branch: str, tip: str, *, remote: str
+) -> str:
+    """That ``branch`` was removed at ``tip`` before, with the date; empty when it was not."""
+    cancelled = store.cancelled()
+    times = [
+        line.removed_at
+        for line in effective_removals(entries)
+        if (line.branch, line.tip, line.remote) == (branch, tip, remote)
+    ]
+    times += [
+        record.removed_at
+        for record in store.consumed()
+        if (record.branch, record.tip, record.remote) == (branch, tip, remote)
+        and record.removal not in cancelled
+    ]
+    if not times:
+        return ""
+    return f"{branch} was removed at this tip on {_date(max(times))} and is there again"
+
+
 def _validated(
     verdicts: Sequence[Verdict],
     repo: Path,
@@ -3839,18 +4294,9 @@ def _validated(
     valid: list[Verdict] = []
     requests: list[RejectRequest] = []
     problems: dict[str, list[str]] = {}
+    problems_of = _usability(repo, route, used, default_ref)
     for verdict in verdicts:
-        found = verdict_problems(
-            verdict,
-            repo=repo,
-            store=route.store,
-            default_ref=default_ref,
-            now=route.now,
-            consumed=used.verdict_ids,
-            consumed_agents=used.agent_ids,
-            config=route.config,
-            also=route.also_refs,
-        )
+        found = problems_of(verdict)
         if found:
             problems[verdict.verdict_id] = found
             continue
@@ -3895,6 +4341,7 @@ def _agreed_verdicts(
 
     Only the current round counts (:func:`vote_epoch`): a live completion record
     refuses for the same work, and votes from before an overdue record's date are history.
+    So are those up to a vote-3 ``remove`` no delete can use (:func:`spent_decision`).
     """
     every = route.store.verdicts_for(branch, tip, remote=remote)
     epoch = vote_epoch(
@@ -3918,15 +4365,30 @@ def _agreed_verdicts(
     if epoch.refusal:
         raise RejectRefusedError(epoch.refusal)
     if not on_tip:
-        raise RejectRefusedError("no reviewer verdict is on file for this tip")
+        raise RejectRefusedError(
+            "no reviewer verdict is on file for this tip"
+            + _last_failure(route.store, tip, remote=remote)
+        )
+    since = epoch.since
+    problems_of = _usability(repo, route, used, default_ref)
+    spent = spent_decision(route.store, decided, remote=remote, problems_of=problems_of)
+    if spent is not None:
+        since = spent.since
+        on_tip = [v for v in on_tip if v.issued_at >= since]
+        decided = [v for v in decided if v.issued_at >= since]
+        if not on_tip:
+            old = spent.verdict
+            refusal = _verdict_refusal([old], {old.verdict_id: list(spent.problems)})
+            way_on = _way_on(route, old, decider_required=decider_required, problems_of=problems_of)
+            raise RejectRefusedError(f"{refusal}; {way_on}")
     if decided:
         valid, requests, problems = _validated(decided, repo, route, used, default_ref)
         if not valid:
             raise RejectRefusedError(_verdict_refusal(decided, problems))
-        _check_sole_decider(route.store, valid[0], remote=remote, since=epoch.since)
+        _check_sole_decider(route.store, valid[0], remote=remote, since=since)
         return valid[:1], requests[:1]
-    kept = any(k.tip == tip and k.recorded_at >= epoch.since for k in route.store.keeps()) or bool(
-        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND, since=epoch.since)
+    kept = any(k.tip == tip and k.recorded_at >= since for k in route.store.keeps()) or bool(
+        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND, since=since)
     )
     if kept or any(
         v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
@@ -3943,7 +4405,10 @@ def _agreed_verdicts(
         )
     valid, requests, problems = _validated(on_tip, repo, route, used, default_ref)
     if not valid:
-        raise RejectRefusedError(_verdict_refusal(on_tip, problems))
+        way_on = _way_on(
+            route, on_tip[-1], decider_required=decider_required, problems_of=problems_of
+        )
+        raise RejectRefusedError(f"{_verdict_refusal(on_tip, problems)}; {way_on}")
     set_problems = verdict_set_problems(valid, required=DEFENDERS_PER_VOTE)
     if set_problems:
         raise RejectRefusedError("; ".join(set_problems))
@@ -3990,20 +4455,30 @@ def approve_removal(
     used = used_state(entries, route.store, now=route.now, config=route.config, remote=remote)
     used = replace(used, removals=used.removals + pending)
     default_sha = _resolve(repo, _full_ref(default_ref))
-    valid, requests = _agreed_verdicts(
-        repo,
-        branch,
-        tip,
-        route,
-        used,
-        default_ref=default_ref,
-        remote=remote,
-        decider_required=decider_required,
-    )
+    try:
+        valid, requests = _agreed_verdicts(
+            repo,
+            branch,
+            tip,
+            route,
+            used,
+            default_ref=default_ref,
+            remote=remote,
+            decider_required=decider_required,
+        )
+    except RejectRefusedError as exc:
+        again = _removed_before(entries, route.store, branch, tip, remote=remote)
+        if not again:
+            raise
+        raise RejectRefusedError(f"{exc}; {again}") from exc
     stated: list[str] = []
     for request in requests:
-        if request.reasons and request.reasons not in stated:
-            stated.append(request.reasons)
+        if not request.reasons:
+            continue
+        finding = route.text_finding(request.reasons)
+        text = f"[reasons left out: the text {finding}]" if finding else request.reasons
+        if text not in stated:
+            stated.append(text)
     if not stated:
         raise RejectRefusedError(
             "no reasons were stated for removing this branch (its request predates vote 1); "

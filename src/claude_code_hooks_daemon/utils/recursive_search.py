@@ -135,6 +135,11 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 _unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
     contextvars.ContextVar("unplaced_program_operands", default=None)
 )
+# Where a folder given to a run as an option's value is set aside (GitHub #1082): it
+# says where the program works, so the caller warns. With no list, it counts as read.
+_option_folders: Final[contextvars.ContextVar["list[OptionFolder] | None"]] = (
+    contextvars.ContextVar("option_folders", default=None)
+)
 # Where a read only the running shell can place is set aside, as its word and why it could
 # not be placed (GitHub #1075): a doubt the caller warns on. With no list, it raises.
 _unplaced_reads: Final[contextvars.ContextVar[list[tuple[str, str]] | None]] = (
@@ -702,6 +707,19 @@ def _current_evaluation() -> _Evaluation:
     return evaluation
 
 
+@dataclass(frozen=True)
+class OptionFolder:
+    """What a script or program run is given as a long option's value (GitHub #1082).
+
+    ``program`` is where the command word may lie, empty or holding None when that is not
+    known. ``reads`` are the trees ``word`` names, or None when it cannot be placed.
+    """
+
+    program: tuple[str | None, ...]
+    word: str
+    reads: tuple[Read, ...] | None
+
+
 @fails_closed
 def search_reads(
     command: str,
@@ -710,6 +728,7 @@ def search_reads(
     program_operands: bool = False,
     unplaced: list[str] | None = None,
     unplaced_reads: list[tuple[str, str]] | None = None,
+    option_folders: list[OptionFolder] | None = None,
 ) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
@@ -725,14 +744,18 @@ def search_reads(
     #988), so the caller can warn on the doubt; with none it raises. With a list for
     ``unplaced_reads``, any root or statement that cannot be placed is appended to it, as
     its word and the reason, and the rest of the command is still read (GitHub #1075).
+    With a list for ``option_folders``, what a run is given as a long option's value is
+    appended to it instead of read (:class:`OptionFolder`, GitHub #1082).
     """
     reads_reset = _unplaced_reads.set(unplaced_reads)
     operands_reset = _program_operands_read.set(program_operands)
     unplaced_reset = _unplaced_program_operands.set(unplaced)
+    folders_reset = _option_folders.set(option_folders)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
         _unplaced_reads.reset(reads_reset)
+        _option_folders.reset(folders_reset)
         _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
@@ -2221,8 +2244,13 @@ def _command_reads(
         # GitHub #911: the run's operands may be searched by a script no one reads.
         # GitHub #988: a file the run's output is redirected to is written, never read.
         handed = _without_output_redirections(_before_background(words[1:]))
-        for operand in _path_operands(handed):
+        folders = _option_folders.get()
+        operands, values = program_operands_and_values(handed)
+        for operand in _path_operands(handed) if folders is None else operands:
             yield from _program_operand_reads(operand, here)
+        if folders is not None:
+            moved = tracker.unplaceable is not None
+            folders.extend(_option_folder(words[0], value, here, moved) for value in values)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -4074,6 +4102,54 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
         for word in arguments
     )
     return tuple(_path_operands(arguments)) if recursive else None
+
+
+def program_operands_and_values(arguments: list[str]) -> tuple[list[str], list[str]]:
+    """The bare operands of a run, and the values of its long options (GitHub #1082).
+
+    A value is what ``--opt=`` carries, or the word after a ``--opt``. That word may
+    also be an operand (``--verbose DIR``); which of the two is not known, so it is a
+    value here. After ``--`` every word is an operand.
+    """
+    operands: list[str] = []
+    values: list[str] = []
+    option_open = False
+    for position, word in enumerate(arguments):
+        if word == _END_OF_OPTIONS:
+            operands.extend(arguments[position + 1 :])
+            break
+        if word.startswith("-"):
+            _option, equals, value = word.partition("=")
+            is_long = word.startswith(_LONG_OPTION_PREFIX)
+            if is_long and value:
+                values.append(value)
+            option_open = is_long and not equals
+            continue
+        (values if option_open else operands).append(word)
+        option_open = False
+    return operands, values
+
+
+def _option_folder(
+    program: str, value: str, bases: tuple[str, ...], moved_unknown: bool
+) -> OptionFolder:
+    """What the run of ``program`` is given as ``value``, placed from each of ``bases``."""
+    places = () if moved_unknown else tuple(_place(program, base) for base in bases)
+    unlisted = _unplaced_reads.set(None)
+    try:
+        return OptionFolder(places, value, tuple(_reads_from_each((value,), bases)))
+    except ReadRootDeadlineError:
+        raise
+    except UncertainReadRootError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an option's value that cannot be placed is handed to the caller, which warns",
+            level=logging.DEBUG,
+        )
+        return OptionFolder(places, value, None)
+    finally:
+        _unplaced_reads.reset(unlisted)
 
 
 def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:

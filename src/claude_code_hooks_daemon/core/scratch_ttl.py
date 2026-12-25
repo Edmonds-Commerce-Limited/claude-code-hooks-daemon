@@ -835,6 +835,23 @@ def migration_notice(stamped_at: float) -> str:
     )
 
 
+def path_without_session_dir_name(relative: str, session_id: str) -> str:
+    """``relative`` (to the project) without the name of ``session_id``'s own scratch directory.
+
+    The daemon makes that name and tells the session to write there, so a check of the text an
+    author chose for a path leaves it out (GitHub #1141). Any other path comes back as it is.
+    """
+    folder = (_SCRATCH / _SESSION_FOLDER).parts
+    parts = Path(relative).parts
+    at = len(folder)
+    if parts[:at] != folder or len(parts) <= at:
+        return relative
+    named = _DAY_SESSION_DIR.fullmatch(parts[at])
+    if named is None or named.group(1) != session_id:
+        return relative
+    return str(Path(*parts[:at], *parts[at + 1 :]))
+
+
 def session_dir(root: Path, session_id: str, *, now: float) -> Path:
     """Today's (UTC) session directory, ``root/ttl-24h/<unix>-s-<YYYYMMDD>-<session id>``, made once a day.
 

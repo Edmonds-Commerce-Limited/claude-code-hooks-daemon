@@ -15,7 +15,6 @@ import pytest
 
 from claude_code_hooks_daemon.core.scratch_liveness import (
     ENVIRON_SEPARATOR,
-    BackgroundRecords,
     ProcessCwdReading,
     command_names_path,
 )
@@ -26,7 +25,6 @@ MAIN = Path("/main")
 WORKTREE = Path("/main/untracked/worktrees/wt")
 ROOT = WORKTREE / "untracked" / "scratch"
 RELATIVE = f"untracked/scratch/{SESSION}"
-NO_BACKGROUND = BackgroundRecords(())
 WATCH = f"bash -c gh pr checks 410 --watch > untracked/scratch/{SESSION}/ci/watch.txt 2>&1"
 
 
@@ -45,7 +43,6 @@ def entry(text: str, cwd: Path, pwd: str | None = SAME) -> bool:
         root=ROOT,
         relative_root="untracked/scratch",
         reading=reading(text, cwd, pwd),
-        background=NO_BACKGROUND,
     )
 
 
@@ -80,7 +77,6 @@ class TestOnlyAProvenBaseReleases:
             root=ROOT,
             relative_root="untracked/scratch",
             reading=no_text,
-            background=NO_BACKGROUND,
         )
         assert held is True
 
@@ -104,7 +100,6 @@ class TestRelativePathResolvesAgainstProcessCwd:
             root=ROOT,
             relative_root="untracked/scratch",
             reading=ProcessCwdReading({7: MAIN}, (), {}, {7: text}),
-            background=NO_BACKGROUND,
         )
         assert held is False
 
@@ -121,16 +116,6 @@ class TestRelativePathResolvesAgainstProcessCwd:
 
     def test_a_quoted_relative_path_holds(self) -> None:
         assert entry(f"bash -c cat '{RELATIVE}/x'", MAIN) is True
-
-    def test_a_background_record_has_no_cwd_and_still_holds(self) -> None:
-        held = entry_in_use(
-            SESSION,
-            root=ROOT,
-            relative_root="untracked/scratch",
-            reading=ProcessCwdReading({7: MAIN}, ()),
-            background=BackgroundRecords((WATCH,)),
-        )
-        assert held is True
 
     @pytest.mark.parametrize("cwd", [None, MAIN])
     def test_command_names_path_without_a_cwd_keeps_the_old_answer(self, cwd: Path | None) -> None:
@@ -159,7 +144,6 @@ def process_entry(
         root=entry_root / "untracked" / "scratch",
         relative_root="untracked/scratch",
         reading=ProcessCwdReading(cwds, (), {}, {7: text}),
-        background=NO_BACKGROUND,
     )
 
 

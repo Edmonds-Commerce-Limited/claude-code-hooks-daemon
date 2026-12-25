@@ -5,6 +5,10 @@ between ``[[`` and ``]]``. A ``*`` there names no file, though it is spelled lik
 does. :func:`string_pattern_spans` says where those places are, so a caller judging globs can
 leave them out.
 
+Bash expands no pathname in arithmetic either (GitHub #1132), and the same reader meets it
+on its way: :func:`arithmetic_spans` says where. ``((cat *) )`` is a subshell, and a shell
+without ``((`` runs its content, so only what is arithmetic to the shell counts.
+
 The answer relaxes a guard, so the reader is closed by construction. ``case`` and ``[[``
 count only as unquoted words where bash reads a reserved word: the same text as an argument
 (``echo case x in *``) or in an array is expanded. A construct counts only once its end is
@@ -26,12 +30,14 @@ Nothing in its text shows that somebody starts it with ``sh file``.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Final
 
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
 
+_ARITHMETIC_OPEN: Final = "(("
 _CASE: Final = "case"
 _ESAC: Final = "esac"
 _IN: Final = "in"
@@ -101,6 +107,8 @@ class _Reader:
         self.text = text
         self._only_bash = _ANOTHER_SHELL.search(text.translate(_QUOTING)) is None
         self.spans: list[tuple[int, int]] = []
+        #: The text of closed arithmetic, without the quotes and expansions it holds.
+        self.arithmetic: list[tuple[int, int]] = []
         self._heredocs: list[Heredoc] = []
         self._known_heredocs: dict[int, Heredoc] | None = None
         #: Whether the word being read holds quoted text that is a command once evaluated.
@@ -214,6 +222,7 @@ class _Reader:
                 # Bash 5.2 rewrites a substitution holding a heredoc before running it and
                 # loses a `;`, so a later `[[` or `case` is an argument and its glob expands.
                 del self.spans[self._before_substitution :]
+                self.arithmetic.clear()
                 raise _NotReadError
             self._heredocs.append(self._heredoc_at(operator.start()))
         return end
@@ -495,10 +504,14 @@ class _Reader:
         """Read ``((...))`` from its first parenthesis; past the last one, and as :meth:`_piece`."""
         self._go_deeper()
         text = self.text
+        # `$((` is arithmetic in every shell, `((` only where the shell knows it.
+        counts = self._only_bash or text[index - 1 : index] == "$"
+        read: list[tuple[int, int]] = []
         depth = 0
         while index < len(text):
             plain = _IN_ARITHMETIC.match(text, index)
             if plain is not None:
+                read.append(plain.span())
                 index = plain.end()
                 continue
             char = text[index]
@@ -510,6 +523,8 @@ class _Reader:
                 index += 1
                 if depth == 0:
                     self._depth -= 1
+                    if counts:
+                        self.arithmetic.extend(read)
                     return index, kept
                 if depth == 1 and not text.startswith(")", index):
                     raise _NotReadError  # `((a) | b)` is a subshell holding another
@@ -608,9 +623,11 @@ def marked_for_an_unknown_shell(text: str) -> str:
     """``text`` with an interpreter line for ``sh`` when nothing in it says which shell reads it.
 
     For a script's text, which any shell may be given; a Bash command is read by bash. Text
-    with an interpreter line, or without a pattern position, is returned as it is.
+    with an interpreter line, or without a pattern position or arithmetic, is returned as it is.
     """
-    if text.startswith(_INTERPRETER_LINE) or (_CASE not in text and _TEST_OPEN not in text):
+    if text.startswith(_INTERPRETER_LINE) or not any(
+        opener in text for opener in (_CASE, _TEST_OPEN, _ARITHMETIC_OPEN)
+    ):
         return text
     return _UNKNOWN_SHELL_LINE + text
 
@@ -623,12 +640,26 @@ def string_pattern_spans(text: str) -> list[tuple[int, int]]:
     """
     if _CASE not in text and _TEST_OPEN not in text:
         return []
-    if _UNCERTAIN.search(text.translate(_QUOTING)) is not None:
+    return sorted(_read(text).spans)
+
+
+def arithmetic_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` offsets of the parts of ``text`` bash evaluates as arithmetic.
+
+    The text of ``$(( ))``, ``(( ))`` and ``for (( ))``, without the quoted text and the
+    expansions in it: a command substitution there runs. Text the reader cannot place has
+    no span.
+    """
+    if _ARITHMETIC_OPEN not in text:
         return []
+    return sorted(_read(text).arithmetic)
+
+
+def _read(text: str) -> _Reader:
+    """A reader that has read ``text`` as far as it can."""
     reader = _Reader(text)
-    try:
-        reader.commands(0, _END_OF_TEXT)
-    except _NotReadError:
-        # What was closed before this point was read in full; the rest stays judged.
-        return sorted(reader.spans)
-    return sorted(reader.spans)
+    if _UNCERTAIN.search(text.translate(_QUOTING)) is None:
+        with contextlib.suppress(_NotReadError):
+            # What was closed before that point was read in full; the rest stays judged.
+            reader.commands(0, _END_OF_TEXT)
+    return reader

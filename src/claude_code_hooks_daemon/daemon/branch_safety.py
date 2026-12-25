@@ -885,10 +885,12 @@ def classify_branch(
     if targets is not None and not targets:
         raise ValueError("classify_branch needs at least one target ref")
     if name not in local_branches(repo):
+        from claude_code_hooks_daemon.core.submodule_names import branch_note
+
         return BranchClassification(
             name=name,
             refusal=REFUSAL_NOT_A_BRANCH,
-            detail=_REFUSAL_DETAIL[REFUSAL_NOT_A_BRANCH],
+            detail=_REFUSAL_DETAIL[REFUSAL_NOT_A_BRANCH] + branch_note(repo, name),
         )
     if name == current_branch(repo):
         return BranchClassification(
