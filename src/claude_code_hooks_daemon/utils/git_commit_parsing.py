@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     normalise_line_continuations,
 )
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
+from claude_code_hooks_daemon.utils.heredoc_operators import substitution_end
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word
@@ -1062,16 +1063,102 @@ def commit_tree_runs(command: str) -> list[GitInvocation]:
 
 
 def with_plumbing_commit(command: str) -> str:
-    """``command``, with a bare ``git commit`` after it when its plumbing records the index.
+    """``command``, with a ``git commit`` where its plumbing records the index.
 
     ``git write-tree`` and ``git commit-tree`` in one command record what a bare
-    ``git commit`` in their place would (GitHub #1087), so a commit gate reads the
-    command as ending in one. Any other command comes back as it is.
+    ``git commit`` in their place would (GitHub #1087). A commit gate therefore reads one
+    right after the simple command that runs ``commit-tree``, with the same git options, so
+    the index it judges is the one of the repository the plumbing runs in. Heredoc bodies
+    and comments are gone from the answer. Any other command comes back as it is.
     """
     # The word alone decides: at worst a commit of another tree has the index judged too.
     if _WRITE_TREE not in command or not commit_tree_runs(command):
         return command
-    return f"{command}\ngit commit"
+    return _with_commits_in_place(command)
+
+
+def _with_commits_in_place(command: str) -> str:
+    """``command`` with a ``git commit`` beside each simple command that runs ``commit-tree``."""
+    out: list[str] = []
+    for segment, separator in _raw_simple_commands(_lexable_text(command)):
+        out.append(segment)
+        if _COMMIT_TREE in segment:
+            out.extend(f" && {commit} " for commit in _commits_beside(segment))
+        out.append(separator)
+    return "".join(out)
+
+
+def _commits_beside(segment: str) -> list[str]:
+    """The ``git commit`` of each place where the simple command ``segment`` runs ``commit-tree``.
+
+    A run inside a substitution is read there, with the moves made there. A run outside
+    quotes is seen by the walker as well, with a doubt the substitution does not have, so
+    the walker's own reading counts only when no substitution holds one.
+    """
+    nested = [
+        run
+        for body in substitution_bodies(segment)
+        if _COMMIT_TREE in body
+        for run in git_invocations(_with_commits_in_place(body))
+        if run.subcommand == _COMMIT_TOKEN
+    ]
+    own = [run for run in git_invocations(segment) if run.subcommand == _COMMIT_TREE]
+    return list(dict.fromkeys(_commit_in_the_place_of(run) for run in nested or own))
+
+
+def _commit_in_the_place_of(run: GitInvocation) -> str:
+    """The text of a bare ``git commit`` that runs where ``run`` does, with its git options."""
+    certain = run.moves_certain and None not in run.directory
+    moves = [word for move in run.directory for word in (_CHANGE_DIRECTORY_OPTION, move or "")]
+    words = [_GIT_TOKEN, *(moves if certain else ()), *run.global_options, _COMMIT_TOKEN]
+    commit = shlex.join([*run.assignments, *words])
+    if certain:
+        return commit
+    # A `;` after a `cd` keeps the doubt, and the subshell ends the move.
+    changes = "".join(f"cd {shlex.quote(move or '-')}; " for move in run.directory)
+    return f"({changes}{commit})"
+
+
+_SEPARATOR_CHARS: Final[frozenset[str]] = _OPERATOR_CHARS - _REDIRECT_CHARS
+_BACKTICK: Final[str] = "`"
+
+
+def _raw_simple_commands(text: str) -> list[tuple[str, str]]:
+    """``text`` cut after each simple command: ``(its text, the operator character after it)``.
+
+    ``text`` is :func:`_lexable_text`'s, so it has no comment, heredoc body or newline
+    outside quotes. A quoted string, a substitution and a backtick pair are never cut.
+    """
+    found: list[tuple[str, str]] = []
+    start = index = 0
+    quote = ""
+    while index < len(text):
+        char = text[index]
+        if char == _BACKSLASH and quote != _SINGLE_QUOTE:
+            index += 2
+            continue
+        if quote != _SINGLE_QUOTE and (
+            text.startswith("$(", index) or (not quote and text.startswith(("<(", ">("), index))
+        ):
+            index = substitution_end(text, index + 1) or len(text)
+            continue
+        if quote != _SINGLE_QUOTE and char == _BACKTICK:
+            closing = text.find(_BACKTICK, index + 1)
+            index = len(text) if closing < 0 else closing + 1
+            continue
+        if char in (_SINGLE_QUOTE, _DOUBLE_QUOTE) and quote in ("", char):
+            quote = "" if quote else char
+        elif not quote and char in _SEPARATOR_CHARS and not _belongs_to_redirect(text, index):
+            found.append((text[start:index], char))
+            start = index + 1
+        index += 1
+    return [*found, (text[start:], "")]
+
+
+def _belongs_to_redirect(text: str, index: int) -> bool:
+    """Whether the ``&`` or ``|`` at ``index`` is part of ``>&``, ``<&``, ``&>`` or ``>|``."""
+    before = text[index - 1] if index else ""
+    return (text[index] in "&|" and before in _REDIRECT_CHARS) or text.startswith("&>", index)
 
 
 #: Operators a ``cd`` may not follow: the left side of ``||`` decides whether it
@@ -1309,6 +1396,9 @@ def _walk(
                 defining = _defined_function(last_segment)
             operator_depth: int | None = None
             in_case_pattern = expecting_pattern  # its `|` separates patterns, it pipes nothing
+            # A `)` that closes a subshell or substitution brings back the state at its `(`,
+            # so on its own it casts no doubt on the chain, as in `cd sub && t=$(x) && git …`.
+            only_closes = bool(stack) and not expecting_pattern and set(words[index]) == {")"}
             # The lexer joins adjacent operators (`);`), so each is read in turn.
             for char in words[index]:
                 if operator_depth is None and char not in _SUBSHELL_CHARS:
@@ -1348,7 +1438,12 @@ def _walk(
             in_unmoved_body = bodies_follow_cd and any(
                 frames and frames[-1][0] == directory for frames in (stack, groups)
             )
-            if directory and previous_operator != _AND_OPERATOR and not in_unmoved_body:
+            if (
+                directory
+                and previous_operator != _AND_OPERATOR
+                and not in_unmoved_body
+                and not only_closes
+            ):
                 uncertain = True
             if previous_operator not in _PIPE_OPERATORS:
                 stage_start = (directory, uncertain)

@@ -159,3 +159,118 @@ def test_a_command_that_records_nothing_is_left_alone(
     result = _judge(terms, command, project)
     assert result.decision == Decision.ALLOW
     assert not result.context
+
+
+_PLACES = pytest.mark.parametrize(
+    "shape",
+    [
+        "cd {place} && {plumbing}",
+        "(cd {place} && {plumbing})",
+        "true; cd {place} && {plumbing}; git log -1",
+    ],
+    ids=["cd", "subshell", "between"],
+)
+
+
+def _placed_by_option(command: str, place: Path) -> str:
+    return command.replace("git ", f"git -C {place} ")
+
+
+def _repository(root: Path) -> Path:
+    root.mkdir()
+    git(root, "init", "--quiet", "-b", "main")
+    write(root / "README.txt", "x\n")
+    git(root, "add", "README.txt")
+    git(root, "commit", "--quiet", "-m", "first")
+    return root
+
+
+def _verdicts(command: str, cwd: Path, terms: SensitiveContentHandler) -> list[Decision]:
+    gates = (terms, RemoteDocsCommitGateHandler(), ConflictMarkerCommitGateHandler())
+    return [_judge(gate, command, cwd).decision for gate in gates]
+
+
+def _dirty(root: Path) -> None:
+    """Stage one file for each gate that denies."""
+    ours, theirs = "<" * 7 + " HEAD", ">" * 7 + " topic"
+    _stage(root, "notes.txt", _HIT)
+    _stage(root, _DOCUMENT, "# prose, no provenance\n")
+    _stage(root, "merged.txt", f"{ours}\na\n{'=' * 7}\nb\n{theirs}\n")
+
+
+@_FORMS
+@_PLACES
+def test_the_projects_index_does_not_count_in_another_repository(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str, shape: str
+) -> None:
+    other = _repository(tmp_path / "other")
+    _dirty(project)
+    placed = shape.format(place=other, plumbing=command)
+    assert _verdicts(placed, project, terms) == [Decision.ALLOW] * 3
+
+
+@_FORMS
+def test_an_option_names_the_other_repository_as_well(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str
+) -> None:
+    other = _repository(tmp_path / "other")
+    _dirty(project)
+    assert _verdicts(_placed_by_option(command, other), project, terms) == [Decision.ALLOW] * 3
+
+
+@_FORMS
+@_PLACES
+def test_another_repository_is_judged_as_an_ordinary_commit_there_is(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str, shape: str
+) -> None:
+    other = _repository(tmp_path / "other")
+    _dirty(other)
+    ordinary = shape.format(place=other, plumbing="git commit -m msg")
+    placed = shape.format(place=other, plumbing=command)
+    assert _verdicts(placed, project, terms) == _verdicts(ordinary, project, terms)
+
+
+@_FORMS
+@pytest.mark.parametrize("dirty", ["worktree", "main"])
+def test_a_linked_worktree_is_judged_by_its_own_index(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str, dirty: str
+) -> None:
+    linked = tmp_path / "linked"
+    git(project, "worktree", "add", "--quiet", "-b", "topic", str(linked))
+    _dirty(linked if dirty == "worktree" else project)
+    expected = [Decision.DENY if dirty == "worktree" else Decision.ALLOW] * 3
+    assert _verdicts(_placed_by_option(command, linked), project, terms) == expected
+    assert _verdicts(f"cd {linked} && {command}", project, terms) == expected
+
+
+@_FORMS
+def test_a_move_that_may_not_have_happened_keeps_the_project_judged(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str
+) -> None:
+    other = _repository(tmp_path / "other")
+    _dirty(project)
+    placed = f"cd {other}; {command}"
+    ordinary = f"cd {other}; git commit -m msg"
+    assert _verdicts(placed, project, terms) == _verdicts(ordinary, project, terms)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {other} && git status && cd {project} && " + _NESTED,
+        "(cd {other} && git status); " + _NESTED,
+        "git commit-tree $(git write-tree) -m msg 2>&1 | cat",
+        "C=`git commit-tree $(git write-tree) -m msg` # it's a comment",
+        "git commit-tree $(git write-tree) -F - <<'EOF'\nit's; a | message\nEOF",
+        "bash -c 'git commit-tree $(git write-tree) -m msg'",
+        "git write-tree | xargs -I{} git commit-tree {} -m msg",
+        "if true; then " + _NESTED + "; fi",
+    ],
+)
+def test_a_commit_in_the_project_is_still_judged(
+    project: Path, tmp_path: Path, terms: SensitiveContentHandler, command: str
+) -> None:
+    other = _repository(tmp_path / "other")
+    _dirty(project)
+    placed = command.replace("{other}", str(other)).replace("{project}", str(project))
+    assert _verdicts(placed, project, terms) == [Decision.DENY] * 3
