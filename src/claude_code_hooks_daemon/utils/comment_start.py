@@ -22,6 +22,8 @@ _TEST: Final = "[["
 _ARITHMETIC: Final = "(("
 #: The signs before the ``(`` of a pattern group.
 _PATTERN_SIGNS: Final = "@?*+!"
+#: The signs before the ``(`` of a substitution, whose ``)`` ends no word.
+_SUBSTITUTION_SIGNS: Final = "$<>"
 #: The signs that are plain characters in the body of an unquoted here-document.
 _BODY_TEXT: Final = str.maketrans("'\"#", "xxx")
 
@@ -88,13 +90,22 @@ def _open_quote(text: str, start: int, end: int) -> str:
 
 
 def hashes_that_are_text(text: str) -> frozenset[int]:
-    """Offsets of each ``#`` that stands inside a construct in which it starts no comment."""
-    if "#" not in text or not any(opener in text for opener in (_EXPANSION, _TEST, "(")):
+    """Offsets of each ``#`` that starts no comment though a sign that ends words is before it.
+
+    It stands inside a construct in which it is text, or is joined to its word: the sign is
+    escaped (``a\\ #b``), or closes a part of the word (``$(a)#b``).
+    """
+    if "#" not in text or not any(sign in text for sign in (_EXPANSION, _TEST, "(", "\\")):
         return _NONE
     text = with_plain_bodies(text)
     found: set[int] = set()
     length = len(text)
-    index = escaped = 0
+    index = 0
+    escaped = -1
+    # Where the last bracket that closes a part of a word ended, and for each open one
+    # whether it is of that kind.
+    closed = -1
+    parts: list[bool] = []
     # Up to here no construct of that kind closes, so none is looked for again.
     open_until = dict.fromkeys((_EXPANSION, _TEST, _ARITHMETIC, _PATTERN_SIGNS), 0)
     in_double = False
@@ -115,6 +126,8 @@ def hashes_that_are_text(text: str) -> frozenset[int]:
             index = text.find("'", index + 1)
             if index < 0:
                 break
+        elif char == "#" and index in (escaped, closed) and text[index - 1 : index] != "\n":
+            found.add(index)
         elif char == "#" and starts_word:
             index = _line_end(text, index)
             continue
@@ -132,10 +145,22 @@ def hashes_that_are_text(text: str) -> frozenset[int]:
                 open_until[kind] = length if kind == _EXPANSION else _line_end(text, index)
             else:
                 found.update(at for at in range(index, end) if text[at] == "#")
+                if kind == _PATTERN_SIGNS or (kind == _ARITHMETIC and _joins(text, index, escaped)):
+                    closed = end
                 index = end
                 continue
+        if char == "(" and not in_double:
+            parts.append(_joins(text, index, escaped))
+        elif char == ")" and not in_double and parts and parts.pop():
+            closed = index + 1
         index += 1
     return frozenset(found)
+
+
+def _joins(text: str, index: int, escaped: int) -> bool:
+    """Whether the ``(`` at ``index`` opens a part of a word; ``escaped`` as in the caller."""
+    before = text[index - 1 : index]
+    return index != escaped and before != "" and before in _SUBSTITUTION_SIGNS + _PATTERN_SIGNS
 
 
 def _line_end(text: str, index: int) -> int:
@@ -149,16 +174,24 @@ def _end(text: str, start: int, kind: str, *, in_double: bool) -> int | None:
         return _expansion_end(text, start, in_double=in_double)
     line_end = _line_end(text, start)
     if kind == _PATTERN_SIGNS:
-        depth = 0
-        for index in range(start + 1, line_end):
-            depth += {"(": 1, ")": -1}.get(text[index], 0)
-            if depth == 0:
-                return index + 1
-        return None
+        return _brackets_end(text, start + 1, line_end)
     if kind == _TEST:
         return _test_end(text, start + 2, line_end)
+    balanced = _brackets_end(text, start, line_end)
+    if balanced is not None:
+        return balanced
     closed = text.find("))", start + 2, line_end)
     return None if closed < 0 else closed + 2
+
+
+def _brackets_end(text: str, start: int, line_end: int) -> int | None:
+    """Offset past the ``)`` that matches the ``(`` at ``start``, or None on this line."""
+    depth = 0
+    for index in range(start, line_end):
+        depth += {"(": 1, ")": -1}.get(text[index], 0)
+        if depth == 0:
+            return index + 1
+    return None
 
 
 def _test_end(text: str, start: int, line_end: int) -> int | None:
