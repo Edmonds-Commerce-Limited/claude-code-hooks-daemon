@@ -2060,10 +2060,10 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
 )
-#: The words of an ``awk`` command before its program; other options may set a variable.
-_AWK_BEFORE_PROGRAM: Final = re.compile(
-    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-F\s*(?:'[^']*'|"[^"]*"|[^\s'"]+))*\s+$"""
-)
+#: The name of an ``awk`` command, and one field separator after it.
+_AWK_NAME: Final = re.compile(r"(?:^|[\s/(`])[gm]?awk(?=\s)")
+_AWK_SEPARATOR: Final = re.compile(r"""\s+-F\s*(?:'[^']*'|"[^"]*"|[^\s'"]+)""")
+_BLANK_END: Final = re.compile(r"\s+\Z")
 #: A program is looked for in no later quoted operand, so a long list costs little.
 _AWK_LEADING_OPERANDS: Final = 3
 #: What lets an ``awk`` program print text it was given: a string, an argument, a typed regex.
@@ -2205,6 +2205,26 @@ def _awk_hands_text_on(command: str) -> bool:
     )
 
 
+def _ends_before_an_awk_program(text: str) -> bool:
+    """Whether ``text`` ends where the program of an ``awk`` command stands.
+
+    Only ``-F`` may be before it; other options may set a variable. The options are read one by
+    one and no place is read twice, so a long line costs no more than its length.
+    """
+    seen: set[int] = set()
+    for name in _AWK_NAME.finditer(text):
+        position = name.end()
+        while position not in seen:
+            seen.add(position)
+            separator = _AWK_SEPARATOR.match(text, position)
+            if separator is None:
+                if _BLANK_END.match(text, position) is not None:
+                    return True
+                break
+            position = separator.end()
+    return False
+
+
 def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     """Whether ``segment[start:end]`` is an ``awk`` program that cannot print its own text.
 
@@ -2213,7 +2233,7 @@ def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     """
     program = segment[start + 1 : end - 1]
     return (
-        _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
+        _ends_before_an_awk_program(segment[:start])
         and not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
         # A redirection behind the program is the shell's, and moves only what is printed.
         and not _awk_hands_text_on(segment[:end])
