@@ -514,6 +514,14 @@ class TestSkillRedeployLeavesCleanGitStatus:
         assert (claude_dir / "hooks-daemon-backups" / "skills").exists()
         return _git_status_porcelain(project)
 
+    def test_a_project_that_ignores_nothing_of_it(
+        self, tmp_path: Path, daemon_source: Path
+    ) -> None:
+        """GitHub #891: an older ``.claude/.gitignore`` does not name the backup folder."""
+        project = tmp_path / "older-project"
+        project.mkdir()
+        assert self._deploy_edit_redeploy_and_check_clean(project, daemon_source, "") == ""
+
     def test_client_install_layout(self, tmp_path: Path, daemon_source: Path) -> None:
         """A fresh client install, set up the way `install.py` sets one up."""
         project = tmp_path / "client-project"

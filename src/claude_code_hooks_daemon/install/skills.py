@@ -86,6 +86,10 @@ def _preserve_replaced_skill(target_skill_dir: Path, project_root: Path) -> None
     """
     backups_root = project_root / ".claude" / "hooks-daemon-backups" / "skills"
     backups_root.mkdir(parents=True, exist_ok=True)
+    # The project's own ignore file may be older than this folder (GitHub #891).
+    ignore_file = backups_root.parent / ".gitignore"
+    if not ignore_file.exists():
+        ignore_file.write_text("*\n", encoding="utf-8")
 
     destination = backups_root / target_skill_dir.name
     suffix = 1
