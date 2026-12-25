@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, ConcededFn
+from claude_code_hooks_daemon.core.landed_top import landed_top
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
@@ -250,8 +251,8 @@ def default_worktree_age(path: Path) -> float | None:
     return max(0.0, time.time() - created_at)
 
 
-#: The tier of a detached tip whose only unmerged commits are empty ones at its top.
-_EMPTY_TOP_TIER: Final[str] = "empty-top"
+#: The tier of a detached tip whose unmerged commits hold no work of their own.
+_LANDED_TOP_TIER: Final[str] = "landed-top"
 
 
 @dataclass(frozen=True)
@@ -402,30 +403,16 @@ def _warn_remote_unread(remote: str, subject: str) -> None:
     )
 
 
-def _merged_below_empties(repo_root: Path, tip: str, base: str) -> LandedProof | None:
-    """The proof for a detached ``tip`` that is merged but for empty commits on top.
+def _merged_below_the_top(repo_root: Path, tip: str, base: str) -> LandedProof | None:
+    """The proof for a detached ``tip`` that has no work of its own above merged work.
 
-    They hold no change, as the branch delete decision reads them (GitHub #1174).
+    Empty commits, as the branch delete decision reads them (GitHub #1174), and a clean
+    merge of merged commits (#887).
     """
-    top = empty_top_run(repo_root, tip, base)
-    if top is None or not top.dropped:
+    top = landed_top(repo_root, tip, base, merges=True)
+    if top is None:
         return None
-    below = run_git(
-        repo_root,
-        "merge-base",
-        "--is-ancestor",
-        top.effective_tip,
-        base,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if below.returncode != 0:
-        return None
-    return LandedProof(
-        tier=_EMPTY_TOP_TIER,
-        detail=f"{top.effective_tip} is merged; {len(top.dropped)} empty commit(s) above it",
-        tip=tip,
-        targets=(base,),
-    )
+    return LandedProof(tier=_LANDED_TOP_TIER, detail=top.words(), tip=tip, targets=(base,))
 
 
 def landed_tip_proof_fn(
@@ -1113,7 +1100,7 @@ def collect_worktree_states(
                 else:
                     landed = answer
             elif entry.branch is None and landed_tip_fn is not None and tip is not None:
-                landed = _merged_below_empties(repo_root, tip, judged_base) or landed_tip_fn(tip)
+                landed = _merged_below_the_top(repo_root, tip, judged_base) or landed_tip_fn(tip)
         if (
             diverged
             and conceded_fn is not None
