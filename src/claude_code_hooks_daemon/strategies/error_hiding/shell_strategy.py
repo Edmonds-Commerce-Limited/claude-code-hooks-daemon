@@ -81,7 +81,7 @@ class ShellErrorHidingStrategy:
     def patterns(self) -> tuple[ErrorHidingPattern, ...]:
         return _PATTERNS
 
-    def prepare_content(self, content: str) -> str:
+    def prepare_content(self, content: str, file_path: str | None = None) -> str:
         """``content`` with the redirects of quiet tests blanked, every offset kept."""
 
         def without_redirect(found: re.Match[str]) -> str:

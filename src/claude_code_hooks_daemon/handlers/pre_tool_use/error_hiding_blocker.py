@@ -223,7 +223,9 @@ class ErrorHidingBlockerHandler(
             "FUNCTION CALL — `n, _ := strconv.Atoi(s)` — which is where Go returns "
             "the error. Not blocked: `_, err :=`, comma-ok forms (`v, _ := m[k]`, "
             "`x, _ := y.(T)`), `for i, _ := range`, the explicit `_, _ = f()` "
-            "discard, and anything inside a comment or string literal.\n\n"
+            "discard, a call whose last result is known to be no error "
+            "(`strings.Cut`, `os.LookupEnv`, a function the same package declares with "
+            "another type last), and anything inside a comment or string literal.\n\n"
             "**Not blocked**: a silenced shell command whose exit status is tested "
             "(`if cmd &>/dev/null; then`, `cmd &>/dev/null || exit 1`), and a line that "
             "`HEAD` holds in the same place, so an Edit can restore tracked text.\n\n"
@@ -276,11 +278,11 @@ class ErrorHidingBlockerHandler(
         asked only when the written text holds a pattern.
         """
         content = self._get_new_content(hook_input, tool_name)
-        found = list(self._violations(content or "", strategy))
+        path = Path(get_file_path(hook_input) or "")
+        found = list(self._violations(content or "", strategy, str(path)))
         if not found:
             return None
         first = found[0][0]
-        path = Path(get_file_path(hook_input) or "")
         resulting = self._resulting_text(hook_input, tool_name, path)
         committed = content_at_head(path) if resulting is not None else None
         if resulting is None or committed is None:
@@ -297,11 +299,11 @@ class ErrorHidingBlockerHandler(
 
     @staticmethod
     def _violations(
-        content: str, strategy: ErrorHidingStrategy
+        content: str, strategy: ErrorHidingStrategy, file_path: str
     ) -> Iterator[tuple[ErrorHidingPattern, int, int]]:
         """Each match of the strategy's patterns with its start and end in ``content``."""
         if isinstance(strategy, ContentPreparingStrategy):
-            content = strategy.prepare_content(content)
+            content = strategy.prepare_content(content, file_path)
         for pattern in strategy.patterns:
             for match in re.finditer(pattern.regex, content, re.MULTILINE):
                 yield pattern, match.start(), match.end()

@@ -3,6 +3,7 @@
 import re
 from typing import Any
 
+from claude_code_hooks_daemon.strategies.error_hiding.go_call_results import PackageResults
 from claude_code_hooks_daemon.strategies.error_hiding.protocol import ErrorHidingPattern
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 
@@ -24,8 +25,11 @@ _CALL_HEAD = r"\w+(?:\s*\.\s*\w+)*\s*\("
 _BLANK_LAST_FROM_CALL = (
     r"(?:\b(?:_\s*,\s*)*(?!_\b)[A-Za-z]\w*(?:\s*,\s*\w+)*\s*,\s*_\s*:?="
     r"|\b_(?:\s*,\s*_)+\s*:=)"
-    r"(?!=)\s*" + _CALL_HEAD
+    r"(?!=)\s*(?P<call>" + _CALL_HEAD + r")"
 )
+_DISCARDED_CALL_RESULT = re.compile(_BLANK_LAST_FROM_CALL, re.MULTILINE)
+#: Put for the opening paren of a call that is not to be judged: no pattern reads past it.
+_NO_CALL = ";"
 
 _BLANK = " "
 _NEWLINE = "\n"
@@ -119,7 +123,7 @@ def _neutralise_call_results_used_as_values(code: str) -> str:
 
     ``v, _ := ctx.Value(k).(string)`` is a type assertion whose operand happens
     to be a call, and ``v, _ := f(x)[k]`` a map lookup. Their opening paren is
-    replaced by a space so the call-shaped regex cannot see a call there.
+    replaced so the call-shaped regex cannot see a call there.
     """
     chars = list(code)
     opens: list[int] = []
@@ -129,7 +133,16 @@ def _neutralise_call_results_used_as_values(code: str) -> str:
         elif ch == _CLOSE_PAREN and opens:
             open_index = opens.pop()
             if _NOT_A_BARE_CALL_RESULT.match(code, index + 1):
-                chars[open_index] = _BLANK
+                chars[open_index] = _NO_CALL
+    return "".join(chars)
+
+
+def _neutralise_calls_without_an_error(code: str, results: PackageResults) -> str:
+    """Un-call each `f(x)` whose discarded last result is known to be no error (#335)."""
+    chars = list(code)
+    for found in _DISCARDED_CALL_RESULT.finditer(code):
+        if results.returns_no_error(found.group("call").rstrip(_OPEN_PAREN)):
+            chars[found.end() - 1] = _NO_CALL
     return "".join(chars)
 
 
@@ -148,14 +161,17 @@ class GoErrorHidingStrategy:
     def patterns(self) -> tuple[ErrorHidingPattern, ...]:
         return _PATTERNS
 
-    def prepare_content(self, content: str) -> str:
+    def prepare_content(self, content: str, file_path: str | None = None) -> str:
         """Reduce Go source to the code the patterns should judge.
 
         Comments and string/rune/raw-string literals are blanked, so a pattern
         quoted in either is ignored and a comment-only `if err != nil` body
-        reads as empty.
+        reads as empty. A call whose last result is known to be no error is no
+        longer a call; the package of ``file_path`` is read for that.
         """
-        return _neutralise_call_results_used_as_values(_blank_comments_and_strings(content))
+        code = _neutralise_call_results_used_as_values(_blank_comments_and_strings(content))
+        results = PackageResults(content, file_path, _blank_comments_and_strings)
+        return _neutralise_calls_without_an_error(code, results)
 
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for Go error-hiding strategy."""

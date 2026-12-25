@@ -35,10 +35,11 @@ class ContentPreparingStrategy(Protocol):
     Strategies without it are matched against the raw content.
     """
 
-    def prepare_content(self, content: str) -> str:
+    def prepare_content(self, content: str, file_path: str | None = None) -> str:
         """Return ``content`` with the parts that are not to be judged neutralised.
 
         Every character keeps its offset, so a match can be placed in the file.
+        ``file_path`` is the file written, for a language that reads its neighbours.
         """
         ...
 
