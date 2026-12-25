@@ -124,7 +124,7 @@ class TestCmdStatusPerEventListeners:
         assert result == 0
         expected_total = len(wired_event_metas())
         assert f"Per-event listeners: {expected_total}/{expected_total} active" in out
-        assert "WARNING" not in out
+        assert "failed to bind" not in out
 
     def test_reports_missing_events_dir_when_transport_enabled_but_unbound(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

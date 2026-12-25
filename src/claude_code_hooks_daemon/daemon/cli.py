@@ -1768,6 +1768,28 @@ def _print_degraded_config_block(health: dict[str, Any] | None) -> None:
             print(f"  - {skip.get('event')}: {skip.get('reason')}")
 
 
+def _loaded_version_line(health: dict[str, Any] | None) -> str:
+    """The version the running daemon loaded, against the installed one (GitHub #1085).
+
+    ``health`` is the daemon's own answer. One that names no version is older than the
+    question, or did not answer: that is said, never read as a match.
+    """
+    from claude_code_hooks_daemon.version import __version__
+
+    loaded = None if health is None else health.get("version")
+    if loaded == __version__:
+        return f"Version: v{__version__}"
+    known = (
+        f"the running daemon has loaded version v{loaded}, but"
+        if isinstance(loaded, str)
+        else "the version the running daemon has loaded is unknown (it did not name one);"
+    )
+    return (
+        f"WARNING: {known} v{__version__} is installed. Load the installed version with: "
+        f"{daemon_cli_command('restart')}"
+    )
+
+
 def _print_install_stamp_line() -> None:
     """Name a guarded branch install (Plan 00291); silent for a release install.
 
@@ -1912,7 +1934,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Check socket exists
     socket_exists = socket_path.exists()
 
+    health = _query_daemon_health(socket_path, pid)
     print("Daemon: RUNNING")
+    print(_loaded_version_line(health))
     print(f"PID: {pid}")
     print(memory_status_line(pid))
     for line in _rss_ceiling_status_lines(project_path):
@@ -1952,7 +1976,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Config-validation degraded mode (Plan 00304). Surfaced for visibility;
     # the exit code stays liveness-based, same rationale as project-handler
     # health below — `health` is the command that returns non-zero on degrade.
-    _print_degraded_config_block(_query_daemon_health(socket_path, pid))
+    _print_degraded_config_block(health)
 
     # Project-handler protection signal (Plan 00143). Surfaced for visibility;
     # the exit code stays liveness-based so existing "status == RUNNING" checks
