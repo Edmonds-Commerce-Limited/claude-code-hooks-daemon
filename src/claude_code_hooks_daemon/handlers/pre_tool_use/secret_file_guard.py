@@ -106,6 +106,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
+from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanWithCauseError,
@@ -2437,6 +2438,25 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     return reached
                 return interpreted or reached
             return (*one_liner_mention, "bash")
+        # GitHub #842: quotes of the remote text hide from the local reading which words
+        # are text. Each side must be free of any mention before it is judged as its own
+        # command: an exemption that looks at a local file says nothing about the host's.
+        sides = split_remote_command(as_written)
+        if sides is not None and all(
+            sfm.find_protected_mention_detail(
+                without_search_exclusions(side),
+                patterns,
+                deadline=deadline,
+                cwd=cwd,
+                bash_tool_command=True,
+                index=index,
+                whole_command=True,
+            )
+            is None
+            for side in sides
+        ):
+            verdicts = [self._judge_bash(side, patterns, cwd, stdin_depth) for side in sides]
+            return next((v for v in verdicts if v is not None and v[2] != _ADVISORY_ROUTE), None)
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
         # so neither may clear a command holding one (release review F2).
