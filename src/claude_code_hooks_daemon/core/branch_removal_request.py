@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     creator_names_session,
     has_creator_record,
 )
+from claude_code_hooks_daemon.core.upstream_held import other_remotes
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import branch_ref
@@ -189,6 +190,7 @@ def reject_route(
         now=time.time(),
         default_ref=default_ref,
         also_refs=also,
+        upstream_remotes=other_remotes(repo, branches.remote) if fetch else (),
         bases_fetched=fetched,
         bases_unread=unread,
         completion_days=branch_reject.completion_days(branches),

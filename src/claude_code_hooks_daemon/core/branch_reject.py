@@ -76,6 +76,13 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
 )
+from claude_code_hooks_daemon.core.upstream_held import UpstreamHold, lost_hold, upstream_holds
+from claude_code_hooks_daemon.core.vote_listing import (
+    Listing,
+    listing_for,
+    listing_problem,
+    numbers,
+)
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
@@ -108,6 +115,10 @@ VOTE_DEFEND = 2
 VOTE_DECIDE = 3
 VOTES = frozenset({VOTE_DEFEND, VOTE_DECIDE})
 _VOTE_KEY = "vote"
+#: The inventory field for what another remote holds; absent when nothing was left out.
+_HELD_KEY = "held"
+#: The request field for the sha256 of its inventory file; absent when it has none.
+_LISTING_KEY = "listing_sha256"
 
 KIND_COMMIT = "commit"
 KIND_PATH = "path"
@@ -146,6 +157,7 @@ _REMOTE_KEY = "remote"
 _BACKLOG_KEY = "backlog"
 
 _REQUESTS = "requests"
+_LISTINGS = "listings"
 _DISPATCHES = "dispatches"
 _VERDICTS = "verdicts"
 _KEEPS = "keeps"
@@ -358,13 +370,25 @@ class Inventory:
 
     commits: tuple[str, ...]
     paths: tuple[str, ...]
+    #: The refs of other remotes whose commits were left out of the two lists (#1127).
+    held: tuple[UpstreamHold, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"commits": list(self.commits), "paths": list(self.paths)}
+        data: dict[str, Any] = {"commits": list(self.commits), "paths": list(self.paths)}
+        if self.held:
+            data[_HELD_KEY] = [hold.to_dict() for hold in self.held]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Inventory:
-        return cls(commits=_strs(data, "commits"), paths=_strs(data, "paths"))
+        held = data.get(_HELD_KEY, [])
+        if not isinstance(held, list) or not all(isinstance(hold, dict) for hold in held):
+            raise RejectError(f"record field {_HELD_KEY!r} is not a list of objects")
+        try:
+            holds = tuple(UpstreamHold.from_dict(hold) for hold in held)
+        except ValueError as exc:
+            raise RejectError(f"record field {_HELD_KEY!r}: {exc}") from exc
+        return cls(commits=_strs(data, "commits"), paths=_strs(data, "paths"), held=holds)
 
 
 @dataclass(frozen=True)
@@ -521,6 +545,8 @@ class RejectRequest:
     #: answers (empty when vote 2 ended with no verdict, D6).
     vote: int = VOTE_DEFEND
     answers: str = ""
+    #: The sha256 of the file that lists the items (#1127); empty when the prompt does.
+    listing_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -538,6 +564,8 @@ class RejectRequest:
         if self.vote == VOTE_DECIDE:
             payload[_VOTE_KEY] = self.vote
             payload["answers"] = self.answers
+        if self.listing_sha256:
+            payload[_LISTING_KEY] = self.listing_sha256
         return _with_remote(payload, self.remote)
 
     @classmethod
@@ -556,6 +584,7 @@ class RejectRequest:
             reasons=_optional_str(data, "reasons"),
             vote=_vote(data),
             answers=_optional_str(data, "answers"),
+            listing_sha256=_optional_str(data, _LISTING_KEY),
         )
 
 
@@ -854,6 +883,25 @@ class RejectStore:
             for path in sorted(directory.glob("*.json"))
             if _ID.fullmatch(path.stem)
         ]
+
+    def listing_path(self, nonce: str) -> Path:
+        """Where the inventory file of the request ``nonce`` is, if it has one (#1127)."""
+        self._check_id(nonce)
+        return self.root / _LISTINGS / f"{nonce}.txt"
+
+    def write_listing(self, listing: Listing) -> None:
+        """Write a request's inventory file; raises RejectError when it cannot."""
+        try:
+            listing.path.parent.mkdir(parents=True, exist_ok=True)
+            listing.path.write_bytes(listing.text.encode("utf-8"))
+        except OSError as exc:
+            raise RejectError(f"could not write {listing.path}: {exc}") from exc
+
+    def listing_problem(self, request: RejectRequest) -> str:
+        """Why the request's inventory file is not the one it was made with, or empty."""
+        if not request.listing_sha256:
+            return ""
+        return listing_problem(self.listing_path(request.nonce), request.listing_sha256)
 
     def write_request(self, request: RejectRequest) -> None:
         self._write(_REQUESTS, request.nonce, request.to_dict())
@@ -1196,6 +1244,9 @@ class RejectRoute:
     #: fetched remote-tracking default and every declared integration line, as refs.
     #: Work on any of them is not the branch's own. See :func:`measurement_refs`.
     also_refs: tuple[str, ...] = ()
+    #: Other configured remotes whose live branches may hold commits of the branch (#1127):
+    #: a request leaves those commits out of what it lists. Empty for a route that deletes.
+    upstream_remotes: tuple[str, ...] = ()
     #: Whether the fetch before reading ``also_refs`` succeeded; the prompt says the
     #: refs are as last fetched when it did not.
     bases_fetched: bool = True
@@ -1272,6 +1323,7 @@ def compute_inventory(
     *,
     remote: str = "",
     also: Sequence[str] = (),
+    held: Sequence[UpstreamHold] = (),
 ) -> Inventory:
     """The unique commits (merges included) and content-unique paths of ``branch``.
 
@@ -1279,8 +1331,10 @@ def compute_inventory(
     #809, #872): the fetched remote default and the declared integration lines. A
     commit is listed only when it is on none of them and patch-equivalent to nothing
     on any of them; a path only when its content is reachable from none of them.
-    ``remote`` names the scope (:func:`subject_ref`). Every git failure raises
-    RejectError: a failed walk must never read as an empty inventory.
+    ``remote`` names the scope (:func:`subject_ref`). ``held`` (#1127) are commits of other
+    remotes' refs, each a base like ``also``, by commit so that a later count is the same.
+    Every git failure raises RejectError: a failed walk must never read as an empty
+    inventory.
     """
     from claude_code_hooks_daemon.daemon import branch_safety
 
@@ -1291,6 +1345,7 @@ def compute_inventory(
     if not base:
         raise RejectError(f"{default} does not resolve to a commit")
     bases = [base, *_also_resolved(repo, without_subject(also, branch), base)]
+    bases += [hold.sha for hold in held if hold.sha not in bases]
     unique_sets: list[set[str]] = []
     for each in bases:
         found = branch_safety.cherry_unique_shas(repo, each, tip, timeout=_git_budget())
@@ -1314,7 +1369,9 @@ def compute_inventory(
         raise RejectError(f"the content walk of {tip_ref} failed: {exc}") from exc
     if not reachable:
         raise RejectError(f"no objects are reachable from {default}; the walk failed")
-    return Inventory(commits=tuple(sorted({*unique, *merges})), paths=tuple(sorted(paths)))
+    return Inventory(
+        commits=tuple(sorted({*unique, *merges})), paths=tuple(sorted(paths)), held=tuple(held)
+    )
 
 
 def is_keep_by_default(path: str) -> bool:
@@ -1436,9 +1493,16 @@ def _git_problems(
         return [
             f"the tip moved: the verdict is for {verdict.tip[:12]}, the branch is at {tip[:12]}"
         ]
+    held = verdict.inventory.held
+    lost = lost_hold(repo, held)
+    if lost is not None:
+        return [
+            f"{lost.ref} no longer holds {lost.sha[:12]}, for which {lost.commits} commits were "
+            "left out of the vote; request the vote again"
+        ]
     try:
         current = compute_inventory(
-            repo, verdict.branch, default_ref, remote=verdict.remote, also=also
+            repo, verdict.branch, default_ref, remote=verdict.remote, also=also, held=held
         )
     except RejectError as exc:
         return [f"the inventory could not be recomputed: {exc}"]
@@ -2291,6 +2355,9 @@ def _next_vote(
 
 VERDICT_BLOCK_START = "BRANCH-REJECT-VERDICT"
 VERDICT_BLOCK_END = "END-BRANCH-REJECT-VERDICT"
+#: With an inventory file: the block line naming its sha256, and a line for a range.
+_INVENTORY_PREFIX = "inventory "
+_ITEMS_PREFIX = "items "
 DECISION_BLOCK_START = "BRANCH-REJECT-DECISION"
 DECISION_BLOCK_END = "END-BRANCH-REJECT-DECISION"
 
@@ -2390,6 +2457,8 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
             "the prompt differs from the one the request printed; pass it byte for byte, "
             "with nothing added or removed"
         )
+    elif listing := store.listing_problem(request):
+        problems.append(listing)
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
@@ -2655,12 +2724,39 @@ def _parse_item(line: str, inventory: Inventory) -> Item:
     )
 
 
+def _parse_items(line: str, request: RejectRequest) -> list[Item]:
+    """The items one verdict line judges: one, or a range of the inventory file's numbers.
+
+    A range never concedes a file that is kept by default: its citation has to be its own.
+    """
+    inventory = request.inventory
+    if not request.listing_sha256 or not line.startswith(_ITEMS_PREFIX):
+        return [_parse_item(line, inventory)]
+    spec, _, tail = line[len(_ITEMS_PREFIX) :].partition(" ")
+    listed = [(KIND_COMMIT, sha) for sha in inventory.commits]
+    listed += [(KIND_PATH, path) for path in inventory.paths]
+    named = numbers(spec, len(listed))
+    if named is None:
+        raise RejectRefusedError(f"an items line names no numbers from 1 to {len(listed)}")
+    decision, reason, cites = _parse_tail(tail)
+    for number in named if len(named) > 1 and decision == DECISION_CONCEDE else ():
+        kind, ref = listed[number - 1]
+        if kind == KIND_PATH and is_keep_by_default(ref):
+            raise RejectRefusedError(
+                f"item {number} is a test, plan, doc or config file; conceding it needs a "
+                "line of its own with its own citation"
+            )
+    return [Item(*listed[number - 1], decision, reason, cites) for number in named]
+
+
 def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item, ...], str]:
     """The items and overall decision of a reviewer reply; raises RejectRefusedError.
 
     The reply must end with exactly one verdict block (whitespace only after it), whose
     header names the request's nonce and tip and whose lines each judge a commit or path
-    of the request's inventory. Any keep, on an item or overall, makes the verdict keep.
+    of the request's inventory. When the request has an inventory file, the first line
+    names its sha256 and a line may judge a range (:func:`_parse_items`). Any keep, on an
+    item or overall, makes the verdict keep.
     """
     lines = [line.rstrip() for line in reply.rstrip().split("\n")]
     header = f"{VERDICT_BLOCK_START} nonce={request.nonce} tip={request.tip}"
@@ -2675,7 +2771,12 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
     stated = body[-1][len("overall ") :]
     if stated not in DECISIONS:
         raise RejectRefusedError("the overall line says neither concede nor keep")
-    items = tuple(_parse_item(line, request.inventory) for line in body[:-1])
+    lines = body[:-1]
+    if request.listing_sha256:
+        if not lines or lines[0] != f"{_INVENTORY_PREFIX}{request.listing_sha256}":
+            raise RejectRefusedError("the verdict does not name the sha256 of this inventory")
+        lines = lines[1:]
+    items = tuple(item for line in lines for item in _parse_items(line, request))
     keep = stated == DECISION_KEEP or any(i.decision == DECISION_KEEP for i in items)
     return items, DECISION_KEEP if keep else DECISION_CONCEDE
 
@@ -2854,6 +2955,9 @@ def record_review_stop(
     failure, detail = _mismatch(facts, stop.reply)
     if failure:
         return ignored(failure, detail)
+    listing = store.listing_problem(request)
+    if listing:
+        return ignored(FAILURE_UNPARSEABLE_REPLY, listing)
     reason = ""
     work = ""
     try:
@@ -2900,7 +3004,7 @@ def record_review_stop(
                 branch=request.branch,
                 tip=request.tip,
                 commits=request.inventory.commits,
-                reasons=tuple(kept or (i.reason for i in items)),
+                reasons=tuple(dict.fromkeys(kept or (i.reason for i in items))),
                 recorded_at=now,
             )
         )
@@ -2981,6 +3085,8 @@ def _subject(
     pr_number: int | None,
     retire: bool,
     bases: Sequence[tuple[str, str]] = (),
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> _Subject:
     """What every vote's prompt states about the work; raises on any unquotable text."""
     _check_quotable("branch", branch)
@@ -3017,14 +3123,38 @@ def _subject(
                 "the review prompt cannot quote it, so this branch cannot be reviewed"
             )
     where = "any of those refs" if bases else "the default branch"
-    inventory_lines = [
-        "",
-        f"Commits not on {where}:",
-        *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
-        f"Files whose content exists nowhere on {where}:",
-        *([f"- {path}" for path in paths] or ["- (none)"]),
-    ]
+    if listing is None:
+        items = [
+            f"Commits not on {where}:",
+            *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
+            f"Files whose content exists nowhere on {where}:",
+            *([f"- {path}" for path in paths] or ["- (none)"]),
+        ]
+    else:
+        _check_quotable("inventory file", str(listing.path))
+        items = [
+            f"The branch has {len(commits)} commits not on {where} and {len(paths)} files whose "
+            f"content exists nowhere on {where}. They are listed, one numbered item per line, "
+            f"in the file {listing.path} (sha256 {listing.sha256}). Read the whole file, in "
+            "parts if it is long, before you answer.",
+        ]
+    inventory_lines = ["", *items, *_held_lines(held)]
     return _Subject(described, tuple(route_lines), tuple(inventory_lines))
+
+
+def _held_lines(held: Sequence[UpstreamHold]) -> list[str]:
+    """What was left out of the lists because another remote holds it (#1127)."""
+    lines: list[str] = []
+    for hold in held:
+        _check_quotable("upstream ref", hold.ref)
+        _check_quotable("upstream sha", hold.sha)
+        noun = "commit" if hold.commits == 1 else "commits"
+        lines.append(
+            f"Not listed: {hold.commits} {noun} that `{hold.ref}` holds at {hold.sha}, read from "
+            "that remote for this request. Removing the branch does not lose them, and they "
+            "need no answer."
+        )
+    return lines
 
 
 def _measured_against(
@@ -3085,6 +3215,8 @@ def compose_prompt(
     bases_fetched: bool = True,
     bases_unread: str = "",
     store: Path | None = None,
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
 
@@ -3114,6 +3246,8 @@ def compose_prompt(
         pr_number=pr_number,
         retire=retire,
         bases=bases,
+        held=held,
+        listing=listing,
     )
     for keep in earlier:
         _check_quotable("earlier keep branch", keep.branch)
@@ -3150,17 +3284,31 @@ def compose_prompt(
             *_earlier_review_lines(earlier),
             "A concede verdict must answer each of them.",
         ]
-    lines += [
-        "",
-        "Reply with exactly this block and nothing after it: one line per commit and per "
-        "file listed above, each with a reason. A superseded-by list cites commits or "
-        "paths on the default branch.",
-        f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
-        "commit <sha> concede|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
-        "path <path> concede|keep: <reason> [superseded-by: ...]",
-        "overall concede|keep",
-        VERDICT_BLOCK_END,
-    ]
+    if listing is None:
+        lines += [
+            "",
+            "Reply with exactly this block and nothing after it: one line per commit and per "
+            "file listed above, each with a reason. A superseded-by list cites commits or "
+            "paths on the default branch.",
+            f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
+            "commit <sha> concede|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
+            "path <path> concede|keep: <reason> [superseded-by: ...]",
+        ]
+    else:
+        lines += [
+            "",
+            "Reply with exactly this block and nothing after it. An items line judges the "
+            "items with those numbers (for example `items 1-40,55`) for one shared reason; "
+            f"every number from 1 to {listing.items} is on exactly one line. A test, plan or "
+            "journal file, documentation or configuration is conceded only on a line of its "
+            "own, with its own citation. A superseded-by list cites commits or paths on the "
+            "default branch.",
+            f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
+            f"{_INVENTORY_PREFIX}{listing.sha256}",
+            f"{_ITEMS_PREFIX}<numbers> concede|keep: <reason> "
+            "[superseded-by: commit:<sha> path:<path> ...]",
+        ]
+    lines += ["overall concede|keep", VERDICT_BLOCK_END]
     return "\n".join(lines)
 
 
@@ -3299,6 +3447,14 @@ def _quotable(text: str) -> str:
     )
 
 
+def _defence_lines(defence: Verdict) -> list[str]:
+    """Vote 2's answer to each item, as the decider reads it."""
+    return [
+        f"- {item.kind} {item.ref} {item.decision}: {_quotable(item.reason)}"
+        for item in defence.items
+    ]
+
+
 def compose_decider_prompt(
     *,
     nonce: str,
@@ -3317,6 +3473,8 @@ def compose_decider_prompt(
     bases_fetched: bool = True,
     bases_unread: str = "",
     store: Path | None = None,
+    held: Sequence[UpstreamHold] = (),
+    listing: Listing | None = None,
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
 
@@ -3338,17 +3496,17 @@ def compose_decider_prompt(
         pr_number=pr_number,
         retire=retire,
         bases=bases,
+        held=held,
+        listing=listing,
     )
     if defence is None:
         vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
     else:
         vote_two = [
             "Vote 2, a defender asked to make the strongest case for keeping the work, "
-            f"answered {defence.overall}:",
-            *(
-                f"- {item.kind} {item.ref} {item.decision}: {_quotable(item.reason)}"
-                for item in defence.items
-            ),
+            f"answered {defence.overall}"
+            + (":" if listing is None else "; its answers are at the end of the inventory file."),
+            *([] if listing is not None else _defence_lines(defence)),
         ]
         if evidence:
             vote_two += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
@@ -3456,8 +3614,11 @@ def issue_requests(
     default_sha = _resolve(repo, _full_ref(default_ref))
     also = without_subject(route.also_refs, branch)
     bases = resolved_bases(repo, also)
+    held = upstream_holds(
+        repo, branch, tip, [default_sha, *(sha for _, sha in bases)], route.upstream_remotes
+    )
     inventory = compute_inventory(
-        repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases)
+        repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases), held=held
     )
     current = branch_tip(repo, branch, remote=remote)
     moved = (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha)
@@ -3484,8 +3645,18 @@ def issue_requests(
     required = DEFENDERS_PER_VOTE
     earlier = related_keeps(branch, tip, inventory, route.store.keeps())
     issued: list[IssuedRequest] = []
+    listings: list[Listing] = []
     for _ in range(required):
         nonce = new_id()
+        defence = plan.answers if plan.vote == VOTE_DECIDE else None
+        listing = listing_for(
+            route.store.listing_path(nonce),
+            [
+                *(f"{KIND_COMMIT} {sha} {_escaped(subject)}" for sha, subject in listed),
+                *(f"{KIND_PATH} {path}" for path in inventory.paths),
+            ],
+            [] if defence is None else ["Vote 2 answered:", *_defence_lines(defence)],
+        )
         if plan.vote == VOTE_DECIDE:
             prompt = compose_decider_prompt(
                 nonce=nonce,
@@ -3504,6 +3675,8 @@ def issue_requests(
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
                 store=route.store.root,
+                held=inventory.held,
+                listing=listing,
             )
         else:
             prompt = compose_prompt(
@@ -3523,6 +3696,8 @@ def issue_requests(
                 bases_fetched=route.bases_fetched,
                 bases_unread=route.bases_unread,
                 store=route.store.root,
+                held=inventory.held,
+                listing=listing,
             )
         request = RejectRequest(
             nonce=nonce,
@@ -3537,8 +3712,13 @@ def issue_requests(
             reasons=stated,
             vote=plan.vote,
             answers=plan.answers.verdict_id if plan.answers is not None else "",
+            listing_sha256="" if listing is None else listing.sha256,
         )
         issued.append(IssuedRequest(request=request, prompt=prompt))
+        if listing is not None:
+            listings.append(listing)
+    for listing in listings:
+        route.store.write_listing(listing)
     for item in issued:
         route.store.write_request(item.request)
     return issued
