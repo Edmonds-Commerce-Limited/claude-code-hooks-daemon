@@ -574,10 +574,13 @@ _READ_OPERATORS: frozenset[str] = frozenset({"<", "<<", "<<-", "<<<"})
 #: Text that can leave an fd open on a process: a process substitution, an
 #: ``exec`` that opens a file (a pipe may have a name), or a ``coproc``. Where a
 #: command carries one, an unresolved write target may be ``/dev/fd/N`` for it
-#: (Plan 00466 N213). ``exec cmd`` and ``exec 3>&1`` open none (GitHub #842).
+#: (Plan 00466 N213). ``exec cmd`` and ``exec 3>&1`` open none (GitHub #842);
+#: ``&>word`` does, and so does ``>&word`` unless the word is a descriptor or ``-``.
 _FD_PROCESS_PATTERN = re.compile(
     r"[<>]\(|\bcoproc\b"
-    r"|\bexec[ \t]+(?:(?:\d+|\{\w+\})?[<>]&\S+[ \t]+)*(?:\d+|\{\w+\})?(?:<>|>>|>\||[<>](?![&(<>]))"
+    r"|\bexec[ \t]+(?:(?:\d+|\{\w+\})?[<>]&\S+[ \t]+)*"
+    r"(?:(?:\d+|\{\w+\})?(?:<>|>>|>\||[<>](?![&(<>]))"
+    r"|&>|1?>&(?![ \t]*(?:\d+-?|-)(?:[\s;&|)]|$)))"
 )
 #: Characters that, outside quotes, make bash split or glob a word.
 _SPLITTING_CHARACTERS = frozenset("$`*?[")

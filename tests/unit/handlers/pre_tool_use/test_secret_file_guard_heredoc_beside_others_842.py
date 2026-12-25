@@ -30,6 +30,11 @@ _FIRST = (
 _BESIDE = [
     'exec real "$@"',
     "exec 3>&1",
+    "exec 3>&-",
+    "exec 3>&1 4>&2",
+    "exec >&2",
+    "exec >& 2; echo a",
+    "exec 3<&0 >&3-",
     "docker exec x y",
     "echo exec",
     "# we exec it",
@@ -45,6 +50,13 @@ _OPENS_ON_A_PROCESS = [
     'exec 3>"$pipe"',
     "exec {fd}<>pipe",
     "exec 4>&1 3>pipe",
+    "exec &>pipe",
+    "exec &>>pipe",
+    "exec >&pipe",
+    "exec 1>&pipe",
+    "exec >&2x",
+    'exec >& "$pipe"',
+    "exec 3>&1 &>pipe",
     "coproc bash",
 ]
 
