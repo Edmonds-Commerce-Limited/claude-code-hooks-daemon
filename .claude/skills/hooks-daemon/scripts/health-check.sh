@@ -173,6 +173,12 @@ if [ ! -f "$PROJECT_ROOT/.claude/hooks-daemon.yaml" ]; then
 fi
 
 DAEMON_DIR="$PROJECT_ROOT/.claude/hooks-daemon"
+# In the daemon's own repository that directory holds only a link to bin/hooks-daemon: the
+# daemon's scripts and venv are those of the project root (GitHub #1097).
+if [ ! -f "$DAEMON_DIR/scripts/lib/resolve_venv.sh" ] \
+    && [ -f "$PROJECT_ROOT/scripts/lib/resolve_venv.sh" ]; then
+    DAEMON_DIR="$PROJECT_ROOT"
+fi
 
 # Plan 00285: resolve the canonical venv library via DAEMON_DIR, not via
 # this script's own directory. After the self-bootstrap re-exec above, this

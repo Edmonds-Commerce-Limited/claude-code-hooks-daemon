@@ -1152,7 +1152,27 @@ find_compatible_python "$_DAEMON_PYPROJECT_DIR"
 
 # Step 3: Determine daemon directory and mode
 DAEMON_DIR="$PROJECT_ROOT/.claude/hooks-daemon"
+
+# The daemon's own repository (self-install mode) is moved with git, never by this script:
+# Layer 2 refuses it, so it is refused here, before a clone or a checkout changes anything.
 SELF_INSTALL="false"
+if [ -f "$PROJECT_ROOT/.claude/hooks-daemon.yaml" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
+    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c "
+import yaml
+try:
+    with open('$PROJECT_ROOT/.claude/hooks-daemon.yaml') as f:
+        c = yaml.safe_load(f) or {}
+    print('true' if c.get('daemon', {}).get('self_install_mode', False) else 'false')
+except Exception:
+    print('false')
+" 2>/dev/null || echo "false")
+fi
+if [ "$SELF_INSTALL" = "true" ]; then
+    if [ "$_UNATTENDED" = "true" ]; then
+        _needs_human "this is the daemon's own repository (self-install mode); --unattended never runs here"
+    fi
+    _fail "this is the daemon's own repository (self-install mode), which this script does not upgrade. Nothing was changed. Move it with git (git switch main && git pull --ff-only), then run bin/hooks-daemon repair and bin/hooks-daemon restart"
+fi
 
 # Plan 00291 Task 1.2: the fresh-clone client state. A teammate who clones an
 # existing client repository gets its committed config and forwarders but no
@@ -1176,25 +1196,6 @@ if [ ! -e "$DAEMON_DIR" ]; then
     fi
 fi
 
-if [ -f "$PROJECT_ROOT/.claude/hooks-daemon.yaml" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
-    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c "
-import yaml
-try:
-    with open('$PROJECT_ROOT/.claude/hooks-daemon.yaml') as f:
-        c = yaml.safe_load(f) or {}
-    print('true' if c.get('daemon', {}).get('self_install_mode', False) else 'false')
-except Exception:
-    print('false')
-" 2>/dev/null || echo "false")
-    if [ "$SELF_INSTALL" = "true" ]; then
-        DAEMON_DIR="$PROJECT_ROOT"
-    fi
-fi
-# Here the "clone" is the developer's own repository: an unattended checkout
-# of a tag would move their working tree. Refused before anything else runs.
-if [ "$_UNATTENDED" = "true" ] && [ "$SELF_INSTALL" = "true" ]; then
-    _needs_human "this is the daemon's own repository (self-install mode); --unattended never runs here"
-fi
 
 # The daemon dir must be the TOPLEVEL of its OWN git repository.
 #
@@ -1617,11 +1618,8 @@ _clear_attempt_records() {
 # stranded the client. The forced reset covers all of them, so the special case
 # is now dead code rather than a safety net.
 #
-# SELF-INSTALL -- $DAEMON_DIR is the project root ITSELF: the developer's own
-# repository, with their own branches and uncommitted work. Forcing there would
-# silently destroy it. This path deliberately keeps the checkout that REFUSES
-# on a dirty tree; an aborted upgrade is the correct outcome for a developer
-# who has work in flight.
+# A self-install, where the repository is the developer's own, never gets here: it is refused
+# above, before anything changes.
 #
 # Pinned by tests/integration/test_upgrade_sh_forced_checkout.py, which
 # extracts the client invocation from this file and runs it against dirty
@@ -1631,22 +1629,10 @@ _clear_attempt_records() {
 # the daemon dir back on the INSTALLED version; this ref is its last resort
 # when neither the venv stamp nor HOOKS-DAEMON.md names one. Handed over in
 # the Step 8 handoff file, never in the environment.
-_PREVIOUS_REF=""
-if [ "$SELF_INSTALL" != "true" ]; then
-    _PREVIOUS_REF="$(git -C "$DAEMON_DIR" rev-parse HEAD)"
-fi
+_PREVIOUS_REF="$(git -C "$DAEMON_DIR" rev-parse HEAD)"
 
 _info "Checking out $TARGET_DISPLAY..."
-if [ "$SELF_INSTALL" = "true" ]; then
-    git -C "$DAEMON_DIR" checkout "$TARGET_VERSION" --quiet
-else
-    git -C "$DAEMON_DIR" reset --hard --quiet "$TARGET_VERSION"
-fi
-if [ "$SELF_INSTALL" = "true" ] && [ "$_BRANCH_INSTALL" = "true" ]; then
-    # The developer's own repository: land on the branch itself rather than
-    # its detached commit, so their working state stays a branch.
-    git -C "$DAEMON_DIR" checkout "$_TRACK_REF" --quiet
-fi
+git -C "$DAEMON_DIR" reset --hard --quiet "$TARGET_VERSION"
 _ok "Checked out $TARGET_DISPLAY"
 
 # Step 7: Clean up nested install artifacts
@@ -1654,13 +1640,11 @@ _ok "Checked out $TARGET_DISPLAY"
 # can end up with runtime artifacts at the wrong path:
 #   .claude/hooks-daemon/.claude/hooks-daemon/untracked/ (socket, pid, log files)
 # This is a nested install artifact, not a legitimate directory.
-if [ "$SELF_INSTALL" != "true" ]; then
-    NESTED_INSTALL="$DAEMON_DIR/.claude/hooks-daemon"
-    if [ -d "$NESTED_INSTALL" ]; then
-        _warn "Cleaning up nested install artifacts: $NESTED_INSTALL"
-        rm -rf "$NESTED_INSTALL"
-        _ok "Nested install artifacts removed"
-    fi
+NESTED_INSTALL="$DAEMON_DIR/.claude/hooks-daemon"
+if [ -d "$NESTED_INSTALL" ]; then
+    _warn "Cleaning up nested install artifacts: $NESTED_INSTALL"
+    rm -rf "$NESTED_INSTALL"
+    _ok "Nested install artifacts removed"
 fi
 
 # Step 8: Delegate to Layer 2 (now available after checkout)

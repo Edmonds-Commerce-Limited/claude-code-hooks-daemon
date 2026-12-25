@@ -16,10 +16,9 @@ known untracked file because that one file was observed blocking checkout.
 ``git reset --hard <tag>`` has no such failure mode: it writes the tag's tree
 unconditionally, over both local modifications and colliding untracked files.
 
-The force is scoped to CLIENT installs. In self-install mode ``$DAEMON_DIR`` is
-the developer's own project root (``upgrade.sh`` line ~260), where discarding
-uncommitted work would be catastrophic -- that path keeps the checkout that
-refuses when dirty.
+The force is scoped to CLIENT installs. A self-install is the developer's own
+repository, where discarding uncommitted work would be catastrophic -- the script
+refuses it before anything changes.
 
 These tests pin all three claims:
 
@@ -29,8 +28,8 @@ These tests pin all three claims:
 2. ``test_upgrade_sh_client_checkout_survives_*`` extract the REAL client-mode
    invocation from ``scripts/upgrade.sh`` and run it against dirty fixtures.
    Reverting the script to a plain checkout fails them.
-3. ``test_self_install_path_is_not_forced`` pins the scoping, so a later
-   simplification cannot quietly widen the force onto a developer's own repo.
+3. ``test_a_self_install_is_refused_before_anything_changes`` pins the scoping, so a
+   later simplification cannot quietly widen the force onto a developer's own repo.
 
 Behavioural test -- builds real git repositories and runs real git commands.
 """
@@ -60,17 +59,10 @@ _CLIENT_RESET_LINE = re.compile(
     re.MULTILINE,
 )
 
-# The whole guarded construct, matched as ONE unit so the pairing itself is
-# pinned: a non-forcing checkout under SELF_INSTALL, the forced reset only in
-# the else branch. Asserting the two lines exist independently would still pass
-# if someone hoisted the reset out of the conditional, which is precisely the
-# regression this guards against.
-_GUARDED_CHECKOUT_BLOCK = re.compile(
-    r'if\s+\[\s*"?\$SELF_INSTALL"?\s*=\s*"true"\s*\]\s*;\s*then\s*\n'
-    r'\s*git\s+-C\s+"\$DAEMON_DIR"\s+checkout\s+(?!--force|-f\b)[^\n]*\n'
-    r"\s*else\s*\n"
-    r'\s*git\s+-C\s+"\$DAEMON_DIR"\s+reset\s+--hard[^\n]*\n'
-    r"\s*fi",
+# The refusal of a self-install, whose repository is the developer's own.
+_SELF_INSTALL_REFUSAL = re.compile(
+    r'^if \[ "\$SELF_INSTALL" = "true" \]; then\n(?:    .*\n)*?    _fail "[^\n]*"\nfi$',
+    re.MULTILINE,
 )
 
 
@@ -254,18 +246,13 @@ def test_upgrade_sh_client_checkout_lands_on_target_commit(
     assert landed == expected, "client checkout did not land HEAD on the target tag"
 
 
-def test_self_install_path_is_not_forced() -> None:
-    """Self-install mode must keep the checkout that REFUSES on a dirty tree.
-
-    In self-install mode ``$DAEMON_DIR`` is the developer's own project root.
-    Widening the client-mode force onto that path would silently discard
-    uncommitted work in a real repository, so the two paths must stay distinct.
-    """
+def test_a_self_install_is_refused_before_anything_changes() -> None:
+    """The developer's own repository holds uncommitted work, so no reset may reach it."""
     script = LAYER1_UPGRADE_SH.read_text(encoding="utf-8")
 
-    assert _GUARDED_CHECKOUT_BLOCK.search(script) is not None, (
-        "scripts/upgrade.sh no longer pairs a non-forcing `git checkout` under "
-        '`if [ "$SELF_INSTALL" = "true" ]` with the forced reset in its else '
-        "branch. In self-install mode $DAEMON_DIR is the developer's own "
-        "project root -- forcing it would discard their uncommitted work."
-    )
+    refusal = _SELF_INSTALL_REFUSAL.search(script)
+    assert refusal is not None, "scripts/upgrade.sh no longer refuses a self-install"
+    reset = _CLIENT_RESET_LINE.search(script)
+    assert reset is not None
+    assert refusal.end() < reset.start()
+    assert refusal.end() < script.index('clone --quiet "$_CLONE_URL"')

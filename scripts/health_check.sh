@@ -74,7 +74,8 @@ CONFIG_FILE="$PROJECT_ROOT/.claude/hooks-daemon.yaml"
 source "${SCRIPT_DIR}/install/venv_resolver.sh"
 CONFIG_PYTHON=""
 if [[ -f "$CONFIG_FILE" ]]; then
-    if [[ -d "$PROJECT_ROOT/.claude/hooks-daemon" ]]; then
+    # The daemon's own repository has that directory too, holding only a link to its wrapper.
+    if [[ -d "$PROJECT_ROOT/.claude/hooks-daemon" ]] && ! is_self_install_checkout "$PROJECT_ROOT"; then
         RESOLVE_DAEMON_DIR="$PROJECT_ROOT/.claude/hooks-daemon"
     else
         RESOLVE_DAEMON_DIR="$PROJECT_ROOT"
