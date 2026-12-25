@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 
 import pytest
-from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
+from tests.load_scaling import scaled_seconds
 
 
 @pytest.fixture

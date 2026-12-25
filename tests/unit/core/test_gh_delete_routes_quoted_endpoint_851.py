@@ -7,12 +7,12 @@ input, the call is a GET whatever that word says: as an option it would leave no
 import time
 
 import pytest
-from tests.load_scaling import scaled_cpu_seconds
 
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     _without_certain_gets,
     names_a_gh_delete,
 )
+from tests.load_scaling import scaled_cpu_seconds
 
 
 @pytest.mark.parametrize(
