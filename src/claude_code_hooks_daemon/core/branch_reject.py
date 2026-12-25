@@ -341,8 +341,12 @@ def _mapping(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 
 def _schema(data: Mapping[str, Any]) -> None:
-    if _int(data, "schema") != SCHEMA_VERSION:
-        raise RejectError(f"record schema is not {SCHEMA_VERSION}")
+    found = _int(data, "schema")
+    if found != SCHEMA_VERSION:
+        raise RejectError(
+            f"the record has format {found} and this daemon reads format {SCHEMA_VERSION}; "
+            "the repository holding it runs another daemon version"
+        )
 
 
 # --- records -------------------------------------------------------------------------
@@ -1206,6 +1210,13 @@ class RejectRoute:
     #: the pool. A removal made while ``count`` is over ``cap`` is a backlog removal.
     #: None (no reader) and a None reading both leave the removal counted.
     open_pool: Callable[[str, str], tuple[int, int] | None] | None = None
+    #: What makes a text unfit for the tracked ledger ("matches ..."), or None when nothing
+    #: does; it never quotes the text. None (no reader) checks nothing.
+    scan_text: Callable[[str], str | None] | None = None
+
+    def text_finding(self, text: str) -> str | None:
+        """What :attr:`scan_text` finds in ``text``; None without a reader."""
+        return None if self.scan_text is None else self.scan_text(text)
 
 
 # --- the inventory -------------------------------------------------------------------
@@ -3430,6 +3441,12 @@ def issue_requests(
     read; nothing is stored in either case. Never touches the ledger.
     """
     stated = clean_reasons(reasons)
+    finding = route.text_finding(stated)
+    if finding:
+        raise RejectRefusedError(
+            f"the reasons {finding}; reword them, since a removal copies them into the "
+            "tracked ledger"
+        )
     if route.default_ref is None:
         raise RejectError("a review request needs the resolved default branch")
     default_ref = route.default_ref
@@ -4281,8 +4298,12 @@ def approve_removal(
         raise RejectRefusedError(f"{exc}; {again}") from exc
     stated: list[str] = []
     for request in requests:
-        if request.reasons and request.reasons not in stated:
-            stated.append(request.reasons)
+        if not request.reasons:
+            continue
+        finding = route.text_finding(request.reasons)
+        text = f"[reasons left out: the text {finding}]" if finding else request.reasons
+        if text not in stated:
+            stated.append(text)
     if not stated:
         raise RejectRefusedError(
             "no reasons were stated for removing this branch (its request predates vote 1); "
