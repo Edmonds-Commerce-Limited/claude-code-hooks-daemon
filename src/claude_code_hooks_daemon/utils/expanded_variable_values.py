@@ -111,9 +111,15 @@ _UNKNOWN: Final = "${_}"
 _LITERAL_CHARACTER: Final = "\ue000"
 #: Text is not read again as shell code: what would mean something there is any one character.
 _AS_ONE_CHARACTER: Final = str.maketrans(dict.fromkeys("'\"\\`$;&|<>(){}#!", _LITERAL_CHARACTER))
+#: Stands for a line break in quoted text. A word with one matches no name but one that holds a
+#: line break too, so it is not reported.
+_LITERAL_LINE_BREAK: Final = "\ue001"
 #: The same for quoted text of a word, whose blanks and globs are characters too.
 _QUOTED_AS_ONE_CHARACTER: Final = str.maketrans(
-    dict.fromkeys("'\"\\`$;&|<>(){}#! \t\n*?[]", _LITERAL_CHARACTER)
+    {
+        **dict.fromkeys("'\"\\`$;&|<>(){}#! \t*?[]", _LITERAL_CHARACTER),
+        "\n": _LITERAL_LINE_BREAK,
+    }
 )
 _WITHOUT_QUOTES: Final = str.maketrans("", "", "'\"\\")
 #: What makes the word before it the name of a function.
@@ -1021,7 +1027,13 @@ def expanded_glob_words(
                 body, second_shell=True, _depth=_depth + 1, _inherited=known
             )
             words.update(dict.fromkeys(inner))
-    return list(dict.fromkeys(word.replace(_LITERAL_CHARACTER, "?") for word in words))
+    return list(
+        dict.fromkeys(
+            word.replace(_LITERAL_CHARACTER, "?")
+            for word in words
+            if _LITERAL_LINE_BREAK not in word
+        )
+    )
 
 
 def _read(text: str, *, routes: bool) -> _Reader:
