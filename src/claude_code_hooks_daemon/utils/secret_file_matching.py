@@ -2221,11 +2221,7 @@ def _text_operand_spans(
     programs: list[tuple[int, int, bool]] = []
     rereads = OperandRereads(text, inner_regions)
     # GitHub #842: a note is no script.
-    noted = (
-        without_note_redirections(text)
-        if whole_command and not _names_a_second_shell(text)
-        else text
-    )
+    noted = without_note_redirections(text) if whole_command else text
     output: PrintedOutput | None = None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
