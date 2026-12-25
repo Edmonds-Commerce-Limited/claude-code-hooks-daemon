@@ -990,6 +990,7 @@ def unique_commit_reason(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None = None,
     landed_on: Sequence[str] = (),
+    dropped: Sequence[str] = (),
 ) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
 
@@ -1000,6 +1001,9 @@ def unique_commit_reason(
     commit saved on one (its patch landed, or a clean merge of saved parents; see
     :func:`unlanded_commits`) is not counted as lost either. A comparison git cannot
     answer keeps the worktree.
+
+    ``dropped`` are full names of refs that go with the removal, so they hold nothing: the
+    ones the command that removes the worktree deletes itself (#1121).
 
     A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
     (:data:`_PER_WORKTREE_REFS`), the same record a prune deletes, so this asks the
@@ -1024,6 +1028,7 @@ def unique_commit_reason(
         live_heads_fn=live_heads_fn,
         covered_fn=covered_fn,
         landed_on=landed_on,
+        dropped=dropped,
     )
 
 
@@ -1053,6 +1058,7 @@ def gone_unique_commit_reason(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None = None,
     landed_on: Sequence[str] = (),
+    dropped: Sequence[str] = (),
 ) -> str | None:
     """:func:`unique_commit_reason` for a registration whose directory ``recorded`` is gone.
 
@@ -1071,6 +1077,7 @@ def gone_unique_commit_reason(
         live_heads_fn=live_heads_fn,
         covered_fn=covered_fn,
         landed_on=landed_on,
+        dropped=dropped,
     )
 
 
@@ -1082,6 +1089,7 @@ def _unique_admin_commit(
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None,
     landed_on: Sequence[str],
+    dropped: Sequence[str],
 ) -> str | None:
     """The one judgement behind both callers above, on the admin entry ``admin``."""
     try:
@@ -1098,6 +1106,7 @@ def _unique_admin_commit(
     stale = stale_tracking_refs(repo, timeout, live_heads_fn)
     if isinstance(stale, str):
         return stale
+    stale = (*stale, *dropped)
     listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
