@@ -687,12 +687,41 @@ def decide_deletions(
                 decisions[name] = replace(
                     decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
                 )
+        generic = [n for n, (plain, _) in staleness.items() if decisions[n].refusal == plain]
+        elsewhere = _other_remotes(repo, prefix) if generic and clock() < deadline else {}
+        if elsewhere:
+            for name in generic:
+                note = _one_remote_note(name, own_tips[name], config.remote, elsewhere)
+                decisions[name] = replace(
+                    decisions[name], refusal=f"{decisions[name].refusal}; {note}"
+                )
     finally:
         _RECORDS.reset(token)
         _flush_records(repo, config, records)
     if run is not None and memo_key is not None:
         run.memo[memo_key] = decisions
     return dict(decisions)
+
+
+def _other_remotes(repo: Path, prefix: str) -> dict[str, str]:
+    """``<remote>/<branch> -> commit`` for every remote-tracking ref not under ``prefix``."""
+    listed = _refs(repo, _TRACKING.rstrip("/")) or {}
+    return {
+        ref.removeprefix(_TRACKING): sha
+        for ref, sha in listed.items()
+        if not ref.startswith(prefix)
+    }
+
+
+def _one_remote_note(name: str, tip: str | None, remote: str, elsewhere: Mapping[str, str]) -> str:
+    """That only ``remote`` was asked, and who holds ``tip`` on another one (GitHub #955)."""
+    asked = f"only the remote {remote} was asked (branches.remote)"
+    same = sorted(
+        ref for ref, sha in elsewhere.items() if sha == tip and not ref.endswith(f"/{name}")
+    )
+    if not same:
+        return asked
+    return f"{asked}, and {same[0]} on another remote was at the same commit when last fetched"
 
 
 def _flush_records(repo: Path, config: BranchesConfig, records: ProofRecords) -> None:
