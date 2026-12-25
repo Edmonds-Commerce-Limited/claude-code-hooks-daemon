@@ -100,15 +100,18 @@ def _source_folder(address: str, git_dir: Path) -> Path | None:
     named = git_dir.parent / folder
     if not named.is_dir():
         return None
+    decided = True
     try:
         found = enclosing_checkout(named)
     except CheckoutUndecidableError as exc:
+        decided = False
         log_and_continue(
             logger,
             exc,
             reason="a remote folder whose git marker cannot be read is no known source",
             level=logging.DEBUG,
         )
+    if not decided:
         return None
     if found is not None and named.resolve() in (found.root, found.common_dir):
         return found.common_dir

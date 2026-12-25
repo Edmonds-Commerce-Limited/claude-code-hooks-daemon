@@ -108,18 +108,14 @@ def groups_are_code(source: str) -> bool:
     opener leaves the whole program judged. So does one with any glob character, unless the
     program expands, runs and writes none of its text: ``glob.glob("d*")`` beside a product.
     """
-    try:
-        tree = ast.parse(source)
-        texts = [
-            token.string
-            for token in tokenize.generate_tokens(io.StringIO(source).readline)
-            if token.type == tokenize.COMMENT
-        ]
-    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
-        tree, texts = None, []
-    if tree is None:
+    if _code_offsets(source) is None:
         return False
-    for node in ast.walk(tree):
+    texts = [
+        token.string
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT
+    ]
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
             value = node.value
             texts.append(value if isinstance(value, str) else value.decode("latin-1"))

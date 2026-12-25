@@ -4258,10 +4258,8 @@ def _way_on(
             problems_of=problems_of,
         )
     except RejectRefusedError as exc:
-        way_on = str(exc)
-    else:
-        way_on = f"run `branch-reject request` again: it opens a new vote {plan.vote} on this tip"
-    return way_on
+        return str(exc)
+    return f"run `branch-reject request` again: it opens a new vote {plan.vote} on this tip"
 
 
 def _removed_before(

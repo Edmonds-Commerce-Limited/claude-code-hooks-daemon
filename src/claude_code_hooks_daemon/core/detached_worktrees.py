@@ -25,6 +25,7 @@ from typing import Final, NamedTuple
 from claude_code_hooks_daemon.utils.blockage_marker import write_json_atomically
 from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ _KEY_NOTICED_AT: Final[str] = "noticed_at"
 
 def outside_reason(path: Path, main: Path) -> str | None:
     """Why the worktree is a person's to remove for its place alone, or None inside ``main``."""
-    if path.resolve().is_relative_to(main.resolve()):
+    if path_is_relative_to(path.resolve(), main.resolve()):
         return None
     return (
         "it is outside the repository folder, so it is yours to remove: "

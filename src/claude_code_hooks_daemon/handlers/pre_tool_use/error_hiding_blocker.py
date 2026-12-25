@@ -320,6 +320,7 @@ class ErrorHidingBlockerHandler(
         if tool_name == ToolName.WRITE:
             return str(tool_input.get("content", "")), [0]
         old, new = str(tool_input.get("old_string", "")), str(tool_input.get("new_string", ""))
+        parts: list[str] = []
         try:
             parts = path.read_text(encoding="utf-8").split(old) if old else []
         except (OSError, UnicodeDecodeError) as exc:
@@ -330,7 +331,6 @@ class ErrorHidingBlockerHandler(
                 "by its own text alone, which refuses more",
                 level=logging.DEBUG,
             )
-            return None
         if len(parts) < 2 or (len(parts) > 2 and tool_input.get("replace_all") is not True):
             return None
         offsets: list[int] = []

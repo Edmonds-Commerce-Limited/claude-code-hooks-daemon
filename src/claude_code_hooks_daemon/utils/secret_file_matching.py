@@ -4618,8 +4618,14 @@ def _program_with_code_groups(word: str) -> str | None:
         return None
     try:
         parts = linear_shlex.split(word)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a word whose quotes do not close is no program, so it stays judged",
+            level=logging.DEBUG,
+        )
+        parts = []
     if len(parts) != 1 or GROUP_OPENING.search(parts[0]) is None:
         return None
     return parts[0] if groups_are_code(parts[0]) else None

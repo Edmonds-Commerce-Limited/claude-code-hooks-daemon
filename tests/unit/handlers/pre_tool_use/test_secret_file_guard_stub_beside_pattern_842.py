@@ -10,14 +10,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-from claude_code_hooks_daemon.core import Decision
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
     _bash,
     _edit,
     _write,
     project,
 )
+
+from claude_code_hooks_daemon.core import Decision
 
 __all__ = ["project"]
 

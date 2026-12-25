@@ -15,9 +15,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from tests.integration.test_provision_sh import Provisioning, fresh
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from tests.integration.test_provision_sh import Provisioning, fresh
 
 __all__ = ["fresh"]
 

@@ -68,6 +68,10 @@ EXEMPT: dict[str, str] = {
     "core/whole_worktree_reap.py::_drop_worktree": (
         "the removal helper itself; its callers _delete_judged and _reap_gone are sites"
     ),
+    "core/held_elsewhere.py::clear_loose": (
+        "a step of _delete_judged, its only caller: it takes away the loose files proven to hold "
+        "no work and the ignored files beside the daemon's ignore file, which the walk judged"
+    ),
     "core/half_removed_worktree.py::clear_removal_mark": (
         "unlinks its own note in the admin entry; no worktree content"
     ),
