@@ -67,7 +67,7 @@ class CommentSyntax:
 # is exactly why this lives in its own module instead of being repeated
 # inside each language's strategy file.
 
-#: ``"""``: a text block in Java and C#, a multi-line string in Kotlin, Swift and Dart.
+#: ``"""``: a text block in Java and C#, a multi-line string in Swift and Dart.
 _TRIPLE_QUOTED = SpanningString(quote='"""', escapes=True)
 
 # Shell/Bash/Ruby/YAML: '#' line comments only, no block-comment syntax.
@@ -113,7 +113,7 @@ GO_SYNTAX = CommentSyntax(
     spanning_strings=(SpanningString(quote="`", escapes=False),),
 )
 
-# Java, Kotlin: '//' line, '/* */' block, '/** */' Javadoc/KDoc.
+# Java: '//' line, '/* */' block, '/** */' Javadoc.
 SLASH_DOC_SYNTAX = CommentSyntax(
     line_prefixes=("//",),
     block_delimiters=(("/*", "*/"),),
@@ -121,7 +121,16 @@ SLASH_DOC_SYNTAX = CommentSyntax(
     spanning_strings=(_TRIPLE_QUOTED,),
 )
 
-# JS/TS: the same comments with '/** */' as JSDoc, and template literals.
+# Kotlin: the same comments with '/** */' as KDoc; its raw strings have no escapes.
+KOTLIN_SYNTAX = CommentSyntax(
+    line_prefixes=("//",),
+    block_delimiters=(("/*", "*/"),),
+    doc_delimiters=(("/**", "*/"),),
+    spanning_strings=(SpanningString(quote='"""', escapes=False),),
+)
+
+# JS/TS: the same comments with '/** */' as JSDoc, and template literals. A regex literal is
+# not read: a lone backtick in one hides the comments up to the next backtick.
 TEMPLATE_LITERAL_SYNTAX = CommentSyntax(
     line_prefixes=("//",),
     block_delimiters=(("/*", "*/"),),
