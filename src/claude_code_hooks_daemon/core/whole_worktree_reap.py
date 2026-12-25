@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
+from claude_code_hooks_daemon.core.conceded_removals import ConcededRemoval, conceded_removal_fn
 from claude_code_hooks_daemon.core.half_removed_worktree import (
     HalfRemoved,
     begin_removal,
@@ -267,6 +268,14 @@ class _Judged:
     scratch: tuple[Path, ...]
     ignored: int
     unreadable_fds: int = 0
+    #: The recorded no-value removal that covers ``tip``; None when the tip is merged.
+    conceded: ConcededRemoval | None = None
+
+    def proof(self) -> str:
+        """What the tip rests on, as the lines of a reap name it."""
+        if self.conceded is None:
+            return f"tip {self.tip[:_SHORT]} merged"
+        return f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
 
 
 @dataclass(frozen=True)
@@ -662,7 +671,7 @@ class WholeReap:
         """What :meth:`_reap` would do with a worktree that passes every check, in parts."""
         path = item.record.path
         judged = self._judge(item, linked)
-        parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        parts = [judged.proof()]
         if judged.scratch:
             noun = "entry" if len(judged.scratch) == 1 else "entries"
             parts.append(
@@ -808,7 +817,7 @@ class WholeReap:
         finishing: bool,
     ) -> str:
         now = self._seams.now_fn()
-        parts = [f"tip {judged.tip[:_SHORT]} merged"]
+        parts = [judged.proof()]
         if finishing:
             parts.append("an earlier removal of it had been cut off and is now finished")
         if moved:
@@ -826,7 +835,9 @@ class WholeReap:
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
-        note = self._delete_branch(branch, judged.tip) if self._delete_branches else None
+        # A branch whose tip is not merged is deleted by delete-branch alone.
+        deletes = self._delete_branches and judged.conceded is None
+        note = self._delete_branch(branch, judged.tip) if deletes else None
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
@@ -864,7 +875,7 @@ class WholeReap:
         self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
-        self._refuse_unlanded(path, tip)
+        conceded = self._refuse_unlanded(path, tip, record.branch)
         ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
@@ -876,6 +887,7 @@ class WholeReap:
             scratch=scratch,
             ignored=sum(1 for name in ignored if not name.startswith(prefix)),
             unreadable_fds=unreadable,
+            conceded=conceded,
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -970,13 +982,28 @@ class WholeReap:
                 return entry.split("\t", 1)[1]
         return sorted(child.name for child in modules.iterdir())[0]
 
-    def _refuse_unlanded(self, path: Path, tip: str) -> None:
+    def _refuse_unlanded(self, path: Path, tip: str, branch: str | None) -> ConcededRemoval | None:
+        """Refuse a tip that is neither merged nor covered by a recorded no-value removal.
+
+        The removal that covers it is returned, None for a merged tip.
+        """
         target = self._proof_ref
         code, _ = self._git(path, "merge-base", "--is-ancestor", tip, self._proof_sha)
-        if code == 1:
-            raise _Refusal(f"its tip {tip[:_SHORT]} is not an ancestor of {target}")
-        if code != 0:
+        if code == 0:
+            return None
+        if code != 1:
             raise _Refusal(f"{target} could not be read, so its tip cannot be placed")
+        prove = conceded_removal_fn(self._repo, self._branches, run_fn=self._seams.run_fn)
+        conceded = prove(tip, branch)
+        if conceded is not None:
+            return conceded
+        reason = f"its tip {tip[:_SHORT]} is not an ancestor of {target}"
+        if branch is not None:
+            reason += (
+                f"; if a vote found that the branch holds no value, run "
+                f"`hooks-daemon delete-branch {shlex.quote(branch)}` first"
+            )
+        raise _Refusal(reason)
 
     def _refuse_changes(self, path: Path) -> tuple[str, ...]:
         """Refuse a worktree that holds work of its own; the names of its ignored files.
