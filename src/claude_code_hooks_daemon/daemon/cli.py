@@ -12017,7 +12017,7 @@ def cmd_worktree_reap(
     # #696: a recorded no-value removal whose judged tip covers HEAD is a proof too.
     from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
 
-    conceded_fn = conceded_removal_fn(repo_root, reap_config)
+    conceded_fn = conceded_removal_fn(repo_root, reap_config, one_run=True)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
