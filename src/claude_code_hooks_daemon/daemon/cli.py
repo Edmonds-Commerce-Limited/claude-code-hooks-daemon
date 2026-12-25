@@ -44,7 +44,7 @@ import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
@@ -11678,6 +11678,26 @@ def _registered_worktree(git: "RunGit", repo_root: Path, name: str) -> "Worktree
     return None
 
 
+def _linked_worktrees(git: "RunGit", repo_root: Path) -> list[Path]:
+    """Every linked worktree git lists; none when the listing cannot be read."""
+    listing = git(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return []
+    return [record.path for record in parse_worktree_porcelain(listing.stdout)[1:]]
+
+
+def _unjudged_worktree_lines(linked: list[Path], judged: Collection[Path]) -> list[str]:
+    """A line for each of ``linked`` that is not in ``judged``, then the count (GitHub #1099)."""
+    from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+
+    roots = ", ".join(WORKTREE_DIR_PATTERNS)
+    skipped = [path for path in linked if path not in judged]
+    return [
+        *(f"SKIPPED {path}: not an agent worktree in {roots}, so not judged" for path in skipped),
+        f"judged {len(linked) - len(skipped)} of {len(linked)} listed; {len(skipped)} skipped",
+    ]
+
+
 def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
     """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
     from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
@@ -11837,7 +11857,9 @@ def cmd_worktree_reap(
     # One reading of the remote's heads serves the counts, every landed proof and every
     # branch delete of the run, so each is judged on the same view of the remote.
     live_reads = LiveReads(repo_root)
-    proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
+    # A named line adds a proof; the default stays one (GitHub #1106).
+    default_base = proof_base_ref(repo_root, resolved_default, remote=reap_config.remote)
+    proof_targets = tuple(dict.fromkeys((proof_base, base_branch, default_base, resolved_default)))
     landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     # #696: a recorded no-value removal whose judged tip covers HEAD is a proof too.
@@ -11880,7 +11902,16 @@ def cmd_worktree_reap(
             only=targets,
         )
 
+    linked = [] if only else _linked_worktrees(git, repo_root)
+    if linked:
+        # Printed before the slow reads: a run that is cut short never looks complete.
+        print(
+            f"{len(linked)} linked {'worktree' if len(linked) == 1 else 'worktrees'} listed. The list below is complete only when its "
+            'last line begins with "judged".',
+            flush=True,
+        )
     states = collect(only)
+    unjudged = _unjudged_worktree_lines(linked, {state.path for state in states}) if linked else []
     # Plan 00352: a branch whose worktree has already gone is invisible to the
     # worktree collector, so it is reported here — the moment a human needs to
     # know is the moment they finish reaping its siblings. `--only` names a
@@ -11908,7 +11939,7 @@ def cmd_worktree_reap(
             f"`{branch_cleanup.sweep_clean_command()}`"
         )
     if not states and not orphans and not only:
-        print("No agent worktrees found.")
+        print("\n".join(["No agent worktrees found.", *unjudged]))
         return 0
 
     unmatched = 0
@@ -12017,7 +12048,7 @@ def cmd_worktree_reap(
             state, verdict = again
         if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
-            print(f"KEEP    {verdict.line(state.name)}")
+            print(f"KEEP    {verdict.line(state.name)}", flush=True)
             continue
         # What the verdict rests on, read now and compared again at the removal.
         proof = read_proof(state.path, run_fn=git) if reap else None
@@ -12055,12 +12086,12 @@ def cmd_worktree_reap(
         )
         if outcome.blocked:
             refused += 1
-            print(f"KEEP    {outcome.detail}")
+            print(f"KEEP    {outcome.detail}", flush=True)
             continue
         # Under `--reap` an unremoved worktree means git refused or failed, which
         # is not a dry run: nothing about the run was hypothetical.
         label = "REAPED " if outcome.removed else ("FAILED " if reap else "DRY-RUN")
-        print(f"{label} {outcome.detail}")
+        print(f"{label} {outcome.detail}", flush=True)
 
     unmerged = 0
     for branch in orphans:
@@ -12120,6 +12151,8 @@ def cmd_worktree_reap(
             f"{len(orphans)} branch(es) have no worktree at all. "
             "Re-run with --reap-branches to delete the merged ones."
         )
+    for line in unjudged:
+        print(line)
     return 1 if refused or unmerged or unmatched else 0
 
 
