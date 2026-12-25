@@ -6067,6 +6067,12 @@ _STANDALONE_REFERENCE: Final[re.Pattern[str]] = re.compile(
     r"(?<![^\s;&|(<>])(?P<quote>\"?)\$\{(?P<name>BASH_SOURCE)\[[0-9]+\]\}"
     r"(?P=quote)(?![^\s;&|)<>])"
 )
+#: A whole word or assigned value that only trims a variable: ``${wt##*/}``, ``"${f%.md}"``.
+#: What it gives is as unknown as ``$wt``. An ending is kept, as it may spell a name.
+_TRIMMED_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![^\s;&|(<>=])(?P<quote>\"?)\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:##?|%%?)"
+    r"(?:[*?/._:@-]*|(?P<ending>\.[A-Za-z0-9._-]+))\}(?P=quote)(?![^\s;&|)<>])"
+)
 
 
 def _without_parameter_lead_text(command: str) -> str:
@@ -6084,8 +6090,12 @@ def _without_parameter_lead_text(command: str) -> str:
             return found.group(0)
         return rest
 
+    def untrimmed(found: re.Match[str]) -> str:
+        return " ".join(filter(None, (found.group("name"), found.group("ending"))))
+
     return _STANDALONE_REFERENCE.sub(
-        lambda found: found.group("name"), _PARAMETER_LEAD_WORD.sub(rest_of, command)
+        lambda found: found.group("name"),
+        _TRIMMED_REFERENCE.sub(untrimmed, _PARAMETER_LEAD_WORD.sub(rest_of, command)),
     )
 
 
