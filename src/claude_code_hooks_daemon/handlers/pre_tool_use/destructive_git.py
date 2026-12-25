@@ -1796,8 +1796,9 @@ _OPERATION_STATE_NAMES: Final[tuple[str, ...]] = (
     "rebase-merge",
     "rebase-apply",
 )
-# Attributes and settings that change the bytes a checkout writes for a path. Any of them
-# set means the conflict text cannot be reproduced from the index stages alone.
+# Attributes and settings that can change the bytes a checkout writes for a path. One set
+# to any but a harmless value means the conflict text cannot be reproduced from the index
+# stages alone.
 _CONTENT_ATTRIBUTES: Final[tuple[str, ...]] = (
     "merge",
     "conflict-marker-size",
@@ -1808,6 +1809,13 @@ _CONTENT_ATTRIBUTES: Final[tuple[str, ...]] = (
     "working-tree-encoding",
 )
 _ATTRIBUTE_UNSPECIFIED: Final[str] = "unspecified"
+# The attribute values that leave the bytes a checkout writes alone. `text` only names
+# what is converted on add; `eol=lf` writes the stored bytes (GitHub #1115). Where a
+# platform or setting does convert, the byte comparison that follows refuses.
+_HARMLESS_ATTRIBUTE_VALUES: Final[dict[str, frozenset[str]]] = {
+    "text": frozenset({"set", "unset", "auto"}),
+    "eol": frozenset({"lf"}),
+}
 # Each setting maps to the values that leave the written bytes alone. `core.autocrlf=input`
 # converts only on add, never on checkout, so it cannot change what a checkout writes.
 _CONVERSION_SETTINGS: Final[dict[str, frozenset[str]]] = {
@@ -1908,8 +1916,10 @@ def _conversion_problem(directory: Path, name: str) -> str | None:
     fields = attributes.stdout.split(_RECORD_SEPARATOR)
     if attributes.returncode != 0 or len(fields) != len(_CONTENT_ATTRIBUTES) * 3 + 1:
         return f"git could not read the attributes of `{name}`"
-    for value in fields[2:-1:3]:
-        if value != _ATTRIBUTE_UNSPECIFIED:
+    for attribute, value in zip(fields[1:-1:3], fields[2:-1:3], strict=True):
+        if value != _ATTRIBUTE_UNSPECIFIED and value not in _HARMLESS_ATTRIBUTE_VALUES.get(
+            attribute, frozenset()
+        ):
             return f"`{name}` has a merge or conversion attribute this proof cannot reproduce"
     return None
 
