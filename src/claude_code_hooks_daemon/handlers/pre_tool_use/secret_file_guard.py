@@ -104,6 +104,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
+from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
@@ -384,6 +385,8 @@ def _judged_bash_command(command: str) -> str:
     sink = message_sink_view(command)
     if sink is not None:
         return sink
+    # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
+    command = with_plain_heredocs_quoted(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
