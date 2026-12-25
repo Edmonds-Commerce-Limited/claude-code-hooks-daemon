@@ -68,6 +68,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
+from claude_code_hooks_daemon.utils.scratch_dir_creation import scratch_roots
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,25 @@ _LINT_FAILURE_RULE = Rule(
 LINT_TIMEOUT_NOTICE: Final[str] = (
     "⚠️ {language} lint check timed out after {budget}s for {file_name}"
 )
+
+
+def _is_scratch(file_path: str) -> bool:
+    """True for a file that lies, links followed, in a scratch folder of the project.
+
+    A copy there often lacks the files it stands beside in the project, and the same
+    text is checked again once it is written to a project path.
+    """
+    project_root = resolve_project_root()
+    if not project_root:
+        return False
+    try:
+        real = Path(file_path).resolve()
+        return any(
+            real.is_relative_to(root.resolve()) for root in scratch_roots(Path(project_root))
+        )
+    except (OSError, RuntimeError) as exc:
+        logger.warning("lint_on_edit: %s could not be placed: %s", file_path, exc)
+        return False
 
 
 class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolUseHandlerBase):
@@ -300,12 +320,16 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         if not paths:
             return BlockingResult(decision=Decision.ALLOW, reason="No file path found")
 
+        shown: list[str] = []
         for file_path in paths:
             result = self._lint_one(hook_input, file_path)
-            if result is not None:
+            if result is None:
+                continue
+            if result.decision == Decision.DENY:
                 return result
+            shown.extend(result.context)
 
-        return BlockingResult(decision=Decision.ALLOW)
+        return BlockingResult(decision=Decision.ALLOW, context=shown)
 
     def get_rules(self) -> list[Rule]:
         """Return the single Rule backing this handler's blocking behaviour."""
@@ -656,6 +680,14 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                 config_note = missing_config_note(language_name, module_context)
                 if config_note:
                     dynamic_detail = f"{dynamic_detail}\n\n{config_note}"
+                if _is_scratch(file_path):
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {Path(file_path).name} is a scratch file, so it was NOT "
+                            f"denied for this:\n{dynamic_detail}"
+                        ],
+                    )
                 return BlockingResult(
                     decision=Decision.DENY,
                     reason=self._deny_reason(hook_input, dynamic_detail),
@@ -889,6 +921,9 @@ language's `default`/`extended` command (set `extended: null` to run only the
 syntax check), and `exclude_paths` exempts paths entirely via gitignore-style
 globs. The project-wide `daemon.exclude_paths` applies here too; the two are
 additive and neither overrides the other.
+
+**In a scratch folder findings are shown and refuse nothing.** The same text is
+judged again when it is written to a project path.
 
 **Ansible needs its `ansible.cfg` in effect.** The nearest `ansible.cfg` above
 a play is used automatically. A play kept OUTSIDE that config's tree is declared
