@@ -23,7 +23,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
         "gh api repos/o/r/git/refs/heads/x -f sha=1",
         "gh api repos/o/r/git/refs/heads/x --input body.json",
         "gh api repos/o/r/git/refs/heads/x repos/o/r/labels",
-        "gh api repos/o/r/git/refs/heads/x | cat",
+        "gh api repos/o/r/git/refs/heads/x -X DELETE | cat",
         "FOO=1 gh api repos/o/r/git/refs/heads/x",
         "gh api $E",
     ],

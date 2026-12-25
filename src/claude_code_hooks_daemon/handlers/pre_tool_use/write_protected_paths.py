@@ -265,7 +265,7 @@ def _awk_destination_computed(program: str) -> bool:
 
 #: Options whose value is a file the command only READS, for any command.
 READ_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
-    {"--env-file", "--vault-password-file", "--vault-pass-file"}
+    {"--env-file", "--vault-password-file", "--vault-pass-file", "--cov"}
 )
 #: The same, for commands whose ``-f`` / ``--file`` names an input file.
 READ_FILE_OPTION_VERBS: Final[frozenset[str]] = frozenset(
@@ -399,6 +399,8 @@ _RECURSIVE: Final[str] = "**"
 #: A shell wildcard: `*`, `?`, or a bracket class. A `[` with no closing `]` is a
 #: literal character in bash, so it is not one.
 _WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]|\[(?:\][^\]]*\]|[^\]]+\])")
+#: A value of wildcards alone (``*``, ``**``): it names no file and no folder.
+_ONLY_WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]+")
 _EXPANSION_CHARS: Final[str] = "$`"
 #: Verbs that never glob an operand themselves: a wildcard the shell left quoted
 #: reaches them as text (a jq program, a message), so it names no file. Every
@@ -1745,6 +1747,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 # The shell never expands a quoted wildcard, but a verb that globs
                 # its own operands does: only a verb known not to may take it literally.
                 literal=command.verb in _NON_GLOBBING_VERBS and not has_unquoted_glob(raw),
+                quoted=not has_unquoted_glob(raw),
                 # An escape that could not be decoded was read as any text at all.
                 dotted=_ANSI_C_OPEN in raw,
             )
@@ -1848,6 +1851,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         *,
         parent: bool = False,
         literal: bool = False,
+        quoted: bool = False,
         dotted: bool = False,
     ) -> str | None:
         """The glob an operand of an unrecognised command names: the file itself, a
@@ -1856,7 +1860,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
 
         With ``literal`` the operand's wildcard characters were quoted, so they
         stand for themselves and the operand is judged as the path it spells. With
-        ``dotted`` a wildcard also stands for a name that starts with a dot."""
+        ``dotted`` a wildcard also stands for a name that starts with a dot. With
+        ``quoted`` the shell expands nothing in the operand, so a part behind its ``=``
+        or ``:`` that is wildcards alone is a value (``'ext-dom:*'``, any version)."""
         candidates = [operand]
         if "=" in operand:
             candidates.append(operand.partition("=")[2])
@@ -1864,6 +1870,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             candidates.extend(operand.split(":"))
         for candidate in candidates:
             if not candidate:
+                continue
+            if quoted and candidate != operand and _ONLY_WILDCARDS.fullmatch(candidate):
                 continue
             wild = not literal and _WILDCARDS.search(candidate) is not None
             if wild or any(char in candidate for char in _EXPANSION_CHARS):

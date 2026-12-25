@@ -183,6 +183,10 @@ _GQL_MOVE_ROUTE: Final[str] = "A branch is moved by `git push`"
 _REPO_NAME: Final[str] = "--repo"
 _DELETE_BRANCH_NAME: Final[str] = "--delete-branch"
 _DELETE_BRANCH_LETTER: Final[str] = "d"
+#: The option switched off, in the spellings of "false" that ``gh`` reads.
+_KEEPS_THE_BRANCH: Final[re.Pattern[str]] = re.compile(
+    r"(?:--delete-branch|-d)=(?:0|f|F|false|False|FALSE)"
+)
 
 #: ``<host>/<owner>/<name>``, the only way a canonical pull request command names its repository.
 _HOSTED_REPOSITORY: Final[re.Pattern[str]] = re.compile(
@@ -643,7 +647,12 @@ _SYNC_REASON: Final[str] = (
 
 
 def _is_delete_branch_word(word: str) -> bool:
-    """Whether ``word`` is, or may be a cluster of short flags holding, ``--delete-branch``."""
+    """Whether ``word`` is, or may be a cluster of short flags holding, ``--delete-branch``.
+
+    ``--delete-branch=false`` asks to keep the branch (GitHub #738).
+    """
+    if _KEEPS_THE_BRANCH.fullmatch(word) is not None:
+        return False
     if word.startswith(_DELETE_BRANCH_NAME):
         return True
     return word.startswith("-") and not word.startswith("--") and _DELETE_BRANCH_LETTER in word[1:]
@@ -780,7 +789,10 @@ def _method_flag(method: str) -> str:
 _TRIGGER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
-        ("--delete-branch", r"(?i:--delete)"),
+        (
+            "--delete-branch",
+            r"(?i:--delete)(?!-branch=(?:0|f|F|false|False|FALSE)(?:[\s;&|)'\"]|$))",
+        ),
         ("DELETE", rf"(?<![\w-])DELETE(?![\w-])|{_method_flag('delete')}"),
         ("PATCH", rf"(?<![\w-])PATCH(?![\w-])|{_method_flag('patch')}"),
         ("graphql", r"(?i:graphql)"),

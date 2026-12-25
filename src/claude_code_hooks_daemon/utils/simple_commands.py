@@ -30,7 +30,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
     strip_reserved_word_prefix,
 )
-from claude_code_hooks_daemon.utils.heredoc_operators import substitution_end
+from claude_code_hooks_daemon.utils.heredoc_operators import COMMENT_PRECEDERS, substitution_end
 from claude_code_hooks_daemon.utils.shell_expansion import (
     TooManyToEnumerateError,
     shell_word_spellings,
@@ -459,13 +459,19 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
     """``text`` with its outermost closed substitutions made words, and their bodies."""
     bodies: list[str] = []
     outer: list[str] = []
-    index = copied = 0
+    index = copied = escaped = 0
     quote = ""
     length = len(text)
     while index < length and budget[0] > 0:
         char = text[index]
         if char == "\\" and quote != "'":
-            index += 2
+            index = escaped = index + 2
+            continue
+        if char == "#" and not quote and _starts_a_word(text, index, escaped):
+            # A comment runs nothing, and a quote in it opens nothing (#984).
+            index = text.find("\n", index)
+            if index < 0:
+                break
             continue
         if char in "'\"" and quote in ("", char):
             quote = "" if quote else char
@@ -493,6 +499,11 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
         index += 1
     outer.append(text[copied:])
     return "".join(outer), bodies
+
+
+def _starts_a_word(text: str, index: int, escaped: int) -> bool:
+    """Whether a word starts at ``index``; ``escaped`` is where the last escape ended."""
+    return index == 0 or (index != escaped and text[index - 1] in COMMENT_PRECEDERS)
 
 
 def _closing_backtick(text: str, start: int) -> int | None:

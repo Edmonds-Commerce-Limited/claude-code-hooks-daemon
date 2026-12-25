@@ -70,6 +70,39 @@ class TestProtectedOperandAfterSubstitutionIsDenied:
         assert _decision(guard, root, command) == "deny"
 
 
+class TestAQuoteInACommentOpensNothing:
+    """The text of a comment changes nothing on the lines after it (GitHub #984)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo x # it's\necho 'a $(rm kit/record.toml) b'",
+            "# it's\necho 'a $(rm kit/record.toml) b'",
+            "echo x;# it's\necho 'a `rm kit/record.toml` b'",
+        ],
+    )
+    def test_quoted_text_after_it_is_allowed(
+        self, guard: WriteProtectedPathsHandler, root: Path, command: str
+    ) -> None:
+        assert _decision(guard, root, command) == "allow"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo x # it's\nrm $(echo x) kit/record.toml",
+            "echo x # it's\necho $(rm kit/record.toml)",
+            "echo a#b $(rm $(echo x) kit/record.toml)",
+            "echo \\ #'x' $(rm kit/record.toml)",
+            "echo ' # ' $(rm $(echo x) kit/record.toml)",
+            'echo " # $(rm $(echo x) kit/record.toml)"',
+        ],
+    )
+    def test_what_runs_stays_denied(
+        self, guard: WriteProtectedPathsHandler, root: Path, command: str
+    ) -> None:
+        assert _decision(guard, root, command) == "deny"
+
+
 class TestOrdinarySubstitutionIsAllowed:
     """A substitution with no protected name after it is judged as before."""
 
