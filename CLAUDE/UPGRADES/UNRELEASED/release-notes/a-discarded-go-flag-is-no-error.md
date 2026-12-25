@@ -7,4 +7,4 @@
 
 The guard has no type checker, so it knows two things: a list of standard library functions (`strings.Cut`, `os.LookupEnv`, `utf8.DecodeRune`, `filepath.Split` and others), and the functions and methods declared in the folder of the file.
 
-Every other call is refused as before: a function of an imported package, a name declared twice with an error once, and a type whose name speaks of an error. A method of a type from another package that shares its name with a method declared in the folder is read as that method.
+Every other call is refused as before: a function of an imported package, a name declared twice with an error once, and a type whose name speaks of an error. A method counts only when the function around the call shows that the variable is of the type that declares it: a parameter, the receiver, a `var` with its type, or a literal such as `c := &Cache{}`. Every other method call is refused as before.

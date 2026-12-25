@@ -141,7 +141,7 @@ def _neutralise_calls_without_an_error(code: str, results: PackageResults) -> st
     """Un-call each `f(x)` whose discarded last result is known to be no error (#335)."""
     chars = list(code)
     for found in _DISCARDED_CALL_RESULT.finditer(code):
-        if results.returns_no_error(found.group("call").rstrip(_OPEN_PAREN)):
+        if results.returns_no_error(found.group("call").rstrip(_OPEN_PAREN), found.start("call")):
             chars[found.end() - 1] = _NO_CALL
     return "".join(chars)
 
