@@ -77,6 +77,11 @@ _HEREDOC_TAIL: Final[re.Pattern[str]] = re.compile(
 )
 #: A single-quoted here-string ending the command.
 _HERE_STRING_TAIL: Final[re.Pattern[str]] = re.compile(r" +<<< *'[^']*'[ \t\n]*\Z")
+#: The first line of ``cat <<'EOF' | <verb>``: the delimiter, then the receiving stage.
+_CAT_HEREDOC_PIPE: Final[re.Pattern[str]] = re.compile(
+    r" *cat +<<(?P<quote>['\"])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
+    r" +\| +(?P<sink>.+)"
+)
 #: What bash treats as blank around a statement; never Unicode whitespace.
 _BASH_BLANKS: Final[str] = " \t\n"
 #: The one pipe a producer may use: a lone ``|`` between spaces.
@@ -181,19 +186,22 @@ def _view(line: str) -> str | None:
     return None if words is None else " ".join(words)
 
 
+def _heredoc_ends_command(rest: str, delimiter: str) -> bool:
+    """Whether the first ``delimiter`` line of ``rest`` closes the heredoc and the command."""
+    lines = rest.split("\n")
+    if delimiter not in lines:
+        return False
+    after = lines[lines.index(delimiter) + 1 :]
+    return not any(line.strip(_BASH_BLANKS) for line in after)
+
+
 def _heredoc_view(command: str) -> str | None:
     first, newline, rest = command.partition("\n")
     tail = _HEREDOC_TAIL.search(first)
     if tail is None or not newline:
         return None
     delimiter = tail.group("single") or tail.group("double")
-    lines = rest.split("\n")
-    if delimiter not in lines:
-        return None
-    after = lines[lines.index(delimiter) + 1 :]
-    if any(line.strip(_BASH_BLANKS) for line in after):
-        return None
-    return _view(first[: tail.start()])
+    return _view(first[: tail.start()]) if _heredoc_ends_command(rest, delimiter) else None
 
 
 def _here_string_view(command: str) -> str | None:
@@ -234,6 +242,40 @@ def _pipe_view(command: str) -> str | None:
     if "\n" in sink or not _is_literal_producer(body[: pipe.start()]):
         return None
     return _view(sink)
+
+
+def only_posts_literal_text(command: str) -> bool:
+    """Whether the WHOLE command posts literal text through a teamchat message verb.
+
+    :func:`message_sink_view`, and also one literal ``printf``/``echo``, or a ``cat``
+    of a quoted heredoc, piped into a verb that may sit behind
+    :data:`RECEIVER_WRAPPERS` (:func:`is_message_sink_stage`). The command can
+    define nothing beside those two stages, so the name is the verb.
+
+    Args:
+        command: The whole Bash tool command.
+
+    Returns:
+        True only when nothing in the command can run or open the text.
+    """
+    if message_sink_view(command) is not None:
+        return True
+    first, _, rest = command.partition("\n")
+    printed = _CAT_HEREDOC_PIPE.fullmatch(first)
+    if printed is not None:
+        return _heredoc_ends_command(rest, printed["delimiter"]) and (
+            is_message_sink_stage(printed["sink"])
+        )
+    body = command.rstrip(_BASH_BLANKS)
+    pipes = list(_PIPE.finditer(body))
+    if not pipes:
+        return False
+    sink = body[pipes[-1].end() :]
+    return (
+        "\n" not in sink
+        and is_message_sink_stage(sink)
+        and _is_literal_producer(body[: pipes[-1].start()])
+    )
 
 
 def message_sink_view(command: str) -> str | None:

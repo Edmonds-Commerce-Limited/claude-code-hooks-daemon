@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.utils.message_sink import (
     MESSAGE_SINK_VERBS,
     is_message_sink_stage,
     message_sink_view,
+    only_posts_literal_text,
 )
 
 #: Unicode blanks bash does NOT treat as blank, built by code point (plain ASCII source).
@@ -253,3 +254,47 @@ class TestOneStageIsASink:
     )
     def test_stage_is_not_a_sink(self, stage: str) -> None:
         assert not is_message_sink_stage(stage)
+
+
+class TestOnlyPostsLiteralText:
+    """The whole command posts literal text and does nothing else."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "teamchat report <<'EOF'\nx\nEOF",
+            "printf 'x' | teamchat report",
+            "printf '%s' 'x' | timeout 12 teamchat say --to a",
+            "echo 'x' | nice teamchat reply an-id\n",
+            "cat <<'EOF' | teamchat say --to a\nx\nEOF",
+            'cat <<"END" | timeout 12 teamchat reply an-id\nx\nEND\n',
+        ],
+    )
+    def test_a_literal_post(self, command: str) -> None:
+        assert only_posts_literal_text(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "printf 'x'",
+            "printf 'x' | bash",
+            "printf 'x' | timeout 12 bash",
+            "printf 'x' | env teamchat say",
+            'printf "$X" | timeout 12 teamchat say',
+            "cat f | timeout 12 teamchat say",
+            "printf 'x' | timeout 12 teamchat say; ls",
+            "printf 'x' | timeout 12 teamchat say\nls",
+            "ls; printf 'x' | timeout 12 teamchat say",
+            "printf 'x' | timeout 12 teamchat say > out",
+            "printf 'a' | bash | timeout 12 teamchat say",
+            "cat <<EOF | teamchat say\n$(ls)\nEOF",
+            "cat <<'EOF' | bash\nls\nEOF",
+            "cat <<'EOF' | teamchat say | bash\nls\nEOF",
+            "cat <<'EOF' | teamchat say\nx\nEOF\nls",
+            "cat <<'EOF' | teamchat say; ls\nx\nEOF",
+            "cat <<'EOF' | teamchat say\nx",
+            "cat f <<'EOF' | teamchat say\nx\nEOF",
+        ],
+    )
+    def test_anything_else(self, command: str) -> None:
+        assert not only_posts_literal_text(command)

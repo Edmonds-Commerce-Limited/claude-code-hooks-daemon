@@ -22,11 +22,13 @@ from claude_code_hooks_daemon.core.utils import (
 )
 from claude_code_hooks_daemon.utils.command_evasion import GIT_INVOCATION, RESERVED_WORD_PREFIX
 from claude_code_hooks_daemon.utils.command_position import SEGMENT_SEPARATORS
+from claude_code_hooks_daemon.utils.message_sink import only_posts_literal_text
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     UnplaceableSubstitutionError,
     blank_leading_cd_operand,
     split_unquoted_spans,
+    strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
     substitution_inner_spans,
 )
@@ -142,7 +144,7 @@ class SedBlockerHandler(PreToolUseHandlerBase):
 
     PURPOSE: Prevent the LLM from running dangerous sed updates that cause
     widespread file damage. The rule is deny-by-default on the WORD `sed`
-    in a Bash command, with four narrow exemptions -- it is not a list of
+    in a Bash command, with five narrow exemptions -- it is not a list of
     write-capable shapes, and a sed that merely reads is still denied unless
     an exemption covers it (`-n` and `-i` differ by one character).
 
@@ -163,6 +165,8 @@ class SedBlockerHandler(PreToolUseHandlerBase):
        sed text is never EXECUTED (`cat > NOTES.md <<'EOF'` mentioning sed is
        allowed; a command that actually RUNS sed, or that also writes a
        non-`.md` target, stays denied regardless of this exemption)
+    5. Text that nothing in the command runs: a quoted heredoc whose receivers
+       only read text, or literal text posted through a message verb
     Exempts (Write): markdown files (.md) -- documentation can mention sed
 
     Why sed is dangerous for LLMs:
@@ -201,6 +205,10 @@ class SedBlockerHandler(PreToolUseHandlerBase):
             raw_command = get_bash_command(hook_input)
             command = blank_leading_cd_operand(raw_command) if raw_command else raw_command
             if command and self._sed_pattern.search(command):
+                # ALLOW: text no command in the line can run (a message, a quoted heredoc)
+                if self._only_names_it_in_text(command):
+                    return False
+
                 # ALLOW: git commands (commits, add, etc.)
                 if self._is_git_command(command):
                     return False
@@ -238,6 +246,18 @@ class SedBlockerHandler(PreToolUseHandlerBase):
                         return True
 
         return False
+
+    def _only_names_it_in_text(self, command: str) -> bool:
+        """Is every mention inside text that nothing in the command runs, now or later?
+
+        True for literal text posted through a message verb, and for a quoted
+        heredoc whose every receiver reads it as text. A shell, an unknown
+        program, or a file the body is written to (a script may be run later)
+        keeps the text judged.
+        """
+        if only_posts_literal_text(command):
+            return True
+        return self._sed_pattern.search(strip_never_run_heredoc_bodies(command)) is None
 
     def _is_git_command(self, command: str) -> bool:
         """Check if command is a git operation with sed in its arguments.
@@ -490,13 +510,13 @@ class SedBlockerHandler(PreToolUseHandlerBase):
             "can silently destroy hundreds of files with no recovery possible.\n\n"
             "**THE RULE IS DENY-BY-DEFAULT, NOT A LIST OF BAD PATTERNS.** Any Bash "
             "command containing the WORD `sed` is blocked unless it matches one of the "
-            "five narrow exemptions below. This framing matters: an earlier version of "
+            "six narrow exemptions below. This framing matters: an earlier version of "
             "this guidance listed specific blocked shapes, which read as though anything "
             "unlisted was fine. It is not — `python3 -c \"print('sed')\"` is blocked, and "
             "so is `xargs sed 's/a/b/'` despite having no `-i`, no command-head position "
             "and no pipe stage.\n\n"
-            "**The five exemptions, in the order they are applied**:\n\n"
-            "1. **None of them apply if sed is EXECUTED.** sed at a command HEAD (start, "
+            "**The six exemptions**:\n\n"
+            "1. **None of 2 to 5 apply if sed is EXECUTED.** sed at a command HEAD (start, "
             "or after `;`, `&&`, `||`), any flag cluster containing `i`, `e` or `n`, or "
             "sed via `xargs`, is blocked no matter what else is in the command. So "
             "`grep x f; sed -i 's/a/b/' f` is still denied — the `grep` does not rescue "
@@ -517,7 +537,12 @@ class SedBlockerHandler(PreToolUseHandlerBase):
             "over the raw text — so a command that also writes a non-`.md` target "
             "(`tee a.md b.sh`) or genuinely RUNS sed (`$(sed -i …)` in an UNQUOTED "
             "heredoc body, or a separate `; sed -i …` after the redirect) is NOT "
-            "exempted and stays denied, whatever exemption 1 already covers.\n\n"
+            "exempted and stays denied, whatever exemption 1 already covers.\n"
+            "6. Text nothing in the command can run: a quoted heredoc whose every "
+            "receiver only reads text (`cat`, `wc`, a teamchat message verb), or literal "
+            "`printf`/`echo` text piped into a teamchat message verb. So a report ABOUT "
+            "sed can be sent. A shell, an unknown program or a written script keeps the "
+            "text judged.\n\n"
             "**Consequence worth internalising**: exemption 4 is a proxy for 'this looks "
             "read-only', and it is the reason two commands that BOTH cannot modify a file "
             "get opposite verdicts — `cat f | sed 's/x/y/' | grep z` is allowed while "
