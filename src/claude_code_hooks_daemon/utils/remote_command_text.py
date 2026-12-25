@@ -7,6 +7,8 @@ words are text. Only a statement that is nothing but this is split: no pipe, red
 statement takes the output, and the local shell computes no part of the text.
 """
 
+import re
+from itertools import pairwise
 from typing import Final
 
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -24,8 +26,12 @@ _SHELLS: Final = frozenset({"bash", "sh", "dash", "ksh", "zsh"})
 _SHELL_FLAGS: Final = frozenset("efuvx")
 _SCRIPT_SUFFIXES: Final = (".sh", ".bash")
 _ANSIBLE: Final = "ansible"
-_ANSIBLE_TEXT_OPTIONS: Final = frozenset({"-a", "--args"})
-_ANSIBLE_MODULE_OPTIONS: Final = frozenset({"-m", "--module-name"})
+_ANSIBLE_TEXT_OPTIONS: Final = (["-a"], ["--args"])
+_ANSIBLE_MODULE_LONG: Final = "--module-name"
+#: ansible(1) option letters that take no value, so another may follow in the same word.
+_ANSIBLE_FLAG_LETTERS: Final = "bCDhKkov"
+#: The collections a full module name may give for Ansible's own modules.
+_ANSIBLE_COLLECTIONS: Final = re.compile(r"^ansible\.(?:builtin|legacy)\.")
 #: Modules whose argument is a command line; without ``-m`` Ansible takes ``command``.
 _ANSIBLE_COMMAND_MODULES: Final = frozenset({"shell", "command", "raw"})
 #: The shell that would get the text is asked for nothing.
@@ -69,19 +75,33 @@ def _hands_text_to_a_shell(name: str, words: list[str]) -> bool:
         script = next((word for word in words if not word.startswith("-")), None)
         flags = words[: words.index(script)] if script is not None else words
         return script is not None and all(_SHELL_FLAGS.issuperset(flag[1:]) for flag in flags)
-    return name.endswith(_SCRIPT_SUFFIXES)
+    # A wrapper of any name that names such a module passes its words on to Ansible.
+    return name.endswith(_SCRIPT_SUFFIXES) or (
+        bool(_ansible_modules(words)) and _asks_ansible_for_a_shell(words)
+    )
 
 
 def _asks_ansible_for_a_shell(words: list[str]) -> bool:
     """Whether ``words`` end in Ansible's argument option, for a module that runs a command."""
-    if not words or words[-1] not in _ANSIBLE_TEXT_OPTIONS:
-        return False
-    modules = [
-        words[i + 1] if word in _ANSIBLE_MODULE_OPTIONS else word
-        for i, word in enumerate(words[:-1])
-        if word.startswith(tuple(_ANSIBLE_MODULE_OPTIONS))
-    ]
-    return _ANSIBLE_COMMAND_MODULES.issuperset(modules)
+    return words[-1:] in _ANSIBLE_TEXT_OPTIONS and _ANSIBLE_COMMAND_MODULES.issuperset(
+        _ansible_modules(words)
+    )
+
+
+def _ansible_modules(words: list[str]) -> list[str]:
+    """The last part of each module name given in ``words``, glued on or in the next word."""
+    modules = []
+    for word, following in pairwise(words):
+        option, _, value = word.partition("=")
+        if option != _ANSIBLE_MODULE_LONG:
+            if not word.startswith("-") or word.startswith("--"):
+                continue
+            letters = word[1:].lstrip(_ANSIBLE_FLAG_LETTERS)
+            if not letters.startswith("m"):
+                continue
+            value = letters[1:]
+        modules.append(_ANSIBLE_COLLECTIONS.sub("", value or following))
+    return modules
 
 
 def _names_only_a_host(words: list[str]) -> bool:

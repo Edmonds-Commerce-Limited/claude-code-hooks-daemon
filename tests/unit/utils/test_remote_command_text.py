@@ -30,6 +30,22 @@ _SPLIT = {
         ("ansible h -b -m shell -a true", "cat a"),
     ),
     "ansible's default module": ("ansible h -a 'cat a'", ("ansible h -a true", "cat a")),
+    "ansible with a full module name": (
+        "ansible h -m ansible.builtin.shell -a 'cat a'",
+        ("ansible h -m ansible.builtin.shell -a true", "cat a"),
+    ),
+    "ansible with the module behind a flag": (
+        "ansible h -bm shell -a 'cat a'",
+        ("ansible h -bm shell -a true", "cat a"),
+    ),
+    "ansible with a glued shell module": (
+        "ansible h -mshell -a 'cat a'",
+        ("ansible h -mshell -a true", "cat a"),
+    ),
+    "a wrapper for ansible": (
+        "sub/ans h -m shell -a 'cat a'",
+        ("sub/ans h -m shell -a true", "cat a"),
+    ),
 }
 
 _WHOLE = {
@@ -61,6 +77,10 @@ _WHOLE = {
     "ansible with a long module option": "ansible h --module-name=copy -a 'src=a dest=b'",
     "ansible with two modules": "ansible h -m shell -m copy -a 'src=a dest=b'",
     "ansible's extra variables": "ansible h -a uptime -e 'cat a'",
+    "ansible with another module behind a flag": "ansible h -bm copy -a 'src=a dest=b'",
+    "ansible with another collection's module": "ansible h -m x.y.shell -a 'cat a'",
+    "an unknown program with that option alone": "sub/ans h -a 'cat a'",
+    "an unknown program with another module": "sub/ans h -m copy -a 'src=a dest=b'",
 }
 
 

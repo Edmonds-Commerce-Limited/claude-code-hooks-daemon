@@ -28,6 +28,10 @@ _ONLY_TEXT = [
     "timeout 20 scripts/remote.bash host1 'help set | grep -E \"demo.*|size\"'",
     "ansible h -m shell -a 'x | grep -o \"<[a-z]*>\" | sort'",
     "ansible h -b -a 'grep -o \"<[a-z]*>\" notes.txt'",
+    "ansible h -m ansible.builtin.shell -a 'x | grep -o \"<[a-z]*>\"'",
+    "ansible h -m ansible.legacy.command -a 'grep -o \"<[a-z]*>\" notes.txt'",
+    "ansible h -bm shell -a 'x | grep -o \"<[a-z]*>\"'",
+    "sub/ans h -m shell -a 'x | grep -o \"<[a-z]*>\"'",
 ]
 
 _REACHES_A_PROTECTED_FILE = [
@@ -43,6 +47,8 @@ _REACHES_A_PROTECTED_FILE = [
     "ansible h -m shell -a 'x | grep -o \"<[a-z]*>\" [a-z]*'",
     "ansible h -m shell -a 'x | grep -o \"<[a-z]*>\"; x | cat dem*'",
     f"ansible -i {_NAME} h -m shell -a 'grep \"<[a-z]*>\"'",
+    "ansible h -m ansible.builtin.shell -a 'x | cat dem*'",
+    "sub/ans h -m shell -a 'x | grep -o \"<[a-z]*>\" [a-z]*'",
 ]
 
 
