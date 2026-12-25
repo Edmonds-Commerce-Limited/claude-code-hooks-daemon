@@ -1,6 +1,7 @@
 """Shell error-hiding strategy - patterns that suppress errors in shell scripts."""
 
-from typing import Any
+import re
+from typing import Any, Final
 
 from claude_code_hooks_daemon.strategies.error_hiding.protocol import ErrorHidingPattern
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
@@ -49,6 +50,21 @@ _PATTERNS: tuple[ErrorHidingPattern, ...] = (
     ),
 )
 
+_BLANK: Final[str] = r"(?:[ \t]|\\\n)"
+#: Words that may stand between the redirect and the end of its command. Anything else, a
+#: comment included, ends the reading, and the redirect stays judged.
+_REST_OF_COMMAND: Final[str] = (
+    rf"(?:{_BLANK}+(?:[\w./:=,+@%-]+|\"[^\"`\\\n(]*\"|'[^'\n]*'|\$\w+|<{_BLANK}*[\w./-]+))*"
+)
+#: The handling that is none: these stay with the redirect they excuse.
+_IGNORED: Final[str] = rf"\|\|{_BLANK}*(?:(?:/usr)?(?:/bin/)?true\b|:(?=[\s;)}}]|$))"
+#: A silenced command whose exit status decides what comes next (#1076): the last command of a
+#: condition, or one before ``&&`` or ``||``. Its output is thrown away, its failure is not.
+_QUIET_TEST: Final[re.Pattern[str]] = re.compile(
+    rf"(?P<redirect>&>\s*/dev/null|>\s*/dev/null\s+2>&1){_REST_OF_COMMAND}{_BLANK}*"
+    rf"(?!{_IGNORED})(?:&&|\|\||[;\n]\s*(?:then|do)\b)"
+)
+
 
 class ShellErrorHidingStrategy:
     """Error-hiding strategy for shell scripts (.sh, .bash)."""
@@ -64,6 +80,15 @@ class ShellErrorHidingStrategy:
     @property
     def patterns(self) -> tuple[ErrorHidingPattern, ...]:
         return _PATTERNS
+
+    def prepare_content(self, content: str) -> str:
+        """``content`` with the redirects of quiet tests blanked, every offset kept."""
+
+        def without_redirect(found: re.Match[str]) -> str:
+            redirect = found.group("redirect")
+            return " " * len(redirect) + found.group()[len(redirect) :]
+
+        return _QUIET_TEST.sub(without_redirect, content)
 
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for Shell error-hiding strategy."""

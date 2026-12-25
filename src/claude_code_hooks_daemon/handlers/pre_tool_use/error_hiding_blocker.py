@@ -7,7 +7,9 @@ Uses Strategy Pattern: all language-specific pattern logic is delegated to
 ErrorHidingStrategy implementations.  The handler has ZERO language awareness.
 """
 
+import logging
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
@@ -34,6 +36,8 @@ from claude_code_hooks_daemon.strategies.error_hiding.protocol import (
 from claude_code_hooks_daemon.strategies.error_hiding.registry import (
     ErrorHidingStrategyRegistry,
 )
+from claude_code_hooks_daemon.utils.committed_lines import content_at_head, new_lines
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     vendored_exclude_globs,
@@ -41,6 +45,8 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
+
+logger = logging.getLogger(__name__)
 
 # Single rule (Plan 00116): every language's error-hiding pattern is the same
 # concept -- the language dimension lives in the strategy registry.
@@ -161,11 +167,7 @@ class ErrorHidingBlockerHandler(
         if strategy is None:
             return False
 
-        content = self._get_new_content(hook_input, tool_name)
-        if not content:
-            return False
-
-        return self._find_violation(content, strategy) is not None
+        return self._find_new_violation(hook_input, tool_name, strategy) is not None
 
     def _is_excluded(self, file_path: str) -> bool:
         """Return True if file_path matches a default or client-configured exclude glob."""
@@ -190,8 +192,7 @@ class ErrorHidingBlockerHandler(
         if strategy is None:
             return GatingResult(decision=Decision.ALLOW)
 
-        content = self._get_new_content(hook_input, tool_name)
-        violation = self._find_violation(content or "", strategy)
+        violation = self._find_new_violation(hook_input, tool_name, strategy)
         if violation is None:
             return GatingResult(decision=Decision.ALLOW)
 
@@ -223,6 +224,9 @@ class ErrorHidingBlockerHandler(
             "the error. Not blocked: `_, err :=`, comma-ok forms (`v, _ := m[k]`, "
             "`x, _ := y.(T)`), `for i, _ := range`, the explicit `_, _ = f()` "
             "discard, and anything inside a comment or string literal.\n\n"
+            "**Not blocked**: a silenced shell command whose exit status is tested "
+            "(`if cmd &>/dev/null; then`, `cmd &>/dev/null || exit 1`), and a line that "
+            "`HEAD` holds in the same place, so an Edit can restore tracked text.\n\n"
             "**Required action**: Handle errors explicitly — log them, return them "
             "to the caller, or propagate them. Silent error suppression masks bugs "
             "and makes debugging impossible.\n\n"
@@ -263,16 +267,76 @@ class ErrorHidingBlockerHandler(
             return cast("str", tool_input.get("new_string", ""))
         return None
 
-    def _find_violation(
-        self, content: str, strategy: ErrorHidingStrategy
+    def _find_new_violation(
+        self, hook_input: dict[str, Any], tool_name: str, strategy: ErrorHidingStrategy
     ) -> ErrorHidingPattern | None:
-        """Return the first matching error-hiding pattern, or None if content is clean."""
+        """The first error-hiding pattern the write adds, or None when it adds none.
+
+        A line ``HEAD`` holds in the same place is restored or kept, not added (#1076). Git is
+        asked only when the written text holds a pattern.
+        """
+        content = self._get_new_content(hook_input, tool_name)
+        found = list(self._violations(content or "", strategy))
+        if not found:
+            return None
+        first = found[0][0]
+        path = Path(get_file_path(hook_input) or "")
+        resulting = self._resulting_text(hook_input, tool_name, path)
+        committed = content_at_head(path) if resulting is not None else None
+        if resulting is None or committed is None:
+            return first
+        text, offsets = resulting
+        added = new_lines(committed, text)
+        for pattern, start, end in found:
+            for offset in offsets:
+                first_line = text.count("\n", 0, offset + start)
+                last_line = text.count("\n", 0, offset + end - 1)
+                if not added.isdisjoint(range(first_line, last_line + 1)):
+                    return pattern
+        return None
+
+    @staticmethod
+    def _violations(
+        content: str, strategy: ErrorHidingStrategy
+    ) -> Iterator[tuple[ErrorHidingPattern, int, int]]:
+        """Each match of the strategy's patterns with its start and end in ``content``."""
         if isinstance(strategy, ContentPreparingStrategy):
             content = strategy.prepare_content(content)
         for pattern in strategy.patterns:
-            if re.search(pattern.regex, content, re.MULTILINE):
-                return pattern
-        return None
+            for match in re.finditer(pattern.regex, content, re.MULTILINE):
+                yield pattern, match.start(), match.end()
+
+    @staticmethod
+    def _resulting_text(
+        hook_input: dict[str, Any], tool_name: str, path: Path
+    ) -> tuple[str, list[int]] | None:
+        """The file as the call leaves it, and where the written text starts in it.
+
+        ``None`` for an Edit that does not apply to the file on disk.
+        """
+        tool_input: dict[str, Any] = hook_input.get(HookInputField.TOOL_INPUT, {})
+        if tool_name == ToolName.WRITE:
+            return str(tool_input.get("content", "")), [0]
+        old, new = str(tool_input.get("old_string", "")), str(tool_input.get("new_string", ""))
+        try:
+            parts = path.read_text(encoding="utf-8").split(old) if old else []
+        except (OSError, UnicodeDecodeError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a file that cannot be read has no known text, so the edit is judged "
+                "by its own text alone, which refuses more",
+                level=logging.DEBUG,
+            )
+            return None
+        if len(parts) < 2 or (len(parts) > 2 and tool_input.get("replace_all") is not True):
+            return None
+        offsets: list[int] = []
+        length = 0
+        for part in parts[:-1]:
+            offsets.append(length + len(part))
+            length = offsets[-1] + len(new)
+        return new.join(parts), offsets
 
     def _format_reason(
         self,

@@ -36,7 +36,10 @@ class ContentPreparingStrategy(Protocol):
     """
 
     def prepare_content(self, content: str) -> str:
-        """Return ``content`` with the parts that are not code neutralised."""
+        """Return ``content`` with the parts that are not to be judged neutralised.
+
+        Every character keeps its offset, so a match can be placed in the file.
+        """
         ...
 
 
