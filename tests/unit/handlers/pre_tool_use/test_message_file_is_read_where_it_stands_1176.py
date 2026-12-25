@@ -32,6 +32,10 @@ _FORMS = pytest.mark.parametrize(
         "cd sub && git commit-tree HEAD^{tree} < m.txt",
         "cd sub; git commit -F m.txt",
         "git -C sub commit -F m.txt",
+        "(cd sub && git commit -Fm.txt)",
+        "(cd sub && git commit -F m.txt)",
+        "(cd sub && git commit --file=m.txt)",
+        "(cd sub && git commit -F m.txt);",
     ],
 )
 

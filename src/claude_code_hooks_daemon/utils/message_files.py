@@ -52,7 +52,7 @@ _LOGGER = logging.getLogger(__name__)
 #: The value may be bare, single- or double-quoted.
 MESSAGE_FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:(?:-F|--file|--body-file)(?:\s+|=)|(?<!\S)-[aefilnopqsvz]*F(?:\s+|(?![\s=])))"
-    r"(?:\"([^\"]+)\"|'([^']+)'|(\S+))"
+    r"(?:\"([^\"]+)\"|'([^']+)'|([^\s;|&()<>]+))"
 )
 
 #: `-` is stdin: a heredoc or a pipe, with no path to open. Its body sits in
