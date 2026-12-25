@@ -698,6 +698,8 @@ class ConsumedRecord:
 #: Why a dispatched reviewer's stop produced no verdict (``failures/<nonce>.json``).
 FAILURE_DAMAGED_TRANSCRIPT = "damaged-transcript"
 FAILURE_REPLY_MISMATCH = "reply-mismatch"
+#: The stop came before the reviewer's last message was in its transcript.
+FAILURE_UNFINISHED_TRANSCRIPT = "unfinished-transcript"
 FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
 #: A vote-3 ``complete`` whose cited completion work is no existing plan or issue (or
 #: could not be checked): a KEEP is only ever recorded with cited work (Plan 00637 D7).
@@ -2460,6 +2462,7 @@ _SUPERSEDED = re.compile(
 _USER = "user"
 _ASSISTANT = "assistant"
 _TOOL_RESULT = "tool_result"
+_TOOL_USE = "tool_use"
 _TEXT = "text"
 
 
@@ -2474,10 +2477,15 @@ class TranscriptFacts:
     #: Each distinct ``message.model`` of an ``assistant`` record; "" for a missing one.
     models: tuple[str, ...]
     downgraded: bool
-    #: The text blocks of the last ``assistant`` record that has any, joined by newlines.
+    #: The text blocks of the last ``assistant`` message that has any, joined by newlines.
+    #: A message is written as one record for each block, all with the same message id.
     last_assistant_text: str | None
     #: True when any line is not a JSON object (for one, a half-written tail).
     damaged: bool
+    #: The tool the transcript's last ``assistant`` record calls; empty when it calls none.
+    last_call: str = ""
+    #: True when a tool result is the last thing in it: the message after it is missing.
+    unfinished: bool = False
 
 
 @dataclass(frozen=True)
@@ -2524,6 +2532,18 @@ def _assistant_text(record: Mapping[str, Any]) -> str | None:
     return "\n".join(texts) if texts else None
 
 
+def _called_tool(record: Mapping[str, Any]) -> str:
+    """The name of the last tool an ``assistant`` record calls; empty when it calls none."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    names = [
+        str(block.get("name"))
+        for block in (content if isinstance(content, list) else ())
+        if isinstance(block, dict) and block.get("type") == _TOOL_USE
+    ]
+    return names[-1] if names else ""
+
+
 def read_review_transcript(path: Path) -> TranscriptFacts:
     """Read the WHOLE agent transcript (a downgrade anywhere counts, not just the tail).
 
@@ -2539,7 +2559,10 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
     turns = 0
     models: list[str] = []
     downgraded = damaged = False
-    last: str | None = None
+    texts: list[str] = []
+    text_id: object = None
+    last_call = ""
+    unfinished = False
     for line in lines:
         if not line.strip():
             continue
@@ -2553,6 +2576,8 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
             continue
         if parse_fallback_payload(record) is not None:
             downgraded = True
+        if record.get("type") == _USER and not record.get("isMeta"):
+            unfinished = True
         if _is_human_turn(record):
             turns += 1
             if turns == 1:
@@ -2567,8 +2592,25 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
             # #661: Claude Code writes this on records that are no API response.
             if model != SYNTHETIC_MODEL and model not in models:
                 models.append(model)
-            last = _assistant_text(record) or last
-    return TranscriptFacts(first, turns, tuple(models), downgraded, last, damaged)
+            unfinished = False
+            last_call = _called_tool(record)
+            text = _assistant_text(record)
+            if text:
+                message_id = message.get("id") if isinstance(message, dict) else None
+                if message_id is None or message_id != text_id:
+                    texts = []
+                text_id = message_id
+                texts.append(text)
+    return TranscriptFacts(
+        first_user_text=first,
+        user_turns=turns,
+        models=tuple(models),
+        downgraded=downgraded,
+        last_assistant_text="\n".join(texts) if texts else None,
+        damaged=damaged,
+        last_call=last_call,
+        unfinished=unfinished,
+    )
 
 
 def _parse_tail(tail: str) -> tuple[str, str, tuple[str, ...]]:
@@ -2596,7 +2638,10 @@ def _parse_item(line: str, inventory: Inventory) -> Item:
                 with suppress(RejectRefusedError):
                     decision, reason, cites = _parse_tail(body[len(ref) + 1 :])
                     return Item(kind, ref, decision, reason, cites)
-    raise RejectRefusedError(f"the verdict line {line!r} names nothing in the inventory")
+    # The message reaches the log, so it counts the line and never quotes it.
+    raise RejectRefusedError(
+        f"a line of {len(line)} characters in the verdict block judges nothing in the inventory"
+    )
 
 
 def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item, ...], str]:
@@ -2618,7 +2663,7 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
         raise RejectRefusedError("the verdict block has no closing overall line")
     stated = body[-1][len("overall ") :]
     if stated not in DECISIONS:
-        raise RejectRefusedError(f"overall {stated!r} is neither concede nor keep")
+        raise RejectRefusedError("the overall line says neither concede nor keep")
     items = tuple(_parse_item(line, request.inventory) for line in body[:-1])
     keep = stated == DECISION_KEEP or any(i.decision == DECISION_KEEP for i in items)
     return items, DECISION_KEEP if keep else DECISION_CONCEDE
@@ -2647,7 +2692,7 @@ def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str, 
     if not reason:
         raise RejectRefusedError("the decision block gives no reason")
     if decision not in DECIDER_DECISIONS:
-        raise RejectRefusedError(f"decision {decision!r} is neither remove nor complete")
+        raise RejectRefusedError("the decision line says neither remove nor complete")
     if decision == DECISION_REMOVE:
         if len(body) != 2:
             raise RejectRefusedError("a remove decision block holds only a reason and a decision")
@@ -2687,6 +2732,42 @@ def _identified(
     if dispatch.agent_id and dispatch.agent_id != stop.agent_id:
         return None
     return request
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of ``text`` with neither blank ones nor the whitespace at their ends."""
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+def _mismatch(facts: TranscriptFacts, reply: str) -> tuple[str, str]:
+    """``(failure, detail)`` when ``reply`` is not the transcript's final message; else empty.
+
+    Blank lines and whitespace at the end of a line are no difference: the two sources join
+    the blocks of one message in their own ways. The detail never quotes either text.
+    """
+    if facts.damaged:
+        return FAILURE_DAMAGED_TRANSCRIPT, "a line of the reviewer's transcript is not JSON"
+    written = facts.last_assistant_text or ""
+    if facts.last_assistant_text is not None and _lines(written) == _lines(reply):
+        return "", ""
+    if facts.unfinished:
+        return (
+            FAILURE_UNFINISHED_TRANSCRIPT,
+            "the reviewer's transcript ends in a tool result, so its last message was not "
+            "written yet when it stopped",
+        )
+    same = next(
+        (at for at, (a, b) in enumerate(zip(written, reply, strict=False)) if a != b),
+        min(len(written), len(reply)),
+    )
+    ended = (
+        f"; the reviewer ended in a call of the tool {facts.last_call}" if facts.last_call else ""
+    )
+    return (
+        FAILURE_REPLY_MISMATCH,
+        f"the reply has {len(reply)} characters, the last message in the transcript has "
+        f"{len(written)} characters, and they differ from character {same + 1}{ended}",
+    )
 
 
 def _record_failure(store: RejectStore, request: RejectRequest, reason: str, *, now: float) -> None:
@@ -2738,14 +2819,30 @@ def record_review_stop(
     """
     request = _identified(store, stop, facts)
     if request is None:
+        _LOG.warning(
+            "branch-reject reviewer stop ignored: no request in %s is the one this agent was "
+            "dispatched with",
+            store.root,
+        )
         return STOP_IGNORED
+
+    def ignored(failure: str, detail: str) -> str:
+        """Record why there is no verdict, and name it in the log."""
+        _record_failure(store, request, failure, now=now)
+        _LOG.warning(
+            "branch-reject reviewer stop ignored for request %s: %s (%s)",
+            request.nonce[:12],
+            failure,
+            detail,
+        )
+        return STOP_IGNORED
+
     first = store.mark_stop(request.nonce)
     if not first or stop.stop_hook_active:
         return _withdraw(store, request, now=now)
-    if facts.damaged or facts.last_assistant_text != stop.reply:
-        reason = FAILURE_DAMAGED_TRANSCRIPT if facts.damaged else FAILURE_REPLY_MISMATCH
-        _record_failure(store, request, reason, now=now)
-        return STOP_IGNORED
+    failure, detail = _mismatch(facts, stop.reply)
+    if failure:
+        return ignored(failure, detail)
     reason = ""
     work = ""
     try:
@@ -2754,15 +2851,13 @@ def record_review_stop(
             overall, reason, work = parse_decision_reply(stop.reply, request)
         else:
             items, overall = parse_verdict_reply(stop.reply, request)
-    except RejectRefusedError:
-        _record_failure(store, request, FAILURE_UNPARSEABLE_REPLY, now=now)
-        return STOP_IGNORED
+    except RejectRefusedError as exc:
+        return ignored(FAILURE_UNPARSEABLE_REPLY, str(exc))
     if work:
         try:
             resolve_citation(work, lookups)
-        except RejectRefusedError:
-            _record_failure(store, request, FAILURE_UNCITED_COMPLETE, now=now)
-            return STOP_IGNORED
+        except RejectRefusedError as exc:
+            return ignored(FAILURE_UNCITED_COMPLETE, str(exc))
     verdict = Verdict(
         verdict_id=request.nonce,
         nonce=request.nonce,
@@ -3932,6 +4027,19 @@ def _usability(
     return problems_of
 
 
+def _last_failure(store: RejectStore, tip: str, *, remote: str) -> str:
+    """How the last review of ``tip`` that gave no verdict ended; empty when none did."""
+    failures = [record for record in store.failures() if record.tip == tip]
+    for record in sorted(failures, key=lambda each: each.recorded_at, reverse=True):
+        request = store.read_request(record.nonce)
+        if request is not None and request.remote == remote:
+            return (
+                f"; review {record.nonce[:12]} of it ended with none on "
+                f"{_utc(record.recorded_at)}: {record.reason}"
+            )
+    return ""
+
+
 def _way_on(
     route: RejectRoute,
     unusable: Verdict,
@@ -4065,7 +4173,10 @@ def _agreed_verdicts(
     if epoch.refusal:
         raise RejectRefusedError(epoch.refusal)
     if not on_tip:
-        raise RejectRefusedError("no reviewer verdict is on file for this tip")
+        raise RejectRefusedError(
+            "no reviewer verdict is on file for this tip"
+            + _last_failure(route.store, tip, remote=remote)
+        )
     since = epoch.since
     problems_of = _usability(repo, route, used, default_ref)
     spent = spent_decision(route.store, decided, remote=remote, problems_of=problems_of)
