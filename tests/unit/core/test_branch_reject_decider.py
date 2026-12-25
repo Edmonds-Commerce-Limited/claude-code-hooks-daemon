@@ -305,6 +305,28 @@ class TestIssuing:
         assert issued.request.vote == VOTE_DEFEND
         assert "earlier keep 1" in issued.prompt
 
+    def test_a_recorded_keep_without_its_verdict_is_named_with_its_reasons(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        """The first request on a name was vote 3 and said vote 2 gave no answer (GitHub #823)."""
+        keep = KeepRecord(
+            verdict_id=new_id(),
+            branch="older-name",
+            tip=_tip(repo),
+            commits=(),
+            reasons=("the parser has a consumer",),
+            recorded_at=NOW - 3600,
+        )
+        store.write_keep(keep)
+
+        (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
+
+        assert issued.request.vote == VOTE_DECIDE
+        assert keep.verdict_id in issued.prompt
+        assert "older-name" in issued.prompt
+        assert "the parser has a consumer" in issued.prompt
+        assert "gave no answer" not in issued.prompt
+
     def test_a_final_complete_refuses_a_new_request_for_that_tip(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:

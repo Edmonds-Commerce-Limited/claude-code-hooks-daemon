@@ -2227,7 +2227,7 @@ class VotePlan:
     """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
 
     vote: int
-    #: The vote-2 verdict vote 3 answers; None for vote 2, or when vote 2 gave no answer.
+    #: The vote-2 verdict vote 3 answers; None for vote 2, or when none is on file.
     answers: Verdict | None = None
     #: Why vote 3 is required, or the evidence both votes are shown (open review threads).
     evidence: str = ""
@@ -2290,6 +2290,25 @@ def plan_vote(
     return replace(plan, evidence="; ".join(each for each in (plan.evidence, *history) if each))
 
 
+def _recorded_keep_evidence(kept: Sequence[KeepRecord]) -> str:
+    """The newest keep on record for a tip whose verdict is not on file, with its reasons.
+
+    The record is found by TIP, so it can carry another branch name than the request (#823).
+    """
+    keep = max(kept, key=lambda record: (record.recorded_at, record.verdict_id))
+    named = (
+        f"vote 2 argued keep in review {keep.verdict_id} "
+        f"({_clip(keep.branch, _EARLIER_BRANCH_MAX_CHARS)} at {keep.tip[:12]}, "
+        f"{_date(keep.recorded_at)}); its verdict is no longer on file"
+    )
+    reasons = "; ".join(
+        _clip(reason, _EARLIER_REASON_MAX_CHARS) for reason in dict.fromkeys(keep.reasons)
+    )
+    if not reasons:
+        return named
+    return f"{named}, its reasons were: {_clip(reasons, EARLIER_REVIEWS_MAX_CHARS)}"
+
+
 def _next_vote(
     store: RejectStore,
     branch: str,
@@ -2344,11 +2363,11 @@ def _next_vote(
         key=lambda v: v.issued_at,
     )
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
-    kept_on_tip = any(k.tip == tip and k.recorded_at >= opened for k in store.keeps())
+    kept_on_tip = [k for k in store.keeps() if k.tip == tip and k.recorded_at >= opened]
     if keeps:
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
-        plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
+        plan = VotePlan(VOTE_DECIDE, None, _recorded_keep_evidence(kept_on_tip))
     elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=opened):
         why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
         plan = VotePlan(
@@ -3535,7 +3554,7 @@ def compose_decider_prompt(
 
     ``store`` as in :func:`compose_prompt`.
 
-    ``defence`` is the vote-2 verdict being decided; None when vote 2 gave no answer,
+    ``defence`` is the vote-2 verdict being decided; None when none is on file,
     which counts as keep (D6). ``evidence`` says why vote 3 runs. ``bases`` as in
     :func:`compose_prompt`. Deterministic and without a trailing newline, like
     :func:`compose_prompt`.
@@ -3555,7 +3574,9 @@ def compose_decider_prompt(
         listing=listing,
     )
     if defence is None:
-        vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
+        vote_two = [
+            f"Vote 2 has no verdict on file ({_quotable(evidence)}); that counts as keep."
+        ]
     else:
         vote_two = [
             "Vote 2, a defender asked to make the strongest case for keeping the work, "
