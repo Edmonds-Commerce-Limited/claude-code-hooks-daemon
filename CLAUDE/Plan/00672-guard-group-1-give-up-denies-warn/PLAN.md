@@ -1,6 +1,6 @@
 # Plan 00672: guard group 1 give up denies warn
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-23
 **Owner**: dev
 **Priority**: High
@@ -70,21 +70,21 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 
 ### Phase 1: Red tests
 
-- [ ] ⬜ **Task 1.1**: Red tests for cases 1, 2 and 3, one test file per guard. Commit them alone.
+- [x] ✅ **Task 1.1**: Red tests for cases 1, 2 and 3, one test file per guard. Commit them alone.
   - Review notes (Task 1.3, round 1) binding the fix:
     - Case 1: G is a literal, so the guard substitutes it and judges the call; no not-judged text for it. The live #1033 deny needs the project's link-index state and is not a unit red: its evidence is Task 3.1's corpus comparison plus a client re-run. `_CD_CASE` is only for an unknown value (`G=$(pwd)`).
     - The "literal still denies" inverses assert the deny is the literal's own (mention heading, protected name, no "could NOT fully judge"). They force the fix to judge literal segments independently of a raising `_evaluate`: a literal deny wins in either order.
     - Task 2.4 adds `REDIRECTED_SCRIPT_DEADLINE_SECONDS` to the secret guard module; an expired nested deadline is ALLOW plus a warning naming the redirected script, never DENY.
-- [ ] ⬜ **Task 1.2**: Red tests for cases 4 to 9. Commit them alone.
-- [ ] ⬜ **Task 1.3**: Reviewer seat reviews the red tests before any fix.
+- [x] ✅ **Task 1.2**: Red tests for cases 4 to 9. Commit them alone.
+- [x] ✅ **Task 1.3**: Reviewer seat reviews the red tests before any fix.
 
 ### Phase 2: Fixes
 
-- [ ] ⬜ **Task 2.1**: The shared not-judged warning: a case name, with the literal substituted.
-- [ ] ⬜ **Task 2.2**: Each give-up deny becomes allow plus a warning, one commit per deny site.
-- [ ] ⬜ **Task 2.3**: The case 4, 5, 6 and 8 misjudgments.
+- [x] ✅ **Task 2.1**: The shared not-judged warning: a case name, with the literal substituted.
+- [x] ✅ **Task 2.2**: Each give-up deny becomes allow plus a warning, one commit per deny site.
+- [x] ✅ **Task 2.3**: The case 4, 5, 6 and 8 misjudgments.
 - [x] ✅ **Task 2.3a**: The case 7 fix (#1073) is not needed: Plan 00665 removed the `scratch retire` command (`1b7513da3`), so its red tests are removed too. `tests/unit/daemon/test_scratch_verbs_removed.py` pins the removal.
-- [ ] ⬜ **Task 2.4**: The redirected-script scan deadline.
+- [x] ✅ **Task 2.4**: The redirected-script scan deadline.
 
 ### Phase 3: Review and land
 

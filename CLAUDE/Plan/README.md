@@ -40,7 +40,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00671: batch proof time fair share 1039](00671-batch-proof-time-fair-share-1039/PLAN.md) - In Progress, Medium (#1039 part 2 and #806's lone time-out, for v3.80.16: branch proofs become resumable, with a verdict per branch tip and a slice per run, and a plain "not merged" is found before the budget is spent; the scratch scan joins the same design; plus the holding-area test's 900 s cap, before the cut; design note to the coordinator before code)
 
-- [00672: guard group 1 give up denies warn](00672-guard-group-1-give-up-denies-warn/PLAN.md) - Not Started, High (v3.80.17's first guard group, #1073, #737, #1072, #1033, #1075: every give-up deny in the read guards becomes allow plus a not-judged warning that names its case; a literal protected path still denies; a red test per case first)
+- [00672: guard group 1 give up denies warn](00672-guard-group-1-give-up-denies-warn/PLAN.md) - In Progress, High (v3.80.17's first guard group, #1073, #737, #1072, #1033, #1075: every give-up deny in the read guards becomes allow plus a not-judged warning that names its case; a literal protected path still denies; a red test per case first)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 

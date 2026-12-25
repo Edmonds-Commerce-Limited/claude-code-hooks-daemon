@@ -1505,11 +1505,12 @@ def python_programs(command: str) -> tuple[tuple[int, int, bool], ...]:
     command could not be parsed with confidence.
     """
     scanner = _BraceViewScanner(command)
+    programs: list[_Program] = []
     try:
         scanner.scan(0, closer=None, top=True, depth=0)
         programs = scanner.exempt_programs()
-    except _ViewParseError:
-        programs = []
+    except _ViewParseError as exc:
+        logger.debug("the Python programs of a command stay unknown: %s", exc)
     return tuple((program.start, program.end, program.writes_a_file) for program in programs)
 
 
