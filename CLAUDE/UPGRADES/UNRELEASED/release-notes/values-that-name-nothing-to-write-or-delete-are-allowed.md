@@ -16,3 +16,5 @@
 **A chain of branch switches is no discard** (issue #815). `git -C a checkout main && git -C b checkout master` and `git fetch origin && git checkout --detach <full commit id>` are read as each switch alone is. A name that may mean something else by then (`HEAD~1`, a branch the fetch may bring) stays refused, and the refusal names `git switch`, which never restores a path. `git switch main && git merge --ff-only origin/main` in a detached worktree is a merge on `main`, and `detached_head_commit_guard` allows it.
 
 **`gh pr merge <n> --delete-branch=false` is no branch delete** (issue #738). It asks `gh` to keep the branch. `destructive_git` still refuses every form that deletes one, and a value it cannot read.
+
+**A `gh api` method written with a wildcard counts as unknown** (issue #837). `gh api -X DEL[E]TE …/git/ref[s]/heads/b` was not read as a branch delete, because neither word stood there in full. No method has a wildcard in its name, so nothing else is refused by this.

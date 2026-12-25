@@ -24,6 +24,13 @@ _NOT_DELETES = [
     "gh api repos/o/r/contents/$DIR --jq '.[0:9]' 2>/dev/null; echo \"it's\" | cat > /dev/null",
 ]
 
+_NOT_DELETES += [
+    "gh api -X GET repos/o/r/issues?per_page=5",
+    "gh api -XGET repos/o/r/issues --jq .[].title",
+    "gh api --method=GET repos/o/r/git/ref[s]/heads/b",
+    "gh api repos/o/r/issues -f X=* -X GET",
+]
+
 _DELETES = [
     "gh api -X DELETE repos/o/r/git/refs/heads/x",
     "gh api --method DELETE repos/o/r/git/refs/heads/x",
@@ -55,6 +62,12 @@ _DELETES = [
     'gh api --hostname github.com "$EP" -iX "$M"',
     'gh api --hostname github.com "$EP"',
     'gh api --hostname github.com repos/o/r/git/refs/heads/x -iX "$M"',
+    # A method written as a pattern: the shell fills it in from the files that stand there (#837).
+    "gh api -X DEL[E]TE repos/o/r/git/ref[s]/heads/b",
+    "gh api -iX D* repos/o/r/git/ref?/heads/b",
+    "gh api -XDEL?TE repos/o/r/git/ref[s]/heads/b",
+    "gh api --method DEL[E]TE repos/o/r/git/ref[s]/heads/b",
+    "gh api --method=DEL[E]TE repos/o/r/git/ref[s]/heads/b",
     # Triggers the earlier doubt path had.
     'gh api -X POST repos/o/r/branches/main/rename -f new_name=x; echo "it\'s"',
     'gh api -X PATCH repos/o/r/git/refs/heads/x -F force=true; echo "it\'s"',

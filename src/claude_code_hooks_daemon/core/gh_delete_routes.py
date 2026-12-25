@@ -744,6 +744,10 @@ def _api_ref_action(arguments: Sequence[str]) -> str | None:
     )
     if any(_GRAPHQL_ENDPOINT.fullmatch(endpoint) for endpoint in positional):
         return None
+    if any(_PATTERN_SIGN.search(method) for method in methods) and not all(
+        _is_plainly_not_a_ref_endpoint(endpoint) for endpoint in positional
+    ):
+        return "unknown"
     if not any(_REFS_PATH in endpoint.lower() or _unknown(endpoint) for endpoint in positional):
         return None
     if broken or any(_unknown(value) for value in [*methods, *keys]):
@@ -989,6 +993,23 @@ def _names_a_release_tag_delete(words: Sequence[str]) -> bool:
     return False
 
 
+#: The option of ``gh api`` that names the method, with a value in the same word if it has one.
+_METHOD_OPTION: Final[re.Pattern[str]] = re.compile(r"(?:-i?X|--method(?:=|$))(.*)", re.DOTALL)
+_PATTERN_SIGN: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+
+
+def _method_is_a_pattern(arguments: Sequence[str]) -> bool:
+    """Whether the method is a pattern the shell fills in from file names (GitHub #837).
+
+    No method has such a sign in its name, so quoted or not it is one nobody can read here.
+    """
+    for argument, after in zip(arguments, [*arguments[1:], ""], strict=True):
+        found = _METHOD_OPTION.fullmatch(argument)
+        if found is not None and _PATTERN_SIGN.search(found.group(1) or after):
+            return True
+    return False
+
+
 def _has_unreadable_api_call(words: Sequence[str]) -> bool:
     """Whether a ``gh api`` call holds a shell expansion, so its method or endpoint is unknown."""
     for index, word in enumerate(words):
@@ -996,7 +1017,9 @@ def _has_unreadable_api_call(words: Sequence[str]) -> bool:
             continue
         end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
         following = words[index + 1 : end]
-        if API in following and any(_unknown(argument) for argument in following):
+        if API in following and (
+            any(_unknown(argument) for argument in following) or _method_is_a_pattern(following)
+        ):
             return True
     return False
 
