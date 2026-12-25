@@ -573,6 +573,10 @@ _AWK_RUNNABLE_MARKERS: tuple[str, ...] = ("system", "|")
 _AWK_OUTPUT_REDIRECT: str = ">"
 
 
+#: A backslash in double quotes that bash keeps, with the character after it (``\|``).
+_KEPT_BACKSLASH: re.Pattern[str] = re.compile(r"\\[^$`\"\\\n!]")
+
+
 def _blank_literal(
     word: str, runnable: tuple[str, ...], at_start: bool, single_quote_is_literal: bool = False
 ) -> str:
@@ -603,7 +607,10 @@ def _blank_literal(
             any(marker in body for marker in _EXPANSION_MARKERS)
             and not (single_quote_is_literal and quote == "'")
         )
-        or (quote == '"' and any(active in body for active in _DOUBLE_QUOTE_ACTIVE))
+        or (
+            quote == '"'
+            and any(active in _KEPT_BACKSLASH.sub("", body) for active in _DOUBLE_QUOTE_ACTIVE)
+        )
         or any(marker in body for marker in runnable)
     ):
         return word
