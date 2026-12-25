@@ -1774,19 +1774,6 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 if glob is not None:
                     return glob
                 continue
-            if command.verb == _SSH and (line := _ssh_words(operand, raw)) != [(operand, raw)]:
-                for word, written in line:
-                    glob = self._operand_naming(
-                        word,
-                        roots,
-                        base,
-                        untrusted,
-                        parent=True,
-                        literal=not has_unquoted_glob(written),
-                    )
-                    if glob is not None:
-                        return glob
-                continue
             glob = self._operand_naming(
                 operand,
                 roots,
@@ -1800,6 +1787,10 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 # An escape that could not be decoded was read as any text at all.
                 dotted=_ANSI_C_OPEN in raw,
             )
+            if glob is not None and command.verb == _SSH:
+                line = _ssh_words(operand, raw)
+                if line != [(operand, raw)]:
+                    glob = self._ssh_line_naming(line, roots, base, untrusted)
             if glob is not None:
                 return glob
         # A verb the scan knows, run by a command this handler does not: the
@@ -1808,6 +1799,28 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         for position, word in enumerate(command.words[1:], start=1):
             if command.verb != _GIT and unquote(word) in SCAN_JUDGED_VERBS:
                 return self._rescanned(text_from(command.words, position), where)
+        return None
+
+    def _ssh_line_naming(
+        self,
+        line: Sequence[tuple[str, str]],
+        roots: Sequence[str],
+        base: str,
+        untrusted: bool,
+    ) -> str | None:
+        """The glob a word of a line given to ``ssh`` names, asked only of a line that as one
+        word names one: so no word is judged more strictly than the line (GitHub #736)."""
+        for word, written in line:
+            glob = self._operand_naming(
+                word,
+                roots,
+                base,
+                untrusted,
+                parent=True,
+                literal=not has_unquoted_glob(written),
+            )
+            if glob is not None:
+                return glob
         return None
 
     def _git_init_naming(

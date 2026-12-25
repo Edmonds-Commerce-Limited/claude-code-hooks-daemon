@@ -49,6 +49,24 @@ def test_a_pattern_in_quotes_of_its_own_names_nothing(inside: Path, command: str
 @pytest.mark.parametrize(
     "command",
     [
+        "ssh h 'rm kit/record.toml'",
+        "ssh h 'rm kit/*'",
+        "ssh h \"grep 'x*' log; rm kit/record.toml\"",
+        "ssh h \"rm 'kit/record.toml' '*'\"",
+    ],
+)
+def test_no_word_is_judged_more_strictly_than_the_line(tmp_path: Path, command: str) -> None:
+    (tmp_path / "kit").mkdir()
+    (tmp_path / "kit" / "record.toml").write_text("x\n")
+    guard = WriteProtectedPathsHandler(project_root=tmp_path)
+    apply_handler_options(guard, {"paths": ["kit/record.toml"]})
+    event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+    assert not guard.matches(event)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "ssh h 'rm *'",
         "ssh h 'ls x-r*'",
         "ssh h 'grep \"[0-9]\" f; rm x-r*/a'",
