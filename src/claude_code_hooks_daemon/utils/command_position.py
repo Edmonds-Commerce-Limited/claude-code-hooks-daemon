@@ -105,6 +105,12 @@ _INDIRECT_EXPANSION: str = "${!"
 
 _GH_PROSE_FLAGS: frozenset[str] = frozenset({"--title", "--body", "--notes", "-t", "-b", "-n"})
 
+#: `gh api` sends the same prose as fields (`-f body=...`); a value `@file` names a file.
+_GH_API: str = "api"
+_GH_API_FIELD_FLAGS: frozenset[str] = frozenset({"-f", "-F", "--field", "--raw-field"})
+_GH_API_PROSE_FIELDS: frozenset[str] = frozenset({"title", "body"})
+_GH_API_FILE_VALUE: str = "@"
+
 #: The daemon's own CLI, and the option whose value every subcommand taking it
 #: records as one line of prose and never runs (`branch-park`, `branch-keep`,
 #: `scratch keep`, `cron-pause`, `branch-reject extend`; GitHub #546).
@@ -999,7 +1005,8 @@ def _narrow(
     """``segment`` with the text it cannot run blanked; ``expanded`` names the
     variables the whole command expands (:func:`_assigns_expanded_variable`)."""
     if _runs_gh(segment):
-        return _narrow_gh_prose(segment)
+        # `gh api` prints the text it sent back, so where its output may run, the text may.
+        return _narrow_gh_prose(segment, api_fields=not (may_run_output or keep_text))
     head = _head(segment)
     if head is None:
         return segment
@@ -1201,22 +1208,52 @@ def _runs_gh(segment: str) -> bool:
     return False
 
 
-def _publishes_prose(resolved: list[str | None]) -> bool:
-    """Whether the words, `gh` behind any wrapper or assignment, are `gh pr|issue|release ...`."""
+def _gh_subcommand(resolved: list[str | None]) -> str | None:
+    """The subcommand of the `gh` in the words, behind any wrapper or assignment, or None."""
     names = [(value or "").rsplit("/", 1)[-1] for value in resolved]
     if _GH not in names:
-        return False
+        return None
     arguments = resolved[names.index(_GH) + 1 :]
-    subcommand = next(
+    return next(
         (value for value in arguments if value is not None and not value.startswith("-")), None
     )
-    return subcommand in _GH_PROSE_SUBCOMMANDS
 
 
-def _narrow_gh_prose(segment: str) -> str:
-    """Blank the title/body/notes values of `gh pr|issue|release ...`."""
+def _publishes_prose(resolved: list[str | None]) -> bool:
+    """Whether the words, `gh` behind any wrapper or assignment, are `gh pr|issue|release ...`."""
+    return _gh_subcommand(resolved) in _GH_PROSE_SUBCOMMANDS
+
+
+def _blank_api_fields(
+    segment: str, spans: list[tuple[int, int]], resolved: list[str | None]
+) -> str:
+    """``segment`` with the literal value of each title/body field of `gh api` blanked."""
+    replacements: list[tuple[int, int, str]] = []
+    for index, value in enumerate(resolved):
+        if value is None:
+            continue
+        flag, equals, field = value.partition("=")
+        lead = f"{flag}=" if equals and flag.startswith("--") else ""
+        if not (lead and flag in _GH_API_FIELD_FLAGS):
+            if index == 0 or resolved[index - 1] not in _GH_API_FIELD_FLAGS:
+                continue
+            lead, field = "", value
+        name, _, sent = field.partition("=")
+        if name in _GH_API_PROSE_FIELDS and not sent.startswith(_GH_API_FILE_VALUE):
+            start, end = spans[index]
+            replacements.append((start, end, f"{lead}{name}={_DATA_PLACEHOLDER}"))
+    for start, end, text in reversed(replacements):
+        segment = segment[:start] + text + segment[end:]
+    return segment
+
+
+def _narrow_gh_prose(segment: str, *, api_fields: bool) -> str:
+    """Blank the title/body/notes values of `gh pr|issue|release ...`, and with
+    ``api_fields`` the title/body fields of `gh api`."""
     spans = shell_word_spans(segment)
     resolved = [resolve_shell_word(segment[start:end]) for start, end in spans]
+    if api_fields and _gh_subcommand(resolved) == _GH_API:
+        return _blank_api_fields(segment, spans, resolved)
     if not _publishes_prose(resolved):
         return segment
     return _blank_flag_values(segment, spans, resolved, _GH_PROSE_FLAGS)
