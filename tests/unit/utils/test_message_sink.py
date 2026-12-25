@@ -269,6 +269,15 @@ class TestOnlyPostsLiteralText:
             "echo 'x' | nice teamchat reply an-id\n",
             "cat <<'EOF' | teamchat say --to a\nx\nEOF",
             'cat <<"END" | timeout 12 teamchat reply an-id\nx\nEND\n',
+            # The text as an argument, and the receipt cut to a width.
+            "teamchat say --to a 'some text'",
+            'timeout 12 teamchat say --to a "some text"',
+            "teamchat say --to a 'some text' | cut -c 1-110",
+            "teamchat reply 'an-id' --team t <<'EOF' | cut -c 1-110\nx\nEOF",
+            "timeout 12 teamchat reply 'an-id' <<'EOF' 2>&1 | cut -c 1-110\nx\nEOF",
+            "printf 'x' | teamchat say --to a | cut -c -90",
+            # What `cat` prints is one more word of the text.
+            "printf '%s' 'x' \"$(cat notes.txt)\" | teamchat say --to a",
         ],
     )
     def test_a_literal_post(self, command: str) -> None:
@@ -295,6 +304,21 @@ class TestOnlyPostsLiteralText:
             "cat <<'EOF' | teamchat say; ls\nx\nEOF",
             "cat <<'EOF' | teamchat say\nx",
             "cat f <<'EOF' | teamchat say\nx\nEOF",
+            "teamchat say 'x'\nls -la",
+            "teamchat say 'x'; ls",
+            "teamchat say 'x' & ls",
+            "teamchat say 'x' | cut -c 1-9; ls",
+            "teamchat say 'x' | cut -c 1-9 | bash",
+            "teamchat say 'x' | cut -c 1-9 > out",
+            "teamchat say 'x' | bash",
+            'teamchat say "$(ls)"',
+            "teamchat say <<'EOF' | cut -c 1-9; ls\nx\nEOF",
+            "printf '%s' \"$(cat notes.txt; ls)\" | teamchat say",
+            "printf '%s' \"$(cat $X)\" | teamchat say",
+            "printf '%s' \"$(bash notes.txt)\" | teamchat say",
+            "printf '%s' $(cat notes.txt) | bash",
+            "env teamchat say 'x'",
+            "./teamchat say 'x'",
         ],
     )
     def test_anything_else(self, command: str) -> None:

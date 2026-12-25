@@ -135,6 +135,10 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
 )
 from claude_code_hooks_daemon.utils.github_issue_validity import GhRunner, make_gh_runner
+from claude_code_hooks_daemon.utils.message_sink import (
+    only_gives_a_reason,
+    only_posts_literal_text,
+)
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE, is_regenerable
@@ -4157,6 +4161,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         """Check if this is a destructive git command."""
         command = get_bash_command(hook_input)
         if not command:
+            return False
+        # The whole command posts or records text: nothing in it runs (GitHub #830).
+        if only_posts_literal_text(command) or only_gives_a_reason(command):
             return False
         # A `gh` route deletes a remote branch with no `git` in the command at all.
         if names_a_gh_delete(command, self._payload_cwd(hook_input)):
