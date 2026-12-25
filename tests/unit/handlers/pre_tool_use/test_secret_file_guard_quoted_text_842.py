@@ -10,13 +10,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.indexed_project import index_project
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    _SUFFIX,
     _bash,
     _write,
     project,
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
+from claude_code_hooks_daemon.utils import link_index
 
 _ = project
 
@@ -79,3 +85,23 @@ def test_a_glob_bash_expands_is_refused(project: Path, name: str) -> None:
 @pytest.mark.parametrize("command", CLOSE_SPELLINGS)
 def test_a_star_inside_a_close_spelling_is_refused(project: Path, command: str) -> None:
     assert _bash(project, command) == Decision.DENY
+
+
+@pytest.mark.parametrize("by_link", [False, True], ids=["by-name", "by-link"])
+@pytest.mark.parametrize("command", ["cat .*t", "cat .*\\t"])
+def test_a_spelling_that_says_too_little_is_judged_by_the_file_it_reaches(
+    project: Path, command: str, by_link: bool
+) -> None:
+    """Such a glob is not compared with the protected names, so the files must answer."""
+    if by_link:
+        (project / ".lnkt").symlink_to(project / "real" / f"x{_SUFFIX}")
+    else:
+        (project / f".k{_SUFFIX}").write_bytes(b"DUMMY\n")
+    index_project(project, SecretFileGuardHandler()._patterns())
+    link_index.reset_link_indexes()
+    assert _bash(project, command) == Decision.DENY
+
+
+@pytest.mark.parametrize("command", ["cat .*t", "cat .*\\t"])
+def test_the_same_spelling_that_reaches_nothing_is_allowed(project: Path, command: str) -> None:
+    assert _bash(project, command) == Decision.ALLOW

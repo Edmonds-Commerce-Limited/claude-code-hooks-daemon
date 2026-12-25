@@ -1693,6 +1693,10 @@ def _globs_can_intersect_read(a: str, b: str) -> bool:
     return prev[len_b]
 
 
+#: A backslash and its character (``\\n``): text of a program, never a letter of a file name.
+_ESCAPED_LETTER: Final = re.compile(r"\\.")
+
+
 def _glob_intersection_mention(
     expansions: list[str], stem_pairs: list[tuple[str, str]]
 ) -> str | None:
@@ -1767,22 +1771,18 @@ def _glob_intersection_mention(
     return None
 
 
-def _shares_text_around_its_star(token_basename: str, pattern: str) -> bool:
-    """Whether a token with a ``*`` inside shares more than one character with ``pattern``.
+def _names_text_around_its_star(token_basename: str) -> bool:
+    """Whether a token with a ``*`` inside has a piece of more than one character beside it.
 
     ``.*\\n`` meets ``.name*`` on its dot alone: the pattern's open end takes the rest,
-    whatever it says (GitHub #842). A bare ``.*`` is below the same floor. A protected file such
-    a glob does reach is found by the index of files, not by comparing spellings.
+    whatever it says (GitHub #842). A bare ``.*`` is below the same floor, and ``.*rest`` is
+    not, since it names the end of a file. A protected file that ``.*\\n`` does reach is found
+    by the index of files, not by comparing spellings.
     """
     if "*" not in token_basename or "?" in token_basename or "[" in token_basename:
         return True
-    pattern_text = _token_literal_residue(pattern)
-    pieces = token_basename.split("*")
-    return any(
-        piece[at : at + _MIN_GLOB_OVERLAP_CHARS] in pattern_text
-        for piece in pieces
-        for at in range(len(piece) - _MIN_GLOB_OVERLAP_CHARS + 1)
-    )
+    pieces = _ESCAPED_LETTER.sub("", token_basename).split("*")
+    return any(len(piece) >= _MIN_GLOB_OVERLAP_CHARS for piece in pieces)
 
 
 def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
@@ -1840,7 +1840,7 @@ def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
     token_leading = _has_leading_wildcard(token_basename)
     token_trailing = _has_trailing_wildcard(token_basename)
     if not (token_leading or token_trailing):
-        return _shares_text_around_its_star(token_basename, pattern)
+        return _names_text_around_its_star(token_basename)
     if token_leading and token_trailing:
         return False  # both-edges token vs any edge-open pattern: always intersects.
     return token_leading == pattern_leading
