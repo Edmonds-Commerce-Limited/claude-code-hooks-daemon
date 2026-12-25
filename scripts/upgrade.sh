@@ -2273,5 +2273,35 @@ printf 'config_diff_summary=%s\n' "$_metadata_config_summary"
 printf 'handler_changes=%s\n' "$_metadata_handler_changes"
 printf 'UPGRADE_METADATA>>>\n'
 
+# The version the running daemon serves (GitHub #870): the last thing printed, so a
+# reader of only the end of the output knows whether the upgrade is live. `status`
+# compares what the daemon has loaded with what is installed.
+if [ -n "$_metadata_python_path" ]; then
+    _running_status=""
+    if ! _running_status="$("$_metadata_python_path" -m claude_code_hooks_daemon.daemon.cli \
+        --project-root "$PROJECT_ROOT" status 2>&1)"; then
+        : # Not running, or not healthy: the text below says which.
+    fi
+    _running_warning=""
+    _running_version=""
+    while IFS= read -r _running_line; do
+        case "$_running_line" in
+            "WARNING: the running daemon has loaded version"* | "WARNING: the version the running daemon"*)
+                _running_warning="${_running_line#WARNING: }"
+                ;;
+            "Version: v"*) _running_version="${_running_line#Version: }" ;;
+        esac
+    done <<< "$_running_status"
+    if [ -n "$_running_warning" ]; then
+        _warn "The upgrade is installed but not live: $_running_warning"
+    elif [ -n "$_running_version" ]; then
+        _ok "The running daemon serves $_running_version."
+    elif [[ "$_running_status" == *"Daemon: RUNNING"* ]]; then
+        _info "The installed release does not say which version the running daemon serves. To be sure: $DAEMON_DIR/bin/hooks-daemon restart"
+    else
+        _warn "The daemon is not running, so $TARGET_DISPLAY is not serving yet. Start it: $DAEMON_DIR/bin/hooks-daemon restart"
+    fi
+fi
+
 # 0, or 4 when Layer 2's relay binary step failed (GitHub #977).
 exit "$_LAYER1_FINAL_EXIT"
