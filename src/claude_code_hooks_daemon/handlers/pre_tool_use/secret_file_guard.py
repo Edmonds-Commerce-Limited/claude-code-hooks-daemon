@@ -122,6 +122,7 @@ from claude_code_hooks_daemon.utils.script_own_directory import (
     is_makefile_path,
     place_own_directory,
 )
+from claude_code_hooks_daemon.utils.search_exclusions import without_search_exclusions
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
@@ -2381,6 +2382,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         deadline = deadline_within(
             REDIRECTED_SCRIPT_DEADLINE_SECONDS if stdin_depth else sfm.SCAN_DEADLINE_SECONDS
         )
+        # GitHub #842: what a search leaves out is no mention. The search itself is
+        # judged on the command as written, where a masked value would narrow it.
+        as_written = command
+        command = without_search_exclusions(command)
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
@@ -2427,7 +2432,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 command, patterns, deadline=deadline, cwd=cwd, words=shared_words
             )
             if one_liner_mention is None:
-                reached = self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+                reached = self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
                 if reached is not None and reached[2] != _ADVISORY_ROUTE:
                     return reached
                 return interpreted or reached
@@ -2460,18 +2465,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not opens_a_view and sfm.is_exempt_invocation(
             command, self._consumers(), patterns, deadline=deadline, cwd=cwd
         ):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         if not opens_a_view and sfm.is_encrypted_target_invocation(
             command, patterns, cwd=cwd, is_encrypted=self._is_encrypted, deadline=deadline
         ):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         # Plan 00466 niggle (gd5_fp): a grep-family search PATTERN that
         # happens to spell a protected name is not a read of that file
         # -- only a FILE-TARGET argument is (see the function's own
         # docstring for the position-based distinction and every shape
         # this must NOT unlock).
         if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline, cwd=cwd):
-            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         return (mention[0], mention[1], "bash")
 
     def _interpreted_input_mention(
