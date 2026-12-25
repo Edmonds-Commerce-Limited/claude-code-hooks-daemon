@@ -49,6 +49,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +394,11 @@ _retry_after: dict[str, float] = {}
 
 
 def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
-    """The verified scan of ``root``'s index; None while there is none (a build is started)."""
+    """The verified scan of ``root``'s index; None while there is none (a build is started).
+
+    One hook request verifies an index once: every operand of every guard asks, and each
+    verification reads the whole project (GitHub #1067). "None yet" is asked anew.
+    """
     key = os.path.normpath(root)
     with _lock:
         held = _indexes.get(key)
@@ -402,6 +407,12 @@ def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
     if held is None:
         _start_build(key)
         return None
+    return _verified_scan(held, key)
+
+
+@request_memoised()
+def _verified_scan(held: LinkIndex, key: str) -> Bounded[LinkScanResult]:
+    """``held`` checked against the filesystem; one that cannot recover is built again."""
     result = held.verify()
     if not result.complete and result.reason in (_OVERFLOWED, _STALE, _DEADLINE, _CORRUPT):
         if result.reason in (_STALE, _CORRUPT):
