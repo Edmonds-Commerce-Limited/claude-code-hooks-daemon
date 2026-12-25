@@ -27,8 +27,11 @@ enforcing -- while writing raises, so the CLI can say a pause was not recorded.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -166,6 +169,19 @@ def _unexpired(pauses: list[CronPause], now: float) -> list[CronPause]:
     return [pause for pause in pauses if pause.is_live(session_id=pause.session_id, now=now)]
 
 
+@contextmanager
+def _store_lock(path: Path) -> Iterator[None]:
+    """Hold the store from its read to its write, so no other writer's change is lost.
+
+    The atomic replace prevents a torn file, not a lost update (GitHub #1070). The lock is
+    held for one read and one write, so a second command waits for it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f"{path.name}.lock").open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def record_pause(path: Path, pause: CronPause, *, now: float) -> None:
     """Add ``pause``, replacing any earlier pause of the same job in the same session.
 
@@ -175,13 +191,14 @@ def record_pause(path: Path, pause: CronPause, *, now: float) -> None:
     Raises:
         OSError: The pause was not recorded.
     """
-    kept = [
-        existing
-        for existing in _unexpired(read_pauses(path), now)
-        if (existing.session_id, existing.job_id) != (pause.session_id, pause.job_id)
-    ]
-    kept.append(pause)
-    _write_pauses(path, kept)
+    with _store_lock(path):
+        kept = [
+            existing
+            for existing in _unexpired(read_pauses(path), now)
+            if (existing.session_id, existing.job_id) != (pause.session_id, pause.job_id)
+        ]
+        kept.append(pause)
+        _write_pauses(path, kept)
 
 
 def remove_pause(path: Path, *, job_id: str, session_id: str, now: float) -> CronPause | None:
@@ -190,14 +207,16 @@ def remove_pause(path: Path, *, job_id: str, session_id: str, now: float) -> Cro
     Raises:
         OSError: A live pause existed but the file could not be rewritten.
     """
-    pauses = _unexpired(read_pauses(path), now)
-    removed = next(
-        (p for p in pauses if p.job_id == job_id and p.is_live(session_id=session_id, now=now)),
-        None,
-    )
-    if removed is None:
+    if not path.exists():
         return None
-    _write_pauses(path, [pause for pause in pauses if pause is not removed])
+    with _store_lock(path):
+        pauses = _unexpired(read_pauses(path), now)
+        removed = next(
+            (p for p in pauses if p.job_id == job_id and p.is_live(session_id=session_id, now=now)),
+            None,
+        )
+        if removed is not None:
+            _write_pauses(path, [pause for pause in pauses if pause is not removed])
     return removed
 
 
