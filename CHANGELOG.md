@@ -7,6 +7,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.84.0] - 2026-12-25
+
+_Minor release: the commit checks reach commits in linked worktrees, plumbing commits and amended ones (#1088, #1087, #1089). The guards refuse much less ordinary work, and many refusals now name the way on. Upgrades and the installer say what failed (#1175). An agreed branch removal no longer waits for a window (#1045)._
+
+### Added
+
+- `hooks-daemon branch-reject fold` appends the waiting branch removal records to the tracked ledger (#1054).
+
+- A new session says in advance when the next direct push to the default branch will be refused (#993).
+
+- An install or upgrade names each daemon-owned document that an earlier deploy left in `CLAUDE/core/` (#892).
+
+### Changed
+
+- The default of `branches.reject.refuse_after` is no limit, where it was 10. A branch removal the vote agreed on goes ahead at once; set the key to 10 to keep the old pacing (#1045).
+
+- The commit checks also judge a commit in a linked worktree (#1088), one made with `git write-tree` and `git commit-tree` (#1087), and the whole of an amended commit (#1089).
+
+- The scan for blocked terms reads a commit message file after a move into another folder, on standard input, and behind a joined `-F` (#1176). It says so when a commit records a Git LFS pointer, whose content it cannot read (#1086).
+
+- Every guard reads the options of a shell alike, so a command behind `bash -euo pipefail -c` is judged like one behind `bash -c` (#1090).
+
+- `lint_on_edit` refuses an `Edit` only for the `shellcheck` and `ruff` findings it brings in (#1095), refuses no script for a finding of the level `info` or `style` (#1081), and shows findings in the scratch folder as a note (#1080).
+
+- A script or program that is handed a folder with a quarantined file runs with a warning instead of a refusal (#1082). A script behind `uv run`, `npx`, `awk -f` and the like now draws the same warning (#935), and so does one after a `cd` that only the running shell can place (#990).
+
+- `worktree-reap` removes a finished detached worktree at a clean merge of merged work (#887) or at an empty commit, and the whole form removes any finished worktree with only empty commits above its merged work (#1174).
+
+- `branch-sweep --clean --remote` and `delete-branch --remote-only` keep the head branch of an open pull request when only a release line holds its commits (#966).
+
+- At the full branch cap, a branch that joins a stack within `branches.wip.stack_max_depth` may be made (#1169).
+
+- `restart` fails when the daemon that answers was already running before it, and when the new one exits at once (#954).
+
+- An upgrade stops before it changes anything when it cannot read the project's config, name the installed commit or write its snapshot (#1175). It refuses a checkout of the daemon's own repository before it moves it (#1098).
+
+- `mkplan.bash` and `mkroutine.bash` check that they work in the project's own repository, and stop before they write anything when they cannot confirm that (#1148).
+
+- A `/release` message with a hedge, a hold or a condition above the command, or with the command quoted in a nested code block, approves nothing (#1179).
+
+### Fixed
+
+- A failed `git` call in the hook and upgrade scripts is reported with git's own message, and not taken for an answer. The installer prints the reason when one of its checks fails, where it could stop without a word (#1175).
+
+- In a project path with a space, an upgrade sets the hook permissions, copies the slash commands, and takes the hook scripts into its snapshot. These were the known issues of v3.83.1 (#1175).
+
+- An upgrade, a repair and a rollback replace each hook script whole, so a tool call in that moment no longer runs half a script (#1049). The last line of `upgrade.sh` names the version that runs (#870).
+
+- `provision.sh` syncs a clone that is too old to repair itself (#834) and keeps the files of its reading list (#827). A daemon older than the project's expected version leaves the `CLAUDE.md` block alone (#864), and the session start says when only a restart is missing (#1173).
+
+- The skill's scripts name the main checkout when they run in a linked worktree (#953) and work in the daemon's own repository (#1097). Backups of replaced skills stay out of git (#891). A version range may start with `v` (#873).
+
+- A `git diff` of the daemon leaves no `.git/index.lock` behind (#1100). Daemons on two hosts no longer act on each other's usage reading (#1166). Payload captures and the debug log no longer hold the fields the daemon adds itself (#986).
+
+- The secret guard no longer takes these for a file pattern: a pattern in a script written with a here-document beside an `exec`, and text printed into a note beside `ls`, `git status` and the like (#842); text that is only shown or posted (#740, #745); a star in a note that Python writes and a regular expression in a Python program (#1107); a search pattern with a space (#1165); a quoted pattern handed to a script or to Ansible (#1164); more awk conditions beside a script (#1125).
+
+- The secret guard judges `grep -rl x src | xargs …` by `src` (#1167) and a star after a first `cd` in the new folder (#1170), and shows both ends of a long matched word (#1047).
+
+- The secret guard reads nested substitutions to the end, so a command behind them is judged (#1172). A quote in a shell comment no longer changes how it reads the lines after it (#842).
+
+- `write_protected_paths` allows a value such as `'ext-dom:*'` (#829), `--cov=src` (#720), a quoted pattern in an `ssh` command line (#736), `git init` in the project's root (#1101), a message that quotes a refused command (#1109) and git listings with a pattern (#819). It no longer misses what stands behind an apostrophe in a comment or a here-document (#984, #982), or behind a `#` that bash reads as text (#1171).
+
+- `destructive_git` allows a chain of branch switches (#815), `gh pr merge --delete-branch=false` (#738), a `gh api` read with its address in a variable (#851), and a message or reason that quotes a refused git command (#830). It takes a `gh api` method written with a wildcard as unknown (#837).
+
+- The quarantine guard allows a `git grep` that leaves the quarantined files out, in every shape, and judges one with an exclusion and a redirect (#840). A command inside `bash -c` gets the verdict it gets on its own (#1090). `flaggable_content_channel_guard` no longer refuses a `git grep` for its quoted pattern (#1055).
+
+- `bash_safe_mode` and `verification_result_gate` no longer count a listing of tags as a write.
+
+- `branch_creation_guard` reads a variable the command sets itself (#1078), and says when no cap applies because the branch is made in another repository (#1112).
+
+- A branch whose vote request was lost can be voted on again (#1048). The votes and removals name who decided (#847), which earlier keep counts (#823), and that the local copy goes first (#980).
+
+- A refused or kept branch or worktree names what holds it: the setting (#1053, #808), the remote that was asked (#955), the worktree and the way on (#1056), and the scratch entries (#1061). `delete-branch` names each verdict as it falls (#818), and the help says what keeps a worktree (#1096).
+
+- A parked branch stays in the parked pool when the sweep runs out of time (#824). A sub-agent is no longer told to delete the worktree it runs in (#1021). The hint about a missing ssh agent fits commands too (#863).
+
+- With a git older than 2.31, `mkplan.bash` locks plan numbers across worktrees (#992). A plan's report may state a derived duration (#939).
+
+- Three refusals name the condition that was missed and what to run instead (#1069, #1071, #1079). A play that was not checked names the missing vault key file (#1068).
+
 ## [3.83.1] - 2026-12-25
 
 _Patch release: an upgrade could delete a folder outside the daemon when the project path contains a space, a tab, a line break or a glob character (#1177). Every release since February 2026 has this fault. If your path has such a character, upgrade straight to this release or a later one._
