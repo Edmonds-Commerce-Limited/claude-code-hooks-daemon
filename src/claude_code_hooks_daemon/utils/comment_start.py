@@ -10,7 +10,11 @@ from __future__ import annotations
 
 from typing import Final
 
-from claude_code_hooks_daemon.utils.heredoc_operators import COMMENT_PRECEDERS
+from claude_code_hooks_daemon.utils.heredoc_operators import (
+    COMMENT_PRECEDERS,
+    scan_heredocs,
+    substitution_end,
+)
 
 _NONE: Final[frozenset[int]] = frozenset()
 _EXPANSION: Final = "${"
@@ -18,12 +22,76 @@ _TEST: Final = "[["
 _ARITHMETIC: Final = "(("
 #: The signs before the ``(`` of a pattern group.
 _PATTERN_SIGNS: Final = "@?*+!"
+#: The signs that are plain characters in the body of an unquoted here-document.
+_BODY_TEXT: Final = str.maketrans("'\"#", "xxx")
+
+
+def with_plain_bodies(text: str) -> str:
+    """``text``, as long as before, with a letter for each quote and ``#`` in an unquoted body.
+
+    Bash reads such a body for expansions only: ``it's`` in it opens no quote (GitHub #982).
+    """
+    if "<<" not in text:
+        return text
+    parts: list[str] = []
+    copied = 0
+    for heredoc in scan_heredocs(text).heredocs:
+        if heredoc.operator.quoted or heredoc.body_start < copied:
+            continue
+        parts.append(text[copied : heredoc.body_start])
+        parts.append(text[heredoc.body_start : heredoc.closer_start].translate(_BODY_TEXT))
+        copied = heredoc.closer_start
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def with_body_quotes_closed(text: str) -> str:
+    """``text`` with each quote that an unquoted here-document's body leaves open closed there.
+
+    The quote is closed on a line of its own before the end word, so it hides what follows it
+    in the body, which a shell fed that body would not run either, and nothing after the body.
+    """
+    if "<<" not in text:
+        return text
+    parts: list[str] = []
+    copied = 0
+    for heredoc in scan_heredocs(text).heredocs:
+        if heredoc.operator.quoted or not heredoc.terminated or heredoc.body_start < copied:
+            continue
+        sign = _open_quote(text, heredoc.body_start, heredoc.closer_start)
+        if sign:
+            parts.extend((text[copied : heredoc.closer_start], sign, "\n"))
+            copied = heredoc.closer_start
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _open_quote(text: str, start: int, end: int) -> str:
+    """The quote sign still open at ``end`` when ``start`` to ``end`` is read as shell text."""
+    sign = ""
+    index = start
+    while index < end:
+        char = text[index]
+        if char == "\\" and sign != "'":
+            index += 2
+            continue
+        if sign != "'" and text.startswith("$(", index):
+            closed = substitution_end(text, index + 1)
+            if closed is None:
+                break
+            index = closed
+            continue
+        if char in "'\"" and sign in ("", char):
+            sign = "" if sign else char
+        index += 1
+    return sign
 
 
 def hashes_that_are_text(text: str) -> frozenset[int]:
     """Offsets of each ``#`` that stands inside a construct in which it starts no comment."""
     if "#" not in text or not any(opener in text for opener in (_EXPANSION, _TEST, "(")):
         return _NONE
+    text = with_plain_bodies(text)
     found: set[int] = set()
     length = len(text)
     index = escaped = 0
@@ -87,8 +155,36 @@ def _end(text: str, start: int, kind: str, *, in_double: bool) -> int | None:
             if depth == 0:
                 return index + 1
         return None
-    closed = text.find("]]" if kind == _TEST else "))", start + 2, line_end)
+    if kind == _TEST:
+        return _test_end(text, start + 2, line_end)
+    closed = text.find("))", start + 2, line_end)
     return None if closed < 0 else closed + 2
+
+
+def _test_end(text: str, start: int, line_end: int) -> int | None:
+    """Offset past the ``]]`` that ends a test: a word of its own, outside quotes.
+
+    With none of that kind the last ``]]`` on the line is taken, so that more is read.
+    """
+    index = start
+    escaped = 0
+    while index < line_end:
+        char = text[index]
+        if char == "\\":
+            index = escaped = index + 2
+            continue
+        if char in "'\"":
+            closed = text.find(char, index + 1, line_end)
+            while char == '"' and closed > 0 and text[closed - 1] == "\\":
+                closed = text.find(char, closed + 1, line_end)
+            if closed < 0:
+                break
+            index = closed
+        elif text.startswith("]]", index) and index != escaped and text[index - 1].isspace():
+            return index + 2
+        index += 1
+    last = text.rfind("]]", start, line_end)
+    return None if last < 0 else last + 2
 
 
 def _expansion_end(text: str, start: int, *, in_double: bool) -> int | None:

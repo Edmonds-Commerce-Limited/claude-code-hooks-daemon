@@ -30,7 +30,11 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
     strip_reserved_word_prefix,
 )
-from claude_code_hooks_daemon.utils.comment_start import hashes_that_are_text
+from claude_code_hooks_daemon.utils.comment_start import (
+    hashes_that_are_text,
+    with_body_quotes_closed,
+    with_plain_bodies,
+)
 from claude_code_hooks_daemon.utils.heredoc_operators import COMMENT_PRECEDERS, substitution_end
 from claude_code_hooks_daemon.utils.shell_expansion import (
     TooManyToEnumerateError,
@@ -387,7 +391,7 @@ def simple_commands(
         is not returned. A quoted-delimiter heredoc body fed to a data sink is
         data, not commands; one fed to a shell is read as commands.
     """
-    text = strip_quoted_heredoc_bodies(command)
+    text = with_body_quotes_closed(strip_quoted_heredoc_bodies(command))
     if lift:
         text = lift_substitutions(text)
     known = known_variables(command)
@@ -464,8 +468,9 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
     quote = ""
     length = len(text)
     plain = hashes_that_are_text(text)
+    signs = with_plain_bodies(text)
     while index < length and budget[0] > 0:
-        char = text[index]
+        char = signs[index]
         if char == "\\" and quote != "'":
             index = escaped = index + 2
             continue

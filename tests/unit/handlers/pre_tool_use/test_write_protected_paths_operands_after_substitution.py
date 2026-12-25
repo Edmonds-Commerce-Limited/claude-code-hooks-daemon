@@ -105,12 +105,49 @@ class TestAQuoteInACommentOpensNothing:
             "[[ $a =~ (#|b) ]] && echo b > kit/record.toml",
             "(( 1 #2 )); echo b > kit/record.toml",
             "echo a@(#|b); echo b > kit/record.toml",
+            '[[ $x == "]]" || $a =~ (#|b) ]]; rm $(echo x) kit/record.toml',
+            "[[ $a =~ [[:alpha:]] || $a =~ (#|b) ]]; rm $(echo x) kit/record.toml",
         ],
     )
     def test_what_runs_stays_denied(
         self, guard: WriteProtectedPathsHandler, root: Path, command: str
     ) -> None:
         assert _decision(guard, root, command) == "deny"
+
+
+class TestAQuoteInAHereDocumentOpensNothing:
+    """An unquoted here-document's body has no quotes and no comments, only expansions."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat <<EOF\nit's\nEOF\nrm $(echo x) kit/record.toml",
+            'cat <<EOF\n5" wide\nEOF\nrm $(echo x) kit/record.toml',
+            "cat <<-EOF\n\tit's\n\tEOF\nrm `echo x` kit/record.toml",
+            "cat <<A; cat <<B\nit's\nA\nit's not\nB\nrm $(echo x) kit/record.toml",
+            "cat <<EOF\n'$(rm kit/record.toml)'\nEOF",
+            "cat <<EOF\n# $(rm $(echo x) kit/record.toml)\nEOF",
+            "cat <<'EOF'\nit's\nEOF\nrm $(echo x) kit/record.toml",
+            "bash <<EOF\nrm $(echo x) 'kit/record.toml'\necho it's\nEOF",
+        ],
+    )
+    def test_what_runs_is_denied(
+        self, guard: WriteProtectedPathsHandler, root: Path, command: str
+    ) -> None:
+        assert _decision(guard, root, command) == "deny"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat <<EOF\nit's rm $(echo x) kit/record.toml\nEOF",
+            "cat <<EOF\nit's\nEOF\necho 'a $(rm kit/record.toml) b'",
+            "cat <<EOF\nit's\nEOF\nrm $(echo x) other/file",
+        ],
+    )
+    def test_what_only_stands_there_is_allowed(
+        self, guard: WriteProtectedPathsHandler, root: Path, command: str
+    ) -> None:
+        assert _decision(guard, root, command) == "allow"
 
 
 class TestOrdinarySubstitutionIsAllowed:

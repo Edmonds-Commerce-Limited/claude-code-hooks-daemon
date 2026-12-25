@@ -4,7 +4,10 @@ import time
 
 import pytest
 
-from claude_code_hooks_daemon.utils.comment_start import hashes_that_are_text
+from claude_code_hooks_daemon.utils.comment_start import (
+    hashes_that_are_text,
+    with_body_quotes_closed,
+)
 from tests.load_scaling import scaled_seconds
 
 
@@ -28,6 +31,11 @@ def _marked(text: str) -> str:
         ("[[ $a =~ (#|b) ]] && c # d", "[[ $a =~ (T|b) ]] && c # d"),
         ("if [[ a == @( #|b) ]]; then # d", "if [[ a == @( T|b) ]]; then # d"),
         ("(( 1 #2 )); a # b", "(( 1 T2 )); a # b"),
+        ('[[ $x == "]]" || $a =~ (#|b) ]] # c', '[[ $x == "]]" || $a =~ (T|b) ]] # c'),
+        ("[[ $x == ' ]] ' || $a =~ (#|b) ]] # c", "[[ $x == ' ]] ' || $a =~ (T|b) ]] # c"),
+        ("[[ $a =~ [[:alpha:]] || $a =~ (#|b) ]]", "[[ $a =~ [[:alpha:]] || $a =~ (T|b) ]]"),
+        ("[[ $x == \\ ]] || $a =~ (#|b) ]]", "[[ $x == \\ ]] || $a =~ (T|b) ]]"),
+        ("cat <<E\nit's\nE\necho ${x% #*} # b", "cat <<E\nit's\nE\necho ${x% T*} # b"),
         ("echo a@(#|b) # c", "echo a@(T|b) # c"),
         ('echo "$(echo ${x% #*})" # it\'s', 'echo "$(echo ${x% T*})" # it\'s'),
     ],
@@ -52,6 +60,7 @@ def test_a_hash_bash_reads_as_text_is_found(text: str, marked: str) -> None:
         "(cd a; b) # c",
         "echo '${x% ' # '}'",
         "\\${x # }",
+        "cat <<E\nit's\nE\na # [[ # ]]",
     ],
 )
 def test_a_comment_is_no_text(text: str) -> None:
@@ -59,9 +68,38 @@ def test_a_comment_is_no_text(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "piece", ["${x #", "[[ #", "(( #", "@( #", "${x% #*} ", "'${x #", '"${x #']
+    ("text", "read"),
+    [
+        ("cat <<E\nit's\nE\na 'b'", "cat <<E\nit's\n'\nE\na 'b'"),
+        ("cat <<E\n'a' 5\" it's\nE\n", "cat <<E\n'a' 5\" it's\n\"\nE\n"),
+        ("bash <<E\nrm \"a b\" 'c'\nE\n", "bash <<E\nrm \"a b\" 'c'\nE\n"),
+        ("cat <<E\n$(echo 'x') it's\nE\n", "cat <<E\n$(echo 'x') it's\n'\nE\n"),
+        ("cat <<E\nit\\'s\nE\n", "cat <<E\nit\\'s\nE\n"),
+        ("cat <<A; cat <<B\nit's\nA\n5\"\nB\n", "cat <<A; cat <<B\nit's\n'\nA\n5\"\n\"\nB\n"),
+        ("bash <<'E'\nit's\nE\n", "bash <<'E'\nit's\nE\n"),
+        ("echo it's", "echo it's"),
+    ],
+)
+def test_a_quote_the_body_leaves_open_ends_there(text: str, read: str) -> None:
+    assert with_body_quotes_closed(text) == read
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "${x #",
+        "[[ #",
+        "(( #",
+        "@( #",
+        "${x% #*} ",
+        "'${x #",
+        '"${x #',
+        "[[ ' #",
+        "cat <<E\n' #\nE\n",
+    ],
 )
 def test_a_long_text_is_read_in_one_pass(piece: str) -> None:
     started = time.monotonic()
     hashes_that_are_text(piece * 20_000)
+    with_body_quotes_closed("cat <<E\n" + piece.replace("E", "") * 20_000 + "\nE\n")
     assert time.monotonic() - started < scaled_seconds(3)
