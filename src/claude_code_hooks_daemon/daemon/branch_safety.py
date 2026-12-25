@@ -237,6 +237,9 @@ _REFUSAL_DETAIL = {
     REFUSAL_PROTECTED: "is a protected branch name",
     REFUSAL_NOT_A_BRANCH: "does not resolve to a local branch",
 }
+_PROTECTED_SETTINGS = (
+    " (the default branch, or a name in branches.protected_names or branches.exempt)"
+)
 
 _TIER_DETAIL = {
     TIER_MERGED: "tip is an ancestor of the protected ref — nothing can be lost",
@@ -904,7 +907,7 @@ def classify_branch(
         return BranchClassification(
             name=name,
             refusal=REFUSAL_PROTECTED,
-            detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED],
+            detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED] + _PROTECTED_SETTINGS,
         )
     keep_rules = (
         refusals
