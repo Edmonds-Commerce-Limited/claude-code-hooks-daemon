@@ -105,7 +105,8 @@ def repo(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def config() -> BranchRejectConfig:
-    return BranchRejectConfig()
+    """With a removal limit, which a project has to ask for (GitHub #1045)."""
+    return BranchRejectConfig(refuse_after=10)
 
 
 @pytest.fixture

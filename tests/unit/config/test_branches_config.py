@@ -265,7 +265,7 @@ class TestReject:
         reject = BranchesConfig().reject
         assert reject.verdict_lifetime_hours == 24
         assert reject.window_days == 7
-        assert reject.refuse_after == 10
+        assert reject.refuse_after is None
         assert reject.ledger_path == ".claude/branch-removals.jsonl"
         assert reject.state_dir == "untracked/branch-reject-state"
         assert not hasattr(reject, "bundle_dir")

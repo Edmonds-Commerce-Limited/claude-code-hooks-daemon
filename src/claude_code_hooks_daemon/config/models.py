@@ -2628,8 +2628,10 @@ class BranchRescueConfig(BaseModel):
 class BranchRejectConfig(BaseModel):
     """``branches.reject``: the no-value removal route (Plan 00620, DESIGN.md section 1).
 
-    With ``n`` removals already in the window, an agreed removal is deferred (never
-    refused) when ``n >= refuse_after``; vote 2 is always one defender (Plan 00637 D5).
+    An agreed removal goes ahead at once unless the project sets ``refuse_after``
+    (GitHub #1045). With it set and ``n`` removals already in the window, an agreed
+    removal is deferred (never refused) when ``n >= refuse_after``. Vote 2 is always
+    one defender (Plan 00637 D5).
     ``n`` counts the removals of one remote scope (local, or one remote) and leaves out
     the backlog removals: those voted while the open branch pool was over
     ``branches.wip.cap``, which clear a backlog and are never braked. ``ledger_path`` (the human-readable record) is relative to the checkout the
@@ -2646,8 +2648,12 @@ class BranchRejectConfig(BaseModel):
     window_days: Annotated[int, Field(ge=1)] = Field(
         default=7, description="Rolling window the removal rate is counted over"
     )
-    refuse_after: Annotated[int, Field(ge=1)] = Field(
-        default=10, description="Removals in the window after which agreed removals are deferred"
+    refuse_after: Annotated[int, Field(ge=1)] | None = Field(
+        default=None,
+        description=(
+            "Removals in the window after which agreed removals are deferred; "
+            "null (the default) defers none"
+        ),
     )
     ledger_path: str = Field(default=".claude/branch-removals.jsonl")
     state_dir: str = Field(default="untracked/branch-reject-state")

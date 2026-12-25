@@ -87,7 +87,7 @@ def repo(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def route(repo: Path) -> RejectRoute:
-    config = BranchRejectConfig()
+    config = BranchRejectConfig(refuse_after=10)
     return RejectRoute(
         store=RejectStore(repo / config.state_dir),
         ledger_path=repo / config.ledger_path,

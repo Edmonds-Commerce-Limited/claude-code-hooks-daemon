@@ -1686,7 +1686,8 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
 
 
 #: Defenders vote 2 asks, whatever the removal rate (Plan 00637 D5): agreement deletes
-#: with no further step, and the window only DEFERS a deletion past ``refuse_after``
+#: with no further step, and a window the project asks for only DEFERS a deletion
+#: past ``refuse_after``
 #: (:func:`approve_removal`); it never adds a reviewer.
 DEFENDERS_PER_VOTE = 1
 
@@ -4232,17 +4233,17 @@ def used_state(
 
 
 def window_reopens_at(
-    removal_times: Sequence[float], pending: int, *, now: float, config: BranchRejectConfig
+    removal_times: Sequence[float], pending: int, *, now: float, limit: int, window_days: int
 ) -> float:
-    """When enough removals leave the window for one more to fit under ``refuse_after``.
+    """When enough removals leave the window for one more to fit under ``limit``.
 
     ``pending`` removals approved in this batch count as made ``now``.
     """
     times = sorted([*removal_times, *([now] * pending)])
-    excess = len(times) - config.refuse_after
+    excess = len(times) - limit
     if excess < 0:
         return now
-    return times[excess] + config.window_days * _SECONDS_PER_DAY
+    return times[excess] + window_days * _SECONDS_PER_DAY
 
 
 # --- the delete route (slice 2, DESIGN.md section 10) ----------------------------------
@@ -4524,7 +4525,7 @@ def approve_removal(
     concessions from enough distinct defenders, with no keep among them and no
     ``decider_required`` evidence (unresolved review threads), which makes vote 3
     required even on a concession (D5). A vote-3 ``complete`` refuses: it is final.
-    Then the removal-rate window: past ``refuse_after`` counted removals of this scope
+    Then the removal-rate window, when set: past ``refuse_after`` counted removals of this scope
     an agreed deletion is deferred with RejectDeferredError naming when the window
     reopens, never refused (D5). A removal judged while the open pool is over its cap
     is a backlog removal: it is recorded as one, never counts and is never deferred.
@@ -4575,14 +4576,21 @@ def approve_removal(
             "lodge a fresh branch-reject request that states why it should go"
         )
     backlog = _over_cap(route, branch, remote, removed=pending + pending_backlog)
-    if not backlog and used.removals >= route.config.refuse_after:
-        reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
+    limit = route.config.refuse_after
+    if limit is not None and not backlog and used.removals >= limit:
+        reopens = window_reopens_at(
+            used.removal_times,
+            pending,
+            now=route.now,
+            limit=limit,
+            window_days=route.config.window_days,
+        )
         for verdict in valid:
             # The agreed votes stay usable until the window reopens, on this tip only.
             route.store.record_deferral(Deferral(verdict.verdict_id, tip, reopens, route.now))
         raise RejectDeferredError(
             f"the votes agreed, but the removal is deferred: {used.removals} removals in "
-            f"{route.config.window_days} days reach refuse_after {route.config.refuse_after}. "
+            f"{route.config.window_days} days reach refuse_after {limit}. "
             f"The window reopens at {_utc(reopens)}; run delete-branch again then"
         )
     return RemovalApproval(
@@ -4794,7 +4802,7 @@ def build_digest(
         keeps=tuple(keep for keep in keeps if keep.verdict_id not in state.keep_ids),
         ledger_keys=frozenset(entry_key(entry) for entry in fresh),
         removals_in_window=removals,
-        deferring=removals >= config.refuse_after,
+        deferring=config.refuse_after is not None and removals >= config.refuse_after,
         last_marked_at=state.marked_at,
     )
 
