@@ -556,14 +556,18 @@ class TestSubject:
         self, work: Path, branches: BranchesConfig, tmp_path: Path
     ) -> None:
         _git(work, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "novel", f"{REMOTE}/novel")
-        with pytest.raises(RejectRefusedError, match="checked out"):
+        with pytest.raises(RejectRefusedError, match="checked out") as refused:
             remote_route.check_subject(work, branches, "main", "novel", _closed(work))
+        # The way on, once the work there is over (GitHub #1056).
+        assert "branch-reject request novel --reasons" in str(refused.value)
+        assert "delete-branch novel" in str(refused.value)
+        assert "switch that checkout" not in str(refused.value)
 
     def test_a_branch_checked_out_in_the_main_checkout_is_refused(
         self, work: Path, branches: BranchesConfig
     ) -> None:
         _git(work, "checkout", "-q", "-b", "novel", f"{REMOTE}/novel")
-        with pytest.raises(RejectRefusedError, match="checked out"):
+        with pytest.raises(RejectRefusedError, match="switch that checkout to another branch"):
             remote_route.check_subject(work, branches, "main", "novel", _closed(work))
 
     @pytest.mark.parametrize(
