@@ -23,6 +23,12 @@ from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 #: Acceptance-test fixture directory, below the gitignored acceptance root.
 _FIXTURE_DIR: Final[str] = "acceptance-test-plantime"
 
+_PLAN_ROOT_PART: Final[str] = "/Plan/"
+#: The folder of a plan that holds analysis (GitHub #939).
+_REPORTS_DIR_NAME: Final[str] = "reports"
+#: How much of a matched text a refusal quotes.
+_QUOTE_MAX_CHARS: Final[int] = 80
+
 # Single source of truth for the one rule this handler enforces (Plan 00116,
 # Decision B: a handler with one conceptual violation gets one Rule).
 _RULE_WHY = "Time estimates in plans create false expectations and pressure"
@@ -215,7 +221,7 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             return False
 
         file_path = get_file_path(hook_input)
-        if not file_path or "/Plan/" not in file_path or not file_path.endswith(".md"):
+        if not file_path or _PLAN_ROOT_PART not in file_path or not file_path.endswith(".md"):
             return False
 
         # Plan 00190: a journal is an APPEND-ONLY record of what actually
@@ -229,38 +235,50 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         if is_journal_file(Path(file_path)):
             return False
 
-        content = get_file_content(hook_input)
-        if tool_name == ToolName.EDIT:
-            content = hook_input.get(HookInputField.TOOL_INPUT, {}).get("new_string", "")
-
-        if not content:
-            return False
-
         # Block if ANY estimate has no co-located technical term on its own line.
         # Scoping the technical-term exemption to the matched estimate's line
         # prevents a single technical keyword anywhere in the document from
         # whitelisting every estimate (a trivial whole-document bypass).
-        return self._has_unexempted_estimate(content)
+        return self._first_estimate(hook_input) is not None
 
-    def _has_unexempted_estimate(self, content: str) -> bool:
-        """Return True if any time-estimate line lacks a co-located technical term.
+    @staticmethod
+    def _judged_text(hook_input: dict[str, Any]) -> str:
+        """The text the call adds: all of a Write, the new text of an Edit."""
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.EDIT:
+            return str(hook_input.get(HookInputField.TOOL_INPUT, {}).get("new_string") or "")
+        return get_file_content(hook_input) or ""
 
-        Args:
-            content: The text being written to the plan document.
+    @staticmethod
+    def _is_report(file_path: str) -> bool:
+        """Whether the file lies in the reports folder of a plan."""
+        *folders, _name = file_path.rpartition(_PLAN_ROOT_PART)[2].split("/")
+        return _REPORTS_DIR_NAME in folders
 
-        Returns:
-            True when at least one line contains a blocked estimate pattern and
-            no technical-term exemption on that same line; False otherwise.
+    def _states_a_derived_duration(self, line: str) -> bool:
+        """Whether hedged figures are the only thing on the line that reads as an estimate.
+
+        In a report "the drive is spent in about 23 months" is a result. An effort word
+        on the line, or any other estimate shape, makes it a statement about the work.
         """
-        for raw_line in content.splitlines():
+        if self._EFFORT_RE.search(line):
+            return False
+        return self._estimate_match(self._APPROX_FIGURE_RE.sub(" ", line)) is None
+
+    def _first_estimate(self, hook_input: dict[str, Any]) -> tuple[int, str] | None:
+        """The first estimate that nothing exempts: its line number and the matched text."""
+        in_report = self._is_report(get_file_path(hook_input) or "")
+        for number, raw_line in enumerate(self._judged_text(hook_input).splitlines(), start=1):
             line = self._CONFIG_SPAN_RE.sub(self._blank_parameter_span, raw_line)
-            if not self._line_has_estimate(line):
+            found = self._estimate_match(line)
+            if found is None:
+                continue
+            if in_report and self._states_a_derived_duration(line):
                 continue
             if self._technical_term_exempts(line):
                 continue
             if not self._all_durations_are_parameters(line):
-                return True
-        return False
+                return number, found
+        return None
 
     def _blank_parameter_span(self, match: re.Match[str]) -> str:
         """Blank a config span whose key is a genuine parameter key; keep any other span.
@@ -317,12 +335,13 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
                 found_parameter = True
         return found_parameter
 
-    def _line_has_estimate(self, line: str) -> bool:
-        """Return True if the line matches any blocked estimate pattern."""
-        return any(
-            re.search(pattern, line, re.IGNORECASE)
-            for pattern in (*self.ESTIMATE_PATTERNS, *self.EXTRA_ESTIMATE_PATTERNS)
-        )
+    def _estimate_match(self, line: str) -> str | None:
+        """The text of the first blocked estimate pattern the line matches, if any."""
+        for pattern in (*self.ESTIMATE_PATTERNS, *self.EXTRA_ESTIMATE_PATTERNS):
+            found = re.search(pattern, line, re.IGNORECASE)
+            if found is not None:
+                return found.group(0)
+        return None
 
     def _line_has_extra_estimate(self, line: str) -> bool:
         """Return True if the line matches an extra (non-legacy) estimate shape."""
@@ -358,9 +377,16 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
                 tracker.mark_disclosed(transcript_path, RuleID.PLAN_TIME_ESTIMATE)
             message = self._formatter.verbose(self._rule)
 
+        matched = ""
+        estimate = self._first_estimate(hook_input)
+        if estimate is not None:
+            number, text = estimate
+            if len(text) > _QUOTE_MAX_CHARS:
+                text = f"{text[:_QUOTE_MAX_CHARS]}..."
+            matched = f'\nMatched: "{text}" (line {number} of the text)'
         return GatingResult(
             decision=Decision.DENY,
-            reason=f"{message}\n\nFile: {file_path}",
+            reason=f"{message}\n\nFile: {file_path}{matched}",
         )
 
     def get_claude_md(self) -> str | None:
@@ -376,6 +402,9 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             "records what actually happened, so an elapsed duration is a historical "
             "fact, not a forward estimate. The exemption is by LOCATION as well as by "
             "filename, so a mis-named journal file stays exempt.\n\n"
+            "**A file under a plan's `reports/` may state a derived or measured duration** "
+            "(`the drive is spent in about 23 months`): a hedged figure on a line with no "
+            "effort word. An effort or schedule statement is refused there too.\n\n"
             "**Blocked in plan documents:**\n\n"
             "- Effort estimates — `**Estimated Effort**: 4 hours`, `Total Estimated Time: 2 days`\n"
             "- Per-phase durations — `Phase 1: ... (3 days)`, `takes 8-12 hours`\n"
