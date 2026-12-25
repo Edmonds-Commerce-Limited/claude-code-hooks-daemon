@@ -3574,9 +3574,7 @@ def compose_decider_prompt(
         listing=listing,
     )
     if defence is None:
-        vote_two = [
-            f"Vote 2 has no verdict on file ({_quotable(evidence)}); that counts as keep."
-        ]
+        vote_two = [f"Vote 2 has no verdict on file ({_quotable(evidence)}); that counts as keep."]
     else:
         vote_two = [
             "Vote 2, a defender asked to make the strongest case for keeping the work, "
