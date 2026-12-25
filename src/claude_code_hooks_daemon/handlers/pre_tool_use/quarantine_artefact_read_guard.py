@@ -643,8 +643,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return None
         glob_unjudged = False
         unknown_directories: list[str] = []
-        states = variable_states(command)
+        states_of: dict[str, VariableStates] = {}
         for segment in _segments(command):
+            for scope in segment.scopes:
+                if scope not in states_of:
+                    states_of[scope] = variable_states(scope)
+            states = [states_of[scope] for scope in segment.scopes]
             if segment.reading.interactive_add:
                 # `git add -p` shows hunks of any changed file, so it can print an artefact.
                 return patterns[0]
@@ -672,7 +676,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                         return mention
             # Where such a glob lands is not known, so it cannot be judged: it is
             # allowed with an advisory once nothing else denies the command.
-            for known in (states.succeeded, states.failed):
+            for known in _known_variables(states):
                 unknown_directories.extend(
                     _unknown_directory_globs(expand_known_variables(judged, known))
                 )
@@ -911,11 +915,16 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         ]
 
 
-def _segment_forms(segment: str, states: VariableStates) -> list[str]:
+def _known_variables(states: list[VariableStates]) -> list[dict[str, str]]:
+    """The variables of the command and of each body around a segment, in each end state."""
+    return [known for state in states for known in (state.succeeded, state.failed)]
+
+
+def _segment_forms(segment: str, states: list[VariableStates]) -> list[str]:
     """``segment`` as written, then with the variables of each state of the command
     spelled out, where that differs. A variable a state does not pin stays as written."""
     forms = [segment]
-    for known in (states.succeeded, states.failed):
+    for known in _known_variables(states):
         form = expand_known_variables(segment, known)
         if form not in forms:
             forms.append(form)
@@ -937,13 +946,20 @@ def _unknown_directory_globs(form: str) -> list[str]:
 
 
 class _Segment(NamedTuple):
-    """One command of the call and what it reads by name."""
+    """One command of the call, what it reads by name, and the code it stands in.
+
+    ``scopes`` is the whole command, then each shell body around this one: a variable set in
+    any of them can hold the name this one reads.
+    """
 
     text: str
     reading: SegmentReading
+    scopes: tuple[str, ...]
 
 
-def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> list[_Segment]:
+def _segments(
+    command: str, depth: int = 0, output_escapes: bool = False, around: tuple[str, ...] = ()
+) -> list[_Segment]:
     """The commands of ``command`` with what each reads: statements, then pipe/&&/|| spans
     within each, then the same of every body run as code (a shell ``-c`` body, an ``eval``,
     a substitution, a here-string handed to a receiver that may run it).
@@ -966,25 +982,41 @@ def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> lis
             if text:
                 piped = statement.startswith("|", end) and not statement.startswith("||", end)
                 texts.append((text, escapes or piped))
-    found = [_Segment(text, read_segment(text, output_escapes=piped)) for text, piped in texts]
-    if depth >= _MAX_NESTED_SHELLS:
+    scopes = (*around, command)
+    nested = depth < _MAX_NESTED_SHELLS
+    found = [
+        _Segment(
+            text,
+            read_segment(
+                text, output_escapes=piped, judged_bodies=_shell_bodies(text) if nested else ()
+            ),
+            scopes,
+        )
+        for text, piped in texts
+    ]
+    if not nested:
         return found
     for (_text, piped), segment in zip(texts, list(found), strict=True):
         found.extend(_run_as_code(segment, piped, depth))
     return found
 
 
-def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
-    """The segments of every body ``segment`` hands to a shell to run."""
-    bodies = [
-        (body, output_escapes)
-        for simple in simple_commands(segment.text, known_verbs=SHELL_INTERPRETERS)
+def _shell_bodies(text: str) -> list[str]:
+    """The code each shell or ``eval`` of ``text`` is handed as a word."""
+    return [
+        body
+        for simple in simple_commands(text, known_verbs=SHELL_INTERPRETERS)
         for body in nested_command_strings(simple)
     ]
+
+
+def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
+    """The segments of every body ``segment`` hands to a shell to run."""
+    bodies = [(body, output_escapes) for body in _shell_bodies(segment.text)]
     bodies.extend((body, True) for body in substitution_bodies(segment.text))
     bodies.extend((unquote(word), output_escapes) for word in segment.reading.stdin_code)
     return [
         found
         for body, escapes in bodies
-        for found in _segments(body, depth + 1, output_escapes=escapes)
+        for found in _segments(body, depth + 1, escapes, segment.scopes)
     ]

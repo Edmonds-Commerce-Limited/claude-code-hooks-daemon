@@ -9,7 +9,8 @@ read as files:
   names a file without reading it) and its stdout goes nowhere a shell could run or read;
 * never the target of an output redirect (a write);
 * always the source of an input redirect (``<``, ``<>``), whatever the verb;
-* never here-string or heredoc text, which is data unless the receiver executes it.
+* never here-string or heredoc text, which is data unless the receiver executes it;
+* never a shell body the caller judges as commands of its own (``judged_bodies``).
 
 A segment whose words cannot be told apart (a substitution hides where one ends) is
 returned as written, with no exemption: the caller judges all of it.
@@ -119,7 +120,9 @@ def split_redirections(words: Sequence[str]) -> Redirections:
     return Redirections(tuple(command), tuple(inputs), tuple(here_strings))
 
 
-def read_segment(segment: str, *, output_escapes: bool) -> SegmentReading:
+def read_segment(
+    segment: str, *, output_escapes: bool, judged_bodies: Sequence[str] = ()
+) -> SegmentReading:
     """What ``segment`` reads by name.
 
     Args:
@@ -127,6 +130,9 @@ def read_segment(segment: str, *, output_escapes: bool) -> SegmentReading:
         output_escapes: The segment's stdout goes to a pipe, a command or process
             substitution, or a group that does: an allowlisted verb then still hands the NAME
             on (``echo FILE | xargs cat``), so it is judged like any other.
+        judged_bodies: The shell code the segment runs (``bash -c CODE``) that the caller reads
+            as commands of its own. A word that is exactly one of them names no file here; a
+            word whose value is not certain stays judged.
     """
     words = list(iter_shell_words(segment))
     if None in words or any(opener in segment for opener in _PROCESS_SUBSTITUTION_OPENERS):
@@ -134,7 +140,8 @@ def read_segment(segment: str, *, output_escapes: bool) -> SegmentReading:
     parts = split_redirections([word for word in words if word is not None])
     commands = simple_commands(_JOIN.join(parts.command_words), known_verbs=frozenset())
     exempt = len(commands) == 1 and not output_escapes and _names_without_reading(commands[0])
-    named = parts.inputs if exempt or not commands else (*parts.command_words, *parts.inputs)
+    command_words = _without_bodies(parts.command_words, judged_bodies)
+    named = parts.inputs if exempt or not commands else (*command_words, *parts.inputs)
     stdin_code = parts.here_strings if commands and _may_run_stdin(commands) else ()
     return SegmentReading(
         judged=_JOIN.join(named),
@@ -142,6 +149,19 @@ def read_segment(segment: str, *, output_escapes: bool) -> SegmentReading:
         interactive_add=any(_is_interactive_add(command) for command in commands),
         stdin_code=stdin_code,
     )
+
+
+def _without_bodies(words: tuple[str, ...], bodies: Sequence[str]) -> tuple[str, ...]:
+    """``words`` without the word that spells each of ``bodies``, taken once per body."""
+    left = list(bodies)
+    kept: list[str] = []
+    for word in words:
+        value = resolve_shell_word(word) if left else None
+        if value is not None and value in left:
+            left.remove(value)
+        else:
+            kept.append(word)
+    return tuple(kept)
 
 
 def _names_without_reading(command: SimpleCommand) -> bool:

@@ -92,10 +92,12 @@ TRANSPARENT_WRAPPERS: frozenset[str] = frozenset(
     }
 )
 
-#: Shell options that take the next word as their value (so it is not the code).
-_SHELL_FLAGS_WITH_VALUE: frozenset[str] = frozenset(
-    {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
-)
+#: Shell long options that take the next word as their value (so it is not the code).
+_SHELL_LONG_FLAGS_WITH_VALUE: Final[frozenset[str]] = frozenset({"--rcfile", "--init-file"})
+#: Shell option letters that each take a further word, also in a cluster (``-euo pipefail``).
+_SHELL_LETTERS_WITH_VALUE: Final[frozenset[str]] = frozenset("oO")
+#: The words that end a shell's options.
+_SHELL_OPTIONS_END: Final[frozenset[str]] = frozenset({"-", "--"})
 #: ``watch`` runs its operands through ``sh -c`` every few seconds.
 _WATCH: Final[str] = "watch"
 #: ``watch`` options that take the next word as their value.
@@ -537,20 +539,25 @@ def _code_after_command_flag(operands: tuple[str, ...]) -> list[str]:
 
 
 def _shell_code(operands: tuple[str, ...]) -> list[str]:
-    """The code a shell's own options lead up to (``bash -x -c CODE``); none when
-    a script path or other operand comes first."""
+    """The code a shell is handed: with ``-c`` among its options, the first word after ALL of
+    them (``bash -c -x CODE``, ``bash -euo pipefail -c CODE``); none when it runs a script."""
     position = 0
+    command_flag = False
     while position < len(operands):
         operand = operands[position]
-        if operand in _SHELL_FLAGS_WITH_VALUE:
-            position += 2
-        elif operand.startswith(_COMMAND_LONG_FLAG_GLUED) or _is_command_flag(operand):
+        if operand.startswith(_COMMAND_LONG_FLAG_GLUED):
             return _code_after_command_flag(operands[position:])
-        elif operand.startswith(("-", "+")) and operand != "-":
-            position += 1
+        if not operand.startswith(("-", "+")):
+            break
+        position += 1
+        if operand in _SHELL_OPTIONS_END:
+            break
+        command_flag = command_flag or _is_command_flag(operand)
+        if operand.startswith("--"):
+            position += operand in _SHELL_LONG_FLAGS_WITH_VALUE
         else:
-            return []
-    return []
+            position += sum(letter in _SHELL_LETTERS_WITH_VALUE for letter in operand[1:])
+    return [operands[position]] if command_flag and position < len(operands) else []
 
 
 def nested_command_strings(command: SimpleCommand) -> list[str]:
