@@ -34,6 +34,8 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.verification_result_gate imp
         "git tag --verify v1.0.0",
         "git tag 2>&1 | sort",
         "git tag | grep v3",
+        "git tag # every one",
+        "git tag -l 'v3 *' # all",
     ],
 )
 def test_a_listing_writes_nothing(statement: str) -> None:
@@ -54,6 +56,13 @@ def test_a_listing_writes_nothing(statement: str) -> None:
         "git tag -l && git tag v1.0.0",
         "git tag -l | git tag v1.0.0",
         'git tag "$T"',
+        # A listing option inside a message or a comment is text, not an option.
+        "git tag -a v1 -m 'fix the -l option'",
+        "git tag -a v1 -m 'x --contains y'",
+        "git tag -a v1 -m 'see --merged main'",
+        'git tag -a v1 -m "the -l option"',
+        "git tag v1 # -l",
+        'git tag "$(next_tag)" -m x',
     ],
 )
 def test_a_tag_that_is_made_moved_or_deleted_is_a_write(statement: str) -> None:

@@ -61,7 +61,10 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     compile_command_name_pattern,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    iter_shell_words,
+    split_unquoted,
+)
 
 _MODE_WARN: Final = "warn"
 _MODE_BLOCK: Final = "block"
@@ -222,21 +225,38 @@ _COMPILED_VERIFIERS: Final = _compile_table(_VERIFIERS)
 _COMPILED_MUTATORS: Final = _compile_table(_MUTATORS)
 
 
+def _words_until_comment(text: str) -> list[str]:
+    """The words of ``text`` as the shell splits them, quotes kept, up to a comment.
+
+    A quoted message stays one word, so an option named inside it is no option. A word
+    whose extent a substitution hides is given as an empty one and ends the list.
+    """
+    words: list[str] = []
+    for word in iter_shell_words(text):
+        if word is None:
+            return [*words, ""]
+        if word.startswith("#"):
+            break
+        words.append(word)
+    return words
+
+
 def _signature_matches(signature: CommandSignature, pattern: re.Pattern[str], span: str) -> bool:
     found = pattern.search(span)
     if found is None:
         return False
-    tokens = span.split()
     if signature.needs_operand and not any(
-        not token.startswith("-") and _REDIRECT.match(token) is None
-        for token in span[found.end() :].split()
+        not word.startswith("-") and _REDIRECT.match(word) is None
+        for word in _words_until_comment(span[found.end() :])
     ):
         return False
     if signature.required_any_flags and not any(
-        flag in tokens for flag in signature.required_any_flags
+        flag in span.split() for flag in signature.required_any_flags
     ):
         return False
-    return not any(token.partition("=")[0] in signature.forbidden_flags for token in tokens)
+    return not any(
+        word.partition("=")[0] in signature.forbidden_flags for word in _words_until_comment(span)
+    )
 
 
 def _first_match(
