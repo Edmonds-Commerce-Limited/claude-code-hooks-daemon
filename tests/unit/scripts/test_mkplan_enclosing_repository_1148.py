@@ -3,7 +3,8 @@
 A project copy without a git repository of its own, inside another checkout, took its plan number
 from that checkout and advanced its counter. Where the enclosing repository ignores the copy the
 script stops. A project kept in a subfolder of its repository works, and the script says which
-repository it uses.
+repository it uses. Where a ``.git`` between the two cannot be used, git answers for the enclosing
+repository just as silently, so every mode stops before it writes anything.
 """
 
 import os
@@ -118,3 +119,89 @@ def test_a_copy_with_its_own_repository_counts_for_itself(outer: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert (plan_dir / "00001-probe-plan").is_dir()
     assert _counter(outer) == "41"
+
+
+_DAY_FILE = "00007-old/JOURNAL/00007-Journal-26-10-03.md"
+_CONFLICT = (
+    "# Plan 00007\n\n<<<<<<< HEAD\n## 10:00 · action · —\n\nours\n=======\n"
+    "## 10:05 · action · —\n\ntheirs\n>>>>>>> other\n"
+)
+
+
+def _mode(plan_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(plan_dir / "mkplan.bash"), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=plan_dir,
+        timeout=Timeout.QA_TEST_TIMEOUT,
+    )
+
+
+def _with_conflict(plan_dir: Path) -> Path:
+    day_file = plan_dir / _DAY_FILE
+    day_file.parent.mkdir(parents=True)
+    (plan_dir / "00007-old" / "PLAN.md").write_text("# Plan 00007\n")
+    day_file.write_text(_CONFLICT)
+    return day_file
+
+
+@pytest.mark.parametrize("mode", ["new", "journal", "resolve"])
+def test_a_damaged_repository_is_not_replaced_by_the_one_around_it(outer: Path, mode: str) -> None:
+    project = outer / "apps" / "shop"
+    plan_dir = _deploy(project)
+    (project / ".git").mkdir()
+    day_file = _with_conflict(plan_dir)
+    body = project / "body.md"
+    body.write_text("An entry.\n")
+    before = {path: path.read_bytes() for path in plan_dir.rglob("*") if path.is_file()}
+    args = {
+        "new": ["probe-plan"],
+        "journal": ["--journal", "7", "action", str(body)],
+        "resolve": ["--resolve-conflict", str(day_file)],
+    }[mode]
+    result = _mode(plan_dir, *args)
+    assert result.returncode != 0
+    assert f"{project}/.git" in result.stderr
+    assert {path: path.read_bytes() for path in plan_dir.rglob("*") if path.is_file()} == before
+    assert _git(outer, "ls-files") == ""
+    assert _counter(outer) == "41"
+
+
+def test_a_conflict_the_repository_ignores_is_left_as_it_is(outer: Path) -> None:
+    plan_dir = _deploy(outer / "untracked" / "copy")
+    day_file = _with_conflict(plan_dir)
+    result = _mode(plan_dir, "--resolve-conflict", str(day_file))
+    assert result.returncode != 0
+    assert "ignores" in result.stderr
+    assert day_file.read_text() == _CONFLICT
+
+
+def test_a_conflict_in_a_subfolder_of_the_repository_is_resolved(outer: Path) -> None:
+    plan_dir = _deploy(outer / "apps" / "shop")
+    day_file = _with_conflict(plan_dir)
+    result = _mode(plan_dir, "--resolve-conflict", str(day_file))
+    assert result.returncode == 0, result.stderr
+    assert "ours" in day_file.read_text()
+    assert _git(outer, "ls-files") == f"apps/shop/CLAUDE/Plan/{_DAY_FILE}"
+
+
+def test_the_routine_script_stops_there_too(outer: Path) -> None:
+    routines = outer / "apps" / "shop" / "CLAUDE" / "Routine"
+    routines.mkdir(parents=True)
+    (outer / "apps" / "shop" / ".git").mkdir()
+    script = routines / "mkroutine.bash"
+    script.write_bytes((_REPO_ROOT / "CLAUDE" / "Routine" / script.name).read_bytes())
+    script.chmod(0o755)
+    result = subprocess.run(
+        [str(script), "probe-routine"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=routines,
+        timeout=Timeout.QA_TEST_TIMEOUT,
+    )
+    assert result.returncode != 0
+    assert "apps/shop/.git" in result.stderr
+    assert not list(routines.glob("0*"))
