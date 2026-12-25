@@ -44,7 +44,7 @@ REACHED = {
     "find-handed-to-a-shell-body": "bash -c 'cat a [a-z]*'",
     "git-last-argument-again": 'git log --grep "a [a-z]*"; cat $_',
     "git-blame-reads-the-file": 'git blame -S "a" [a-z]*',
-    "find-in-a-substitution":'cat $(find . -name "a [a-z]*")',
+    "find-in-a-substitution": 'cat $(find . -name "a [a-z]*")',
     "find-unquoted-word-beside-it": 'find [a-z]* -name "a [a-z]*"',
     "git-pathspec": 'git log -p -- "a" [a-z]*',
     "git-pathspec-beside-a-pattern": 'git log --grep="a [a-z]*" -p -- [a-z]*',
