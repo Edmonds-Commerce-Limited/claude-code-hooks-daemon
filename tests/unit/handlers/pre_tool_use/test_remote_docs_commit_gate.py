@@ -539,14 +539,18 @@ class TestACommitInAnotherRepositoryIsNotJudgedAgainstThisOne:
 
         assert result.decision is Decision.ALLOW
 
-    def test_a_nested_worktree_inside_the_project_stands_down(
+    def test_a_nested_worktree_is_not_judged_by_the_projects_index(
         self, repos: tuple[Path, Path]
     ) -> None:
+        """Its own index is read (GitHub #1088), and holds no document."""
         project, _other = repos
         nested = project / "untracked" / "worktrees" / "wt"
         self._git(project, "worktree", "add", "-q", str(nested), "-b", "wt")
+        gate = RemoteDocsCommitGateHandler()
+        gate.project_root_reader = lambda: project
+        assert gate.handle(self._hook("git commit -m x", project)).decision is Decision.DENY
 
-        result = self._gate(project).handle(self._hook("git commit -m x", nested))
+        result = gate.handle(self._hook("git commit -m x", nested))
 
         assert result.decision is Decision.ALLOW
 

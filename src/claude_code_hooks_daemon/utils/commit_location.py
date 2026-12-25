@@ -11,7 +11,7 @@ from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading
 from claude_code_hooks_daemon.utils.git_facts import commit_directory
-from claude_code_hooks_daemon.utils.git_repo import GitRepo
+from claude_code_hooks_daemon.utils.git_repo import GitRepo, is_worktree_of_repo
 
 _LOG = logging.getLogger(__name__)
 
@@ -115,14 +115,33 @@ def commit_runs_in_foreign_repo(
     project. A ``cd`` that may not have taken effect leaves two places the
     commit could run, and it stands down only when BOTH are another repository.
     """
+    return project_root not in _checkouts(reading, cwd, project_root)
+
+
+def commit_checkout(
+    reading: CommitReading, cwd: str | Path | None, project_root: Path
+) -> Path | None:
+    """The checkout of the project whose index the commit records, or None for a foreign one.
+
+    ``project_root`` itself, or the linked worktree of the project the commit runs in
+    (GitHub #1088). A commit that may run in either is judged against ``project_root``.
+    Another repository is None: this project's rules are not its rules.
+    """
+    roots = _checkouts(reading, cwd, project_root)
+    if project_root in roots:
+        return project_root
+    return next((root for root in roots if is_worktree_of_repo(root, project_root)), None)
+
+
+def _checkouts(
+    reading: CommitReading, cwd: str | Path | None, project_root: Path
+) -> tuple[Path, ...]:
+    """The root of each checkout the commit could run in; ``project_root`` for an unknown one."""
     if not cwd:
-        return False
+        return (project_root,)
     moved = commit_directory(reading, cwd)
     places = [moved if moved is not None else Path(cwd)]
     if not reading.moves_certain:
         places.append(Path(cwd))
-    for place in places:
-        repo = GitRepo.resolve_for(place)
-        if repo is None or repo.root == project_root:
-            return False
-    return True
+    repos = [GitRepo.resolve_for(place) for place in places]
+    return tuple(project_root if repo is None else repo.root for repo in repos)
