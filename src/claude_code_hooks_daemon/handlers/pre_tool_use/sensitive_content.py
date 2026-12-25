@@ -293,8 +293,8 @@ _DIFF_HUNK_PREFIX: Final[str] = "@@"
 # commit, the working tree against HEAD for `git commit -a`.
 _INDEX_TARGET: Final[str] = "--cached"
 _WORKING_TREE_TARGET: Final[str] = "HEAD"
-# The words `rev-list --parents` prints for a commit that has one parent.
-_COMMIT_AND_ONE_PARENT: Final[int] = 2
+# How a parent's line starts in the header of a commit object.
+_PARENT_LINE: Final[str] = "parent "
 # What an amending commit keeps of the commit it replaces: that commit against its parent.
 _REPLACED_COMMIT_TARGET: Final[str] = "replaced"
 _DIFF_HEADER_PREFIX: Final[str] = "diff --git "
@@ -520,14 +520,18 @@ def _amended_base(repo_root: Path) -> str | None:
     """The tree an amended commit of ``repo_root`` adds to; None to compare with HEAD.
 
     HEAD's parent, or the empty tree when HEAD is the first commit. A merge is compared
-    with HEAD: against one parent it would show everything the other one brought.
+    with HEAD: against one parent it would show everything the other one brought. So is a
+    commit whose parent this clone lacks. The parents are read from the commit itself, since
+    in a shallow clone git lists none for the oldest commit it holds.
     """
-    line = run_git(repo_root, "rev-list", "--parents", "-n", "1", "HEAD")
-    commits = line.stdout.split() if line.returncode == 0 else []
-    if len(commits) == _COMMIT_AND_ONE_PARENT:
-        return commits[1]
-    if len(commits) != 1:
+    commit = run_git(repo_root, "cat-file", "commit", "HEAD")
+    if commit.returncode != 0:
         return None
+    header = commit.stdout.partition("\n\n")[0].splitlines()
+    parents = [line.split()[1] for line in header if line.startswith(_PARENT_LINE)]
+    if parents:
+        held = run_git(repo_root, "cat-file", "-e", f"{parents[0]}^{{commit}}")
+        return parents[0] if len(parents) == 1 and held.returncode == 0 else None
     empty = run_git(repo_root, "hash-object", "-t", "tree", os.devnull)
     return (empty.stdout.strip() or None) if empty.returncode == 0 else None
 

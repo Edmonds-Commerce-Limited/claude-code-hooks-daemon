@@ -116,3 +116,32 @@ def test_an_amended_merge_is_not_blamed_for_the_branch_it_merged(
     _git(repo, "switch", "-q", "-")
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
     assert _decide(handler, repo, "git commit --amend --no-edit") == Decision.ALLOW
+
+
+def _shallow_clone(repo: Path, target: Path) -> Path:
+    _git(repo.parent, "clone", "-q", "--depth", "1", repo.as_uri(), str(target))
+    _git(target, "config", "user.email", "probe@example.invalid")
+    _git(target, "config", "user.name", "T")
+    _git(target, "config", "commit.gpgsign", "false")
+    return target
+
+
+def test_a_shallow_clone_is_not_blamed_for_the_whole_project(
+    handler: SensitiveContentHandler, repo: Path, tmp_path: Path
+) -> None:
+    """HEAD names a parent the clone does not hold: it is no first commit."""
+    _term_in_head(repo)
+    _git(repo, "commit", "-q", "-m", "one more")
+    clone = _shallow_clone(repo, tmp_path / "shallow")
+    (clone / "third.txt").write_text("harmless\n")
+    _git(clone, "add", "third.txt")
+    assert _decide(handler, clone, "git commit --amend --no-edit") == Decision.ALLOW
+
+
+def test_what_is_staged_in_a_shallow_clone_is_judged(
+    handler: SensitiveContentHandler, repo: Path, tmp_path: Path
+) -> None:
+    clone = _shallow_clone(repo, tmp_path / "shallow")
+    (clone / "third.txt").write_text(_HIT)
+    _git(clone, "add", "third.txt")
+    assert _decide(handler, clone, "git commit --amend --no-edit") == Decision.DENY
