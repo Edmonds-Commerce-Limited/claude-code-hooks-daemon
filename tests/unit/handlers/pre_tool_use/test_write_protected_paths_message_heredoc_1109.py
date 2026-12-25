@@ -24,6 +24,9 @@ _BODY = "the seat was blocked on: rm -f qa/record.toml"
         f"teamchat reply 'x' --team t <<'EOF'\n{_BODY}\nEOF",
         f"teamchat say --to seat --team t <<'EOF'\n{_BODY}\nEOF",
         f"teamchat reply 'x' --team t <<'EOF' && ls\n{_BODY}\nEOF",
+        f"timeout 25 teamchat reply 'x' --team t <<'EOF' | cut -c 1-110\n{_BODY}\nEOF",
+        f"cd . && timeout 25 teamchat reply 'x' --team t <<'EOF' | cut -c 1-110\n{_BODY}\nEOF",
+        "timeout 25 teamchat reply 'x' --team t <<'EOF' | cut -c 1-110\na line break or [ ] ? * in it\nEOF",
     ],
 )
 def test_a_posted_report_is_allowed(
