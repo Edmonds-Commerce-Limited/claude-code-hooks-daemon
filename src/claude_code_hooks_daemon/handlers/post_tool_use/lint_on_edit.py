@@ -8,6 +8,7 @@ import logging
 import shlex
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -579,20 +580,29 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                             env=lint_subprocess_env(module_context.env, session_path),
                         ).stdout
 
-                    text_command = strategy.text_lint_command(command_template)
-                    text_argv = None
-                    if text_command is not None:
-                        text_argv = resolve_wrapped_tool(
+                    listing: list[list[str]] = []
+                    for of_file in (True, False):
+                        listing_command = strategy.text_lint_command(
+                            command_template, of_file=of_file
+                        )
+                        argv = listing_command and resolve_wrapped_tool(
                             build_lint_argv(
-                                text_command, file_path, strategy, effective_path=effective_path
+                                listing_command, file_path, strategy, effective_path=effective_path
                             ),
                             lambda name: self._resolve_executable(
                                 name, workspace.bin_dirs, session_path
                             ),
                         )
-                    if text_argv is not None:
+                        if argv:
+                            listing.append(argv)
+                    if len(listing) == 2:
                         introduced = self._introduced_by_edit(
-                            hook_input, file_path, strategy, text_argv, lint_text, timeout_seconds
+                            hook_input,
+                            file_path,
+                            strategy,
+                            (listing[0], listing[1]),
+                            lint_text,
+                            timeout_seconds,
                         )
                 if introduced == []:
                     return BlockingResult(
@@ -668,27 +678,35 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         hook_input: dict[str, Any],
         file_path: str,
         strategy: ListsFindingsOfText,
-        argv: list[str],
+        listing: tuple[list[str], list[str]],
         lint_text: Callable[[list[str], str, float], str],
         budget: float,
     ) -> list[LintFinding] | None:
         """The findings this edit brought into the file, or None when that cannot be told.
 
-        Both texts are linted the same way, within ``budget`` seconds together. A run that
-        lists nothing for the edited text has not seen what failed, so it settles nothing.
+        ``listing`` holds the command that lists the findings of the file and the one for a
+        text, all run within ``budget`` seconds. A finding that only the file shows, for the
+        settings or a script beside it, cannot be looked for in the text before the edit. So
+        it settles nothing, and neither does a run that lists no finding at all.
         """
+        of_file, of_text = listing
         introduced: list[LintFinding] | None = None
         deadline = time.monotonic() + budget
         try:
             after = Path(file_path).read_text(encoding="utf-8")
             before = text_before_edit(hook_input, after)
             if before is not None:
-                found = strategy.read_findings(lint_text(argv, after, budget))
-                left = max(deadline - time.monotonic(), 0.0)
-                if found and left:
-                    old = strategy.read_findings(lint_text(argv, before, left))
-                    if old is not None:
-                        introduced = introduced_findings(before, old, after, found)
+                lists: list[list[LintFinding]] = []
+                for argv, text in ((of_file, ""), (of_text, after), (of_text, before)):
+                    left = deadline - time.monotonic()
+                    listed = (
+                        strategy.read_findings(lint_text(argv, text, left)) if left > 0 else None
+                    )
+                    if listed is None:
+                        break
+                    lists.append(listed)
+                if len(lists) == 3 and lists[0] and not Counter(lists[0]) - Counter(lists[1]):
+                    introduced = introduced_findings(before, lists[2], after, lists[0])
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             log_and_continue(
                 logger,

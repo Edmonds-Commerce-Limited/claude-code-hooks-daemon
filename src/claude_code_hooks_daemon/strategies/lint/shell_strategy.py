@@ -46,14 +46,14 @@ class ShellLintStrategy:
     def skip_paths(self) -> tuple[str, ...]:
         return COMMON_SKIP_PATHS
 
-    def text_lint_command(self, command: str) -> str | None:
-        """A ``shellcheck`` command as one that lists the findings of standard input."""
+    def text_lint_command(self, command: str, *, of_file: bool = False) -> str | None:
+        """A ``shellcheck`` command as one that lists the findings of a text."""
         parts = command.split()
         if parts[:1] != [_SHELLCHECK] or parts[-1] != _FILE:
             return None
         if any(part.startswith(_FORMAT_OPTIONS) for part in parts):
             return None
-        return " ".join([*parts[:-1], "-f", "json", "-"])
+        return " ".join([*parts[:-1], "-f", "json", _FILE if of_file else "-"])
 
     def read_findings(self, output: str) -> list[LintFinding] | None:
         """The findings ``shellcheck -f json`` printed."""

@@ -133,6 +133,20 @@ class TestTheStrategiesThatListFindings:
         assert isinstance(strategy, ListsFindingsOfText)
         assert strategy.text_lint_command(command) == expected
 
+    @pytest.mark.parametrize(
+        ("strategy", "command", "expected"),
+        [
+            (ShellLintStrategy(), "shellcheck -x {file}", "shellcheck -x -f json {file}"),
+            (PythonLintStrategy(), "ruff check {file}", "ruff check --output-format json {file}"),
+            (ShellLintStrategy(), "shellcheck -f gcc {file}", None),
+            (PythonLintStrategy(), "ruff check --fix {file}", None),
+        ],
+    )
+    def test_the_command_for_the_file_itself(
+        self, strategy: ListsFindingsOfText, command: str, expected: str | None
+    ) -> None:
+        assert strategy.text_lint_command(command, of_file=True) == expected
+
     def test_shellcheck_findings_are_read(self) -> None:
         output = '[{"line": 5, "code": 2086, "message": "Double quote"}]'
         assert ShellLintStrategy().read_findings(output) == [

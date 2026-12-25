@@ -103,6 +103,20 @@ class TestWhatCannotBeCompared:
             result = _edit(tmp_path / "s.bash", _SCRIPT, "a=old", "a=new")
         assert result.decision is Decision.DENY
 
+    def test_a_finding_only_the_file_itself_shows_leaves_the_denial(self, tmp_path: Path) -> None:
+        """A settings file beside the script is not read for a text on standard input."""
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        (scripts / ".shellcheckrc").write_text("enable=require-variable-braces\n")
+        handler = LintOnEditHandler()
+        handler._command_overrides = {"Shell": {"extended": "shellcheck {file}"}}
+        root = "claude_code_hooks_daemon.handlers.post_tool_use.lint_on_edit.resolve_project_root"
+        with patch(root, return_value=str(tmp_path)):
+            result = _edit(scripts / "s.bash", _SCRIPT, "a=old", "a=$HOME", handler)
+        assert result.decision is Decision.DENY
+        assert "SC2250" in result.reason
+        assert "New in this edit" not in result.reason
+
     def test_a_linter_that_lists_nothing_leaves_the_denial(self, tmp_path: Path) -> None:
         handler = LintOnEditHandler()
         handler._command_overrides = {"Shell": {"extended": "shellcheck -f gcc {file}"}}

@@ -201,8 +201,8 @@ class ListsFindingsOfText(Protocol):
     file beside the old text.
     """
 
-    def text_lint_command(self, command: str) -> str | None:
-        """``command`` changed to lint standard input and list its findings.
+    def text_lint_command(self, command: str, *, of_file: bool = False) -> str | None:
+        """``command`` changed to list the findings of standard input, or ``of_file`` itself.
 
         None when ``command`` is not one this strategy knows how to change.
         """

@@ -49,14 +49,15 @@ class PythonLintStrategy:
     def skip_paths(self) -> tuple[str, ...]:
         return COMMON_SKIP_PATHS
 
-    def text_lint_command(self, command: str) -> str | None:
-        """A ``ruff check`` command as one that lists the findings of standard input."""
+    def text_lint_command(self, command: str, *, of_file: bool = False) -> str | None:
+        """A ``ruff check`` command as one that lists the findings of a text."""
         parts = command.split()
         if parts[:2] != _RUFF_CHECK or parts[-1] != _FILE:
             return None
         if any(part.startswith(_OTHER_OUTPUT) for part in parts):
             return None
-        return " ".join([*parts[:-1], "--output-format", "json", "--stdin-filename", _FILE, "-"])
+        source = [_FILE] if of_file else ["--stdin-filename", _FILE, "-"]
+        return " ".join([*parts[:-1], "--output-format", "json", *source])
 
     def read_findings(self, output: str) -> list[LintFinding] | None:
         """The findings ``ruff check --output-format json`` printed."""
