@@ -203,11 +203,14 @@ class TestTheExemptionDoesNotLeakOutOfTheSubstitution:
 
     def test_a_substitution_inside_single_quotes_is_literal_text(self, tmp_path: Path) -> None:
         """``find`` globs its own -name value; a grep substitution spelled inside
-        single quotes is not a command, so nothing there may be relaxed."""
+        single quotes is not a command, so nothing there may be relaxed where the
+        found files are read. A find that only lists is allowed for the blank in
+        the value (GitHub #1165)."""
         (tmp_path / _PROTECTED).write_text("x")
-        command = f"find . -name '$(grep {_PREFIX}* f)'"
-        decision, _ = _verdict(command, tmp_path)
-        assert decision == Decision.DENY
+        listing = f"find . -name '$(grep {_PREFIX}* f)'"
+        assert _verdict(f"{listing} | xargs cat", tmp_path)[0] == Decision.DENY
+        assert _verdict(f"{listing} -exec cat {{}} +", tmp_path)[0] == Decision.DENY
+        assert _verdict(listing, tmp_path)[0] == Decision.ALLOW
 
     @pytest.mark.parametrize(
         "command",
