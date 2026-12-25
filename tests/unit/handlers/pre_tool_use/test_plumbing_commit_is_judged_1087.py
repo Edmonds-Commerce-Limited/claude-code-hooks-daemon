@@ -301,6 +301,15 @@ def test_a_term_in_a_message_file_is_denied(project: Path, terms: SensitiveConte
         "c=$(git commit-tree $(git write-tree) -F m.txt) && git update-ref HEAD $c",
         'git reset --soft "$(git commit-tree "$(git write-tree)" -p HEAD -F m.txt)"',
         "c=`git commit-tree HEAD^{tree} -F m.txt`",
+        "git commit-tree HEAD^{tree} -Fm.txt",
+        "git commit-tree HEAD^{tree} < m.txt",
+        "cat m.txt | git commit-tree HEAD^{tree}",
+        'git reset --soft "$(cat m.txt | git commit-tree HEAD^{tree} -p HEAD)"',
+        "git commit -Fm.txt",
+        "git commit -F - < m.txt",
+        "git commit -F /dev/stdin < m.txt",
+        "git tag -a v1 -F - < m.txt",
+        "cat m.txt | git commit -F -",
     ):
         assert _judge(terms, command, project).decision is Decision.DENY, command
 
@@ -317,3 +326,25 @@ def test_a_heredoc_of_another_command_is_not_the_message(
 ) -> None:
     command = "cat <<'E'\nPROBE-MARKER-42\nE\ngit commit-tree $(git write-tree) -m x"
     assert _judge(terms, command, project).decision is Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "echo '{text}' | git commit-tree HEAD^{{tree}}",
+        "printf '%s' '{text}' | git commit-tree HEAD^{{tree}} -p HEAD",
+        "git commit-tree HEAD^{{tree}} <<< '{text}'",
+        "c=$(echo '{text}' | git commit-tree $(git write-tree)) && git update-ref HEAD $c",
+        "git reset --soft \"$(echo '{text}' | git commit-tree HEAD^{{tree}} -p HEAD)\"",
+        "echo '{text}' | git commit -F -",
+        "printf '%s' '{text}' | git commit -F -",
+        "git commit -F - <<< '{text}'",
+        "echo '{text}' | git commit -F /dev/stdin",
+    ],
+)
+def test_a_term_that_is_piped_in_is_denied(
+    project: Path, terms: SensitiveContentHandler, message: str
+) -> None:
+    denied = _judge(terms, message.format(text="with PROBE-MARKER-42"), project)
+    assert denied.decision is Decision.DENY
+    assert _judge(terms, message.format(text="a line"), project).decision is Decision.ALLOW

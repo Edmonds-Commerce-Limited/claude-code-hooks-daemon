@@ -94,8 +94,13 @@ from claude_code_hooks_daemon.utils.git_facts import (
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, run_git
 from claude_code_hooks_daemon.utils.message_files import (
     COMMAND_SEPARATORS,
+    STATEMENT_SEPARATORS,
+    MessageFile,
     message_file_writers,
+    pipeline_input_names,
     read_message_files,
+    read_message_input_files,
+    read_named_files,
 )
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 from claude_code_hooks_daemon.utils.path_exclusion import (
@@ -106,6 +111,7 @@ from claude_code_hooks_daemon.utils.path_predicates import read_text_or_reason
 from claude_code_hooks_daemon.utils.realpath import has_symlink_loop, realpath
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.simple_commands import substitution_bodies
 from claude_code_hooks_daemon.utils.staging_simulation import (
     INCOMPLETE_SIMULATION_REPHRASE,
     SimulationIncompleteError,
@@ -1296,7 +1302,10 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         # just rewritten clean. A `gh` body inline on the command line
         # is judged the same way, as the command that records it.
         cwd = hook_input.get(HookInputField.CWD)
-        for recording in self._metadata_commands(command, cwd if isinstance(cwd, str) else None):
+        place = cwd if isinstance(cwd, str) else None
+        recordings = self._metadata_commands(command, place)
+        haystacks.extend(self._file_haystacks(read_message_input_files(command, recordings, place)))
+        for recording in recordings:
             haystacks.append(
                 _Haystack(
                     subject=recording, text=recording, location=self._metadata_location(recording)
@@ -1369,23 +1378,30 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
     def _plumbing_messages(self, command: str, hook_input: dict[str, Any]) -> Iterator[_Haystack]:
         """What each ``git commit-tree`` of ``command`` takes as its message, beside ``-m``.
 
-        ``-F`` names a file as it does for ``git commit``; with no message option the
-        message is the input, a heredoc on the line of the command.
+        ``-F`` names a file as it does for ``git commit``. With no message option the
+        message is the input: a heredoc, a here-string, a file or the pipe before it.
         """
         cwd = hook_input.get(HookInputField.CWD)
+        place = cwd if isinstance(cwd, str) else None
         without_bodies, heredocs = split_heredocs(command)
         texts = [heredoc.body for heredoc in heredocs if COMMIT_TREE in heredoc.opener_line]
-        # A `)` or a backtick that ends the substitution is no part of the file's name.
-        recordings = [
-            piece.replace(")", " )").replace("`", " ")
-            for piece in split_unquoted(without_bodies, COMMAND_SEPARATORS)
-            if COMMIT_TREE in piece
-        ]
-        texts += message_file_writers(command, recordings, cwd if isinstance(cwd, str) else None)
+        pipelines: list[str] = []
+        pending = [without_bodies]
+        while pending:
+            text = pending.pop()
+            pending.extend(body for body in substitution_bodies(text) if COMMIT_TREE in body)
+            pipelines.extend(
+                piece
+                for piece in split_unquoted(text, STATEMENT_SEPARATORS)
+                if COMMIT_TREE in piece
+            )
+        texts += [*pipelines, *message_file_writers(command, pipelines, place)]
         for text in texts:
             yield _Haystack(subject=_PLUMBING_SUBJECT, text=text, location=_PLUMBING_SUBJECT)
-        for recording in recordings:
-            yield from self._message_file_haystacks(recording, hook_input)
+        names = [name for pipeline in pipelines for name in pipeline_input_names(pipeline)]
+        yield from self._file_haystacks(read_named_files(names, place))
+        for pipeline in pipelines:
+            yield from self._message_file_haystacks(pipeline, hook_input)
 
     def _message_file_haystacks(self, command: str, hook_input: dict[str, Any]) -> list[_Haystack]:
         """Content of every readable message/body file named in ``command``.
@@ -1400,13 +1416,20 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         the line that did.
         """
         cwd = hook_input.get(HookInputField.CWD)
+        return self._file_haystacks(
+            read_message_files(command, cwd if isinstance(cwd, str) else None)
+        )
+
+    @staticmethod
+    def _file_haystacks(files: list[MessageFile]) -> list[_Haystack]:
+        """One haystack per message file, named by its path."""
         return [
             _Haystack(
                 subject=f"message file {found.path}",
                 text=found.text,
                 location=f"message file {found.path}",
             )
-            for found in read_message_files(command, cwd if isinstance(cwd, str) else None)
+            for found in files
         ]
 
     @staticmethod

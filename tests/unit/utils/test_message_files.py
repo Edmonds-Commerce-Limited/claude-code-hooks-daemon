@@ -290,3 +290,47 @@ class TestMessageFileWriters:
 
         assert writers
         assert "echo T" in writers[0]
+
+
+class TestAMessageFromStandardInput:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit -F - < {name}",
+            "git commit -F - <{name}",
+            "git commit -F - < '{name}'",
+            "cat {name} | git commit -F -",
+            "cat -- '{name}' | git commit --file=-",
+            "cat {name} | tr a b | git commit -F -",
+            "git add x && cat {name} | git commit -F -",
+        ],
+    )
+    def test_the_file_that_feeds_it_is_read(self, tmp_path: Path, command: str) -> None:
+        body = tmp_path / "m.txt"
+        body.write_text("text", encoding="utf-8")
+        for name, cwd in (("m.txt", str(tmp_path)), (str(body), None)):
+            found = message_files.read_message_input_files(
+                command.format(name=name), ["git commit -F -", "git commit --file=-"], cwd
+            )
+            assert [file.path for file in found] == [body]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat m.txt && git commit -F -",
+            "git commit -m x < m.txt",
+            "git commit -F - <<< m.txt",
+            "git commit -F - <<m.txt",
+            "grep x m.txt | git commit -F -",
+            "cat m.txt | wc -l; git commit -F -",
+        ],
+    )
+    def test_no_other_file_is(self, tmp_path: Path, command: str) -> None:
+        (tmp_path / "m.txt").write_text("text", encoding="utf-8")
+        recordings = [part for part in ("git commit -F -", "git commit -m x") if part in command]
+        assert message_files.read_message_input_files(command, recordings, str(tmp_path)) == []
+
+    def test_the_name_may_stand_against_the_short_option(self, tmp_path: Path) -> None:
+        (tmp_path / "m.txt").write_text("text", encoding="utf-8")
+        assert len(read_message_files("git commit -Fm.txt", str(tmp_path))) == 1
+        assert read_message_files("git commit -m x-Fm.txt", str(tmp_path)) == []
