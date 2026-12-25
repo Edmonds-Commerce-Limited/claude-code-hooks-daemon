@@ -289,7 +289,11 @@ def regenerate_refusal(cwd: Path, branches: "BranchesConfig | None") -> str | No
     HEAD or where no home branch resolves.
     """
     kind, detail = _classify_checkout(cwd, branches)
-    return _refusal(kind, detail, branches, on_request=True)
+    reason = _refusal(kind, detail, branches, on_request=True)
+    if reason is None or kind is not _Checkout.HOME:
+        return reason
+    command = f"{daemon_cli_command_for_docs('regenerate-docs')} --project-root <worktree>"
+    return f"{reason}. For a linked worktree that is on a work branch, run `{command}` from here"
 
 
 def block_not_refreshed_reason(

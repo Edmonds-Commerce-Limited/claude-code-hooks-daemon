@@ -198,6 +198,10 @@ from claude_code_hooks_daemon.utils.cli_command import (
     whole_plan_command,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_checkouts import (
+    CheckoutUndecidableError,
+    enclosing_checkout,
+)
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     git_visible_ancestor_dirs,
@@ -299,7 +303,10 @@ _VERIFY_IMPORT_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECON
 
 
 def get_project_path(
-    override_path: Path | None = None, *, require_valid_config: bool = True
+    override_path: Path | None = None,
+    *,
+    require_valid_config: bool = True,
+    main_install_serves: bool = False,
 ) -> Path:
     """Detect project path from current working directory.
 
@@ -312,6 +319,8 @@ def get_project_path(
             the project root (``stop``, ``status``): a config that does not
             validate is then reported as a warning instead of ending the run.
             See :func:`_validate_installation`.
+        main_install_serves: True for a command that only writes documents: in a
+            linked worktree the daemon installed in the main checkout is enough.
 
     Returns:
         Path to project root directory
@@ -324,7 +333,11 @@ def get_project_path(
         if not (override_path / ".claude").is_dir():
             print(f"ERROR: No .claude directory at: {override_path}", file=sys.stderr)
             sys.exit(1)
-        return _validate_installation(override_path, require_valid_config=require_valid_config)
+        return _validate_installation(
+            override_path,
+            require_valid_config=require_valid_config,
+            main_install_serves=main_install_serves,
+        )
 
     current = Path.cwd()
 
@@ -342,10 +355,18 @@ def get_project_path(
             # broken one ran the daemon on an ENCLOSING repository's config and
             # reported that file's unrelated errors (Plan 00466 N24 review 2 P2).
             if (claude_dir / DaemonPath.CONFIG_FILE).is_file():
-                return _validate_installation(current, require_valid_config=require_valid_config)
+                return _validate_installation(
+                    current,
+                    require_valid_config=require_valid_config,
+                    main_install_serves=main_install_serves,
+                )
             # Validate installation based on config
             try:
-                return _validate_installation(current, require_valid_config=require_valid_config)
+                return _validate_installation(
+                    current,
+                    require_valid_config=require_valid_config,
+                    main_install_serves=main_install_serves,
+                )
             except SystemExit as exit_signal:
                 log_and_continue(
                     logger,
@@ -419,13 +440,38 @@ def resolve_tree_root(args: argparse.Namespace) -> Path | None:
 _FIX_THE_CONFIG = "Fix the configuration file and try again."
 
 
-def _validate_installation(project_root: Path, *, require_valid_config: bool = True) -> Path:
+def _installed_in_the_main_checkout(project_root: Path) -> bool:
+    """Whether ``project_root`` is in a linked worktree whose main checkout has the daemon.
+
+    The project may be a subfolder of the repository; it is then the same one there.
+    """
+    try:
+        checkout = enclosing_checkout(project_root)
+    except CheckoutUndecidableError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a git marker that cannot be read proves no main checkout, so the project "
+            "counts as not installed",
+            level=logging.DEBUG,
+        )
+        return False
+    if checkout is None or not checkout.linked:
+        return False
+    main = checkout.common_dir.parent / path_relative_to(project_root.resolve(), checkout.root)
+    return (main / ".claude" / "hooks-daemon").is_dir()
+
+
+def _validate_installation(
+    project_root: Path, *, require_valid_config: bool = True, main_install_serves: bool = False
+) -> Path:
     """Validate hooks daemon installation at project root.
 
     Checks:
     1. No nested installation detected
     2. Not the hooks-daemon repo without self_install_mode
-    3. .claude/hooks-daemon/ directory exists unless in self_install_mode
+    3. .claude/hooks-daemon/ directory exists unless in self_install_mode; with
+       ``main_install_serves`` the main checkout's counts for a linked worktree
 
     A config that cannot be loaded and validated ends the run, unless
     ``require_valid_config`` is False. That is for ``stop`` and ``status``,
@@ -440,6 +486,7 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     Args:
         project_root: Path to project root with .claude directory
         require_valid_config: End the run on a config that does not validate.
+        main_install_serves: See :func:`get_project_path`.
 
     Returns:
         project_root if valid
@@ -519,7 +566,9 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     # In normal install mode, verify hooks-daemon directory exists
     if not self_install:
         hooks_daemon_dir = claude_dir / "hooks-daemon"
-        if not hooks_daemon_dir.is_dir():
+        if not hooks_daemon_dir.is_dir() and not (
+            main_install_serves and _installed_in_the_main_checkout(project_root)
+        ):
             print(
                 f"ERROR: hooks-daemon not installed at: {project_root}\n"
                 f"Expected directory: {hooks_daemon_dir}\n"
@@ -4779,7 +4828,9 @@ def cmd_generate_docs(args: argparse.Namespace) -> int:
     """
     try:
         # Get project path
-        project_path = get_project_path(getattr(args, "project_root", None))
+        project_path = get_project_path(
+            getattr(args, "project_root", None), main_install_serves=True
+        )
     except SystemExit:
         return 1
 
@@ -4955,7 +5006,9 @@ def cmd_regenerate_docs(args: argparse.Namespace) -> int:
         0 if both artifacts regenerated successfully, 1 otherwise.
     """
     try:
-        refusal = _regenerate_docs_refusal(get_project_path(getattr(args, "project_root", None)))
+        refusal = _regenerate_docs_refusal(
+            get_project_path(getattr(args, "project_root", None), main_install_serves=True)
+        )
     except SystemExit:
         return 1
     except (OSError, ValueError) as e:
@@ -4974,7 +5027,9 @@ def cmd_regenerate_docs(args: argparse.Namespace) -> int:
     # Step 2: the CLAUDE.md <hooksdaemon> block. Building + initialising a controller
     # runs the injector against the live handler set (identical to daemon startup).
     try:
-        project_path = get_project_path(getattr(args, "project_root", None))
+        project_path = get_project_path(
+            getattr(args, "project_root", None), main_install_serves=True
+        )
     except SystemExit:
         return 1
 
