@@ -365,6 +365,9 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
         "name-rev",
         "ls-remote",
         "branch",
+        "tag",
+        "reflog",
+        "show-branch",
     }
 )
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
