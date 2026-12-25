@@ -32,6 +32,12 @@ from claude_code_hooks_daemon.constants import HookInputField, ToolName
 from claude_code_hooks_daemon.core.utils import scan_bash_write_targets, split_heredocs
 from claude_code_hooks_daemon.utils.command_evasion import normalise_line_continuations
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    COMMIT_TREE,
+    SimpleCommand,
+    simple_commands,
+)
+from claude_code_hooks_daemon.utils.git_invocation_directory import dash_c_values, placed_moves
 from claude_code_hooks_daemon.utils.path_predicates import path_is_file
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     mask_quoted,
@@ -41,20 +47,29 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 
 _LOGGER = logging.getLogger(__name__)
 
-#: `git commit -F <file>` / `-F<file>` / `--file=<file>`, and `--body-file <file>`.
+#: `git commit -F <file>` / `-F<file>` / `-qF <file>` / `--file=<file>`, and
+#: `--body-file <file>`. The letters before `F` are git's options without a value.
 #: The value may be bare, single- or double-quoted.
 MESSAGE_FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?:-F|--file|--body-file)(?:\s+|=)|(?<!\S)-F(?![\s=]))" r"(?:\"([^\"]+)\"|'([^']+)'|(\S+))"
+    r"(?:(?:-F|--file|--body-file)(?:\s+|=)|(?<!\S)-[aefilnopqsvz]*F(?:\s+|(?![\s=])))"
+    r"(?:\"([^\"]+)\"|'([^']+)'|(\S+))"
 )
 
 #: `-` is stdin: a heredoc or a pipe, with no path to open. Its body sits in
 #: the command text, which every caller scans anyway.
 STDIN_MESSAGE_FILES: Final[frozenset[str]] = frozenset({"-", "/dev/stdin", "/dev/fd/0"})
 
-#: A file given as standard input; `<<`, `<<<`, `<(` and `<&` are something else.
+#: A file given as standard input, `< f` or `0< f`; `<<`, `<<<`, `<(`, `<&` and `3<`
+#: are something else.
 _INPUT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?<![<\w])<(?![<(&])\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;|&()<>]+))"
+    r"(?<![<\w])0?<(?![<(&])\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;|&()<>]+))"
 )
+
+#: The words that show a command may run elsewhere than where it starts.
+_MOVES: Final[tuple[str, ...]] = ("cd", "pushd", "-C")
+#: The git commands that take a message file, and the forge's own command.
+_RECORDERS: Final[frozenset[str]] = frozenset({"commit", "tag", "merge", "notes", COMMIT_TREE})
+_FORGE: Final[str] = "gh"
 
 #: What prints the files it is given, so they are the message.
 _PRINTER: Final[str] = "cat"
@@ -277,6 +292,8 @@ def message_file_writers(command: str, recordings: Sequence[str], cwd: str | Non
     here and is left to the file reader, as an unreadable file already is.
     """
     named = _named_message_files(recordings, cwd)
+    for place in message_places(command, cwd):
+        named |= _named_message_files(recordings, place)
     stdin = any(_reads_stdin_message(recording) for recording in recordings)
     if not named and not stdin:
         return []
@@ -328,7 +345,42 @@ def read_message_input_files(
         if any(recording in pipeline for recording in fed)
         for name in pipeline_input_names(pipeline)
     ]
-    return read_named_files(names, cwd)
+    return [
+        file
+        for place in message_places(command, cwd, inputs=True)
+        for file in read_named_files(names, place)
+    ]
+
+
+def message_places(command: str, cwd: str | None, *, inputs: bool = False) -> list[str | None]:
+    """The folders ``command`` records a message in, where a relative message file is read.
+
+    ``git commit -F`` reads its file after the ``cd`` before it and git's own ``-C``. With
+    ``inputs`` the ``-C`` is left out: a redirect and a ``cat`` are read where the shell is.
+    ``cwd`` when no move is made or one cannot be named, and beside a move that may fail.
+    """
+    if cwd is None or not any(move in command for move in _MOVES):
+        return [cwd]
+    places: list[str | None] = []
+    for step in simple_commands(command):
+        if not _records_a_message(step):
+            continue
+        moves = list(step.directory)
+        if step.git is not None and not inputs:
+            moves += dash_c_values(step.git.global_options)
+        placed, problem = placed_moves(moves, Path(cwd))
+        if problem is None:
+            places.append(os.path.normpath(Path(cwd, *(move for move in placed if move))))
+        if problem is not None or not step.moves_certain:
+            places.append(cwd)
+    return list(dict.fromkeys(places)) or [cwd]
+
+
+def _records_a_message(step: SimpleCommand) -> bool:
+    """Whether ``step`` may take a message file: git's recorders and the forge's command."""
+    if step.git is not None and step.git.subcommand in _RECORDERS:
+        return True
+    return _FORGE in step.words or any(COMMIT_TREE in word for word in step.words)
 
 
 def _value(match: re.Match[str]) -> str:

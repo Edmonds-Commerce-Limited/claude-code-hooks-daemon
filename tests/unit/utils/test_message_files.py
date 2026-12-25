@@ -334,3 +334,49 @@ class TestAMessageFromStandardInput:
         (tmp_path / "m.txt").write_text("text", encoding="utf-8")
         assert len(read_message_files("git commit -Fm.txt", str(tmp_path))) == 1
         assert read_message_files("git commit -m x-Fm.txt", str(tmp_path)) == []
+
+    @pytest.mark.parametrize(
+        "command",
+        ["git commit -qF m.txt", "git commit -aFm.txt", "git commit -asF 'm.txt'"],
+    )
+    def test_the_short_option_may_stand_in_a_cluster(self, tmp_path: Path, command: str) -> None:
+        (tmp_path / "m.txt").write_text("text", encoding="utf-8")
+        assert len(read_message_files(command, str(tmp_path))) == 1
+
+    @pytest.mark.parametrize(("sign", "count"), [("0<", 1), ("0< ", 1), ("3< ", 0)])
+    def test_only_the_standard_input_counts(self, tmp_path: Path, sign: str, count: int) -> None:
+        (tmp_path / "m.txt").write_text("text", encoding="utf-8")
+        command = f"git commit -F - {sign}m.txt"
+        found = message_files.read_message_input_files(command, [command], str(tmp_path))
+        assert len(found) == count
+
+
+class TestTheFolderAMessageFileIsReadIn:
+    @pytest.mark.parametrize(
+        ("command", "names", "inputs"),
+        [
+            ("git commit -F m", ["."], ["."]),
+            ("cd sub && git commit -F m", ["sub"], ["sub"]),
+            ("git add x && cd sub && git commit -F m", ["sub"], ["sub"]),
+            ("cd sub && gh pr create --body-file m", ["sub"], ["sub"]),
+            ("(cd sub && ls); git commit -F m", ["."], ["."]),
+            ("git -C sub commit -F m", ["sub"], ["."]),
+            ("cd sub && git -C deep commit -F m", ["sub/deep"], ["sub"]),
+            # The move may have failed, so the commit may run where the command began.
+            ("cd sub; git commit -F m", ["sub", "."], ["sub", "."]),
+            # A folder nothing here can name: the one the command starts in.
+            ('cd "$X" && git commit -F m', ["."], ["."]),
+            ('cd sub && git reset --soft "$(git commit-tree T -F m)"', ["sub"], ["sub"]),
+        ],
+    )
+    def test_it_is_where_the_command_runs(
+        self, command: str, names: list[str], inputs: list[str]
+    ) -> None:
+        def placed(folders: list[str]) -> list[str]:
+            return [str(Path("/w") / folder) for folder in folders]
+
+        assert message_files.message_places(command, "/w") == placed(names)
+        assert message_files.message_places(command, "/w", inputs=True) == placed(inputs)
+
+    def test_without_a_start_nothing_is_placed(self) -> None:
+        assert message_files.message_places("cd sub && git commit -F m", None) == [None]

@@ -97,6 +97,7 @@ from claude_code_hooks_daemon.utils.message_files import (
     STATEMENT_SEPARATORS,
     MessageFile,
     message_file_writers,
+    message_places,
     pipeline_input_names,
     read_message_files,
     read_message_input_files,
@@ -1304,6 +1305,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         cwd = hook_input.get(HookInputField.CWD)
         place = cwd if isinstance(cwd, str) else None
         recordings = self._metadata_commands(command, place)
+        folders = message_places(command, place)
         haystacks.extend(self._file_haystacks(read_message_input_files(command, recordings, place)))
         for recording in recordings:
             haystacks.append(
@@ -1316,7 +1318,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # reader placed under the `gh` branch alone is how `git commit -F`
             # went unscanned while `git commit -m` was denied (Plan 00412,
             # D-PUB-2).
-            haystacks.extend(self._message_file_haystacks(recording, hook_input))
+            for folder in folders:
+                haystacks.extend(self._message_file_haystacks(recording, folder))
         plumbing = commit_tree_runs(command)
         haystacks.extend(
             _Haystack(
@@ -1399,12 +1402,14 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         for text in texts:
             yield _Haystack(subject=_PLUMBING_SUBJECT, text=text, location=_PLUMBING_SUBJECT)
         names = [name for pipeline in pipelines for name in pipeline_input_names(pipeline)]
-        yield from self._file_haystacks(read_named_files(names, place))
-        for pipeline in pipelines:
-            yield from self._message_file_haystacks(pipeline, hook_input)
+        for folder in message_places(command, place, inputs=True):
+            yield from self._file_haystacks(read_named_files(names, folder))
+        for folder in message_places(command, place):
+            for pipeline in pipelines:
+                yield from self._message_file_haystacks(pipeline, folder)
 
-    def _message_file_haystacks(self, command: str, hook_input: dict[str, Any]) -> list[_Haystack]:
-        """Content of every readable message/body file named in ``command``.
+    def _message_file_haystacks(self, command: str, folder: str | None) -> list[_Haystack]:
+        """Content of every readable message/body file named in ``command``, run in ``folder``.
 
         A missing, unreadable, stdin (``-``) or oversized file cannot be
         judged and is skipped by the shared reader: ``git`` and ``gh`` each
@@ -1415,10 +1420,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         exactly that reason -- a deny reports which file carried a term, never
         the line that did.
         """
-        cwd = hook_input.get(HookInputField.CWD)
-        return self._file_haystacks(
-            read_message_files(command, cwd if isinstance(cwd, str) else None)
-        )
+        return self._file_haystacks(read_message_files(command, folder))
 
     @staticmethod
     def _file_haystacks(files: list[MessageFile]) -> list[_Haystack]:
