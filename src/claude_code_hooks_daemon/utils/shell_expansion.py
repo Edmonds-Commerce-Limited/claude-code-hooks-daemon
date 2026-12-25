@@ -857,7 +857,7 @@ def iter_shell_brace_words(text: str) -> Iterator[str]:
     the code ``bash -c``, ``su -c`` or ``ssh`` receive; and ``eval``'s
     arguments after quote removal, joined by spaces. Each level strips a
     layer of quoting, and nesting is bounded by
-    :data:`_MAX_NESTED_SHELL_DEPTH`.
+    :class:`_NestedTexts`.
 
     ANSI-C decoding is the one quote removal that makes braces the raw text
     lacks (``$'\\x7b'``), which :func:`iter_brace_words` never sees: text
@@ -872,13 +872,45 @@ def iter_shell_brace_words(text: str) -> Iterator[str]:
     :class:`UnresolvableBraceQuotingError`, otherwise there is none left to
     miss and the scan ends.
     """
-    return _shell_brace_words(text, depth=0)
+    return _shell_brace_words(text, depth=0, nested=_NestedTexts())
 
 
-def _shell_brace_words(text: str, *, depth: int) -> Iterator[str]:
+#: Levels of nested command text :func:`_shell_brace_words` reads. Each level of ``"$(...)"``
+#: takes one, and quoted text in the innermost one or two more.
+_MAX_BRACE_WORD_DEPTH: Final[int] = 12
+#: The levels that are read whatever they hold, and the characters all deeper ones may have.
+_FREE_BRACE_WORD_DEPTH: Final[int] = 4
+_MAX_DEEP_BRACE_WORD_CHARS: Final[int] = 65536
+
+
+class _NestedTexts:
+    """The nested texts one :func:`iter_shell_brace_words` call has read, and its bounds.
+
+    A substitution is met twice, in its word and in that word's value after quote removal, so
+    reading each text once keeps the work in step with the nesting instead of doubling it at
+    every level (GitHub #1172).
+    """
+
+    def __init__(self) -> None:
+        self._read: set[str] = set()
+        self._deep = 0
+
+    def is_new(self, text: str, depth: int) -> bool:
+        """Whether ``text`` is still to be read; raises when it lies past a bound."""
+        if text in self._read:
+            return False
+        if depth > _FREE_BRACE_WORD_DEPTH:
+            self._deep += len(text)
+        if depth > _MAX_BRACE_WORD_DEPTH or self._deep > _MAX_DEEP_BRACE_WORD_CHARS:
+            raise UnresolvableBraceQuotingError("shell word nesting exceeds its bound")
+        self._read.add(text)
+        return True
+
+
+def _shell_brace_words(text: str, *, depth: int, nested: _NestedTexts) -> Iterator[str]:
     """The words of :func:`iter_shell_brace_words`."""
-    if depth > _MAX_NESTED_SHELL_DEPTH:
-        raise UnresolvableBraceQuotingError("shell word nesting exceeds its depth bound")
+    if not nested.is_new(text, depth):
+        return
     n = len(text)
     i = 0
     # Where each heredoc starts and what closes it is the shared scanner's
@@ -891,14 +923,16 @@ def _shell_brace_words(text: str, *, depth: int) -> Iterator[str]:
     while i < n:
         ch = text[i]
         if ch in _COMMAND_END_CHARS and command_words:
-            yield from _eval_words(command_words, depth=depth)
+            yield from _eval_words(command_words, depth=depth, nested=nested)
             command_words = []
         if ch == "\n":
             i += 1
             if heredocs:
                 for pending in heredocs:
                     body = pending.body(text)
-                    yield from _heredoc_body_words(body, pending.operator.quoted, depth=depth)
+                    yield from _heredoc_body_words(
+                        body, pending.operator.quoted, depth=depth, nested=nested
+                    )
                 i = max(i, min(heredocs[-1].closer_end + 1, n))
                 heredocs = []
             continue
@@ -931,14 +965,16 @@ def _shell_brace_words(text: str, *, depth: int) -> Iterator[str]:
         if _holds_braces(word):
             yield word
         for body in substitutions:
-            yield from _shell_brace_words(body, depth=depth + 1)
+            yield from _shell_brace_words(body, depth=depth + 1, nested=nested)
         value = word if _QUOTING_CHARS.isdisjoint(word) else normalise_word(word)
         if value != word:
-            yield from _nested_command_words(value, depth=depth, decoded=_ANSI_C_OPENER in word)
+            yield from _nested_command_words(
+                value, depth=depth, decoded=_ANSI_C_OPENER in word, nested=nested
+            )
         command_words.append(word)
         i = end
     if command_words:
-        yield from _eval_words(command_words, depth=depth)
+        yield from _eval_words(command_words, depth=depth, nested=nested)
 
 
 #: What ends a simple command for :func:`_eval_words`.
@@ -960,17 +996,19 @@ def _holds_braces(text: str) -> bool:
     return "{" in text and "}" in text
 
 
-def _nested_command_words(code: str, *, depth: int, decoded: bool) -> Iterator[str]:
+def _nested_command_words(
+    code: str, *, depth: int, decoded: bool, nested: _NestedTexts
+) -> Iterator[str]:
     """``code`` read as a command: a word's value after quote removal, when
     that removed something, or ``eval``'s joined arguments. Read when it
     still holds a brace, or whatever it holds when ANSI-C decoding
     (``decoded``) made it, since a nested ``$'...'`` in it may decode to a
     brace in turn (``$'$\\'\\\\x7b\\''``)."""
     if decoded or _holds_braces(code):
-        yield from _shell_brace_words(code, depth=depth + 1)
+        yield from _shell_brace_words(code, depth=depth + 1, nested=nested)
 
 
-def _eval_words(words: list[str], *, depth: int) -> Iterator[str]:
+def _eval_words(words: list[str], *, depth: int, nested: _NestedTexts) -> Iterator[str]:
     """``eval``'s arguments after quote removal, joined by single spaces as
     ``eval`` joins them, read as a command."""
     if all(_QUOTING_CHARS.isdisjoint(word) for word in words):
@@ -980,7 +1018,7 @@ def _eval_words(words: list[str], *, depth: int) -> Iterator[str]:
         if tuple(values[: len(prefix)]) == prefix:
             code = " ".join(values[len(prefix) :])
             decoded = any(_ANSI_C_OPENER in word for word in words[len(prefix) :])
-            yield from _nested_command_words(code, depth=depth, decoded=decoded)
+            yield from _nested_command_words(code, depth=depth, decoded=decoded, nested=nested)
             return
 
 
@@ -1050,11 +1088,13 @@ def _shell_word_end(text: str, start: int, substitutions: list[str] | None) -> i
     return j
 
 
-def _heredoc_body_words(body: str, quoted: bool, *, depth: int) -> Iterator[str]:
+def _heredoc_body_words(
+    body: str, quoted: bool, *, depth: int, nested: _NestedTexts
+) -> Iterator[str]:
     """Words of a heredoc body read as a command, which a shell fed the
     body runs; and, for an unquoted body, of the commands it substitutes,
     where quotes are text and a backslash and a substitution are not."""
-    yield from _shell_brace_words(body, depth=depth + 1)
+    yield from _shell_brace_words(body, depth=depth + 1, nested=nested)
     if quoted:
         return
     substitutions: list[str] = []
@@ -1070,8 +1110,8 @@ def _heredoc_body_words(body: str, quoted: bool, *, depth: int) -> Iterator[str]
     except UnresolvableBraceQuotingError:
         if _may_hold_a_group(body, j):
             raise
-    for nested in substitutions:
-        yield from _shell_brace_words(nested, depth=depth + 1)
+    for substitution in substitutions:
+        yield from _shell_brace_words(substitution, depth=depth + 1, nested=nested)
 
 
 def iter_brace_words(text: str, *, max_words: int = DEFAULT_MAX_BRACE_WORDS) -> Iterator[str]:
