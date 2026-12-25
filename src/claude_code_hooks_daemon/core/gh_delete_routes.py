@@ -1221,7 +1221,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     reason = _not_simple_reason(text, words, steps)
     if reason is None:
         return _judge_gh_step(steps[0], text, tokens, cwd)
-    if _is_timed_ref_free_gh(text, words, steps):
+    if _is_timed_ref_free_gh(text, words, steps) or _only_reads_graphql(text, words, steps):
         return []
     # #757: the refusal names what it read, so a false positive can be diagnosed.
     named = ", ".join(f"`{name}`" for name in sorted(tokens))
@@ -1231,6 +1231,42 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     ):
         raise _statement_refusal(reason, words, text)
     return _judge_statements(text, words, steps, reason)
+
+
+#: Redirects that only write what a command prints; a heredoc or an input is none of them.
+_OUTPUT_REDIRECTS: Final[frozenset[str]] = frozenset({">", ">>", ">|", "&>", "&>>", ">&"})
+
+
+def _only_reads_graphql(text: str, words: Sequence[str], steps: Sequence[SimpleCommand]) -> bool:
+    """Whether every ``gh`` of the command is a readable GraphQL call, whatever is redirected.
+
+    :func:`_judge_statements` takes no redirect, which would refuse a plain
+    ``gh api graphql ... > out.json`` (GitHub #851). The steps carry no redirect, so each
+    is judged as it stands; the statements beside them may only handle data.
+    """
+    operators = {word for word in words if word and set(word) <= _PUNCTUATION | {"&", "|"}}
+    if (
+        _SUBSTITUTION_TEXT.search(text)
+        or not operators <= _LIST_OPERATORS | _OUTPUT_REDIRECTS
+        or _pipes_into_a_program(words)
+    ):
+        return False
+    unquoted = _unquoted_expansions(text)
+    loop_names = _loop_names(steps)
+    for step in steps:
+        statement = _without_leading_keywords(step.words)
+        if all(is_assignment_word(word) for word in statement) or _is_harmless_graphql(
+            statement, unquoted, loop_names
+        ):
+            continue
+        if not _is_data_only(statement) or _has_gh_word(statement[1:]):
+            return False
+    return True
+
+
+def _loop_names(steps: Sequence[SimpleCommand]) -> set[str]:
+    """The names the ``for`` loops of a command set."""
+    return {step.words[1] for step in steps if step.words[:1] == ("for",) and step.words[1:]}
 
 
 def _is_timed_ref_free_gh(text: str, words: Sequence[str], steps: Sequence[SimpleCommand]) -> bool:
@@ -1558,6 +1594,70 @@ def _is_ref_free_gh(statement: Sequence[str]) -> bool:
     )
 
 
+#: A variable of a GraphQL document, and one that the document itself declares.
+_GQL_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$(\w*)")
+_GQL_DECLARED: Final[re.Pattern[str]] = re.compile(r"\$(\w+)\s*:")
+#: A field written ``name=value``, whose name the shell does not compute.
+_NAMED_FIELD: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][\w\[\]]*=.*", re.DOTALL)
+_QUERY_FIELD: Final[str] = "query="
+
+
+def _is_harmless_graphql(
+    statement: Sequence[str], unquoted: set[str] | None, loop_names: set[str]
+) -> bool:
+    """Whether a ``gh`` statement is a GraphQL call whose whole document is written out.
+
+    One statement of a list (GitHub #851), so no file is read: an earlier statement may
+    write it. The document must hold no ref mutation, and every ``$name`` in it must be a
+    variable it declares and no loop sets; any other ``$`` may be the shell's, whose value
+    is not known. In the other words an expansion must stand in double quotes, after the
+    name of a field, so that it can add neither a word nor a document.
+    """
+    arguments = list(statement[1:])
+    if arguments[:1] != [API] or unquoted is None:
+        return False
+    fields: list[str] = []
+    other: list[str] = []
+
+    def on_value(option: str, value: str) -> None:
+        (fields if option in _FIELD_OPTIONS else other).append(value)
+        if option == _INPUT_NAME:
+            other.append("$")
+
+    def on_flag(_option: str, _value: str) -> None:
+        return None
+
+    positional, broken = _walk_options(
+        arguments[1:], _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
+    )
+    if broken or len(positional) != 1 or not _GRAPHQL_ENDPOINT.fullmatch(positional[0]):
+        return False
+    documents = [field for field in fields if field.startswith(_QUERY_FIELD)]
+    values = [field for field in fields if not field.startswith(_QUERY_FIELD)]
+    if not documents or any("$" in word for word in other):
+        return False
+    if not all(_NAMED_FIELD.fullmatch(value) for value in values):
+        return False
+    read_by_the_shell = {
+        name for value in values for read in _EXPANSION.finditer(value) for name in _names_in(read)
+    }
+    return not any(_is_read_in(unquoted, name) for name in read_by_the_shell) and all(
+        _is_harmless_document(field.removeprefix(_QUERY_FIELD), loop_names) for field in documents
+    )
+
+
+def _is_harmless_document(document: str, loop_names: set[str]) -> bool:
+    """Whether a GraphQL ``document`` is written out in full and touches no git ref."""
+    code = _GQL_NOISE.sub(" ", document)
+    names = set(_GQL_VARIABLE.findall(code))
+    return (
+        not document.startswith("@")
+        and "`" not in code
+        and names <= set(_GQL_DECLARED.findall(code)) - loop_names
+        and _graphql_ref_mutation(document) is None
+    )
+
+
 def _judge_statements(
     text: str,
     words: Sequence[str],
@@ -1569,7 +1669,8 @@ def _judge_statements(
     It never returns a route: it returns ``[]`` when every statement is harmless, and
     refuses otherwise. A statement of a data-only program (:data:`_DATA_ONLY_PROGRAMS`, with
     no word that is ``gh`` itself) is data. A ``gh`` statement is harmless when none of the
-    trigger tokens is its own, or it is ref-free (:func:`_is_ref_free_gh`). Any other
+    trigger tokens is its own, it is ref-free (:func:`_is_ref_free_gh`), or it is a
+    GraphQL call that can be read here (:func:`_is_harmless_graphql`). Any other
     statement naming ``gh`` (a shell, an interpreter, a wrapper, an assignment, a loop
     header), and any that is not data-only but receives a pipe, is refused with ``reason``.
 
@@ -1581,6 +1682,7 @@ def _judge_statements(
         raise refusal
     unquoted = _unquoted_expansions(text)
     bindings = _loop_bindings(steps, unquoted)
+    loop_names = _loop_names(steps)
     for step in steps:
         statement = _without_leading_keywords(step.words)
         if not statement:
@@ -1591,6 +1693,8 @@ def _judge_statements(
         ):
             continue
         if head == _GH:
+            if _is_harmless_graphql(statement, unquoted, loop_names):
+                continue
             for bound in _bound_words(statement, bindings):
                 swapped = _without_unknown_words(statement, bound, unquoted, refusal)
                 _require_harmless(swapped, refusal)
