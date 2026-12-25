@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.core.superseded_proof_records import (
 from claude_code_hooks_daemon.utils.clean_merge import is_clean_merge, merge_parents
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    GIT_TIMED_OUT,
     HEADS_PREFIX,
     git_deadline,
     parse_worktree_porcelain,
@@ -2093,7 +2094,7 @@ def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
 
 def _detach_at(path: Path, tip: str) -> str | None:
     """``git switch --detach <tip>`` in ``path`` and check it took; None, or why not."""
-    switched = run_git(path, "switch", "--detach", tip, timeout=Timeout.GIT_CONTEXT)
+    switched = run_git(path, "switch", "--detach", tip, timeout=Timeout.GIT_WORKTREE_SWITCH)
     if switched.returncode != 0:
         return f"git refused to detach {path}: {switched.stderr.strip()}"
     still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
@@ -2117,7 +2118,7 @@ def reattach_worktree(path: Path, branch: str, tip: str | None) -> str | None:
     still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
     if still_on.returncode == 0 or _read_oid(path, "HEAD") != tip:
         return f"{path} moved on after the detach, so it was left as it is"
-    switched = run_git(path, "switch", branch, timeout=Timeout.GIT_CONTEXT)
+    switched = run_git(path, "switch", branch, timeout=Timeout.GIT_WORKTREE_SWITCH)
     if switched.returncode != 0:
         return (
             f"{path} is still detached and could not be put back on {branch}: "
@@ -2170,9 +2171,16 @@ def judge_worktree_holder(repo: Path, path: Path) -> HolderJudgement:
         read_process_cwds,
     )
 
-    status = run_git(path, "status", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    status = run_worktree_status(run_git, path)
+    if status.returncode == GIT_TIMED_OUT:
+        return HolderJudgement(
+            f"worktree {path} could not be checked: git status timed out, the second time "
+            f"after {Timeout.GIT_WORKTREE_STATUS_RETRY} seconds. That says nothing about its "
+            "files; run the same command again when the host is less busy"
+        )
     if status.returncode != 0:
-        return HolderJudgement(f"worktree {path} is dirty or unreadable: git status failed")
+        detail = status.stderr.strip() or f"exit status {status.returncode}"
+        return HolderJudgement(f"worktree {path} could not be checked: git status failed: {detail}")
     if status.stdout.strip():
         return HolderJudgement(
             f"worktree {path} is dirty: it has tracked changes, staged files or untracked files"
