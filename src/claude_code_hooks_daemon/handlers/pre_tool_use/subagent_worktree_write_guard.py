@@ -68,6 +68,13 @@ bound wrong. It is held in memory on the handler instance, capped at
 called concurrently). A daemon restart forgets every binding and the guard falls
 back to the cwd rule until each agent writes again.
 
+**A clone made after a refusal (#1111).** A clone has its own common dir and so reads as
+another repository. For an agent that was refused here, a repository that is a copy of the
+one it was refused in and was put on disk after that refusal counts as the same one: writing
+there is the refused edit done another way. A clone that was there before stays free, and so
+does every clone of an agent that was never refused. The refusals are kept as the bindings
+are: in memory, keyed by ``agent_id``, at most :data:`MAX_BINDINGS`.
+
 **Fails open.** Git metadata that cannot be read or parsed means the guard
 cannot tell; it allows and says so in the debug log. A safety guard that
 failed closed on an unreadable ``.git`` would block unrelated calls.
@@ -77,7 +84,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
@@ -106,6 +115,7 @@ from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
 )
+from claude_code_hooks_daemon.utils.repository_copies import exists_since, is_copy_of
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +148,12 @@ _RULE: Final[Rule] = Rule(
         "  - Make the change in YOUR OWN worktree, on YOUR branch.\n"
         "  - If the change really belongs on another branch, or in the main\n"
         "    working tree, say so in your report to the coordinator and let it\n"
-        "    decide and apply it. Cross-branch edits are the coordinator's call.\n\n"
+        "    decide and apply it. Cross-branch edits are the coordinator's call.\n"
+        "  - Do not make a clone or another worktree to do the refused edit in: a\n"
+        "    clone of this repository made after this refusal is refused too.\n\n"
+        "FOR THE DISPATCHER: give an agent its place with the Agent tool's own\n"
+        "worktree isolation, or have it report a patch that you apply. A worktree\n"
+        "or clone made by hand is not known to be the agent's.\n\n"
         "The coordinator's own edits are unaffected: this rule applies only inside\n"
         "a subagent."
     ),
@@ -182,6 +197,32 @@ def _describe(checkout: Checkout) -> str:
     )
 
 
+@dataclass(frozen=True)
+class _Crossing:
+    """A write outside the agent's own checkout."""
+
+    own: Checkout
+    there: Checkout
+    #: Appended to the line naming ``own``: how it is known.
+    origin: str = ""
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """The first crossing an agent was refused for."""
+
+    own: Checkout
+    at: float
+
+
+_FROM_BINDING: Final[str] = (
+    "\n(Your worktree was bound from your agent's first write in this session.)"
+)
+_FROM_REFUSAL: Final[str] = (
+    "\n(The target is a clone of the same repository, made after a write of yours was refused.)"
+)
+
+
 class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
     """Deny a subagent's write into a checkout other than the one it works in.
 
@@ -194,6 +235,7 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._bindings: OrderedDict[str, Checkout] = OrderedDict()
+        self._refusals: OrderedDict[str, _Refusal] = OrderedDict()
         super().__init__(
             handler_id=HandlerID.SUBAGENT_WORKTREE_WRITE_GUARD,
             priority=Priority.SUBAGENT_WORKTREE_WRITE_GUARD,
@@ -227,6 +269,31 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
         with self._lock:
             return len(self._bindings)
 
+    def refusal_count(self) -> int:
+        """How many agents have a remembered refusal."""
+        with self._lock:
+            return len(self._refusals)
+
+    def _remember_refusal(self, agent_id: str, own: Checkout) -> None:
+        """Keep the first refusal of ``agent_id``, evicting the oldest at the cap."""
+        with self._lock:
+            self._refusals.setdefault(agent_id, _Refusal(own=own, at=time.time()))
+            self._refusals.move_to_end(agent_id)
+            while len(self._refusals) > MAX_BINDINGS:
+                self._refusals.popitem(last=False)
+
+    def _own_clone(self, agent_id: str, there: Checkout) -> _Crossing | None:
+        """The crossing into a copy that was made after ``agent_id`` was refused, if it is one."""
+        with self._lock:
+            refusal = self._refusals.get(agent_id)
+        if refusal is None or there.common_dir == refusal.own.common_dir:
+            return None
+        if not exists_since(there.common_dir, refusal.at):
+            return None
+        if not is_copy_of(there.common_dir, refusal.own.common_dir):
+            return None
+        return _Crossing(own=refusal.own, there=there, origin=_FROM_REFUSAL)
+
     def _bound(self, agent_id: str) -> Checkout | None:
         """The worktree ``agent_id`` is bound to, refreshing its recency. Lock held."""
         home = self._bindings.get(agent_id)
@@ -241,13 +308,10 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
         while len(self._bindings) > MAX_BINDINGS:
             self._bindings.popitem(last=False)
 
-    def _crossing(self, hook_input: dict[str, Any]) -> tuple[Checkout, Checkout, bool] | None:
-        """``(own, target, bound)`` when the call writes outside its own worktree.
+    def _crossing(self, hook_input: dict[str, Any]) -> _Crossing | None:
+        """The crossing when the call writes outside the agent's own worktree, else ``None``.
 
-        ``bound`` is True when ``own`` came from the agent's first-write binding
-        rather than the payload cwd. ``None`` when there is no crossing.
-
-        Side effect: a call that is not a crossing, from an agent with an
+        Side effects: a crossing is remembered as the agent's refusal. A call that is not a crossing, from an agent with an
         ``agent_id`` and no binding yet, whose target is in a linked worktree,
         binds the agent to that worktree, whatever the cwd is (a checkout of
         the same repository, another repository, or no checkout at all).
@@ -277,6 +341,17 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
             return None
         agent_id = hook_input.get(HookInputField.AGENT_ID)
         key = agent_id if isinstance(agent_id, str) and agent_id else None
+        crossing = self._own_clone(key, there) if key is not None and there is not None else None
+        if crossing is None:
+            crossing = self._between_checkouts(key, cwd, there)
+        if crossing is not None and key is not None:
+            self._remember_refusal(key, crossing.own)
+        return crossing
+
+    def _between_checkouts(
+        self, key: str | None, cwd: str, there: Checkout | None
+    ) -> _Crossing | None:
+        """The crossing between two checkouts of one repository; binds an unbound agent."""
         with self._lock:
             home = self._bound(key) if key is not None else None
             if key is not None and home is not None and enclosing_checkout(home.root) != home:
@@ -290,7 +365,7 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
             if home is not None:
                 if there is None or there.common_dir != home.common_dir or there.root == home.root:
                     return None
-                return home, there, True
+                return _Crossing(own=home, there=there, origin=_FROM_BINDING)
             own = enclosing_checkout(cwd)
             if own is None:
                 logger.debug(
@@ -299,7 +374,7 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
                 )
             elif there is not None and there.common_dir == own.common_dir:
                 if own.linked and there.root != own.root:
-                    return own, there, False
+                    return _Crossing(own=own, there=there)
             if key is not None and there is not None and there.linked:
                 self._bind(key, there)
             return None
@@ -341,16 +416,10 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.ALLOW)
         if crossing is None:
             return GatingResult(decision=Decision.ALLOW)
-        own, there, bound = crossing
-        origin = (
-            "\n(Your worktree was bound from your agent's first write in this session.)"
-            if bound
-            else ""
-        )
         message = (
             f"{RuleFormatter().verbose(_RULE)}\n\n"
-            f"YOUR WORKTREE: {_describe(own)}{origin}\n"
-            f"WRITE TARGET IN:  {_describe(there)}\n"
+            f"YOUR WORKTREE: {_describe(crossing.own)}{crossing.origin}\n"
+            f"WRITE TARGET IN:  {_describe(crossing.there)}\n"
             f"WRITE TARGET: {self._target(hook_input)}"
         )
         return GatingResult.deny(message)
@@ -436,7 +505,11 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
             "it. The rule binds you either way.\n\n"
             "**If you are a subagent**: change files only inside your own worktree. If the "
             "change belongs on another branch or in the main tree, say so in your report to "
-            "the coordinator and let it apply it.\n\n"
+            "the coordinator and let it apply it. Once you were refused, a clone of the "
+            "repository made after that is refused as well.\n\n"
+            "**If you dispatch a subagent**: use the Agent tool's own worktree isolation, or "
+            "have the agent report a patch that you apply, never a worktree or clone made by "
+            "hand.\n\n"
             "**Your worktree is the one you first write into.** The guard binds your "
             "`agent_id` to the linked worktree of your first `Write`/`Edit`/`NotebookEdit` "
             "(the `agent_id` is only a map key for that binding, never a role test) and "
