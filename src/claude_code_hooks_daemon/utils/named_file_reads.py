@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from claude_code_hooks_daemon.utils.git_pathspec import is_exclusion
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     iter_shell_words,
@@ -141,6 +142,8 @@ def read_segment(
     commands = simple_commands(_JOIN.join(parts.command_words), known_verbs=frozenset())
     exempt = len(commands) == 1 and not output_escapes and _names_without_reading(commands[0])
     command_words = _without_bodies(parts.command_words, judged_bodies)
+    if len(commands) == 1 and commands[0].verb == _GIT:
+        command_words = _without_exclusions(command_words)
     named = parts.inputs if exempt or not commands else (*command_words, *parts.inputs)
     stdin_code = parts.here_strings if commands and _may_run_stdin(commands) else ()
     return SegmentReading(
@@ -162,6 +165,15 @@ def _without_bodies(words: tuple[str, ...], bodies: Sequence[str]) -> tuple[str,
         else:
             kept.append(word)
     return tuple(kept)
+
+
+def _without_exclusions(words: tuple[str, ...]) -> tuple[str, ...]:
+    """A git command's ``words`` less the pathspecs behind ``--`` that leave files out."""
+    if _OPTIONS_END not in words:
+        return words
+    end = words.index(_OPTIONS_END) + 1
+    named = (word for word in words[end:] if not is_exclusion(resolve_shell_word(word) or word))
+    return (*words[:end], *named)
 
 
 def _names_without_reading(command: SimpleCommand) -> bool:

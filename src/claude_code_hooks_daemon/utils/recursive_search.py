@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
 
-from claude_code_hooks_daemon.utils import linear_shlex, path_exclusion
+from claude_code_hooks_daemon.utils import git_pathspec, linear_shlex, path_exclusion
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
@@ -2228,7 +2228,10 @@ def _command_reads(
             raise UncertainReadRootError(words[0], "an alias only the running shell can expand")
         # An alias defined earlier in the command may run in place of the command word.
         yield from _reads(f"{alias} {shlex.join(words[1:])}", here, depth + 1, tracker)
-    relocating_env = _relocating_assignments(segment, words)
+    assigned = _leading_assignments(segment, words)
+    relocating_env = tuple(
+        word for word in assigned if word.partition("=")[0] in RELOCATING_VARIABLES
+    )
     # `env -C dir cmd` runs cmd in dir; the wrapper is peeled from `words`. The
     # segment already split cleanly into `words`, so this split cannot raise.
     raw_words = _past_command_prefix(_split_words(segment))
@@ -2368,7 +2371,13 @@ def _command_reads(
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
         for base in here or (None,):
-            yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
+            yield from _search_reads(
+                words,
+                base,
+                piped_in=piped_in,
+                relocating_env=relocating_env,
+                redefined=git_pathspec.pathspecs_are_redefined((*assigned, *words)),
+            )
 
 
 def _body_word_expands(segment: str, body: _ShellBody) -> bool:
@@ -3357,8 +3366,8 @@ def _git_short_cluster(cluster: str, grammar: _GitOptionGrammar) -> tuple[set[st
     return letters, False
 
 
-def _relocating_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
-    """Each ``GIT_DIR=x``/``GIT_WORK_TREE=x``/... ``segment`` sets for the command ``words``.
+def _leading_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
+    """Each ``NAME=value`` ``segment`` sets for the command ``words``.
 
     The assignments are the words :func:`_command_words` stripped: those the
     segment holds before its command word, as a prefix or after ``env``.
@@ -3368,11 +3377,7 @@ def _relocating_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
     except ValueError:
         return ()
     stripped = every_word[: len(every_word) - len(words)]
-    return tuple(
-        word
-        for word in stripped
-        if _ASSIGNMENT.match(word) and word.partition("=")[0] in RELOCATING_VARIABLES
-    )
+    return tuple(word for word in stripped if _ASSIGNMENT.match(word))
 
 
 def _command_words(segment: str) -> list[str]:
@@ -3520,9 +3525,17 @@ def _is_search(words: list[str]) -> bool:
 
 
 def _search_reads(
-    words: list[str], cwd: str | None, *, piped_in: bool, relocating_env: tuple[str, ...] = ()
+    words: list[str],
+    cwd: str | None,
+    *,
+    piped_in: bool,
+    relocating_env: tuple[str, ...] = (),
+    redefined: bool = False,
 ) -> Iterator[Read]:
-    """The trees one grep-family command reads, if it recurses."""
+    """The trees one grep-family command reads, if it recurses.
+
+    ``redefined`` says an option or a variable gives git's pathspecs another meaning.
+    """
     # An earlier `-C` does not move what `~+` names, so it is the shell's directory itself.
     words = [_settled_tilde(word, cwd or ".") for word in words]
     found = search_command(words)
@@ -3535,7 +3548,9 @@ def _search_reads(
     if not scan.recursive:
         return
     if tool == TOOL_GIT:
-        yield from _relocated_git_grep_reads(words, start, scan, cwd, relocating_env)
+        yield from _relocated_git_grep_reads(
+            words, start, scan, cwd, relocating_env, redefined=redefined
+        )
         return
     roots = tuple(scan.operands)
     if scan.default_root_possible and not (tool == TOOL_RG and piped_in):
@@ -3623,6 +3638,8 @@ def _relocated_git_grep_reads(
     scan: SearchArguments,
     cwd: str | None,
     relocating_env: tuple[str, ...],
+    *,
+    redefined: bool,
 ) -> Iterator[Read]:
     """The trees a ``git grep`` reads once git's global options have moved it.
 
@@ -3644,14 +3661,24 @@ def _relocated_git_grep_reads(
         else:
             foreign = move.configured or bool(move.work_trees)
             directory = behind_link or move.directory
-            yield from _git_grep_reads(words[start:], scan, directory, foreign=foreign)
+            yield from _git_grep_reads(
+                words[start:], scan, directory, foreign=foreign, redefined=redefined
+            )
         for tree in move.trees(cwd):
             yield Read(tree, view=TreeView.ALL)
         return
     if behind_link is not None:
-        yield from _git_grep_reads(words[start:], scan, behind_link, foreign=True)
+        yield from _git_grep_reads(
+            words[start:], scan, behind_link, foreign=True, redefined=redefined
+        )
         return
-    yield from _git_grep_reads(words[start:], scan, placement.directory, foreign=placement.foreign)
+    yield from _git_grep_reads(
+        words[start:],
+        scan,
+        placement.directory,
+        foreign=placement.foreign,
+        redefined=redefined,
+    )
     for tree in placement.work_trees:
         yield Read(tree, view=TreeView.ALL)
 
@@ -3690,14 +3717,21 @@ def _git_directory_behind_link(words: list[str], cwd: str | None) -> str | None:
 
 
 def _git_grep_reads(
-    arguments: list[str], scan: SearchArguments, cwd: str | None, *, foreign: bool = False
+    arguments: list[str],
+    scan: SearchArguments,
+    cwd: str | None,
+    *,
+    foreign: bool = False,
+    redefined: bool = False,
 ) -> Iterator[Read]:
     """The trees ``git grep`` reads: tracked files, or the working tree with ``--no-index``.
 
     Operands before a ``--`` are revisions and pathspecs are the words after it;
-    with no ``--`` an operand is a path only if it exists. A pathspec carrying
-    magic (``:(exclude)``) cannot be placed and is left out, so the search is
-    judged over the rest. ``foreign`` (a moved work tree) reads every file,
+    with no ``--`` an operand is a path only if it exists. An exclusion that is
+    surely understood (:func:`git_pathspec.exclusion_of`) is kept from the read,
+    unless ``redefined`` says pathspecs mean something else here; a pathspec with
+    other magic cannot be placed and is left out, so the search is judged over the
+    rest. ``foreign`` (a moved work tree) reads every file,
     because the project's index does not say what that tree tracks.
     """
     for word in arguments:
@@ -3709,7 +3743,7 @@ def _git_grep_reads(
         if foreign or any(word in _GIT_GREP_WORKING_TREE_FLAGS for word in arguments)
         else TreeView.TRACKED
     )
-    named = (
+    named = _without_unread_redirections(
         arguments[arguments.index(_END_OF_OPTIONS) + 1 :]
         if _END_OF_OPTIONS in arguments
         else scan.operands
@@ -3730,8 +3764,22 @@ def _git_grep_reads(
         roots = (*roots, ".")
     # git reads a tracked link as a link; only a working-tree read is not proven so.
     follows = LinkFollow.ALL if view is TreeView.ALL else LinkFollow.NONE
+    skip = None if redefined else _left_out_by_git(named, cwd)
     for root in _placed(roots, cwd):
-        yield Read(root, view=view, follows=follows)
+        yield Read(root, view=view, skip=skip, follows=follows)
+
+
+def _left_out_by_git(named: list[str], cwd: str | None) -> Callable[[str, bool], bool] | None:
+    """The ``skip(path, is_dir)`` hook of the exclusions in ``named``, placed from ``cwd``."""
+    exclusions = [found for word in named if (found := git_pathspec.exclusion_of(word))]
+    if cwd is None or not exclusions:
+        return None
+
+    def skip(path: str, is_dir: bool) -> bool:
+        relative = posixpath.relpath(path, cwd)
+        return any(found.leaves_out(relative, is_dir=is_dir) for found in exclusions)
+
+    return skip
 
 
 def _exists(operand: str, cwd: str | None) -> bool:
