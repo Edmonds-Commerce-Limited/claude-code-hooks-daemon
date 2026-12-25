@@ -95,7 +95,7 @@ IDs: R-PIPE-TO-TAIL, R-PIPE-TO-HEAD
 3. A `gh` issue/PR/release body mentioning sed (same separator rule).
 4. The command contains a `grep`, or an `echo` that does not itself carry a `sed 's/…'` substitution.
 5. A heredoc/redirect whose ONLY write target is a `.md` file, and whose sed text is never EXECUTED (`cat > NOTES.md <<'EOF'` mentioning sed in the body is allowed). Checked with the same `get_written_file_paths` accessor `lint_on_edit` uses to find what a Bash command AUTHORS, not a second regex over the raw text — so a command that also writes a non-`.md` target (`tee a.md b.sh`) or genuinely RUNS sed (`$(sed -i …)` in an UNQUOTED heredoc body, or a separate `; sed -i …` after the redirect) is NOT exempted and stays denied, whatever exemption 1 already covers.
-6. Text nothing in the command can run: a quoted heredoc whose every receiver only reads text (`cat`, `wc`, a teamchat message verb), or literal `printf`/`echo` text piped into a teamchat message verb. So a report ABOUT sed can be sent. A shell, an unknown program or a written script keeps the text judged.
+6. The WHOLE command is one quoted heredoc given to `cat`, `wc` or a teamchat message verb, or literal `printf`/`echo` text piped into such a verb. So a report ABOUT sed can be sent. Anything beside it (a group, a second command, a redirect), a shell, or an unknown program keeps the text judged.
 
 **Consequence worth internalising**: exemption 4 is a proxy for 'this looks read-only', and it is the reason two commands that BOTH cannot modify a file get opposite verdicts — `cat f | sed 's/x/y/' | grep z` is allowed while `cat f | sed 's/x/y/' | wc -l` is DENIED. Nothing about writing distinguishes them; only the presence of `grep`.
 
