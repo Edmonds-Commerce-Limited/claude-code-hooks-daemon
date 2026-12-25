@@ -72,6 +72,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     named_ref_problem,
     prove_remote_merged,
 )
+from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
 from claude_code_hooks_daemon.core.worktree_daemon_runtime import is_daemon_runtime
 from claude_code_hooks_daemon.daemon.branch_safety import (
     MERGED_TIERS,
@@ -1260,6 +1261,26 @@ def whole_way_out(held_by: Path) -> str:
     )
 
 
+def _with_scratch_entries(held_by: Path, path: str) -> str:
+    """``path``, and for the scratch root the entries in it, which git lists as one path.
+
+    The entries of a time-limit folder are named with it (``ttl-24h/<entry>``). A folder that
+    cannot be read is named alone: the line reports, it decides nothing.
+    """
+    if Path(path) != _SCRATCH_ROOT:
+        return path
+    names: list[str] = []
+    try:
+        for entry in sorted((held_by / _SCRATCH_ROOT).iterdir()):
+            if entry.name in TTL_FOLDERS and entry.is_dir():
+                names += [f"{entry.name}/{child.name}" for child in sorted(entry.iterdir())]
+            else:
+                names.append(entry.name)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="the scratch entries of a kept worktree go unnamed")
+    return f"{path} ({preview_paths(names)})" if names else path
+
+
 def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = True) -> str:
     """Why a worktree is not removed: the paths a removal would lose, and the way out.
 
@@ -1271,7 +1292,7 @@ def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = Tru
     if paths:
         parts.append(
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
-            f"would lose: {preview_paths(paths)}"
+            f"would lose: {preview_paths([_with_scratch_entries(held_by, p) for p in paths])}"
         )
         if way_out and not failures and not any(p.startswith(_FAILED_MARK) for p in paths):
             parts.append(whole_way_out(held_by))

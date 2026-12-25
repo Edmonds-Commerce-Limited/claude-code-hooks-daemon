@@ -11876,6 +11876,7 @@ def cmd_worktree_reap(
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
+        held_line,
         is_other_side,
         unstarted_refusal,
     )
@@ -12183,9 +12184,7 @@ def cmd_worktree_reap(
             continue
         if verdict.blockers:
             refused += 1
-            print(
-                f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, verdict.blockers)}"
-            )
+            print(f"KEEP    {state.name}: {held_line(state, verdict.blockers)}")
             continue
         # The state carries the path git reported. Rebuilding it here picked
         # `.claude/worktrees/` unconditionally, which named a path that does

@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run
+from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER
 from claude_code_hooks_daemon.core.worktree_reaping import (
     GitResult,
     LiveReads,
@@ -133,6 +134,17 @@ def tip_on_a_remote(path: Path, *, run_fn: RunGit = run_git) -> bool:
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
+def held_line(state: WorktreeState, blockers: Sequence[str]) -> str:
+    """:func:`blockers_line` for ``state``, and what cleared commits no branch holds.
+
+    Without it a reader sees unheld commits and a line that never mentions them (#1061).
+    """
+    said = blockers_line(state.path, blockers)
+    if state.landed is None or state.landed.tier != CONCEDED_TIER:
+        return said
+    return f"{said}; its commits do not hold it: {state.landed.detail}"
+
+
 def facts_for_state(
     state: WorktreeState,
     *,
@@ -175,7 +187,7 @@ def facts_for_state(
         problems=problems,
         problems_text=problems_text(state, problems),
         blockers=lambda: blockers(state.path),
-        describe_blockers=lambda found: blockers_line(state.path, found),
+        describe_blockers=lambda found: held_line(state, found),
         unstarted=unstarted,
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
         human=human,
