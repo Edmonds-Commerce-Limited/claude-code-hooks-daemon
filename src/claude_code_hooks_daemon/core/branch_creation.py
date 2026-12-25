@@ -102,6 +102,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     group_stacks,
     ledger_charge,
     read_tip_ancestry,
+    stack_joined_at,
     stack_line,
     unreadable_ledger_reason,
 )
@@ -1656,12 +1657,33 @@ def _open_stacks(
     open_groups: list[_Work],
 ) -> tuple[WorkStack, ...]:
     """The open groups' streams (Plan 00594 Task 4.6); unknown ancestry groups nothing."""
+    return _open_streams(repo, config, refs, default, open_groups)[0]
+
+
+def _open_streams(
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    open_groups: list[_Work],
+    start: str | None = None,
+) -> tuple[tuple[WorkStack, ...], WorkStack | None]:
+    """The open groups' streams, and the one a new branch cut at commit ``start`` would join.
+
+    A branch just made still has the tip of the one it was cut from, so git alone cannot tell
+    the two apart: a tip that two names share already has a dependent, and a further branch
+    there would be a fork (GitHub #1169).
+    """
     units = [WorkUnit(work.name, work.tips) for work in open_groups]
     ancestry = None
-    if len(units) > 1:
-        tips = frozenset(tip for unit in units for tip in unit.tips)
+    tips = frozenset(tip for unit in units for tip in unit.tips)
+    joins = start in tips and len({ref.name for ref in refs if ref.tip == start}) == 1
+    if len(units) > 1 or joins:
         ancestry = read_tip_ancestry(repo, tips, _default_targets(config, refs, default))
-    return group_stacks(units, ancestry)
+    stacks = group_stacks(units, ancestry)
+    if start is None or not joins:
+        return stacks, None
+    return stacks, stack_joined_at(units, stacks, ancestry, start, config.wip.stack_max_depth)
 
 
 @dataclass(frozen=True)
@@ -1824,6 +1846,7 @@ def creation_report(
     now: float | None = None,
     name_is_branch: bool = True,
     rescue: RescueSource | None = None,
+    start: str | None = None,
 ) -> CreationReport:
     """Every reason creating one more branch in ``repo`` would be refused or warned about.
 
@@ -1845,6 +1868,8 @@ def creation_report(
             refusing section non-refusing, whatever the pool, and is returned in
             ``CreationReport.rescued``; a refusal adds the failed check, the rescue
             command when a candidate exists, and (staged cap) the cap's own refusal.
+        start: The commit the new branch is cut at, where that is certain. A branch that joins
+            a stack there leaves the open count as it is, so the open cap only warns.
 
     Returns:
         The report; empty when creation is unremarkable.
@@ -1892,7 +1917,7 @@ def creation_report(
     all_open = [work for work in all_groups if work.pool == Pool.OPEN]
     creating = [new_name] if name_is_branch and new_name else []
     groups = [work for work in all_open if not (name_is_branch and new_name in work.names)]
-    stacks = _open_stacks(repo, config, refs, default, groups)
+    stacks, joined = _open_streams(repo, config, refs, default, groups, start)
     # The ledger is read against every open group and the new name: an entry for the
     # branch being created is never charged as an extra.
     ledger = _ledger_of(repo, config, all_open, creating)
@@ -1978,11 +2003,28 @@ def creation_report(
         )
     if over_cap:
         lines, fixes = _cap_lines(groups, stacks, open_count, config, moment, worktrees)
+        # The limit's principle stays the last line.
+        if joined is not None:
+            lines.insert(
+                -1,
+                f"This branch joins the stack of `{joined.top}` and leaves the count at "
+                f"{open_count}, so the cap does not refuse it.",
+            )
+        elif name_is_branch and config.wip.stack_max_depth > 1:
+            lines.insert(
+                -1,
+                "One branch per command may still be made at the cap: a branch cut from the tip "
+                "of one open branch, with no other branch cut there and at most "
+                f"{config.wip.stack_max_depth} branches in the stack with it. It leaves the "
+                "count as it is.",
+            )
         sections.append(
             ReportSection(
                 RuleID.BRANCH_WIP_CAP,
                 # Creation is a backstop: below cap + grace the cap only warns.
-                config.wip.mode == "block" and open_count >= open_refuse_at(config),
+                config.wip.mode == "block"
+                and open_count >= open_refuse_at(config)
+                and joined is None,
                 True,
                 tuple(lines),
                 tuple(fixes),
@@ -2066,6 +2108,7 @@ def creation_verdict(
     now: float | None = None,
     name_is_branch: bool = True,
     rescue: RescueSource | None = None,
+    start: str | None = None,
 ) -> CreationVerdict:
     """Judge creating one more branch in ``repo``: the decision on :func:`creation_report`.
 
@@ -2077,12 +2120,20 @@ def creation_verdict(
         now: The clock, for ages; defaults to the current time.
         name_is_branch: See :func:`creation_report`.
         rescue: See :func:`creation_report`.
+        start: See :func:`creation_report`.
 
     Returns:
         The decision and its explanation lines.
     """
     return creation_report(
-        repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch, rescue=rescue
+        repo,
+        config,
+        new_name,
+        labels=labels,
+        now=now,
+        name_is_branch=name_is_branch,
+        rescue=rescue,
+        start=start,
     ).verdict()
 
 

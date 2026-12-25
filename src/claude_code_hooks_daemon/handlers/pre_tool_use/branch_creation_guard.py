@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.core.branch_rescue import (
     RescueCheck,
     RescueProof,
     RescueRefusal,
+    certain_start,
     rescue_proof,
 )
 from claude_code_hooks_daemon.core.branch_rescue_record import (
@@ -584,6 +585,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             ]
         verdicts: list[CreationVerdict] = []
         command = get_bash_command(hook_input) or ""
+        # One branch per command may join a stack at the cap: a second one is judged before the
+        # first exists, so git cannot show that the two share a start (GitHub #1169).
+        first = True
         for creation in created_branches(command):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
@@ -597,7 +601,15 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 creation.name,
                 labels=labels,
                 rescue=self._rescue_source(directory, creation, command),
+                start=(
+                    certain_start(
+                        directory, creation, earlier=self._earlier_runs(creation, command)
+                    )
+                    if first
+                    else None
+                ),
             )
+            first = False
             verdicts.append(verdict)
             if creation.name:
                 self._created.append((directory, creation.name))
@@ -611,6 +623,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         """The rescue proof for one creation, made only if a pool refuses it (#821)."""
         return lambda: self._proof_for(directory, creation, command)
 
+    @staticmethod
+    def _earlier_runs(creation: Creation, command: str) -> list[GitInvocation]:
+        """The git runs of ``command`` that stand before ``creation``."""
+        return [
+            run for run in git_invocations(command) if run.position < creation.invocation.position
+        ]
+
     def _proof_for(
         self, directory: Path, creation: Creation, command: str
     ) -> RescueProof | RescueRefusal:
@@ -619,9 +638,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         An earlier git step that can move HEAD refuses a HEAD-relative start point, and a
         command admits one rescue per proven commit (per worktree for the staged case).
         """
-        earlier = [
-            run for run in git_invocations(command) if run.position < creation.invocation.position
-        ]
+        earlier = self._earlier_runs(creation, command)
         outcome = rescue_proof(directory, creation, self._branches, earlier=earlier)
         if isinstance(outcome, RescueProof) and any(
             taken.kind is outcome.kind
@@ -805,7 +822,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             '`worktree add`, `scripts/setup_worktree.sh <name>`, or an Agent dispatch with `isolation: "worktree"`) is '
             "denied while a pool is full: OPEN work at `branches.wip.cap` plus "
             "`branches.wip.creation_grace` (below that it only warns, so with a grace of 0 it "
-            "denies at the cap; the stop gate holds a stop only past the same point, and "
+            "denies at the cap, except one branch per command that joins a stack within "
+            "`branches.wip.stack_max_depth` and so leaves the count as it is; the stop gate holds a stop only past the same point, and "
             "session start carries the pressure), PARKED "
             "branches past `branches.parked.cap` (or one parked past "
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
