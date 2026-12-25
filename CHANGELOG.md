@@ -23,15 +23,17 @@ _Minor release: the automatic cleanup also removes a finished worktree on a deta
 
 - The automatic cleanup removes a done, clean and idle worktree on a detached HEAD inside the main checkout's folder, 24 hours after a hygiene line that was shown names it. `git worktree lock <path>` keeps it (#1155).
 
-- `worktree-reap --reap --whole` removes a done worktree whose loose files lose nothing, one inside another, and one whose branch was voted away (#1073, #644, #1161).
+- The automatic cleanup and `worktree-reap --reap --whole` remove a merged or sub-agent worktree whose only loose files are copies of committed files, or files the daemon makes. It goes without a notice (#1073, #644).
 
-- The secret guard matches a file pattern given to `glob` and its like in Python, Ruby, Node, Perl and PHP against the protected files, and refuses one that reaches a protected file (#1160). It also judges a bare pattern in a `bash -c`, `eval` or `ssh` program beside its own quoted spelling (#1162).
+- `worktree-reap --reap --whole` also removes a done worktree inside another one, and one whose branch was voted away (#1073, #1161).
+
+- The secret guard matches a file pattern given to `glob` and its like in Python, Ruby, Node, Perl and PHP against the protected files, and refuses one that reaches a protected file (#1160). It also judges a bare pattern in a `bash -c`, `eval` or `ssh` program when the same word stands quoted in the command (#1162).
 
 - An entry that `mktemp` makes in the scratch folder needs a time limit like any other (#1143).
 
 - A sub-agent whose write was refused may not make the same edit in a clone it creates afterwards (#1111).
 
-- The reasons given to `branch-reject request` are checked against the project's text rules before they are stored (#1152).
+- The reasons given to `branch-reject request` are checked against the project's text rules before they are stored (#1152). A review record that a daemon with another record format wrote is refused (#895).
 
 - A worktree removal no longer counts a tag or ref that the same command deletes or moves as holding the worktree's commit (#1121).
 
