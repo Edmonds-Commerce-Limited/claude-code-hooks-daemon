@@ -2220,9 +2220,55 @@ def _reads_as_text(statement: Sequence[str]) -> bool:
     )
 
 
+_PLAIN_WORD: Final[str] = r"[A-Za-z0-9_./:,@%+=][A-Za-z0-9_./:,@%+=-]*"
+#: One double-quoted word whose expansions are plain names, so it stays one word. It does not
+#: open with a ``-``: a word that is an option only through its variable leaves no endpoint.
+_QUOTED_WORD: Final[str] = (
+    r'"(?!-)(?:[A-Za-z0-9_./:,@%+=?&-]|\$[A-Za-z0-9_]+(?![A-Za-z0-9_])|\$\{[A-Za-z0-9_]+\})+"'
+)
+_LITERAL_VALUE: Final[str] = rf"(?:{_PLAIN_WORD}|'[^']*'|\"[^\"$`\\]*\"|{_QUOTED_WORD})"
+#: The ``gh api`` options that leave the call a GET.
+_GET_OPTION: Final[str] = (
+    r"(?:--paginate|--slurp|--include|-i|--silent|--verbose"
+    rf"|(?:--jq|-q|--template|-t)(?:[ \t]+|=){_LITERAL_VALUE}"
+    r"|(?:-X[ \t]*|--method(?:[ \t]+|=))GET"
+    r"|(?:-H|--header)[ \t]+(?:'Accept:[^']*'|\"Accept:[^\"$`\\]*\"))"
+)
+#: A ``gh api`` call that is a GET for certain: harmless options around exactly one endpoint,
+#: then nothing but redirects to plain file names up to the end of the command.
+_CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
+    r"(?P<lead>(?:\A|[\n;|(]|&&|\b(?:do|then|else)[ \t])[ \t]*(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?)"
+    rf"gh[ \t]+api(?:[ \t]+{_GET_OPTION})*[ \t]+(?:{_PLAIN_WORD}|{_QUOTED_WORD})"
+    rf"(?:[ \t]+{_GET_OPTION})*"
+    rf"(?:[ \t]*(?:2>&1|(?:(?<=[ \t])[0-9])?>>?[ \t]*{_PLAIN_WORD}))*[ \t]*(?=\Z|[\n;|)]|&&)"
+)
+#: Text before a call that could leave it inside a quote, an escape or a comment.
+_QUOTING: Final[re.Pattern[str]] = re.compile(r"['\"\\#]")
+
+
+def _without_certain_gets(command: str) -> str:
+    """``command`` with each ``gh api`` call that is a GET for certain made one neutral word.
+
+    A call counts only where the shell reads it as it stands: outside every quote, and in
+    no heredoc, whose body another shell may read by other rules.
+    """
+    if "<<" in command:
+        return command
+    word_starts = {start for start, _end in shell_word_spans(command)}
+    kept = ""
+    position = 0
+    for found in _CERTAIN_GET.finditer(command):
+        before = kept + command[position : found.end("lead")]
+        if _QUOTING.search(before) and found.end("lead") not in word_starts:
+            continue
+        kept = before + _PRINTED_WORD
+        position = found.end()
+    return kept + command[position:]
+
+
 def _could_carry_a_ref_delete(command: str) -> bool:
     """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
-    command = _without_printed_arguments(command)
+    command = _without_certain_gets(_without_printed_arguments(command))
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
         or _gh_takes_a_substitution(command)
