@@ -382,7 +382,7 @@ class TestWorktreeVerdictLines:
         monkeypatch.setattr(worktree_judging, "worktree_summary_lines", counted)
         _decide(repo, untracked)
         assert budgets
-        assert budgets[0] <= Timeout.STOP_WORKTREE_LINE_BUDGET
+        assert budgets[0] <= Timeout.STOP_WORKTREE_LINE_BUDGET_MAX
 
     def test_a_denied_stop_does_not_read_the_worktrees(
         self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch

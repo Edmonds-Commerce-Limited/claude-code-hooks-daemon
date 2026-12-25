@@ -80,6 +80,8 @@ cat untracked/payload-capture/Status.jsonl        # one status render per line
 **Properties**:
 
 - **Off by default** — ships dormant (`enabled: false`); a downstream project opts in.
+- **Only what was sent** — the fields the daemon adds for its own use (the session's
+  `PATH`, host name, process id, terminal size and teamchat seat) are left out.
 - **Any event type** — every event funnels through the daemon, so each lands in its
   own `<event_name>.jsonl`; the `events` allow-list scopes capture (empty = all).
 - **Config-driven, restart-applied** — toggled in the tracked config and picked up by a

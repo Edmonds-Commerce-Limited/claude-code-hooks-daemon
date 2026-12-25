@@ -72,6 +72,7 @@ from tests.unit.core.test_branch_reject import (
     config,
     repo,
     store,
+    window_of,
 )
 from tests.unit.core.test_branch_reject_recorder import _reply as _verdict_reply
 
@@ -305,6 +306,28 @@ class TestIssuing:
         assert issued.request.vote == VOTE_DEFEND
         assert "earlier keep 1" in issued.prompt
 
+    def test_a_recorded_keep_without_its_verdict_is_named_with_its_reasons(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        """The first request on a name was vote 3 and said vote 2 gave no answer (GitHub #823)."""
+        keep = KeepRecord(
+            verdict_id=new_id(),
+            branch="older-name",
+            tip=_tip(repo),
+            commits=(),
+            reasons=("the parser has a consumer",),
+            recorded_at=NOW - 3600,
+        )
+        store.write_keep(keep)
+
+        (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
+
+        assert issued.request.vote == VOTE_DECIDE
+        assert keep.verdict_id in issued.prompt
+        assert "older-name" in issued.prompt
+        assert "the parser has a consumer" in issued.prompt
+        assert "gave no answer" not in issued.prompt
+
     def test_a_final_complete_refuses_a_new_request_for_that_tip(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
@@ -334,19 +357,16 @@ class TestIssuing:
 class TestOneDeciderPerTip:
     """A remove cannot be re-rolled: one vote-3 request may be live on a tip at a time."""
 
-    def test_a_second_decider_request_is_refused_while_the_first_is_undispatched(
+    def test_a_second_decider_request_replaces_one_that_is_undispatched(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _keep(repo, store)
         route = _route(repo, store, config)
         (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
         assert first.request.vote == VOTE_DECIDE
-        with pytest.raises(RejectRefusedError, match="pending") as refused:
-            issue_requests(repo, "feat", route, reasons=REASONS)
-        assert first.request.nonce[:12] in str(refused.value)
-        assert "not yet dispatched" in str(refused.value)
-        deciders = [r for r in store.requests() if r.vote == VOTE_DECIDE]
-        assert [r.nonce for r in deciders] == [first.request.nonce]
+        (second,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        live = branch_reject.live_decider_requests(store, _tip(repo))
+        assert [r.nonce for r in live] == [second.request.nonce]
 
     def test_a_second_decider_request_is_refused_while_the_first_decider_runs(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
@@ -662,7 +682,7 @@ class TestApproval:
         route = _route(repo, store, config)
         with pytest.raises(RejectDeferredError) as deferred:
             approve_removal(
-                repo, "feat", _tip(repo), route, default_ref="main", pending=config.refuse_after
+                repo, "feat", _tip(repo), route, default_ref="main", pending=window_of(config)
             )
         message = str(deferred.value)
         assert "deferred" in message
@@ -681,7 +701,7 @@ class TestADeferredRemoveStaysActionable:
         route = _route(repo, store, config)
         with pytest.raises(RejectDeferredError):
             approve_removal(
-                repo, "feat", _tip(repo), route, default_ref="main", pending=config.refuse_after
+                repo, "feat", _tip(repo), route, default_ref="main", pending=window_of(config)
             )
         return decider, NOW + config.window_days * DAY
 
@@ -771,7 +791,7 @@ class TestADeferredRemoveStaysActionable:
                 _tip(repo),
                 _route(repo, store, config, now=retry),
                 default_ref="main",
-                pending=config.refuse_after,
+                pending=window_of(config),
             )
         held = store.deferral(decider.verdict_id)
         assert held is not None

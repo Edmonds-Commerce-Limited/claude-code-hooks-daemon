@@ -22,6 +22,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, TextIO
 
@@ -51,14 +52,27 @@ _GRANT_KEYWORDS: Final = ("accept-wip", "until", "uses")
 _GRANT_STAMP: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$")
 _GRANT_STAMP_FORMAT: Final = "%Y-%m-%dT%H:%MZ"
 #: Words that, anywhere else in a message, stop a /release line off line 1 from
-#: counting (#646 review ruling 3; any n't contraction counts, a bare "no" does not): a false refusal costs one message, a false
-#: accept costs a release.
+#: counting (#646 review ruling 3; any n't contraction counts, also one written without its
+#: apostrophe, a bare "no" does not): a false refusal costs one message, a false accept costs
+#: a release.
 _HOLD_WORDS: Final = re.compile(
     r"(?<![\w'\u2019])"
-    r"(?:not|do\s+not|never|hold|wait|stop|cancel|abort|later|\w+n['\u2019]t)"
+    r"(?:not|cannot|never|hold|wait|stop|cancel|abort|later|\w+n['\u2019]t"
+    r"|(?:do|does|did|is|are|was|were|have|has|had|ca|wo|must|need|should|would|could)nt)"
     r"(?![\w'\u2019])",
     re.IGNORECASE,
 )
+#: Words that, above a release line, make it a question or a wish (#1179).
+_HEDGE_WORDS: Final = re.compile(
+    r"(?<!\w)(?:maybe|perhaps|might|could|should\s+we)(?!\w)", re.IGNORECASE
+)
+#: The start of a sentence that makes what follows depend on something (#1179).
+_CONDITION: Final = re.compile(
+    r"(?:^|[.!?;]\s)[\W_]{0,9}(?:if|once|when|unless|after)(?!\w)", re.IGNORECASE
+)
+#: How a line ends that leads up to the next one, and the markup that may follow it.
+_LEAD_ENDS: Final = (":", ",")
+_CLOSING_MARKUP: Final = "*_~`\"')] \t"
 _GRANT_LINE: Final = (
     "/release grant <minor|patch>[,...] [accept-wip] "
     "until <YYYY-MM-DDTHH:MMZ|withdrawn> [uses N (or unlimited with until withdrawn)]"
@@ -176,7 +190,11 @@ def run_teamchat_verify(event_id: str, team: str) -> str:
     return done.stdout
 
 
-_FENCES: Final = ("```", "~~~")
+#: A line that opens a code block, or closes one: its indentation, its run of backticks or
+#: tildes, and the text after it.
+_FENCE: Final = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+#: Columns a fence may be indented by: with more it is text of an indented code block.
+_FENCE_INDENT: Final = 3
 _QUOTE: Final = ">"
 #: What a refusal tells the human to send when no line authorises.
 _LINE_TO_SEND: Final = (
@@ -280,17 +298,42 @@ def _closest_line_hint(args: list[str], token: str) -> str:
     return f"; did you mean {line!r}?"
 
 
+def _fenced(lines: list[str], *, any_indent: bool) -> list[bool]:
+    """For each line, whether it is a fence or stands inside a code block (CommonMark).
+
+    A block is closed only by its own character, at least as many as opened it, with nothing
+    after them. ``any_indent`` counts a fence indented further than CommonMark allows too, as
+    one inside a list is.
+    """
+    result: list[bool] = []
+    opened = ""
+    for line in lines:
+        fence = _FENCE.match(line)
+        if fence and (any_indent or len(fence[1].expandtabs()) <= _FENCE_INDENT):
+            run, rest = fence[2], fence[3]
+            if not opened:
+                # Backticks after backticks close them again: code inside the line, no block.
+                opened = "" if run[0] == "`" and "`" in rest else run
+                result.append(bool(opened))
+                continue
+            if run.startswith(opened) and not rest.strip():
+                opened = ""
+                result.append(True)
+                continue
+        result.append(bool(opened))
+    return result
+
+
 def _release_lines(text: str) -> list[str]:
-    """Every line starting with the ``/release`` word, outside quotes and code fences."""
+    """Every line starting with the ``/release`` word, outside quotes and code fences.
+
+    A far indented fence is read both ways; a line inside a block by either does not count.
+    """
     found: list[str] = []
-    fenced = False
-    for raw in text.split("\n"):
-        line = raw.rstrip("\r")
-        stripped = line.lstrip()
-        if stripped.startswith(_FENCES):
-            fenced = not fenced
-            continue
-        if fenced or stripped.startswith(_QUOTE):
+    lines = [raw.rstrip("\r") for raw in text.split("\n")]
+    near, far = _fenced(lines, any_indent=False), _fenced(lines, any_indent=True)
+    for line, *fenced in zip(lines, near, far, strict=True):
+        if any(fenced) or line.lstrip().startswith(_QUOTE):
             continue
         tokens = line.split()
         if tokens and tokens[0] == _RELEASE_WORD and line.startswith(_RELEASE_WORD):
@@ -299,23 +342,50 @@ def _release_lines(text: str) -> list[str]:
 
 
 def _first_line(text: str) -> str:
-    """The message's first non-blank line, stripped."""
+    """The message's first non-blank line, with its indentation."""
     for raw in text.split("\n"):
         if raw.strip():
-            return raw.strip()
+            return raw.rstrip()
     return ""
 
 
+def _leads_with_a_condition(line: str) -> bool:
+    """Whether ``line`` states a condition and leads up to the next one: "Once CI is green:"."""
+    return line.rstrip(_CLOSING_MARKUP).endswith(_LEAD_ENDS) and _CONDITION.search(line) is not None
+
+
+def _directly_above(lines: list[str], command: str) -> list[str]:
+    """The line above each ``command`` line, blank lines passed over."""
+    written = [line for line in lines if line]
+    return [above for above, line in pairwise(written) if line == command]
+
+
 def _refuse_held_paste(text: str, line: str) -> None:
-    """Refuse a release line off line 1 when another line holds or negates (ruling 3)."""
-    if line.strip() == _first_line(text):
+    """Refuse a release line off line 1 when the message holds it back.
+
+    It does when another line holds or negates (ruling 3), when a line above it hedges or
+    leads up to it with a condition, or when the line directly above it states a condition,
+    whatever that line ends with (#1179).
+    """
+    command = line.strip()
+    if command == _first_line(text):
         return
-    others = [raw for raw in text.split("\n") if raw.strip() != line.strip()]
-    if any(_HOLD_WORDS.search(other) for other in others):
-        raise ReleaseAuthoriseError(
-            f"refused: {line.strip()!r} is not line 1 and the message also says hold, wait or "
-            f"not; send {line.strip()!r} as line 1 of a new message"
-        )
+    lines = [raw.strip() for raw in text.split("\n")]
+    last = len(lines) - 1 - lines[::-1].index(command)
+    if any(_HOLD_WORDS.search(other) for other in lines if other != command):
+        reason = "the message also says hold, wait or not"
+    elif any(_HEDGE_WORDS.search(above) for above in lines[:last]):
+        reason = "a line above it says maybe, perhaps, might, could or should we"
+    elif any(_leads_with_a_condition(above) for above in lines[:last]) or any(
+        _CONDITION.search(above) for above in _directly_above(lines, command)
+    ):
+        reason = "a line above it makes it depend on something (if, once, when, unless, after)"
+    else:
+        return
+    raise ReleaseAuthoriseError(
+        f"refused: {command!r} is not line 1 and {reason}; "
+        f"send {command!r} as line 1 of a new message"
+    )
 
 
 def _asks_for_a_release(line: str) -> bool:

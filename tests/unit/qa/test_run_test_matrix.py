@@ -525,9 +525,9 @@ def _missing_import_time_lines(plugin_args: list[str], tmp_path: Path) -> dict[s
         ],
         cwd=PROJECT_ROOT,
         tmp_path=tmp_path,
-        # A whole-package branch-coverage run: under a traced, loaded full-QA lane it can
-        # pass a minute, so the limit grows with tracing as well as with host load.
-        timeout=scaled_cpu_seconds(Timeout.REQUEST_LONG),
+        # A whole-package branch-coverage run takes about a minute on an idle host, and
+        # the limit grows with tracing as well as with host load.
+        timeout=scaled_cpu_seconds(Timeout.QA_TEST_TIMEOUT),
         extra_env={"COVERAGE_FILE": str(tmp_path / ".coverage")},
     )
     files = json.loads(report.read_text(encoding="utf-8"))["files"]

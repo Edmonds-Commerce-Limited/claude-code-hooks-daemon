@@ -19,6 +19,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from claude_code_hooks_daemon.core.branch_rescue import (
     RescueCheck,
     RescueProof,
     RescueRefusal,
+    certain_start,
     rescue_proof,
 )
 from claude_code_hooks_daemon.core.branch_rescue_record import (
@@ -95,6 +97,14 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.path_containment import (
+    path_is_relative_to,
+    path_relative_to,
+)
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    known_variables,
+    substitute_known_variables,
+)
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     SimpleCommand,
@@ -270,6 +280,8 @@ def _is_value_of(operand: str, previous: str, options: frozenset[str]) -> bool:
     return any(operand.startswith(f"{option}=") for option in options if option.startswith("--"))
 
 
+#: How many (session, repository) pairs are remembered before the memory starts afresh.
+_MAX_FOREIGN_TOLD = 256
 #: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
 _READ_ONLY_ROUTE = (
     "A dispatch with no worktree isolation still passes when the agent cannot write: "
@@ -278,6 +290,32 @@ _READ_ONLY_ROUTE = (
     f"{', '.join(READ_ONLY_TOOL_NAMES)} and Bash; so does any non-isolated dispatch "
     "while an authorised release is in flight."
 )
+
+
+def _placed_creations(command: str) -> list[Creation]:
+    """The branches ``command`` creates, each folder read with the variables it sets (#1078)."""
+    creations = created_branches(command)
+    known = known_variables(command) if creations and "$" in command else {}
+    if not known:
+        return creations
+
+    def filled(word: str) -> str:
+        value = substitute_known_variables(word, known) if "$" in word else None
+        return word if value is None else value
+
+    return [
+        replace(
+            creation,
+            invocation=replace(
+                creation.invocation,
+                directory=tuple(
+                    None if step is None else filled(step) for step in creation.invocation.directory
+                ),
+                global_options=tuple(map(filled, creation.invocation.global_options)),
+            ),
+        )
+        for creation in creations
+    ]
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
@@ -299,6 +337,10 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._created: list[tuple[Path, str]] = []
         #: The (directory, name, proof) rescues the current call admitted, to be recorded.
         self._rescued: list[tuple[Path, str, RescueProof]] = []
+        #: The directories of other repositories the current call makes a branch in.
+        self._foreign: list[Path] = []
+        #: The (session, repository) pairs already told that no cap applies there.
+        self._foreign_told: set[tuple[str, str]] = set()
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
@@ -530,6 +572,27 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         theirs = self._common_dir(directory)
         return ours is not None and theirs is not None and theirs != ours
 
+    def _foreign_advisories(self, hook_input: dict[str, Any]) -> list[str]:
+        """What a session is told once about each other repository it makes a branch in (#1112)."""
+        session = str(hook_input.get(HookInputField.SESSION_ID) or "")
+        lines: list[str] = []
+        for directory in self._foreign:
+            told = (session, str(self._common_dir(directory)))
+            if told in self._foreign_told:
+                continue
+            if len(self._foreign_told) >= _MAX_FOREIGN_TOLD:
+                self._foreign_told.clear()
+            self._foreign_told.add(told)
+            root = self._project_root()
+            inside = path_is_relative_to(directory, root)
+            shown = path_relative_to(directory, root) if inside else directory
+            lines.append(
+                f"`{shown}` is another repository: its branches are not counted here, and this "
+                "project's branch caps do not apply there. Keep to that repository's own rules, "
+                "and finish or remove what you create in it."
+            )
+        return lines
+
     def _pool_cwd(self, hook_input: dict[str, Any]) -> Path:
         """The directory whose pools new work is counted against: the project's own.
 
@@ -558,9 +621,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             ]
         verdicts: list[CreationVerdict] = []
         command = get_bash_command(hook_input) or ""
-        for creation in created_branches(command):
+        # One branch per command may join a stack at the cap: a second one is judged before the
+        # first exists, so git cannot show that the two share a start (GitHub #1169).
+        first = True
+        for creation in _placed_creations(command):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
+                self._foreign.append(directory)
                 continue
             if self._is_authorised_release(creation.name):
                 continue
@@ -570,7 +637,15 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 creation.name,
                 labels=labels,
                 rescue=self._rescue_source(directory, creation, command),
+                start=(
+                    certain_start(
+                        directory, creation, earlier=self._earlier_runs(creation, command)
+                    )
+                    if first
+                    else None
+                ),
             )
+            first = False
             verdicts.append(verdict)
             if creation.name:
                 self._created.append((directory, creation.name))
@@ -584,6 +659,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         """The rescue proof for one creation, made only if a pool refuses it (#821)."""
         return lambda: self._proof_for(directory, creation, command)
 
+    @staticmethod
+    def _earlier_runs(creation: Creation, command: str) -> list[GitInvocation]:
+        """The git runs of ``command`` that stand before ``creation``."""
+        return [
+            run for run in git_invocations(command) if run.position < creation.invocation.position
+        ]
+
     def _proof_for(
         self, directory: Path, creation: Creation, command: str
     ) -> RescueProof | RescueRefusal:
@@ -592,9 +674,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         An earlier git step that can move HEAD refuses a HEAD-relative start point, and a
         command admits one rescue per proven commit (per worktree for the staged case).
         """
-        earlier = [
-            run for run in git_invocations(command) if run.position < creation.invocation.position
-        ]
+        earlier = self._earlier_runs(creation, command)
         outcome = rescue_proof(directory, creation, self._branches, earlier=earlier)
         if isinstance(outcome, RescueProof) and any(
             taken.kind is outcome.kind
@@ -647,13 +727,28 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         """The directory a git run acts in, or ``cwd`` when it cannot be placed."""
         return cwd if placement_problem(run, cwd) else invocation_directory(run, cwd)
 
+    def _unplaced_lines(self, hook_input: dict[str, Any]) -> list[str]:
+        """What a refusal adds when a creation's folder is not known: whose pool it counted."""
+        if self._is_isolated_dispatch(hook_input):
+            return []
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        for creation in _placed_creations(get_bash_command(hook_input) or ""):
+            problem = placement_problem(creation.invocation, cwd)
+            if problem is not None:
+                return [
+                    f"The folder this branch is made in could not be placed ({problem}), so "
+                    "this project's branches were counted. For a branch in another repository, "
+                    "run the command with that folder's path written out."
+                ]
+        return []
+
     def _practice_advisories(self, hook_input: dict[str, Any]) -> list[str]:
         """Branch-practice advice for a git command: recovery-copy names, nested worktrees."""
         if self._is_isolated_dispatch(hook_input):
             return []
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
         lines: list[str] = []
-        for creation in created_branches(get_bash_command(hook_input) or ""):
+        for creation in _placed_creations(get_bash_command(hook_input) or ""):
             advice = recovery_copy_advisory(creation.name)
             if advice is not None:
                 lines.append(advice)
@@ -685,7 +780,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         ours = self._common_dir(self._project_root())
         refused: list[str] = []
         command = get_bash_command(hook_input) or ""
-        for creation in created_branches(command):
+        for creation in _placed_creations(command):
             directory = self._creation_directory(creation.invocation, cwd)
             theirs = self._common_dir(directory)
             if ours is not None and theirs is not None and theirs != ours:
@@ -723,6 +818,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 self._formatter.headline(self._single_branch_rule),
                 "",
                 f"Refused: {', '.join(f'`{name}`' for name in refused)}.",
+                *self._unplaced_lines(hook_input),
             ]
         )
         return GatingResult(decision=Decision.DENY, reason=reason)
@@ -744,6 +840,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.DENY, reason=reason)
         self._created = []
         self._rescued = []
+        self._foreign = []
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
@@ -759,6 +856,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     self._formatter.headline(rule),
                     "",
                     *lines,
+                    *self._unplaced_lines(hook_input),
                     f"Re-check every blocker and its fix at any time: `{preflight}`",
                 ]
             )
@@ -767,6 +865,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         if failure is not None:
             reason = "\n".join([self._formatter.headline(self._rule), "", failure])
             return GatingResult(decision=Decision.DENY, reason=reason)
+        lines += self._foreign_advisories(hook_input)
         return GatingResult(decision=Decision.ALLOW, context=list(dict.fromkeys([*lines, *advice])))
 
     def get_claude_md(self) -> str | None:
@@ -776,7 +875,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             '`worktree add`, `scripts/setup_worktree.sh <name>`, or an Agent dispatch with `isolation: "worktree"`) is '
             "denied while a pool is full: OPEN work at `branches.wip.cap` plus "
             "`branches.wip.creation_grace` (below that it only warns, so with a grace of 0 it "
-            "denies at the cap; the stop gate holds a stop only past the same point, and "
+            "denies at the cap, except one branch per command that joins a stack within "
+            "`branches.wip.stack_max_depth` and so leaves the count as it is; the stop gate holds a stop only past the same point, and "
             "session start carries the pressure), PARKED "
             "branches past `branches.parked.cap` (or one parked past "
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
@@ -799,7 +899,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to merge its work or file it for the no-value vote "
             f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested. Starting new work is refused by the OPEN pool alone, at the same count "
+            "nested; a branch made in another repository inside the project (a submodule, a "
+            "clone) is not counted, and that is said once a session. Starting new work is refused by the OPEN pool alone, at the same count "
             "as a branch creation (block mode: `branches.wip.cap` plus `wip.creation_grace`): "
             "any Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`). The "
             "parked and merged pools, dormancy and the ledger refuse a branch creation only. "

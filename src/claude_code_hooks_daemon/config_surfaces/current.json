@@ -379,6 +379,7 @@
        },
        "refuse_after": {
         "kind": "scalar",
+        "nullable": true,
         "type": "int"
        },
        "state_dir": {

@@ -737,6 +737,8 @@ FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
 #: A vote-3 ``complete`` whose cited completion work is no existing plan or issue (or
 #: could not be checked): a KEEP is only ever recorded with cited work (Plan 00637 D7).
 FAILURE_UNCITED_COMPLETE = "uncited-complete"
+#: A dispatched decider that never stopped, whose request a newer one replaced.
+FAILURE_LAPSED_REQUEST = "lapsed-request"
 #: A verdict given and then withdrawn by a later stop of the same reviewer (it was
 #: resumed). Unlike the others it is final evidence: see withdrawn_requests().
 FAILURE_WITHDRAWN_VERDICT = "withdrawn-verdict"
@@ -1684,7 +1686,8 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
 
 
 #: Defenders vote 2 asks, whatever the removal rate (Plan 00637 D5): agreement deletes
-#: with no further step, and the window only DEFERS a deletion past ``refuse_after``
+#: with no further step, and a window the project asks for only DEFERS a deletion
+#: past ``refuse_after``
 #: (:func:`approve_removal`); it never adds a reviewer.
 DEFENDERS_PER_VOTE = 1
 
@@ -2116,27 +2119,48 @@ def _withdrawn_decision_refusal(
     )
 
 
-def _pending_decider_refusal(
+def _pending_decider_requests(
     store: RejectStore, tip: str, *, remote: str, since: float = 0.0
-) -> str:
-    """Why a new vote-3 request on this tip is refused; empty when none is pending."""
-    pending = [
+) -> list[RejectRequest]:
+    """The live vote-3 requests on this tip and scope that have no verdict yet."""
+    return [
         request
         for request in live_decider_requests(store, tip, remote=remote, since=since)
         if store.read_verdict(request.nonce) is None
     ]
-    if not pending:
-        return ""
-    request = pending[0]
-    if store.read_dispatch(request.nonce) is None:
-        state = "is not yet dispatched: dispatch the prompt its request printed"
-    else:
-        state = "is dispatched and its decider has not stopped: wait for its decision"
-    return (
-        f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it {state}, "
-        "then run delete-branch. One decider decides a tip, so no second vote-3 request is "
-        "issued while one is pending; if its prompt is lost, the branch stays open work"
-    )
+
+
+def _pending_decider_refusal(
+    store: RejectStore, tip: str, *, remote: str, since: float, now: float, lifetime: float
+) -> str:
+    """Why a new vote-3 request on this tip is refused; empty when no decider may still answer.
+
+    A request that was never dispatched has no decider, and one as old as ``lifetime``
+    seconds has lost its own (GitHub #1048): :func:`_close_unanswered` ends both.
+    """
+    for request in _pending_decider_requests(store, tip, remote=remote, since=since):
+        lapses = request.created_at + lifetime
+        if store.read_dispatch(request.nonce) is not None and now < lapses:
+            return (
+                f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it is "
+                "dispatched and its decider has not stopped: wait for its decision, then run "
+                "delete-branch. One decider decides a tip, so no second vote-3 request is issued "
+                f"while one runs; if its decider is gone, the request lapses on {_utc(lapses)}, "
+                "and `branch-reject request` then opens a new one"
+            )
+    return ""
+
+
+def _close_unanswered(store: RejectStore, tip: str, *, remote: str, now: float) -> None:
+    """End the vote-3 requests on this tip that a new one replaces.
+
+    Taking the stop marker is what closes one: the dispatch gate then refuses its prompt,
+    and an answer that still comes is a later stop, which records no verdict. One that was
+    dispatched is recorded as a review that ended with none.
+    """
+    for request in _pending_decider_requests(store, tip, remote=remote):
+        if store.mark_stop(request.nonce) and store.read_dispatch(request.nonce) is not None:
+            _record_failure(store, request, FAILURE_LAPSED_REQUEST, now=now)
 
 
 @dataclass(frozen=True)
@@ -2203,7 +2227,7 @@ class VotePlan:
     """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
 
     vote: int
-    #: The vote-2 verdict vote 3 answers; None for vote 2, or when vote 2 gave no answer.
+    #: The vote-2 verdict vote 3 answers; None for vote 2, or when none is on file.
     answers: Verdict | None = None
     #: Why vote 3 is required, or the evidence both votes are shown (open review threads).
     evidence: str = ""
@@ -2219,6 +2243,7 @@ def plan_vote(
     decider_required: str = "",
     now: float | None = None,
     keep_days: int | None = None,
+    lifetime_hours: int = BranchRejectConfig().verdict_lifetime_hours,
     problems_of: Callable[[Verdict], Sequence[str]] | None = None,
 ) -> VotePlan:
     """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
@@ -2226,16 +2251,18 @@ def plan_vote(
     First the work's completion records (:func:`vote_epoch`, D7): a live one refuses
     for the same WORK; an overdue one starts a new round, in which only votes from
     after its date count and its record is quoted as evidence. ``now`` defaults to the
-    clock and ``keep_days`` to the default keep date rule. ``problems_of`` names what stops a
+    clock and ``keep_days`` to the default keep date rule. ``lifetime_hours`` is how long a
+    dispatched decider is waited for. ``problems_of`` names what stops a
     delete from using a verdict; a vote-3 ``remove`` it finds unusable is history in the same
     way (:func:`spent_decision`). Without it every ``remove`` counts as usable.
     """
+    now = datetime.now(tz=UTC).timestamp() if now is None else now
     epoch = vote_epoch(
         store,
         tip,
         inventory.commits,
         remote=remote,
-        now=datetime.now(tz=UTC).timestamp() if now is None else now,
+        now=now,
         days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
     )
     in_round = [
@@ -2254,11 +2281,32 @@ def plan_vote(
         remote=remote,
         decider_required=decider_required,
         since=epoch.since,
+        now=now,
+        lifetime=lifetime_hours * _SECONDS_PER_HOUR,
         live_refusal=epoch.refusal,
         spent=spent,
     )
     history = (epoch.evidence, spent.evidence if spent is not None else "")
     return replace(plan, evidence="; ".join(each for each in (plan.evidence, *history) if each))
+
+
+def _recorded_keep_evidence(kept: Sequence[KeepRecord]) -> str:
+    """The newest keep on record for a tip whose verdict is not on file, with its reasons.
+
+    The record is found by TIP, so it can carry another branch name than the request (#823).
+    """
+    keep = max(kept, key=lambda record: (record.recorded_at, record.verdict_id))
+    named = (
+        f"vote 2 argued keep in review {keep.verdict_id} "
+        f"({_clip(keep.branch, _EARLIER_BRANCH_MAX_CHARS)} at {keep.tip[:12]}, "
+        f"{_date(keep.recorded_at)}); its verdict is no longer on file"
+    )
+    reasons = "; ".join(
+        _clip(reason, _EARLIER_REASON_MAX_CHARS) for reason in dict.fromkeys(keep.reasons)
+    )
+    if not reasons:
+        return named
+    return f"{named}, its reasons were: {_clip(reasons, EARLIER_REVIEWS_MAX_CHARS)}"
 
 
 def _next_vote(
@@ -2270,6 +2318,8 @@ def _next_vote(
     remote: str,
     decider_required: str,
     since: float,
+    now: float,
+    lifetime: float,
     live_refusal: str,
     spent: SpentDecision | None,
 ) -> VotePlan:
@@ -2300,7 +2350,9 @@ def _next_vote(
     closed = _withdrawn_decision_refusal(store, tip, remote=remote, since=since)
     if closed:
         raise RejectRefusedError(closed)
-    pending = _pending_decider_refusal(store, tip, remote=remote, since=since)
+    pending = _pending_decider_refusal(
+        store, tip, remote=remote, since=since, now=now, lifetime=lifetime
+    )
     if pending:
         raise RejectRefusedError(pending)
     if live_refusal:
@@ -2311,11 +2363,11 @@ def _next_vote(
         key=lambda v: v.issued_at,
     )
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
-    kept_on_tip = any(k.tip == tip and k.recorded_at >= opened for k in store.keeps())
+    kept_on_tip = [k for k in store.keeps() if k.tip == tip and k.recorded_at >= opened]
     if keeps:
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
-        plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
+        plan = VotePlan(VOTE_DECIDE, None, _recorded_keep_evidence(kept_on_tip))
     elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=opened):
         why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
         plan = VotePlan(
@@ -2387,6 +2439,8 @@ class DispatchCall:
     resume: bool
     #: True when the deployed reviewer definition is the shipped, CURRENT one.
     definition_current: bool
+    #: A vote-3 request made at or before this time has lapsed (GitHub #1048).
+    lapsed_until: float = 0.0
 
 
 def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
@@ -2418,6 +2472,12 @@ def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
             "shipped one; redeploy it (hooks-daemon upgrade) before a review"
         )
     return problems
+
+
+_REPLACED_REQUEST = (
+    "a newer request for this tip replaced nonce {nonce}; dispatch the prompt the newer request "
+    "printed, or run `branch-reject request` again"
+)
 
 
 def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
@@ -2456,6 +2516,19 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         )
     elif listing := store.listing_problem(request):
         problems.append(listing)
+    if dispatched is None and request is not None and store.stopped(nonce):
+        problems.append(_REPLACED_REQUEST.format(nonce=nonce))
+    elif (
+        dispatched is None
+        and request is not None
+        and request.vote == VOTE_DECIDE
+        and request.created_at <= call.lapsed_until
+    ):
+        # The next request would close it at once and count the decider as an attempt.
+        problems.append(
+            f"nonce {nonce} was requested on {_utc(request.created_at)} and has lapsed; run "
+            "`branch-reject request` again for a fresh prompt"
+        )
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
@@ -2483,6 +2556,10 @@ def admit_dispatch(call: DispatchCall, store: RejectStore) -> DispatchRecord:
         nonce=nonce, session_id=call.session_id, tool_use_id=call.tool_use_id, agent_id=""
     )
     store.create_dispatch(record)
+    if store.stopped(nonce):
+        # Replaced since it was judged: its answer could not count.
+        store.remove_dispatch(nonce)
+        raise RejectRefusedError(_REPLACED_REQUEST.format(nonce=nonce))
     return record
 
 
@@ -3477,7 +3554,7 @@ def compose_decider_prompt(
 
     ``store`` as in :func:`compose_prompt`.
 
-    ``defence`` is the vote-2 verdict being decided; None when vote 2 gave no answer,
+    ``defence`` is the vote-2 verdict being decided; None when none is on file,
     which counts as keep (D6). ``evidence`` says why vote 3 runs. ``bases`` as in
     :func:`compose_prompt`. Deterministic and without a trailing newline, like
     :func:`compose_prompt`.
@@ -3497,7 +3574,7 @@ def compose_decider_prompt(
         listing=listing,
     )
     if defence is None:
-        vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
+        vote_two = [f"Vote 2 has no verdict on file ({_quotable(evidence)}); that counts as keep."]
     else:
         vote_two = [
             "Vote 2, a defender asked to make the strongest case for keeping the work, "
@@ -3630,6 +3707,7 @@ def issue_requests(
         decider_required=decider_required,
         now=route.now,
         keep_days=route.completion_days,
+        lifetime_hours=route.config.verdict_lifetime_hours,
         problems_of=_usability(
             repo,
             route,
@@ -3716,6 +3794,8 @@ def issue_requests(
             listings.append(listing)
     for listing in listings:
         route.store.write_listing(listing)
+    if plan.vote == VOTE_DECIDE:
+        _close_unanswered(route.store, tip, remote=remote, now=route.now)
     for item in issued:
         route.store.write_request(item.request)
     return issued
@@ -3935,9 +4015,38 @@ def ledger_side_file(path: Path) -> Path | None:
     return None
 
 
+def fold_side_file(ledger: Path, target: Path) -> int:
+    """Append to ``target`` the records waiting beside ``ledger``; returns how many (#1054).
+
+    ``target`` is the same ledger, or its copy in a linked worktree. A record either file
+    holds already is left out. The side-file is not emptied, so a record the daemon adds
+    meanwhile is never lost; one in both files is read once. Raises RejectError when a
+    file cannot be read or holds a damaged line, and nothing is written then.
+    """
+    there = {_record_key(entry) for entry in _entries_of(target)}
+    waiting = [
+        entry
+        for entry in _side_only(ledger, _entries_of(ledger))
+        if _record_key(entry) not in there
+    ]
+    if not waiting:
+        return 0
+    try:
+        held = target.read_bytes() if target.exists() else b""
+    except OSError as exc:
+        raise RejectError(f"could not read the ledger {target}: {exc}") from exc
+    line_open = "\n" if held and not held.endswith(b"\n") else ""
+    _append_text(target, line_open + "".join(f"{_record_key(entry)}\n" for entry in waiting))
+    return len(waiting)
+
+
 def _append_payload(path: Path, data: Mapping[str, Any]) -> None:
-    path = ledger_side_file(path) or path
-    payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+    _append_text(ledger_side_file(path) or path, json.dumps(data, sort_keys=True) + "\n")
+
+
+def _append_text(path: Path, text: str) -> None:
+    """Append ``text`` with a single ``O_APPEND`` write, then fsync."""
+    payload = text.encode("utf-8")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _LEDGER_MODE)
@@ -4143,17 +4252,17 @@ def used_state(
 
 
 def window_reopens_at(
-    removal_times: Sequence[float], pending: int, *, now: float, config: BranchRejectConfig
+    removal_times: Sequence[float], pending: int, *, now: float, limit: int, window_days: int
 ) -> float:
-    """When enough removals leave the window for one more to fit under ``refuse_after``.
+    """When enough removals leave the window for one more to fit under ``limit``.
 
     ``pending`` removals approved in this batch count as made ``now``.
     """
     times = sorted([*removal_times, *([now] * pending)])
-    excess = len(times) - config.refuse_after
+    excess = len(times) - limit
     if excess < 0:
         return now
-    return times[excess] + config.window_days * _SECONDS_PER_DAY
+    return times[excess] + window_days * _SECONDS_PER_DAY
 
 
 # --- the delete route (slice 2, DESIGN.md section 10) ----------------------------------
@@ -4255,6 +4364,7 @@ def _way_on(
             decider_required=decider_required,
             now=route.now,
             keep_days=route.completion_days,
+            lifetime_hours=route.config.verdict_lifetime_hours,
             problems_of=problems_of,
         )
     except RejectRefusedError as exc:
@@ -4434,7 +4544,7 @@ def approve_removal(
     concessions from enough distinct defenders, with no keep among them and no
     ``decider_required`` evidence (unresolved review threads), which makes vote 3
     required even on a concession (D5). A vote-3 ``complete`` refuses: it is final.
-    Then the removal-rate window: past ``refuse_after`` counted removals of this scope
+    Then the removal-rate window, when set: past ``refuse_after`` counted removals of this scope
     an agreed deletion is deferred with RejectDeferredError naming when the window
     reopens, never refused (D5). A removal judged while the open pool is over its cap
     is a backlog removal: it is recorded as one, never counts and is never deferred.
@@ -4485,14 +4595,21 @@ def approve_removal(
             "lodge a fresh branch-reject request that states why it should go"
         )
     backlog = _over_cap(route, branch, remote, removed=pending + pending_backlog)
-    if not backlog and used.removals >= route.config.refuse_after:
-        reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
+    limit = route.config.refuse_after
+    if limit is not None and not backlog and used.removals >= limit:
+        reopens = window_reopens_at(
+            used.removal_times,
+            pending,
+            now=route.now,
+            limit=limit,
+            window_days=route.config.window_days,
+        )
         for verdict in valid:
             # The agreed votes stay usable until the window reopens, on this tip only.
             route.store.record_deferral(Deferral(verdict.verdict_id, tip, reopens, route.now))
         raise RejectDeferredError(
             f"the votes agreed, but the removal is deferred: {used.removals} removals in "
-            f"{route.config.window_days} days reach refuse_after {route.config.refuse_after}. "
+            f"{route.config.window_days} days reach refuse_after {limit}. "
             f"The window reopens at {_utc(reopens)}; run delete-branch again then"
         )
     return RemovalApproval(
@@ -4704,7 +4821,7 @@ def build_digest(
         keeps=tuple(keep for keep in keeps if keep.verdict_id not in state.keep_ids),
         ledger_keys=frozenset(entry_key(entry) for entry in fresh),
         removals_in_window=removals,
-        deferring=removals >= config.refuse_after,
+        deferring=config.refuse_after is not None and removals >= config.refuse_after,
         last_marked_at=state.marked_at,
     )
 

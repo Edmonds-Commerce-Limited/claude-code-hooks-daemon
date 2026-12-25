@@ -44,6 +44,7 @@ def _reason(judge: DestructiveGitHandler, command: str, cwd: Path) -> str:
         "git -C {repo} checkout -q feature; git -C {repo} checkout -q --detach",
         "git checkout -q --detach && git checkout -q --detach",
         "touch f.txt; git checkout -q --detach",
+        "git checkout -q --detach; git checkout -q feature",
     ],
 )
 def test_a_checkout_with_no_operand_is_allowed_after_another(
@@ -55,7 +56,7 @@ def test_a_checkout_with_no_operand_is_allowed_after_another(
 @pytest.mark.parametrize(
     "command",
     [
-        "git checkout -q --detach; git checkout -q feature",
+        "git checkout -q --detach; git checkout -q feature~1",
         "git checkout -q feature; git checkout f.txt",
         "git checkout -q feature; git checkout --detach; git checkout -- f.txt",
         "echo f.txt | xargs git checkout --detach",

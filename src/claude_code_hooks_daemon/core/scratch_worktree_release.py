@@ -125,7 +125,12 @@ def unheld_reflog_commit(run: ReflogGit, landed_on: Sequence[str] = ()) -> str |
 
 
 def unlanded_commits(
-    run: ReflogGit, tip: str, candidates: Sequence[str], targets: Sequence[str]
+    run: ReflogGit,
+    tip: str,
+    candidates: Sequence[str],
+    targets: Sequence[str],
+    *,
+    empty_saved: bool = True,
 ) -> list[str] | None:
     """The ``candidates`` of ``tip`` whose patch no ref in ``targets`` carries; None if unread.
 
@@ -137,8 +142,9 @@ def unlanded_commits(
     saved when it has exactly two parents, each saved (reachable from a target, patch
     landed, or itself a saved merge), and its tree is the one ``git merge-tree
     --write-tree`` makes of those parents: a clean automatic merge adds nothing of its
-    own. A conflicted or octopus merge is never saved. With no ``targets`` nothing is
-    landed.
+    own. A conflicted or octopus merge is never saved. An empty commit (its one parent's
+    tree) holds no change, so it is saved, unless ``empty_saved`` is False. With no
+    ``targets`` nothing is landed.
     """
     if not candidates or not targets:
         return list(candidates)
@@ -159,7 +165,7 @@ def unlanded_commits(
         if listed.returncode != 0:
             return None
         unlanded_patches.append(set(listed.stdout.split()))
-    judge = _MergeJudge(run, targets, unlanded_patches)
+    judge = _MergeJudge(run, targets, unlanded_patches, empty_saved=empty_saved)
     unlanded: list[str] = []
     for sha in candidates:
         saved = judge.merge_saved(sha) if sha in merge_set else judge.patch_saved(sha)
@@ -174,9 +180,15 @@ class _MergeJudge:
     """Whether a commit is saved on a landing target, memoised over one comparison."""
 
     def __init__(
-        self, run: ReflogGit, targets: Sequence[str], unlanded_patches: list[set[str]]
+        self,
+        run: ReflogGit,
+        targets: Sequence[str],
+        unlanded_patches: list[set[str]],
+        *,
+        empty_saved: bool = True,
     ) -> None:
         self._run = run
+        self._empty_saved = empty_saved
         self._targets = targets
         self._unlanded_patches = unlanded_patches
         self._memo: dict[str, bool | None] = {}
@@ -188,12 +200,21 @@ class _MergeJudge:
 
         ``--cherry-pick`` ignores whitespace, so its verdict is only a first filter: a
         commit it calls landed must also have a whitespace-exact twin on that target.
+        An empty commit has no patch to lose (GitHub #1174).
         """
-        return any(
+        return (self._empty_saved and self._is_empty(sha)) or any(
             (sha not in unlanded and self._exact_on(target, sha))
             or self._twin_in_history(target, sha)
             for target, unlanded in zip(self._targets, self._unlanded_patches, strict=True)
         )
+
+    def _is_empty(self, sha: str) -> bool:
+        """Whether ``sha``, no merge, stores its parent's tree; False when unread or a root."""
+        trees = self._run(
+            "--no-replace-objects", "rev-parse", f"{sha}^{{tree}}", f"{sha}^1^{{tree}}"
+        )
+        found = trees.stdout.split()
+        return trees.returncode == 0 and len(found) == 2 and found[0] == found[1]
 
     def _twin_in_history(self, target: str, sha: str) -> bool:
         """Whether a recent target commit touching the same paths has ``sha``'s exact patch.

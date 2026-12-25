@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_BRANCH,
     ROUTE_CHECKOUT,
     ROUTE_SWITCH,
+    ROUTE_WORKTREE,
     Creation,
 )
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation
@@ -415,6 +416,26 @@ def _head_mover(start: str, earlier: Sequence[GitInvocation]) -> str | None:
     if not (start.startswith(("HEAD", "@")) or start == "-"):
         return None
     return next((run.subcommand for run in earlier if run.subcommand in _HEAD_MOVERS), None)
+
+
+def certain_start(
+    directory: Path, creation: Creation, *, earlier: Sequence[GitInvocation] = ()
+) -> str | None:
+    """The commit ``creation`` is cut at, or None where the command alone does not settle it.
+
+    None for an orphan branch, a route whose start is not read, a start that is no commit here,
+    and a HEAD-relative start when a git run in ``earlier`` can move HEAD.
+    """
+    if (
+        creation.route not in {*_RESCUE_ROUTES, ROUTE_WORKTREE}
+        or "--orphan" in creation.invocation.arguments
+    ):
+        return None
+    start = creation.start_point or "HEAD"
+    if _head_mover(start, earlier) is not None:
+        return None
+    sha = _Git(directory, run_git).text("rev-parse", "--verify", "--quiet", f"{start}^{{commit}}")
+    return sha or None
 
 
 def rescue_proof(

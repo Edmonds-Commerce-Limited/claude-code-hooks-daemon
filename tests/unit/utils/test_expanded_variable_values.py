@@ -26,6 +26,7 @@ CASES = {
     "folder before": ("g='*.txt'; cat sub/$g", ["sub/*.txt"]),
     "name before": ("x='e*'; cat afil$x", ["afile*"]),
     "two parts": ("a='afi'; b='le*'; cat $a$b", ["afile*"]),
+    "line break in the value": ("x='a\nb*'; cat $x", ["b*"]),
     "text after": ("d='*'; cat $d/a \"$d\"", ["*/a"]),
     "beside a quoted character that is no glob": ("g='*'; x='10%&'; y='?'; ls $g $x\"$y\"", ["*"]),
     "a quoted character in a glob": ("g='*'; ls $g\"&\"", ["*?"]),
@@ -141,6 +142,9 @@ NOTHING = {
     "argument that looks like one": "cat a x='*'\"$x\"",
     "loop variable quoted": "for x in '*'; do echo \"$x\"; done",
     "never closed quote": "x='*; cat $x",
+    # Only a name that holds a line break itself matches such a word.
+    "quoted line break beside it": "x='*'; cat 'a\nb'$x",
+    "line break in a quoted variable": "x='*'; y='a\nb'; cat \"$y\"$x",
     "empty": "",
 }
 

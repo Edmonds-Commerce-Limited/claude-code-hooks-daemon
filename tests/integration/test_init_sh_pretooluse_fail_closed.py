@@ -1684,6 +1684,27 @@ class TestIsDaemonRunningRemovesOnlyItsOwnStalePidFile:
         assert "rc=1" in result.stdout, result.stderr
         assert not pid_path.exists()
 
+    def test_a_pid_file_it_cannot_read_is_unknown_and_stays(
+        self, project: Path, tmp_path: Path, nonexistent_socket: Path
+    ) -> None:
+        """GitHub #1175: a failed read is no answer. Root reads any file, so ``cat`` fails here."""
+        pid_path = tmp_path / "daemon.pid"
+        pid_path.write_text(str(os.getpid()))
+        prelude = "cat() { echo 'cat: daemon.pid: Permission denied' >&2; return 1; }"
+        result = self._probe(project, pid_path, nonexistent_socket, prelude)
+        assert "rc=2" in result.stdout, result.stderr
+        assert "Permission denied" in result.stderr
+        assert pid_path.read_text() == str(os.getpid())
+
+    def test_a_pid_file_gone_before_it_is_read_is_no_daemon(
+        self, project: Path, tmp_path: Path, nonexistent_socket: Path
+    ) -> None:
+        pid_path = tmp_path / "daemon.pid"
+        pid_path.write_text(str(os.getpid()))
+        prelude = 'cat() { rm -f "$PID_PATH"; return 1; }'
+        result = self._probe(project, pid_path, nonexistent_socket, prelude)
+        assert "rc=1" in result.stdout, result.stderr
+
     def test_a_successors_pid_file_is_left_alone(
         self, project: Path, tmp_path: Path, nonexistent_socket: Path
     ) -> None:

@@ -40,7 +40,7 @@ from claude_code_hooks_daemon.utils.commit_location import (
     ALTERNATE_LOCATION_REPHRASE,
     alternate_git_location,
     alternate_location_cause,
-    commit_runs_in_foreign_repo,
+    commit_checkout,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     is_git_commit,
     read_commit_form,
     tokenise_command,
+    with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
 from claude_code_hooks_daemon.utils.staging_simulation import (
@@ -122,8 +123,9 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         see :func:`~claude_code_hooks_daemon.utils.git_facts.commit_facts`.
         """
         project_root = self.project_root_reader()
-        with simulated_staging(reading, cwd, project_root) as env:
-            facts = commit_facts(reading, project_root, cwd, index_env=env)
+        checkout = commit_checkout(reading, cwd, project_root) or project_root
+        with simulated_staging(reading, cwd, checkout) as env:
+            facts = commit_facts(reading, checkout, cwd, index_env=env)
             return [
                 change.path
                 for change in facts.staged_changes()
@@ -138,7 +140,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         """True for a git commit; the staged contents decide the verdict."""
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
-        command = get_bash_command(hook_input)
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         if not command:
             return False
         return is_git_commit(tokenise_command(command))
@@ -149,7 +151,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         A commit naming another git location is judged from where it runs all
         the same, with an advisory that this may not be what it records.
         """
-        command = get_bash_command(hook_input) or ""
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         result = self._judge(hook_input, command)
         alternate = alternate_git_location(command)
         if alternate is None:
@@ -167,10 +169,10 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         try:
             cwd = hook_input.get(HookInputField.CWD)
             reading = read_commit_form(command)
-            project_root = self.project_root_reader()
-            if commit_runs_in_foreign_repo(
-                reading, cwd if isinstance(cwd, str) else None, project_root
-            ):
+            checkout = commit_checkout(
+                reading, cwd if isinstance(cwd, str) else None, self.project_root_reader()
+            )
+            if checkout is None:
                 return GatingResult(decision=Decision.ALLOW)
             staged = self.staged_reader(reading, cwd if isinstance(cwd, str) else None)
         except SimulationIncompleteError as incomplete:
@@ -190,7 +192,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         for relpath in staged:
             if not relpath.startswith(prefix) or not relpath.endswith(_MARKDOWN_SUFFIX):
                 continue
-            path = project_root / relpath
+            path = checkout / relpath
             try:
                 content = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:

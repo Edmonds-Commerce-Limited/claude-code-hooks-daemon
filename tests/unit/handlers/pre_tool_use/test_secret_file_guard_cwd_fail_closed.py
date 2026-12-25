@@ -382,7 +382,14 @@ class TestGlobFromADirectoryThatIsALinkOut:
 
     @pytest.mark.parametrize(
         "command",
-        ["cat *", "cd clean && cat *", "cd inner && cat p*"],
+        [
+            "cat *",
+            "cd clean && cat *",
+            "cd inner && cat p*",
+            # Read only in `clean`, which exists and holds no link (#1170).
+            "cd clean && cat */*",
+            "cd clean; cat */*",
+        ],
     )
     def test_glob_read_from_the_project_allowed(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.ALLOW
@@ -392,7 +399,9 @@ class TestGlobFromADirectoryThatIsALinkOut:
         [
             "cat */*",
             "cat inner/ilink",
-            "cd clean && cat */*",
+            "cd nowhere; cat */*",
+            "cd clean && cd .. && cat */*",
+            "cd clean && cat ../*/*",
             "cd clean && cat inner/ilink",
         ],
     )

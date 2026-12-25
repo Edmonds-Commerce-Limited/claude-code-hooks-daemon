@@ -90,7 +90,7 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
-from claude_code_hooks_daemon.utils.comment_patterns import with_comment_patterns_blanked
+from claude_code_hooks_daemon.utils.comment_patterns import with_plain_comments
 from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
@@ -105,7 +105,10 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
-from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
+from claude_code_hooks_daemon.utils.plain_heredoc_text import (
+    with_plain_heredocs_quoted,
+    with_stored_heredocs_quoted,
+)
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
@@ -158,12 +161,16 @@ _WHY: Final[str] = (
 )
 _SECRET_META_PLACEHOLDER: Final[str] = "{secret_meta}"
 _EXPLAIN_HANDLER_PLACEHOLDER: Final[str] = "{explain_handler}"
-_FIX_TEMPLATE: Final[str] = f"Use `{_SECRET_META_PLACEHOLDER} <path>` for metadata, or ask the user"
+_FIX_TEMPLATE: Final[str] = (
+    f"Use `{_SECRET_META_PLACEHOLDER} <path>`, as a command of its own, for metadata, "
+    "or ask the user"
+)
 _VERBOSE_TEMPLATE: Final[str] = (
     "What you CAN do instead:\n"
     f"- Presence/metadata: `{_SECRET_META_PLACEHOLDER} <path>` returns "
     "existence, bucketed size, mtime, permissions and a keyed digest — "
-    "never content.\n"
+    "never content. Run it as a command of its own: beside `;`, `|` or another command, or "
+    "behind a wrapper such as `timeout`, it is refused like any other mention.\n"
     "- Trusted consumers keep working: pass the path in flag position, "
     "e.g. `ansible-playbook --vault-password-file <path> ...` "
     "(`ansible-vault view|decrypt` stay denied — they print secrets).\n"
@@ -230,6 +237,19 @@ def _quoted(text: str) -> str:
     if len(first_line) <= _QUOTE_MAX_CHARS:
         return first_line
     return first_line[:_QUOTE_MAX_CHARS] + _QUOTE_ELLIPSIS
+
+
+def _quoted_token(token: str) -> str:
+    """The matched word as a deny reason quotes it: a long one by both of its ends.
+
+    A pattern is matched against the last path part of a word, so the end of a long word
+    is what explains the refusal, and its start is what the caller finds it by (#1047).
+    """
+    first_line = _redacted_line(token)
+    if len(first_line) <= _QUOTE_MAX_CHARS:
+        return first_line
+    half = _QUOTE_MAX_CHARS // 2
+    return first_line[:half] + _QUOTE_ELLIPSIS + first_line[-half:]
 
 
 def _wrapper(subcommand: str) -> str:
@@ -387,9 +407,9 @@ def _judged_bash_command(command: str) -> str:
     if sink is not None:
         return sink
     # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
-    command = with_plain_heredocs_quoted(command)
-    # GitHub #1163: a star in a comment is expanded nowhere.
-    command = with_comment_patterns_blanked(command)
+    command = with_stored_heredocs_quoted(with_plain_heredocs_quoted(command))
+    # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote opens no string.
+    command = with_plain_comments(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -2791,7 +2811,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         )
         whole = bool(tool_input.get(_FIELD_CONTENT))
 
-        def judge(text: str, *, is_whole: bool) -> tuple[str, str] | None:
+        def judge(text: str, *, is_whole: bool, plain_comments: bool) -> tuple[str, str] | None:
             if context == "bash" and not is_ci_yaml and is_whole:
                 # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
                 # directory. A whole file only: an Edit's fragment may land in a nested body.
@@ -2801,21 +2821,25 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if context == "bash" and not is_whole:
                 text = marked_as_a_part(text)
             if is_shell_extension or is_shebang_shell:
+                if plain_comments:
+                    # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote
+                    # opens no string.
+                    text = with_plain_comments(text)
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
-                if is_whole:
-                    # GitHub #1163: a star in a comment is expanded nowhere. An Edit's fragment
-                    # that looks like a comment may stand inside a string of the file.
-                    text = with_comment_patterns_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(
                 path, text, context, patterns, cwd, index_unavailable
             )
 
-        found = judge(content, is_whole=whole)
+        found = judge(content, is_whole=whole, plain_comments=whole)
         if whole or context != "bash":
             return found
+        if found is None:
+            # An Edit's fragment that looks like a comment may stand inside a string of the
+            # file, so it is judged both ways: its quote may hide the read below it.
+            found = judge(content, is_whole=False, plain_comments=True)
         around = self._file_around_edit(path, tool_input)
         if around is None:
             return found
@@ -2823,11 +2847,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
-            return judge(values + content, is_whole=False) if values else None
+            if not values:
+                return None
+            return judge(values + content, is_whole=False, plain_comments=False)
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
-            return found if judge(edited, is_whole=True) is not None else None
+            cleared = judge(edited, is_whole=True, plain_comments=True) is None
+            return None if cleared else found
         except Exception as exc:
             log_and_continue(
                 logger,
@@ -3053,7 +3080,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             where = _token_position(
                 haystack, token, any_shell=bool(path) and not path.endswith(_BASH_EXTENSION)
             )
-            message += "\n" + line.format(where=where, token=_quoted(token))
+            message += "\n" + line.format(where=where, token=_quoted_token(token))
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 

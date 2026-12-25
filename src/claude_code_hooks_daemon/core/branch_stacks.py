@@ -263,6 +263,31 @@ def group_stacks(units: Sequence[WorkUnit], ancestry: TipAncestry | None) -> tup
     return tuple(sorted(stacks, key=lambda stack: stack.bottom))
 
 
+def stack_joined_at(
+    units: Sequence[WorkUnit],
+    stacks: Sequence[WorkStack],
+    ancestry: TipAncestry | None,
+    start: str,
+    max_depth: int,
+) -> WorkStack | None:
+    """The stream a new branch cut at ``start`` would extend without a higher count, else None.
+
+    The new branch is judged as if it had a commit of its own already (GitHub #1169): it
+    extends a stream only when ``start`` is a tip of the stream's top unit, nothing is built on
+    that tip yet (a second branch there is a fork, which counts on its own), and one more link
+    stays within ``max_depth``. Unknown ancestry extends nothing.
+    """
+    if ancestry is None or any(start in below for below in ancestry.values()):
+        return None
+    owner = next((unit.name for unit in units if start in unit.tips), None)
+    stack = next((stack for stack in stacks if stack.top == owner), None)
+    if stack is None or stack_charge(stack.depth + 1, max_depth) > stack_charge(
+        stack.depth, max_depth
+    ):
+        return None
+    return stack
+
+
 def stack_line(stack: WorkStack, max_depth: int) -> str:
     """The one line a stack of two or more links is printed as."""
     charge = stack_charge(stack.depth, max_depth)

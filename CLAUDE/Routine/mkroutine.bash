@@ -258,6 +258,14 @@ fi
 if ! repo_root="$(git -C "$routine_dir" rev-parse --show-toplevel)"; then
     die "$routine_dir is not inside a git repository — cannot resolve the routine counter"
 fi
+# Git passes over a .git it cannot use and answers for the repository around it.
+dir="$routine_dir"
+while [[ "$dir" != "$repo_root" && "$dir" != "/" ]]; do
+    if [[ -e "$dir/.git" || -L "$dir/.git" ]]; then
+        die "git cannot use $dir/.git and answers for the repository around it, $repo_root — cannot resolve the routine counter. Repair or remove $dir/.git first"
+    fi
+    dir="$(dirname "$dir")"
+done
 
 routine_rel="${routine_dir#"$repo_root"/}"
 

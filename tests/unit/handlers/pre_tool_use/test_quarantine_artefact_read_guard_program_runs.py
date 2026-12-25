@@ -1,11 +1,11 @@
-"""A directory handed to a script or program run is a recursive read of that directory.
+"""A directory handed to a script or program run is a doubt the guard reports.
 
 The quarantine guard never reads a script file's text, so it cannot see that a script
 searches the directory it is handed. A run of a script or program (an interpreter with a
 script, a path-qualified executable, ``source``/``.``) whose operand is a directory holding
-a DETAIL artefact is therefore judged as the recursive read it can be, whatever the
-interpreter. An operand only the shell can place is a doubt: it is allowed with an
-advisory (GitHub #988). A run handed only clean directories, or nothing, is allowed.
+a DETAIL artefact is therefore allowed with an advisory that names the directory
+(GitHub #1082), whatever the interpreter. An operand only the shell can place is a
+doubt too (GitHub #988). A run handed only clean directories, or nothing, is allowed.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from tests.unit.handlers.pre_tool_use.test_quarantine_artefact_read_guard import
     handler,
 )
 
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
@@ -59,6 +59,13 @@ def project(
 _PLAN = "CLAUDE/Plan/00001-topic"
 
 
+def _assert_reported(result: GatingResult) -> None:
+    """Allowed, with an advisory that names the folder the artefact lies in."""
+    assert result.decision == Decision.ALLOW
+    assert result.context and "could NOT fully judge" in result.context[0]
+    assert "CLAUDE" in result.context[0]
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -77,11 +84,11 @@ _PLAN = "CLAUDE/Plan/00001-topic"
         f". scan.sh {_PLAN}",
     ],
 )
-def test_a_run_handed_a_directory_holding_an_artefact_is_denied(
+def test_a_run_handed_a_directory_holding_an_artefact_is_reported(
     handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project)
-    assert handler.handle(payload).decision == Decision.DENY
+    _assert_reported(handler.handle(payload))
 
 
 @pytest.mark.parametrize("option", ["--dir=", "--dir "])
@@ -100,7 +107,7 @@ def test_a_run_by_absolute_path_is_judged_the_same(
 ) -> None:
     command = f"{project / 'scan.sh'} {project / _PLAN} mechanics"
     payload = _hook_input("Bash", {"command": command}, cwd=project)
-    assert handler.handle(payload).decision == Decision.DENY
+    _assert_reported(handler.handle(payload))
 
 
 def test_an_operand_only_the_shell_can_place_is_a_doubt(
@@ -117,7 +124,7 @@ def test_an_operand_whose_value_the_command_shows_is_judged(
     handler: QuarantineArtefactReadGuardHandler, project: Path
 ) -> None:
     payload = _hook_input("Bash", {"command": f'D={_PLAN}; bash scan.sh "$D" x'}, cwd=project)
-    assert handler.handle(payload).decision == Decision.DENY
+    _assert_reported(handler.handle(payload))
 
 
 @pytest.mark.parametrize(
@@ -204,7 +211,7 @@ def test_every_shell_run_on_a_script_is_judged_a_program_run(
     handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project)
-    assert handler.handle(payload).decision == Decision.DENY
+    _assert_reported(handler.handle(payload))
 
 
 def test_every_shell_head_is_a_script_interpreter() -> None:
@@ -233,11 +240,18 @@ def test_runs_a_program_stops_at_a_module_run(words: list[str], head: str, expec
     [
         f"./scan.sh {_PLAN} & wait $!",
         f"bash -e scan.sh {_PLAN} & wait",
-        f"bash -c 'grep -rn x {_PLAN}'",
     ],
 )
-def test_a_run_before_a_background_amp_or_an_inline_reader_is_still_judged(
+def test_a_run_before_a_background_amp_is_still_judged(
     handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
 ) -> None:
+    payload = _hook_input("Bash", {"command": command}, cwd=project)
+    _assert_reported(handler.handle(payload))
+
+
+def test_a_search_in_an_inline_body_is_still_denied(
+    handler: QuarantineArtefactReadGuardHandler, project: Path
+) -> None:
+    command = f"bash -c 'grep -rn x {_PLAN}'"
     payload = _hook_input("Bash", {"command": command}, cwd=project)
     assert handler.handle(payload).decision == Decision.DENY

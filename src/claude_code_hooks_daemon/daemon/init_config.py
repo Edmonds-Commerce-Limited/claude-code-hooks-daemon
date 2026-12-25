@@ -111,7 +111,7 @@ _BRANCHES_BLOCK = (
     "    mode: block              # block | warn | off\n"
     "  cleanup_after_merge:\n"
     "    mode: act                # act | advise | off (set `mode: advise` to opt out of deleting)\n"
-    "    # regenerable: [...]     # ignored stores branch-sweep --clean may lose\n"
+    "    # regenerable: [...]     # ignored stores a typed git worktree remove may lose\n"
     "  sweep:\n"
     "    budget_ms: 3000          # wall-clock budget for the per-branch inventory steps\n"
     "    behind_threshold: 50     # commits behind the default branch that earn a warning\n"

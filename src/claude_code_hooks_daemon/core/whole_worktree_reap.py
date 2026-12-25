@@ -52,6 +52,7 @@ from claude_code_hooks_daemon.core.held_elsewhere import (
     clear_loose,
     loose_files,
 )
+from claude_code_hooks_daemon.core.landed_top import LandedTop, landed_top
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     collect_mount_points,
@@ -270,11 +271,13 @@ class _Judged:
     unreadable_fds: int = 0
     #: The recorded no-value removal that covers ``tip``; None when the tip is merged.
     conceded: ConcededRemoval | None = None
+    #: What without work of its own stands above merged work; None when ``tip`` is merged.
+    top: LandedTop | None = None
 
     def proof(self) -> str:
         """What the tip rests on, as the lines of a reap name it."""
         if self.conceded is None:
-            return f"tip {self.tip[:_SHORT]} merged"
+            return f"tip {self.top.words() if self.top else f'{self.tip[:_SHORT]} merged'}"
         return f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
 
 
@@ -683,8 +686,8 @@ class WholeReap:
 
     def _plan_gone(self, item: ClassifiedWorktree) -> list[str]:
         """What :meth:`_reap_gone` would do with a registration it accepts, in parts."""
-        admin, head, _remove = self._judge_gone(item)
-        parts = [f"directory gone; HEAD {head[:_SHORT]} merged", "its registration would go"]
+        admin, landed, _remove = self._judge_gone(item)
+        parts = [f"directory gone; HEAD {landed}", "its registration would go"]
         return parts + self._plan_pins(admin, item.record.path, gone=True)
 
     def _plan_pins(self, reads: Path, path: Path, *, gone: bool = False) -> list[str]:
@@ -760,7 +763,7 @@ class WholeReap:
         ``git worktree remove`` of this path alone drops it.
         """
         path = item.record.path
-        admin, head, remove = self._judge_gone(item)
+        admin, landed, remove = self._judge_gone(item)
         pins = self._pin(admin, name)
         self._refuse_unpinned(path, gone=True)
         why = self._drop_worktree(path)
@@ -769,8 +772,7 @@ class WholeReap:
                 f"its directory is gone but its registration was not removed: {why}; {remove}"
             )
         parts = [
-            f"directory gone; HEAD {head[:_SHORT]} merged; registration removed alone "
-            f"with {remove}",
+            f"directory gone; HEAD {landed}; registration removed alone " f"with {remove}",
             f"proved against {self._proof_ref} {self._proof_sha}",
         ]
         if pins:
@@ -779,7 +781,7 @@ class WholeReap:
         return f"REAPED {name}: " + "; ".join(parts)
 
     def _judge_gone(self, item: ClassifiedWorktree) -> tuple[Path, str, str]:
-        """``(admin entry, HEAD, command that drops it alone)`` of a gone worktree that landed."""
+        """``(admin entry, its landed HEAD in words, command that drops it alone)`` of a gone one."""
         path = item.record.path
         remove = f"git worktree remove {shlex.quote(str(path))}"
         entries = self._admin_entries(path)
@@ -797,14 +799,17 @@ class WholeReap:
         if code != 0 or not head:
             raise _Refusal(f"its directory is gone and its HEAD cannot be read; {remove}")
         code, _ = self._git(self._repo, "merge-base", "--is-ancestor", head, self._proof_sha)
-        if code == 1:
+        top = self._landed_top(head, item.record.branch) if code == 1 else None
+        if code == 1 and top is None:
             raise _Refusal(
                 f"its directory is gone and its HEAD {head[:_SHORT]} is not an ancestor of "
                 f"{self._proof_ref}; {remove} drops only it"
             )
-        if code != 0:
+        if code not in (0, 1):
             raise _Refusal(f"{self._proof_ref} could not be read, so its HEAD cannot be placed")
-        return admin, head, remove
+        if top is not None:
+            self._refuse_own_refs(admin)
+        return admin, top.words() if top else f"{head[:_SHORT]} merged", remove
 
     def _proof_line(
         self,
@@ -875,7 +880,8 @@ class WholeReap:
         self._half = self._half_removed(path)
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
-        conceded = self._refuse_unlanded(path, tip, record.branch)
+        top = self._landed_top(tip, record.branch)
+        conceded = None if top else self._refuse_unlanded(path, tip, record.branch)
         ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
@@ -888,6 +894,7 @@ class WholeReap:
             ignored=sum(1 for name in ignored if not name.startswith(prefix)),
             unreadable_fds=unreadable,
             conceded=conceded,
+            top=top,
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -965,14 +972,19 @@ class WholeReap:
                 f"submodule {self._submodule_name(path, modules)} has its own git dir; "
                 "a per-commit check for submodules is not built, so it is kept"
             )
-        code, refs = self._git(
-            path, "for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"
-        )
-        if code != 0 or refs.strip():
-            raise _Refusal("it holds per-worktree refs (refs/bisect or refs/worktree)")
+        self._refuse_own_refs(path)
         _, sparse = self._git(path, "config", "--get", "core.sparseCheckout")
         if sparse.strip() == "true":
             raise _Refusal("it is a sparse checkout")
+
+    def _refuse_own_refs(self, reads: Path) -> None:
+        """Refuse a worktree with refs of its own; ``reads`` is it or its admin entry."""
+        code, refs = self._git(
+            reads,
+            *("for-each-ref", "--count=1", "--format=%(refname)", "refs/bisect", "refs/worktree"),
+        )
+        if code != 0 or refs.strip():
+            raise _Refusal("it holds per-worktree refs (refs/bisect or refs/worktree)")
 
     def _submodule_name(self, path: Path, modules: Path) -> str:
         """The first submodule's path in the index; its git dir's name when the index names none."""
@@ -981,6 +993,15 @@ class WholeReap:
             if entry.startswith("160000") and "\t" in entry:
                 return entry.split("\t", 1)[1]
         return sorted(child.name for child in modules.iterdir())[0]
+
+    def _landed_top(self, tip: str, branch: str | None) -> LandedTop | None:
+        """What without work of its own stands above merged work at ``tip``, else None.
+
+        Empty commits, as the delete decision reads them (GitHub #1174). On a detached
+        HEAD also a clean merge of merged commits (#887); a branch is judged by the delete
+        decision, which asks for more.
+        """
+        return landed_top(self._repo, tip, self._proof_sha, merges=branch is None)
 
     def _refuse_unlanded(self, path: Path, tip: str, branch: str | None) -> ConcededRemoval | None:
         """Refuse a tip that is neither merged nor covered by a recorded no-value removal.

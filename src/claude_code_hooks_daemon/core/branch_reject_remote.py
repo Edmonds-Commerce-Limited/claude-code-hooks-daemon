@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -59,6 +60,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     prove_remote_merged,
     unmerged_line_problem,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner, make_gh_runner
@@ -437,11 +439,18 @@ def _worktree_problem(top: Path, name: str) -> str | None:
     listing = run_git(top, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         raise RejectError(f"git worktree list failed: {listing.stderr.strip() or 'no detail'}")
-    for record in parse_worktree_porcelain(listing.stdout):
+    for index, record in enumerate(parse_worktree_porcelain(listing.stdout)):
         if record.branch == name:
+            quoted = shlex.quote(name)
+            vote = daemon_cli_command_for_docs("branch-reject", "request", quoted)
+            delete = daemon_cli_command_for_docs("delete-branch", quoted)
+            # The first record is the main checkout, which no delete detaches.
+            first = "switch that checkout to another branch, then " if index == 0 else ""
             return (
                 f"a local `{name}` is checked out in the worktree {record.path}; work there "
-                "can still push to the remote branch"
+                f"can still push to the remote branch. If that work is over, {first}remove the "
+                f"local branch: `{vote} --reasons '<why it holds no value>'`, and once the "
+                f"reviewer concedes, `{delete}`. Then ask for the remote copy again"
             )
     return None
 

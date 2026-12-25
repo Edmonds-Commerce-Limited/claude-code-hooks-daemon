@@ -327,6 +327,49 @@ class TestSubagentJudgedByItsOwnWorktree:
         held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
         assert held == [("feat", StopCheck.DIRTY)]
 
+    @staticmethod
+    def _merged_in_a_worktree(repo: Path, tree: Path) -> None:
+        """The parent merged ``feat`` while the sub-agent still runs in ``tree``."""
+        _branch(repo, "feat", push=True)
+        _git(repo, "worktree", "add", "-q", str(tree), "feat")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "feat", AGENT)
+
+    def test_a_merged_branch_in_the_agents_own_worktree_is_the_parents(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """GitHub #1021: the remedy would delete the directory the agent runs in."""
+        self._merged_in_a_worktree(repo, tmp_path / "wt")
+        judgement = _judge(repo, agent=AGENT, agent_cwd=tmp_path / "wt")
+        merged = [f for f in judgement.findings if f.check == StopCheck.MERGED]
+        assert [(f.branch, f.advisory) for f in merged] == [("feat", True)]
+        assert "after it has stopped" in merged[0].note
+        assert _commands(judgement) == []
+
+    def test_dirt_beside_it_still_holds_the_agent(self, repo: Path, tmp_path: Path) -> None:
+        self._merged_in_a_worktree(repo, tmp_path / "wt")
+        (tmp_path / "wt" / "new.txt").write_text("x")
+        judgement = _judge(repo, agent=AGENT, agent_cwd=tmp_path / "wt")
+        held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
+        assert held == [("feat", StopCheck.DIRTY)]
+
+    def test_the_parent_is_still_held_to_it(self, repo: Path, tmp_path: Path) -> None:
+        self._merged_in_a_worktree(repo, tmp_path / "wt")
+        held = [(f.branch, f.check) for f in _judge(repo).findings if not f.advisory]
+        assert held == [("feat", StopCheck.MERGED)]
+        assert any("worktree remove" in command for command in _commands(_judge(repo)))
+
+    def test_a_merged_branch_in_another_worktree_still_holds_the_agent(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        self._merged_in_a_worktree(repo, tmp_path / "wt")
+        _branch(repo, "mine", push=True)
+        _git(repo, "worktree", "add", "-q", str(tmp_path / "own"), "mine")
+        judgement = _judge(repo, agent=AGENT, agent_cwd=tmp_path / "own")
+        held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
+        assert held == [("feat", StopCheck.MERGED)]
+
     def test_coordinator_still_judges_its_own_main_checkout(self, repo: Path) -> None:
         _main_checkout_on_merged_branch(repo)
         _touch(repo, "work")

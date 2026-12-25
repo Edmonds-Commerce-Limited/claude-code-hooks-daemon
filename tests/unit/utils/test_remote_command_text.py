@@ -18,6 +18,34 @@ _SPLIT = {
     "options after the host": ("ssh host -p 22 'cat a'", ("ssh host -p 22 true", "cat a")),
     "a wrapper": ("timeout 20 ssh host 'cat a'", ("timeout 20 ssh host true", "cat a")),
     "a double dash": ("ssh -- host 'cat a'", ("ssh -- host true", "cat a")),
+    "a script of a shell": ("bash run.sh 'cat a'", ("bash run.sh true", "cat a")),
+    "a shell with flags": ("sh -eu run.sh h 'cat a'", ("sh -eu run.sh h true", "cat a")),
+    "a script by its path": ("bin/run.sh h 'cat a'", ("bin/run.sh h true", "cat a")),
+    "a script behind a wrapper": (
+        "timeout 9 ./run.bash 'cat a'",
+        ("timeout 9 ./run.bash true", "cat a"),
+    ),
+    "ansible with its shell": (
+        "ansible h -b -m shell -a 'cat a'",
+        ("ansible h -b -m shell -a true", "cat a"),
+    ),
+    "ansible's default module": ("ansible h -a 'cat a'", ("ansible h -a true", "cat a")),
+    "ansible with a full module name": (
+        "ansible h -m ansible.builtin.shell -a 'cat a'",
+        ("ansible h -m ansible.builtin.shell -a true", "cat a"),
+    ),
+    "ansible with the module behind a flag": (
+        "ansible h -bm shell -a 'cat a'",
+        ("ansible h -bm shell -a true", "cat a"),
+    ),
+    "ansible with a glued shell module": (
+        "ansible h -mshell -a 'cat a'",
+        ("ansible h -mshell -a true", "cat a"),
+    ),
+    "a wrapper for ansible": (
+        "sub/ans h -m shell -a 'cat a'",
+        ("sub/ans h -m shell -a true", "cat a"),
+    ),
 }
 
 _WHOLE = {
@@ -38,6 +66,21 @@ _WHOLE = {
     "a heredoc": "ssh host 'sh -s' <<'E'\ncat a\nE",
     "a substitution": "echo $(ssh host 'cat a')",
     "a comment": "ssh host 'cat a' # b",
+    "a program of another language": "python3 -c 'cat a'",
+    "a script of another language": "python3 run.py 'cat a'",
+    "a program with a path": "/usr/bin/grep 'cat a'",
+    "a script read from standard input": "bash -s run.sh 'cat a'",
+    "a shell option with a value": "bash -o pipefail run.sh 'cat a'",
+    "a shell with nothing before the text": "bash -x 'cat a'",
+    "ansible with another module": "ansible h -m copy -a 'src=a dest=b'",
+    "ansible with a module glued on": "ansible h -mcopy -a 'src=a dest=b'",
+    "ansible with a long module option": "ansible h --module-name=copy -a 'src=a dest=b'",
+    "ansible with two modules": "ansible h -m shell -m copy -a 'src=a dest=b'",
+    "ansible's extra variables": "ansible h -a uptime -e 'cat a'",
+    "ansible with another module behind a flag": "ansible h -bm copy -a 'src=a dest=b'",
+    "ansible with another collection's module": "ansible h -m x.y.shell -a 'cat a'",
+    "an unknown program with that option alone": "sub/ans h -a 'cat a'",
+    "an unknown program with another module": "sub/ans h -m copy -a 'src=a dest=b'",
 }
 
 

@@ -86,6 +86,15 @@ _CAT_HEREDOC_PIPE: Final[re.Pattern[str]] = re.compile(
 _TEXT_SHOWER: Final[re.Pattern[str]] = re.compile(r"(?:cat|wc)(?: +-[A-Za-z]+)*")
 #: What bash treats as blank around a statement; never Unicode whitespace.
 _BASH_BLANKS: Final[str] = " \t\n"
+#: The receipt of a verb cut to a width: it reads stdin, writes stdout and opens nothing.
+_CUT_RECEIPT: Final[re.Pattern[str]] = re.compile(r"(?<! )(?: +2>&1)? +\| +cut +-c *[0-9,-]+\Z")
+#: ``"$(cat <file>)"``, one quoted word: the file's text is one more word of the message.
+_SHOWN_FILE: Final[re.Pattern[str]] = re.compile(r'"\$\(cat +[A-Za-z0-9_./][A-Za-z0-9_./-]*\)"')
+_SHOWN_FILE_AS_TEXT: Final[str] = '"x"'
+#: The daemon's own command, by the paths a project calls it with.
+_DAEMON_COMMAND: Final[re.Pattern[str]] = re.compile(r"(?:[A-Za-z0-9_./-]*/)?bin/hooks-daemon")
+#: The daemon verbs that take a reason in prose and delete nothing themselves.
+_REASON_VERBS: Final[frozenset[str]] = frozenset({"branch-reject", "branch-park", "branch-keep"})
 #: The one pipe a producer may use: a lone ``|`` between spaces.
 _PIPE: Final[re.Pattern[str]] = re.compile(r" +\| +")
 #: The only wrappers a sink STAGE may sit behind (Plan 00651 Decision 5): each
@@ -277,8 +286,10 @@ def only_posts_literal_text(command: str) -> bool:
 
     :func:`message_sink_view`, and also a quoted heredoc fed to, or one literal
     ``printf``/``echo`` or a ``cat`` of a quoted heredoc piped into, a verb that may sit
-    behind :data:`RECEIVER_WRAPPERS` (:func:`is_message_sink_stage`). The command can
-    define nothing beside those two stages, so the name is the verb.
+    behind :data:`RECEIVER_WRAPPERS` (:func:`is_message_sink_stage`), or that verb with
+    its text as an argument. The verb's receipt may be cut to a width (``| cut -c 1-90``)
+    and a printed word may be ``"$(cat <file>)"``. The command can define nothing beside
+    those stages, so the name is the verb.
 
     Args:
         command: The whole Bash tool command.
@@ -287,6 +298,9 @@ def only_posts_literal_text(command: str) -> bool:
         True only when nothing in the command can run or open the text.
     """
     if message_sink_view(command) is not None:
+        return True
+    command = _without_cut_receipt(command)
+    if _is_one_line(command) and is_message_sink_stage(command.strip(_BASH_BLANKS)):
         return True
     fed = _heredoc_stage(command)
     if fed is not None and is_message_sink_stage(fed):
@@ -305,7 +319,52 @@ def only_posts_literal_text(command: str) -> bool:
     return (
         "\n" not in sink
         and is_message_sink_stage(sink)
-        and _is_literal_producer(body[: pipes[-1].start()])
+        and _is_literal_producer(_SHOWN_FILE.sub(_SHOWN_FILE_AS_TEXT, body[: pipes[-1].start()]))
+    )
+
+
+def _is_one_line(command: str) -> bool:
+    """Whether no second statement can stand on a later line."""
+    return "\n" not in command.strip(_BASH_BLANKS)
+
+
+def _without_cut_receipt(command: str) -> str:
+    """``command`` without the ``| cut -c N-M`` its first or its last line ends with."""
+    first, newline, rest = command.partition("\n")
+    if newline:
+        command = _CUT_RECEIPT.sub("", first) + newline + rest
+    return _CUT_RECEIPT.sub("", command.rstrip(_BASH_BLANKS))
+
+
+def only_gives_a_reason(command: str) -> bool:
+    """Whether the WHOLE command is one daemon verb that is given a reason in prose.
+
+    ``bin/hooks-daemon branch-reject request x --reasons '...'`` hands the text to the
+    daemon, which records it (GitHub #830). Every word is plain, so nothing in it can run.
+
+    Args:
+        command: The whole Bash tool command.
+
+    Returns:
+        True only when the verb is one of :data:`_REASON_VERBS` and stands alone.
+    """
+    command = _without_cut_receipt(command).strip(_BASH_BLANKS)
+    if not _is_one_line(command):
+        return False
+    spans = shell_word_spans(command)
+    uncovered = list(command)
+    for start, end in spans:
+        uncovered[start:end] = [" "] * (end - start)
+    if "".join(uncovered).strip(_BASH_BLANKS):
+        return False
+    words = [command[start:end] for start, end in spans]
+    if len(words) < 2 or not _DAEMON_COMMAND.fullmatch(words[0]) or words[1] not in _REASON_VERBS:
+        return False
+    return all(
+        _BARE_WORD.fullmatch(word)
+        or _SINGLE_QUOTED_LINE.fullmatch(word)
+        or _DOUBLE_QUOTED_LINE.fullmatch(word)
+        for word in words[2:]
     )
 
 

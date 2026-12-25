@@ -1,6 +1,6 @@
 """Lint Strategy Protocol - interface for language-specific lint enforcement."""
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -156,6 +156,19 @@ class ClassifiesToolUnavailable(Protocol):
 
 
 @runtime_checkable
+class NamesUnavailableCause(Protocol):
+    """Optional capability: names WHY the tool could not judge a file.
+
+    For a strategy whose tool may print other lines, such as a deprecation warning, above
+    the one that stopped it (GitHub #1068).
+    """
+
+    def tool_unavailable_cause(self, output: str) -> str:
+        """The cause in an output :class:`ClassifiesToolUnavailable` recognised, on one line."""
+        ...
+
+
+@runtime_checkable
 class ClassifiesMidEditOutput(Protocol):
     """Optional capability: a strategy that can tell "half an edit" from "wrong".
 
@@ -180,6 +193,53 @@ class ClassifiesMidEditOutput(Protocol):
         Returns:
             True to degrade this run to an advisory ALLOW, False to DENY.
         """
+        ...
+
+
+@runtime_checkable
+class GradesFindings(Protocol):
+    """Optional capability: a strategy whose linter marks how serious each finding is.
+
+    The handler asks only for the strategy's own extended command: a project that sets a
+    command of its own chose the level that fails (GitHub #1081).
+    """
+
+    def is_advice_only(self, output: str) -> bool:
+        """Whether ``output`` holds findings and each one is below a warning."""
+        ...
+
+
+class LintFinding(NamedTuple):
+    """One finding of a linter: its rule, what it says, and the line it is about.
+
+    ``is_advice`` marks one below a warning, which alone refuses no write (GitHub #1081).
+    """
+
+    rule: str
+    message: str
+    line: int
+    is_advice: bool = False
+
+
+@runtime_checkable
+class ListsFindingsOfText(Protocol):
+    """Optional capability: a strategy whose linter can list the findings of a text.
+
+    With it the text a file held before an edit is linted without being written anywhere, so
+    ``lint_on_edit`` can tell a finding the edit brought in from one that was there. Only for a
+    linter that judges a file alone: one that reads the package around it would see the edited
+    file beside the old text.
+    """
+
+    def text_lint_command(self, command: str, *, of_file: bool = False) -> str | None:
+        """``command`` changed to list the findings of standard input, or ``of_file`` itself.
+
+        None when ``command`` is not one this strategy knows how to change.
+        """
+        ...
+
+    def read_findings(self, output: str) -> list[LintFinding] | None:
+        """The findings such a run printed, or None when ``output`` is no such list."""
         ...
 
 

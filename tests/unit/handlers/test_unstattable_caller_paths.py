@@ -209,7 +209,7 @@ class TestGithubAutoCloseKeywords:
         handler = GithubAutoCloseKeywordsHandler()
         segment = f"git commit -F {_UNREADABLE_MD}"
 
-        assert handler._message_file_texts(segment, {"cwd": "/workspace"}) == []
+        assert handler._message_file_texts(segment, ["/workspace"]) == []
 
 
 class TestPlanNumberHelper:

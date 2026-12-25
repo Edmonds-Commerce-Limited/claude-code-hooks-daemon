@@ -6,7 +6,7 @@ program run as a tree the script may search. An operand holding a shell expansio
 artefact at all, nothing could be reached whatever the operand names, so the run is
 allowed with an advisory that the operand was not placed, as the owner's rule asks for
 an unknown (it warns, never denies). With an artefact in the project the doubt is still
-only a doubt: a run is denied only when a placed operand reaches an artefact. A redirect
+only a doubt, as is a placed folder that holds one (GitHub #1082). A redirect
 target is written, never read, so it is never judged as an operand, placed or not.
 """
 
@@ -24,7 +24,7 @@ from tests.unit.handlers.pre_tool_use.test_quarantine_artefact_read_guard import
     handler,
 )
 
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
@@ -32,6 +32,13 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_gua
 _ = (_fresh_index_cache, _host_independent_deadlines, _reset_disclosure_tracker, handler)
 
 _PLAN = "CLAUDE/Plan/00001-topic"
+
+
+def _assert_reported(result: GatingResult) -> None:
+    """Allowed, with an advisory that names the folder the artefact lies in."""
+    assert result.decision == Decision.ALLOW
+    assert result.context and "could NOT fully judge" in result.context[0]
+    assert "CLAUDE" in result.context[0]
 
 
 def _scripts(root: Path) -> None:
@@ -153,13 +160,18 @@ def test_an_unplaced_operand_beside_an_artefact_is_a_doubt_not_a_deny(
         f'bash scan.sh "$D" {_PLAN}',
         f'bash scan.sh {_PLAN} "$D"',
         './scan.sh "$D" CLAUDE/Plan > "$S/out.txt"',
+        # Shapes the guard cannot model.
+        "bash scan.sh CLAUDE/Plan/@(00001-topic)",
+        "HOME=$PWD/CLAUDE; bash scan.sh ~/Plan",
     ],
 )
-def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
+def test_a_folder_that_holds_an_artefact_is_reported_beside_a_doubt(
     handler: QuarantineArtefactReadGuardHandler, project_with_artefact: Path, command: str
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project_with_artefact)
-    assert handler.handle(payload).decision == Decision.DENY
+    result = handler.handle(payload)
+    assert result.decision == Decision.ALLOW
+    assert result.context and "could NOT fully judge" in result.context[0]
 
 
 @pytest.mark.parametrize(
@@ -167,16 +179,12 @@ def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
     [
         "bash scan.sh /proc/self/cwd",
         "./scan.sh /dev/fd/3",
-        # Shapes the guard cannot model, not words the shell places: they keep failing closed.
-        "bash scan.sh CLAUDE/Plan/@(00001-topic)",
-        f"cd {_PLAN} && bash ../../../scan.sh .*",
-        "HOME=$PWD/CLAUDE; bash scan.sh ~/Plan",
     ],
 )
-def test_an_operand_that_fails_for_another_reason_still_fails_closed(
+def test_a_path_through_the_callers_own_view_still_fails_closed(
     handler: QuarantineArtefactReadGuardHandler, project_with_artefact: Path, command: str
 ) -> None:
-    """Only an operand the running shell would place is a doubt; any other failure denies."""
+    """The word check refuses such a path in any command, whoever reads it."""
     payload = _hook_input("Bash", {"command": command}, cwd=project_with_artefact)
     assert handler.handle(payload).decision == Decision.DENY
 

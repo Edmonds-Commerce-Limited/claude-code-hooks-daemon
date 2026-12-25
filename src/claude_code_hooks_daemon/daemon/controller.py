@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.install.relay_repair import (
 from claude_code_hooks_daemon.utils.cli_command import is_recovery_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.protected_file_index import IndexPrewarmer
+from claude_code_hooks_daemon.utils.stamped_fields import as_sent
 from claude_code_hooks_daemon.version import __version__
 
 if TYPE_CHECKING:
@@ -477,7 +478,7 @@ class DaemonController:
         self._publish_claude_md_notices(all_handlers, claude_md_injector.current_notices)
 
         def inject_claude_md() -> None:
-            claude_md_injector.inject()
+            claude_md_injector.inject(reusable_config)
 
         # Sync daemon-shipped agent assets with the gating config (Plan 00279):
         # enabled + missing/outdated deploys, disabled + present logs a removal
@@ -1317,7 +1318,7 @@ class DaemonController:
 
             # Update data layer SessionState on StatusLine events
             if event.event_type == EventType.STATUS_LINE:
-                logger.debug("StatusLine raw hook_input: %s", hook_input_dict)
+                logger.debug("StatusLine raw hook_input: %s", as_sent(hook_input_dict))
                 status_layer = get_data_layer()
                 status_layer.session.update_from_status_event(hook_input_dict)
                 # Plan 00479: account-wide usage, kept for every later handler.

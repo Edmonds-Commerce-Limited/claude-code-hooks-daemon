@@ -77,6 +77,7 @@ class TestMessagesToTeamchatAreAllowed:
             f"printf '%s\\n' {_CHECKOUT} | teamchat say ops && echo sent",
             "printf '%s\\n' 'git checkout -- .' | teamchat say ops",
             "printf '%s\\n' 'git reset --hard origin/main' | teamchat say ops",
+            "teamchat reply m1 'git checkout main -- src/x.py'",
         ],
     )
     def test_destructive_git_allows(self, command: str, repo: Path) -> None:
@@ -88,6 +89,7 @@ class TestMessagesToTeamchatAreAllowed:
             f"printf '%s\\n' {_STASH} | timeout 30 teamchat reply 'm1' --team t",
             f"echo {_STASH} | teamchat say ops 2>&1",
             "printf '%s\\n' 'git stash' | teamchat say ops",
+            "teamchat reply m1 'git stash'",
         ],
     )
     def test_git_stash_allows(self, command: str, repo: Path) -> None:
@@ -107,7 +109,6 @@ _CHECKOUT_DENIES = [
     "printf 'git checkout main -- src/x.py' | teamchat reply m1 > s.sh; sh s.sh",
     "git checkout main -- src/x.py && printf 'hi' | teamchat say ops",
     "printf 'hi' | teamchat say ops && git checkout main -- src/x.py",
-    "teamchat reply m1 'git checkout main -- src/x.py'",
     "bash -c 'printf \"git checkout main -- src/x.py\"' | sh",
 ]
 
@@ -120,7 +121,6 @@ _STASH_DENIES = [
     "printf 'git stash' | teamchat run x",
     "git stash && printf 'hi' | teamchat say ops",
     "printf 'hi' | teamchat say ops; git stash",
-    "teamchat reply m1 'git stash'",
     "printf 'git stash' | tee s.sh; sh s.sh",
     "bash -c 'printf \"git stash\"' | sh",
 ]

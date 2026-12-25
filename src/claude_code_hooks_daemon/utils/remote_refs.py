@@ -59,19 +59,20 @@ def remote_git_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 def _missing_agent_hint(reason: str) -> str:
-    """Name the daemon's missing ``SSH_AUTH_SOCK`` when an ssh auth failure may be caused by it.
+    """Name this process's missing ``SSH_AUTH_SOCK`` when an ssh auth failure may be caused by it.
 
-    A daemon restarted outside the session shell can lack the agent socket the
-    session has, so ssh cannot authenticate. Only the variable's NAME is reported,
-    never a value. The daemon does not forward the session's environment on its own.
+    That process is the daemon for a hook, and the caller's own for a CLI verb, where
+    restarting the daemon helps nothing: both ways on are given. Only the variable's NAME
+    is reported, never a value.
     """
     if _SSH_AUTH_SOCK in os.environ or forwarded_agent_socket() is not None:
         return ""
     if not any(marker in reason for marker in _SSH_AUTH_FAILURE_MARKERS):
         return ""
     return (
-        f" [the daemon process has no {_SSH_AUTH_SOCK}, so ssh cannot reach the session's "
-        "agent; restart the daemon from a shell that has it]"
+        f" [the process that asked has no {_SSH_AUTH_SOCK}, so ssh cannot reach the agent. "
+        "For a hooks-daemon command: set it in the shell that runs the command. For a message "
+        "from a hook: restart the daemon from a shell that has it]"
     )
 
 

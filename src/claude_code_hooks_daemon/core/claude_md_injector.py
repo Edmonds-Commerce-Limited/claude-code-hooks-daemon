@@ -31,9 +31,10 @@ from claude_code_hooks_daemon.utils.git_repo import is_linked_worktree, run_git
 from claude_code_hooks_daemon.utils.git_sync import current_branch, resolve_default_branch
 from claude_code_hooks_daemon.utils.markdown_format import format_markdown_document
 from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
+from claude_code_hooks_daemon.version import __version__
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.config.models import BranchesConfig
+    from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +319,38 @@ def block_not_refreshed_reason(
     ):
         return None
     return reason
+
+
+def _newer_expected_version(project_root: Path, config: "Config | None" = None) -> str | None:
+    """``daemon.expected_version`` when it is newer than this daemon, else ``None``.
+
+    The tracked block then belongs to that newer version, and this daemon's own text
+    would take it back (GitHub #864). Only NEWER counts: an upgrade restarts the new
+    daemon before it records the version, and that restart must write the block.
+    ``config`` is that file as the start has just parsed it; without it the file is read.
+    """
+    from claude_code_hooks_daemon.install.expected_version import read_expected_version
+    from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
+
+    expected: str | None = None
+    try:
+        expected = (
+            read_expected_version(project_root / ".claude" / "hooks-daemon.yaml")
+            if config is None
+            else config.daemon.expected_version
+        )
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "a config that cannot be read names no expected version; config validation "
+                "reports it, and the CLAUDE.md block is written as without the key"
+            ),
+        )
+    if expected is None or parse_version_tuple(expected) <= parse_version_tuple(__version__):
+        return None
+    return expected
 
 
 def _home_branches(cwd: Path, config: "BranchesConfig") -> list[str]:
@@ -715,8 +748,11 @@ class ClaudeMdInjector:
         # not re-run it.
         self._formatted_cache: tuple[str, str] | None = None
 
-    def inject(self) -> None:
+    def inject(self, config: "Config | None" = None) -> None:
         """Collect handler guidance and update CLAUDE.md.
+
+        ``config`` is the project's config as the daemon's start parsed it, so that it is
+        not parsed again; without it the file is read.
 
         Silently no-ops if no handlers provide guidance.
         Logs errors but never raises — daemon startup must not fail. What an
@@ -724,7 +760,7 @@ class ClaudeMdInjector:
         ``current_notices()``, computed fresh at each SessionStart.
         """
         try:
-            self._run_inject()
+            self._run_inject(config)
         except OSError as exc:
             log_and_continue(
                 logger,
@@ -746,7 +782,7 @@ class ClaudeMdInjector:
                 ),
             )
 
-    def _run_inject(self) -> None:
+    def _run_inject(self, config: "Config | None") -> None:
         """Execute injection — raises on errors for caller to handle."""
         tiers = self._collect_tiers()
         generated = self._generated_block(tiers)
@@ -759,6 +795,17 @@ class ClaudeMdInjector:
         if not self._workspace_root.exists():
             logger.warning(
                 "ClaudeMdInjector: workspace_root does not exist: %s", self._workspace_root
+            )
+            return
+
+        newer = None if self._on_request else _newer_expected_version(self._workspace_root, config)
+        if newer is not None:
+            logger.info(
+                "ClaudeMdInjector: not writing %s: this project expects v%s and this daemon is "
+                "v%s, so its older block would replace the committed one",
+                claude_md_path,
+                newer,
+                __version__,
             )
             return
 
@@ -968,6 +1015,8 @@ class ClaudeMdInjector:
 
     def _branch_notices(self) -> list[str]:
         """The branch- and staleness-related notices of ``current_notices``."""
+        if _newer_expected_version(self._workspace_root) is not None:
+            return []  # The block is a newer daemon's: this one cannot judge it.
         kind, _ = _classify_checkout(self._workspace_root, self._branches)
         if kind in (_Checkout.NOT_GIT, _Checkout.LINKED_WORKTREE):
             return []
@@ -1022,6 +1071,13 @@ class ClaudeMdInjector:
         kind, branch = _classify_checkout(self._workspace_root, self._branches)
         if kind in (_Checkout.NOT_GIT, _Checkout.LINKED_WORKTREE):
             return []
+        newer = _newer_expected_version(self._workspace_root)
+        if newer is not None:
+            return [
+                "The CLAUDE.md hooks-daemon block differs from the committed one: do NOT commit "
+                f"it. This daemon is v{__version__} and the project expects v{newer}, whose "
+                "restart writes the block again."
+            ]
         prefix = "CLAUDE.md hooks-daemon block was regenerated by the daemon and left uncommitted"
         if kind is _Checkout.WORK or (
             kind is _Checkout.HOME and self._branches is not None and self._branches.single_branch

@@ -183,6 +183,10 @@ _GQL_MOVE_ROUTE: Final[str] = "A branch is moved by `git push`"
 _REPO_NAME: Final[str] = "--repo"
 _DELETE_BRANCH_NAME: Final[str] = "--delete-branch"
 _DELETE_BRANCH_LETTER: Final[str] = "d"
+#: The option switched off, in the spellings of "false" that ``gh`` reads.
+_KEEPS_THE_BRANCH: Final[re.Pattern[str]] = re.compile(
+    r"(?:--delete-branch|-d)=(?:0|f|F|false|False|FALSE)"
+)
 
 #: ``<host>/<owner>/<name>``, the only way a canonical pull request command names its repository.
 _HOSTED_REPOSITORY: Final[re.Pattern[str]] = re.compile(
@@ -643,7 +647,12 @@ _SYNC_REASON: Final[str] = (
 
 
 def _is_delete_branch_word(word: str) -> bool:
-    """Whether ``word`` is, or may be a cluster of short flags holding, ``--delete-branch``."""
+    """Whether ``word`` is, or may be a cluster of short flags holding, ``--delete-branch``.
+
+    ``--delete-branch=false`` asks to keep the branch (GitHub #738).
+    """
+    if _KEEPS_THE_BRANCH.fullmatch(word) is not None:
+        return False
     if word.startswith(_DELETE_BRANCH_NAME):
         return True
     return word.startswith("-") and not word.startswith("--") and _DELETE_BRANCH_LETTER in word[1:]
@@ -735,6 +744,10 @@ def _api_ref_action(arguments: Sequence[str]) -> str | None:
     )
     if any(_GRAPHQL_ENDPOINT.fullmatch(endpoint) for endpoint in positional):
         return None
+    if any(_PATTERN_SIGN.search(method) for method in methods) and not all(
+        _is_plainly_not_a_ref_endpoint(endpoint) for endpoint in positional
+    ):
+        return "unknown"
     if not any(_REFS_PATH in endpoint.lower() or _unknown(endpoint) for endpoint in positional):
         return None
     if broken or any(_unknown(value) for value in [*methods, *keys]):
@@ -780,7 +793,10 @@ def _method_flag(method: str) -> str:
 _TRIGGER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
-        ("--delete-branch", r"(?i:--delete)"),
+        (
+            "--delete-branch",
+            r"(?i:--delete)(?!-branch=(?:0|f|F|false|False|FALSE)(?:[\s;&|)'\"]|$))",
+        ),
         ("DELETE", rf"(?<![\w-])DELETE(?![\w-])|{_method_flag('delete')}"),
         ("PATCH", rf"(?<![\w-])PATCH(?![\w-])|{_method_flag('patch')}"),
         ("graphql", r"(?i:graphql)"),
@@ -977,6 +993,23 @@ def _names_a_release_tag_delete(words: Sequence[str]) -> bool:
     return False
 
 
+#: The option of ``gh api`` that names the method, with a value in the same word if it has one.
+_METHOD_OPTION: Final[re.Pattern[str]] = re.compile(r"(?:-i?X|--method(?:=|$))(.*)", re.DOTALL)
+_PATTERN_SIGN: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+
+
+def _method_is_a_pattern(arguments: Sequence[str]) -> bool:
+    """Whether the method is a pattern the shell fills in from file names (GitHub #837).
+
+    No method has such a sign in its name, so quoted or not it is one nobody can read here.
+    """
+    for argument, after in zip(arguments, [*arguments[1:], ""], strict=True):
+        found = _METHOD_OPTION.fullmatch(argument)
+        if found is not None and _PATTERN_SIGN.search(found.group(1) or after):
+            return True
+    return False
+
+
 def _has_unreadable_api_call(words: Sequence[str]) -> bool:
     """Whether a ``gh api`` call holds a shell expansion, so its method or endpoint is unknown."""
     for index, word in enumerate(words):
@@ -984,7 +1017,9 @@ def _has_unreadable_api_call(words: Sequence[str]) -> bool:
             continue
         end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
         following = words[index + 1 : end]
-        if API in following and any(_unknown(argument) for argument in following):
+        if API in following and (
+            any(_unknown(argument) for argument in following) or _method_is_a_pattern(following)
+        ):
             return True
     return False
 
@@ -2220,9 +2255,64 @@ def _reads_as_text(statement: Sequence[str]) -> bool:
     )
 
 
+_PLAIN_WORD: Final[str] = r"[A-Za-z0-9_./:,@%+=][A-Za-z0-9_./:,@%+=-]*"
+#: A substitution that runs plain words. What it runs is judged as a command of its own.
+_PLAIN_SUBSTITUTION: Final[str] = (
+    r"\$\((?:[A-Za-z0-9_./:,@%+=^~{}$ \t-]|\"[A-Za-z0-9_./:,@%+=^~{}$-]*\")+\)"
+)
+#: One double-quoted word whose expansions are plain names or substitutions, so it stays one
+#: word. It does not open with a ``-``: a word that is an option only through its expansion
+#: leaves no endpoint.
+_QUOTED_WORD: Final[str] = (
+    r'"(?!-)(?:[A-Za-z0-9_./:,@%+=?&-]|\$[A-Za-z0-9_]+(?![A-Za-z0-9_])|\$\{[A-Za-z0-9_]+\}'
+    rf'|{_PLAIN_SUBSTITUTION})+"'
+)
+_LITERAL_VALUE: Final[str] = rf"(?:{_PLAIN_WORD}|'[^']*'|\"[^\"$`\\]*\"|{_QUOTED_WORD})"
+#: The ``gh api`` options that leave the call a GET.
+_GET_OPTION: Final[str] = (
+    r"(?:--paginate|--slurp|--include|-i|--silent|--verbose"
+    rf"|(?:--jq|-q|--template|-t)(?:[ \t]+|=){_LITERAL_VALUE}"
+    r"|(?:-X[ \t]*|--method(?:[ \t]+|=))GET"
+    r"|(?:-H|--header)[ \t]+(?:'Accept:[^']*'|\"Accept:[^\"$`\\]*\"))"
+)
+#: A ``gh api`` call that is a GET for certain: harmless options around exactly one endpoint,
+#: then nothing but redirects to plain file names up to the end of the command.
+_CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
+    r"(?P<lead>(?:\A|[\n;|(]|&&|\b(?:do|then|else)[ \t])[ \t]*(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?)"
+    rf"gh[ \t]+api(?:[ \t]+{_GET_OPTION})*[ \t]+(?:{_PLAIN_WORD}|{_QUOTED_WORD})"
+    rf"(?:[ \t]+{_GET_OPTION})*"
+    rf"(?:[ \t]*(?:2>&1|(?:(?<=[ \t])[0-9])?>>?[ \t]*{_PLAIN_WORD}))*[ \t]*(?=\Z|[\n;|)]|&&)"
+)
+#: Text before a call that could leave it inside a quote, an escape or a comment.
+_QUOTING: Final[re.Pattern[str]] = re.compile(r"['\"\\#]")
+
+
+def _without_certain_gets(command: str) -> str:
+    """``command`` with each ``gh api`` call that is a GET for certain made one neutral word.
+
+    A call counts only where the shell reads it as it stands: outside every quote, and in
+    no heredoc, whose body another shell may read by other rules. What a substitution in it
+    runs stays in the text, as a command after it.
+    """
+    if "<<" in command:
+        return command
+    word_starts = {start for start, _end in shell_word_spans(command)}
+    kept = ""
+    position = 0
+    for found in _CERTAIN_GET.finditer(command):
+        before = kept + command[position : found.end("lead")]
+        if _QUOTING.search(before) and found.end("lead") not in word_starts:
+            continue
+        kept = before + _PRINTED_WORD
+        for inner in re.finditer(_PLAIN_SUBSTITUTION, found.group()):
+            kept += f"; {inner.group()[2:-1]}"
+        position = found.end()
+    return kept + command[position:]
+
+
 def _could_carry_a_ref_delete(command: str) -> bool:
     """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
-    command = _without_printed_arguments(command)
+    command = _without_certain_gets(_without_printed_arguments(command))
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
         or _gh_takes_a_substitution(command)

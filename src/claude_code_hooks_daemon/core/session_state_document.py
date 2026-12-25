@@ -203,7 +203,9 @@ def build_session_state(
         now: Epoch seconds; expiry of usage windows and the pause is judged against it.
     """
     failure = _newest_failure(untracked_dir, session_id)
-    snapshot = UsageTracker().latest(now=now, state_file=usage_state_file(untracked_dir))
+    snapshot = UsageTracker().latest(
+        now=now, state_file=usage_state_file(untracked_dir), any_writer=True
+    )
     pause = read_usage_pause(untracked_dir, session_id, now=now)
     return {
         KEY_SCHEMA_VERSION: SCHEMA_VERSION,

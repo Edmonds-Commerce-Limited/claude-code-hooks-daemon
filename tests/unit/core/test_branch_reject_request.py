@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
     prompt_nonce,
 )
 from claude_code_hooks_daemon.core.branch_removal_request import measurement_refs
+from tests.unit.core.test_branch_reject import window_of
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -87,7 +88,7 @@ def repo(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def route(repo: Path) -> RejectRoute:
-    config = BranchRejectConfig()
+    config = BranchRejectConfig(refuse_after=10)
     return RejectRoute(
         store=RejectStore(repo / config.state_dir),
         ledger_path=repo / config.ledger_path,
@@ -277,7 +278,7 @@ class TestIssueRequests:
         assert issued.request.vote == VOTE_DECIDE
 
     def test_the_rate_limit_never_refuses_a_request(self, repo: Path, route: RejectRoute) -> None:
-        for _ in range(route.config.refuse_after):
+        for _ in range(window_of(route.config)):
             append_ledger(
                 route.ledger_path,
                 LedgerLine(

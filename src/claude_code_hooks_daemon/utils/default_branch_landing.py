@@ -555,6 +555,27 @@ def direct_commits_in_range(
     ]
 
 
+def recent_landings(
+    repo: Path, remote: str, default: str, policy: LandingPolicy, *, limit: int
+) -> tuple[int, int]:
+    """(direct commits, merges) among the last ``limit`` first-parent commits of ``default``.
+
+    Read from the remote's copy, or the local branch before the first push. Exempt
+    non-merge commits count as neither.
+    """
+    tip = _remote_tip(repo, remote, default) or _resolves(repo, f"{_HEADS_PREFIX}{default}")
+    if tip is None:
+        return 0, 0
+    commits = log_commits(repo, [tip], first_parent=True, limit=limit)
+    merges = sum(1 for _sha, parents, _subject, _paths in commits if parents > 1)
+    direct = sum(
+        1
+        for _sha, parents, subject, paths in commits
+        if not exempt_commit(parents, subject, paths, policy)
+    )
+    return direct, merges
+
+
 def _pushes_default(site: RunSite, default: str, remote: str) -> bool:
     """Whether the push ``site`` may update the remote default branch."""
     for branch in site.branches:

@@ -103,6 +103,16 @@ Deploys hook forwarder scripts to `.claude/hooks/`.
 | `deploy_all_hooks`      | project_root, daemon_dir | Combined: scripts + init + permissions |
 | `verify_hooks_deployed` | project_root             | Verifies all expected hooks exist      |
 
+### replace_file.sh - Replacing a Deployed File
+
+Puts a complete new file in the place of a deployed one, so a hook that starts during an
+upgrade or a rollback never reads half a script.
+
+| Function             | Args                | Description                                      |
+| -------------------- | ------------------- | ------------------------------------------------ |
+| `replace_file_with`  | target, command ... | Replaces a file with the output of a command     |
+| `restore_file_whole` | source, target      | Copies a saved file back over the present one    |
+
 ### daemon_control.sh - Daemon Lifecycle
 
 Start, stop, restart the daemon process with verification.

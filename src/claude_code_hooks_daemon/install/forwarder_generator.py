@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.constants.protocol import (
     RawTextReply,
 )
 from claude_code_hooks_daemon.daemon.paths import EVENTS_DIR_LOCATION_SUFFIX, get_untracked_dir
+from claude_code_hooks_daemon.install.replace_script import replace_script
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
@@ -937,7 +938,7 @@ def load_transport_config(project_root: Path) -> TransportConfig:
 
 
 def regenerate_deployed_hooks(project_root: Path, hooks_dir: Path) -> list[str]:
-    """Rewrite every deployed forwarder in ``hooks_dir`` in place (Task 4.1).
+    """Bring every deployed forwarder in ``hooks_dir`` to its generated form (Task 4.1).
 
     ALWAYS scans every file (Plan 00290 F1/F2/F4 fix) — it must, even with
     the resolved transport config at BOTH ``relay_enabled: False`` AND
@@ -984,7 +985,7 @@ def regenerate_deployed_hooks(project_root: Path, hooks_dir: Path) -> list[str]:
             source, path.name, transport, untracked_dir, project_root
         )
         if generated != source:
-            path.write_text(generated)
+            replace_script(path, generated, make_executable=False)
             rewritten.append(path.name)
     return rewritten
 

@@ -46,7 +46,10 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     iter_normalised_shell_words,
     shell_word_spellings,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import strip_quoted_heredoc_bodies
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    shell_word_spans,
+    strip_quoted_heredoc_bodies,
+)
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     SimpleCommand,
@@ -265,7 +268,7 @@ def _awk_destination_computed(program: str) -> bool:
 
 #: Options whose value is a file the command only READS, for any command.
 READ_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
-    {"--env-file", "--vault-password-file", "--vault-pass-file"}
+    {"--env-file", "--vault-password-file", "--vault-pass-file", "--cov"}
 )
 #: The same, for commands whose ``-f`` / ``--file`` names an input file.
 READ_FILE_OPTION_VERBS: Final[frozenset[str]] = frozenset(
@@ -362,11 +365,16 @@ GIT_READ_ONLY_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
         "name-rev",
         "ls-remote",
         "branch",
+        "tag",
+        "reflog",
+        "show-branch",
     }
 )
 #: ``git`` subcommands the shared write scan judges (``git rm``, ``git mv``).
 GIT_SCAN_JUDGED_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"rm", "mv"})
 _GIT: Final[str] = "git"
+_GIT_INIT: Final[str] = "init"
+_GIT_DIRECTORY: Final[str] = ".git"
 #: A text that may hold a command substitution, and so has a second view to judge.
 _HOLDS_SUBSTITUTION: Final[re.Pattern[str]] = re.compile(r"\$\(|`")
 _EVAL: Final[str] = "eval"
@@ -397,6 +405,12 @@ _RECURSIVE: Final[str] = "**"
 #: A shell wildcard: `*`, `?`, or a bracket class. A `[` with no closing `]` is a
 #: literal character in bash, so it is not one.
 _WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]|\[(?:\][^\]]*\]|[^\]]+\])")
+#: A value of wildcards alone (``*``, ``**``): it names no file and no folder.
+_ONLY_WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]+")
+_SSH: Final = "ssh"
+#: Signs with which the shell here or on the other host works a word out or splits it.
+_WORKED_OUT: Final[re.Pattern[str]] = re.compile(r"[$`\\{]")
+_SHELL_SIGNS: Final[re.Pattern[str]] = re.compile(r"[;&|<>()]+")
 _EXPANSION_CHARS: Final[str] = "$`"
 #: Verbs that never glob an operand themselves: a wildcard the shell left quoted
 #: reaches them as text (a jq program, a message), so it names no file. Every
@@ -463,6 +477,13 @@ _CAUSE_HIDDEN_TAIL: Final[str] = (
 _REPHRASE: Final[str] = (
     "Write the command out plainly (no unclosed quotes, long brace groups or computed "
     "destinations) so the guard can read it, or name the protected path literally"
+)
+
+#: Added to a refusal of a command that reaches a listed path without spelling it.
+_NOT_WRITTEN_OUT: Final[str] = (
+    "\n\nThe command does not write this path out. It is refused because a word of it (a "
+    "directory such as `.`, a wildcard, a variable or a substitution) may reach the path. "
+    "Name the exact files instead, or run the parts one by one to see which one it is."
 )
 
 _RULE: Final[Rule] = Rule(
@@ -580,6 +601,32 @@ def _matches_in_full(path: Sequence[str], glob: Sequence[str]) -> bool:
     if head == _RECURSIVE:
         return any(_matches_in_full(path[skip:], rest) for skip in range(len(path) + 1))
     return bool(path) and fnmatch.fnmatchcase(path[0], head) and _matches_in_full(path[1:], rest)
+
+
+def _ssh_words(operand: str, raw: str) -> list[tuple[str, str]]:
+    """The words of a quoted command line given to ``ssh``, each unquoted and as written.
+
+    An operand that is no such line, or that cannot be split for certain, is its own one word.
+    """
+    whole = [(operand, raw)]
+    if (
+        _WILDCARDS.search(operand) is None
+        or has_unquoted_glob(raw)
+        or _WORKED_OUT.search(operand) is not None
+    ):
+        return whole
+    spans = shell_word_spans(operand)
+    left = operand
+    for start, end in spans:
+        left = left[:start] + " " * (end - start) + left[end:]
+    if len(spans) < 2 or left.strip():
+        return whole
+    found: list[tuple[str, str]] = []
+    for start, end in spans:
+        word = operand[start:end]
+        pieces = [word] if "'" in word or '"' in word else _SHELL_SIGNS.split(word)
+        found.extend((unquote(piece), piece) for piece in pieces if piece)
+    return found
 
 
 def _is_ancestor(path: Sequence[str], glob: Sequence[str]) -> bool:
@@ -1209,6 +1256,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         # A quoted-delimiter body fed to a command that only reads it is data:
         # bash never brace-expands it. A body a shell or interpreter runs stays.
         command = strip_quoted_heredoc_bodies(_DECLARATION_PREFIX_RE.sub(r"\1", command))
+        # A message a teamchat verb posts is data too, so a seat can report a refusal (#1109).
+        command = strip_quoted_heredoc_bodies(command, text_readers_only=True)
         try:
             variants = list(brace_variants(command))
         except TooManyToEnumerateError:
@@ -1713,6 +1762,11 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if option in read_options:
                 skip_value = not equals
                 continue
+            if command.verb == _GIT and git_subcommand(command) == _GIT_INIT:
+                glob = self._git_init_naming(operand, where)
+                if glob is not None:
+                    return glob
+                continue
             if command.verb == _GIT:
                 glob = self._git_operand_naming(
                     operand, roots, base, untrusted, narrowed=_narrows_a_pathspec(command)
@@ -1729,9 +1783,14 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 # The shell never expands a quoted wildcard, but a verb that globs
                 # its own operands does: only a verb known not to may take it literally.
                 literal=command.verb in _NON_GLOBBING_VERBS and not has_unquoted_glob(raw),
+                quoted=not has_unquoted_glob(raw),
                 # An escape that could not be decoded was read as any text at all.
                 dotted=_ANSI_C_OPEN in raw,
             )
+            if glob is not None and command.verb == _SSH:
+                line = _ssh_words(operand, raw)
+                if line != [(operand, raw)]:
+                    glob = self._ssh_line_naming(line, roots, base, untrusted)
             if glob is not None:
                 return glob
         # A verb the scan knows, run by a command this handler does not: the
@@ -1741,6 +1800,41 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if command.verb != _GIT and unquote(word) in SCAN_JUDGED_VERBS:
                 return self._rescanned(text_from(command.words, position), where)
         return None
+
+    def _ssh_line_naming(
+        self,
+        line: Sequence[tuple[str, str]],
+        roots: Sequence[str],
+        base: str,
+        untrusted: bool,
+    ) -> str | None:
+        """The glob a word of a line given to ``ssh`` names, asked only of a line that as one
+        word names one: so no word is judged more strictly than the line (GitHub #736)."""
+        for word, written in line:
+            glob = self._operand_naming(
+                word,
+                roots,
+                base,
+                untrusted,
+                parent=True,
+                literal=not has_unquoted_glob(written),
+            )
+            if glob is not None:
+                return glob
+        return None
+
+    def _git_init_naming(
+        self, operand: str, where: tuple[str, Sequence[str], bool, dict[str, Any]]
+    ) -> str | None:
+        """The glob a word of ``git init`` names: it creates the directory it is given and
+        ``.git`` in it, and leaves every file already there alone."""
+        base, roots, untrusted, _hook_input = where
+        if any(char in operand for char in _EXPANSION_CHARS) or _WILDCARDS.search(operand):
+            return self._operand_naming(operand, roots, base, untrusted, parent=True, dotted=True)
+        path = str(Path(base) / operand.rpartition("=")[2])
+        return self._protecting(path, roots, directories=False) or self._protecting(
+            str(Path(path) / _GIT_DIRECTORY), roots
+        )
 
     def _git_operand_naming(
         self,
@@ -1819,6 +1913,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         *,
         parent: bool = False,
         literal: bool = False,
+        quoted: bool = False,
         dotted: bool = False,
     ) -> str | None:
         """The glob an operand of an unrecognised command names: the file itself, a
@@ -1827,7 +1922,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
 
         With ``literal`` the operand's wildcard characters were quoted, so they
         stand for themselves and the operand is judged as the path it spells. With
-        ``dotted`` a wildcard also stands for a name that starts with a dot."""
+        ``dotted`` a wildcard also stands for a name that starts with a dot. With
+        ``quoted`` the shell expands nothing in the operand, so a part behind its ``=``
+        or ``:`` that is wildcards alone is a value (``'ext-dom:*'``, any version)."""
         candidates = [operand]
         if "=" in operand:
             candidates.append(operand.partition("=")[2])
@@ -1835,6 +1932,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             candidates.extend(operand.split(":"))
         for candidate in candidates:
             if not candidate:
+                continue
+            if quoted and candidate != operand and _ONLY_WILDCARDS.fullmatch(candidate):
                 continue
             wild = not literal and _WILDCARDS.search(candidate) is not None
             if wild or any(char in candidate for char in _EXPANSION_CHARS):
@@ -1882,7 +1981,12 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if cause is not None:
                 return unknown_verdict_allow("write_protected_paths", cause, _REPHRASE)
             return GatingResult(decision=Decision.ALLOW)
-        return GatingResult.deny(f"{RuleFormatter().verbose(_RULE)}\n\nPROTECTED PATH: {glob}")
+        reason = f"{RuleFormatter().verbose(_RULE)}\n\nPROTECTED PATH: {glob}"
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+            pattern = _name_pattern(glob) or _directory_pattern(glob)
+            if pattern is None or pattern.search(_command_text(hook_input)) is None:
+                reason += _NOT_WRITTEN_OUT
+        return GatingResult.deny(reason)
 
     # ------------------------------------------------------------------
     # Guidance and acceptance

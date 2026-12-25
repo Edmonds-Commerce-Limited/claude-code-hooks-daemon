@@ -17,6 +17,12 @@ if [ -z "${OUTPUT_SH_LOADED+x}" ]; then
     source "$INSTALL_LIB_DIR/output.sh"
 fi
 
+# Ensure replace_file.sh is loaded
+if ! declare -F restore_file_whole > /dev/null; then
+    # shellcheck source=replace_file.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/replace_file.sh"
+fi
+
 # Ensure the SSOT venv resolver is loaded. Snapshot metadata captures the
 # venv Python version, which requires finding the actual venv (fingerprint-
 # keyed or legacy) rather than hardcoding the pre-v3.7.0 path.
@@ -89,6 +95,35 @@ get_snapshot_dir() {
 }
 
 #
+# _list_hook_scripts() - Print the scripts of a hooks folder, each followed by a NUL
+#
+# The last item is "listed", printed only when find could read everything: a loop reads
+# the list to its end either way, and would take a part of it for all.
+#
+# Args:
+#   $1 - hooks_dir: Path of the folder
+#
+_list_hook_scripts() {
+    find "$1" -maxdepth 1 \( -type f -o -type l \) -print0 && printf 'listed\0'
+}
+
+#
+# _drop_incomplete_snapshot() - Remove a snapshot that could not be completed
+#
+# What is left of it would look like a state to return to.
+#
+# Args:
+#   $1 - snapshot_dir: Path of the snapshot
+#
+_drop_incomplete_snapshot() {
+    local snapshot_dir="$1"
+    print_error "The state snapshot could not be written (the cause is above): $snapshot_dir"
+    if ! rm -rf "$snapshot_dir"; then
+        print_warning "What was written of it is still there"
+    fi
+}
+
+#
 # create_state_snapshot() - Create comprehensive state snapshot
 #
 # Captures complete state for rollback:
@@ -130,20 +165,26 @@ create_state_snapshot() {
     fi
     local snapshot_dir="$snapshot_base/$snapshot_id"
 
+    # Capture git ref (current version). `-e`, not `-d`: a daemon dir that is a
+    # linked worktree or submodule stores .git as a FILE. A repository git cannot
+    # read has no ref to return to, so it gets no snapshot (GitHub #1175).
+    local git_ref="unknown"
+    if [ -e "$daemon_dir/.git" ] && ! git_ref=$(git -C "$daemon_dir" rev-parse --verify 'HEAD^{commit}'); then
+        print_error "create_state_snapshot: git could not name the commit of $daemon_dir (see stderr above)"
+        return 1
+    fi
+
     print_info "Creating state snapshot: $snapshot_id"
 
-    # Create snapshot directory
-    mkdir -p "$snapshot_dir"
+    # Create snapshot directory. Each write below is checked by itself: `set -e` does
+    # not act in a function whose result the caller tests.
+    if ! mkdir -p "$snapshot_dir"; then
+        _drop_incomplete_snapshot "$snapshot_dir"
+        return 1
+    fi
 
     # Create manifest
     local manifest="$snapshot_dir/manifest.json"
-
-    # Capture git ref (current version). `-e`, not `-d`: a daemon dir that is a
-    # linked worktree or submodule stores .git as a FILE.
-    local git_ref="unknown"
-    if [ -e "$daemon_dir/.git" ]; then
-        git_ref=$(git -C "$daemon_dir" rev-parse HEAD 2>/dev/null || echo "unknown")
-    fi
 
     # Capture venv metadata. Use the shared resolver so fingerprint-keyed
     # venvs are picked up (install_mode doesn't affect layout — daemon_dir
@@ -181,9 +222,10 @@ create_state_snapshot() {
     local manifest_timestamp
     if ! manifest_timestamp=$(_hp_timestamp '%Y-%m-%dT%H:%M:%SZ' --utc); then
         print_error "create_state_snapshot: cannot determine a manifest timestamp (see stderr above)"
+        _drop_incomplete_snapshot "$snapshot_dir"
         return 1
     fi
-    cat > "$manifest" <<EOF
+    if ! cat > "$manifest" <<EOF
 {
   "snapshot_id": "$snapshot_id",
   "timestamp": "$manifest_timestamp",
@@ -195,6 +237,10 @@ create_state_snapshot() {
   "files": []
 }
 EOF
+    then
+        _drop_incomplete_snapshot "$snapshot_dir"
+        return 1
+    fi
 
     # Helper function to backup file
     backup_file() {
@@ -210,30 +256,35 @@ EOF
         local dest_dir
         dest_dir=$(dirname "$dest")
 
-        mkdir -p "$dest_dir"
-        cp -P "$source" "$dest"
+        if ! mkdir -p "$dest_dir" || ! cp -P "$source" "$dest"; then
+            print_error "Could not back up: $relative_path"
+            _drop_incomplete_snapshot "$snapshot_dir"
+            return 1
+        fi
         print_verbose "Backed up: $relative_path"
     }
 
     # Backup config
-    backup_file "$project_root/.claude/hooks-daemon.yaml" "config/hooks-daemon.yaml"
+    backup_file "$project_root/.claude/hooks-daemon.yaml" "config/hooks-daemon.yaml" || return 1
 
     # Backup settings.json
-    backup_file "$project_root/.claude/settings.json" "config/settings.json"
+    backup_file "$project_root/.claude/settings.json" "config/settings.json" || return 1
 
     # Backup init.sh
-    backup_file "$project_root/.claude/init.sh" "init/init.sh"
+    backup_file "$project_root/.claude/init.sh" "init/init.sh" || return 1
 
     # Backup hook scripts
     if [ -d "$project_root/.claude/hooks" ]; then
-        local hook_files
-        hook_files=$(find "$project_root/.claude/hooks" -maxdepth 1 -type f -o -type l)
-
-        for hook_file in $hook_files; do
-            local hook_name
-            hook_name=$(basename "$hook_file")
-            backup_file "$hook_file" "hooks/$hook_name"
-        done
+        local hook_file listed=no
+        while IFS= read -r -d '' hook_file; do
+            if [ "$hook_file" = "listed" ]; then listed=yes; break; fi
+            backup_file "$hook_file" "hooks/$(basename "$hook_file")" || return 1
+        done < <(_list_hook_scripts "$project_root/.claude/hooks")
+        if [ "$listed" != "yes" ]; then
+            print_error "Could not list the hook scripts in $project_root/.claude/hooks"
+            _drop_incomplete_snapshot "$snapshot_dir"
+            return 1
+        fi
     fi
 
     # Backup root .gitignore (extract daemon-specific entries).
@@ -329,33 +380,48 @@ restore_state_snapshot() {
 
     # Restore config
     if [ -f "$snapshot_dir/files/config/hooks-daemon.yaml" ]; then
-        cp "$snapshot_dir/files/config/hooks-daemon.yaml" "$project_root/.claude/hooks-daemon.yaml"
+        if ! cp "$snapshot_dir/files/config/hooks-daemon.yaml" "$project_root/.claude/hooks-daemon.yaml"; then
+            print_error "Could not restore hooks-daemon.yaml"
+            return 1
+        fi
         print_verbose "Restored: hooks-daemon.yaml"
     fi
 
     # Restore settings.json
     if [ -f "$snapshot_dir/files/config/settings.json" ]; then
-        cp "$snapshot_dir/files/config/settings.json" "$project_root/.claude/settings.json"
+        if ! cp "$snapshot_dir/files/config/settings.json" "$project_root/.claude/settings.json"; then
+            print_error "Could not restore settings.json"
+            return 1
+        fi
         print_verbose "Restored: settings.json"
     fi
 
     # Restore init.sh
     if [ -f "$snapshot_dir/files/init/init.sh" ]; then
-        cp "$snapshot_dir/files/init/init.sh" "$project_root/.claude/init.sh"
+        if ! restore_file_whole "$snapshot_dir/files/init/init.sh" "$project_root/.claude/init.sh"; then
+            print_error "Could not restore init.sh"
+            return 1
+        fi
         print_verbose "Restored: init.sh"
     fi
 
     # Restore hook scripts
     if [ -d "$snapshot_dir/files/hooks" ]; then
-        local hook_files
-        hook_files=$(find "$snapshot_dir/files/hooks" -maxdepth 1 -type f -o -type l 2>/dev/null)
-
-        for hook_file in $hook_files; do
+        local hook_file listed=no
+        while IFS= read -r -d '' hook_file; do
+            if [ "$hook_file" = "listed" ]; then listed=yes; break; fi
             local hook_name
             hook_name=$(basename "$hook_file")
-            cp -P "$hook_file" "$project_root/.claude/hooks/$hook_name"
+            if ! restore_file_whole "$hook_file" "$project_root/.claude/hooks/$hook_name"; then
+                print_error "Could not restore hooks/$hook_name"
+                return 1
+            fi
             print_verbose "Restored: hooks/$hook_name"
-        done
+        done < <(_list_hook_scripts "$snapshot_dir/files/hooks")
+        if [ "$listed" != "yes" ]; then
+            print_error "Could not list the hook scripts in $snapshot_dir/files/hooks"
+            return 1
+        fi
     fi
 
     print_success "State restored from snapshot: $snapshot_id"
@@ -399,7 +465,8 @@ list_snapshots() {
     fi
 
     print_info "Available snapshots:"
-    for snapshot_dir in $snapshots; do
+    local snapshot_dir
+    while IFS= read -r snapshot_dir; do
         local snapshot_id
         snapshot_id=$(basename "$snapshot_dir")
 
@@ -414,7 +481,7 @@ list_snapshots() {
         else
             echo "  $snapshot_id - (manifest missing)"
         fi
-    done
+    done <<< "$snapshots"
 
     return 0
 }

@@ -9,9 +9,8 @@ cannot disagree about what is safe:
   removes a worktree: ``git worktree remove`` deletes ignored files, and that loss
   is issue #155. It advises instead.
 - ``branch-sweep --clean`` deletes the merged tier too, printing
-  the same report lines, and removes a linked worktree only when it is clean and every
-  ignored file in it lies under a regenerable store
-  (``branches.cleanup_after_merge.regenerable``).
+  the same report lines, and removes a linked worktree only when it is clean and holds
+  no ignored file a removal would lose (:func:`removal_regenerable`).
 
 Ancestry is the only proof either runs, so only a merged branch can ever be deleted
 here.
@@ -61,6 +60,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
+from claude_code_hooks_daemon.core.open_pr_keeps import held_for_open_prs
 from claude_code_hooks_daemon.core.orphan_remote_refs import (
     OrphanRef,
     delete_orphans,
@@ -72,6 +72,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     named_ref_problem,
     prove_remote_merged,
 )
+from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS
 from claude_code_hooks_daemon.core.worktree_daemon_runtime import is_daemon_runtime
 from claude_code_hooks_daemon.daemon.branch_safety import (
     MERGED_TIERS,
@@ -804,6 +805,10 @@ def remote_delete_advice(
         proof = prove_remote_merged(repo, remote, [name], default, config)
         problem = proof.problems.get(name)
         if problem is None and name in proof.tips:
+            line = _line_name(remote, proof.holders.get(name), default)
+            needed = held_for_open_prs(repo, remote, default, {name: line}).get(name)
+            if needed is not None:
+                return f"{remote}/{name} stays: {needed}"
             return daemon_cli_command_for_docs("delete-branch", "--remote-only", shlex.quote(name))
         problem = problem or "the proof did not accept it"
     return (
@@ -1260,6 +1265,26 @@ def whole_way_out(held_by: Path) -> str:
     )
 
 
+def _with_scratch_entries(held_by: Path, path: str) -> str:
+    """``path``, and for the scratch root the entries in it, which git lists as one path.
+
+    The entries of a time-limit folder are named with it (``ttl-24h/<entry>``). A folder that
+    cannot be read is named alone: the line reports, it decides nothing.
+    """
+    if Path(path) != _SCRATCH_ROOT:
+        return path
+    names: list[str] = []
+    try:
+        for entry in sorted((held_by / _SCRATCH_ROOT).iterdir()):
+            if entry.name in TTL_FOLDERS and entry.is_dir():
+                names += [f"{entry.name}/{child.name}" for child in sorted(entry.iterdir())]
+            else:
+                names.append(entry.name)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="the scratch entries of a kept worktree go unnamed")
+    return f"{path} ({preview_paths(names)})" if names else path
+
+
 def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = True) -> str:
     """Why a worktree is not removed: the paths a removal would lose, and the way out.
 
@@ -1271,7 +1296,7 @@ def blockers_line(held_by: Path, blockers: Sequence[str], *, way_out: bool = Tru
     if paths:
         parts.append(
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
-            f"would lose: {preview_paths(paths)}"
+            f"would lose: {preview_paths([_with_scratch_entries(held_by, p) for p in paths])}"
         )
         if way_out and not failures and not any(p.startswith(_FAILED_MARK) for p in paths):
             parts.append(whole_way_out(held_by))
@@ -1741,8 +1766,10 @@ def clean_sweep(
         ]
         with live_read_run():
             for name in proven:
+                if name in remote_tips:
+                    continue
                 advice = remote_delete_advice(repo, config, default, name)
-                if advice is not None and name not in remote_tips:
+                if advice is not None:
                     commands.append(advice)
         has_orphans = orphans is not None and bool(orphans.proven)
         return CleanupReport(
@@ -2182,7 +2209,8 @@ def _proven_remote(
     Candidates are the inventory's merged records with a remote copy, past the cleanup
     policy; each is then judged by the remote-delete guard's own proof
     (:func:`prove_remote_merged`), so this deletes nothing the guard would refuse an
-    agent. That proof accepts ancestry only.
+    agent. That proof accepts ancestry only. The head of an open pull request that only a
+    line holds is a problem too (:func:`held_for_open_prs`, GitHub #966).
     """
     names: list[str] = []
     problems: dict[str, str] = {}
@@ -2207,8 +2235,27 @@ def _proven_remote(
     names = [name for name in names if name not in in_use]
     if not names:
         return {}, problems, {}, {}
-    proof = prove_remote_merged(repo, config.remote, names, default, config)
+    proof = _less_open_pr_heads(
+        repo, config, default, prove_remote_merged(repo, config.remote, names, default, config)
+    )
     return proof.tips, {**problems, **proof.problems}, proof.evidence, proof.holders
+
+
+def _less_open_pr_heads(
+    repo: Path, config: BranchesConfig, default: str, proof: RemoteProof
+) -> RemoteProof:
+    """``proof`` with each head an open pull request needs as a problem, not a tip (#966)."""
+    needed = held_for_open_prs(
+        repo,
+        config.remote,
+        default,
+        {name: _line_name(config.remote, proof.holders.get(name), default) for name in proof.tips},
+    )
+    return replace(
+        proof,
+        tips={name: tip for name, tip in proof.tips.items() if name not in needed},
+        problems={**proof.problems, **needed},
+    )
 
 
 def proven_remote_only(
@@ -2239,8 +2286,9 @@ def judge_remote_branches(
     """Judge each remote branch on its own: ``(proof of the accepted ones, refusal lines)``.
 
     One refused name never refuses another; the whole batch is ``also_deleting`` so no
-    branch vouches for another. Nothing is pushed: :func:`delete_remote_branches` deletes
-    what this accepts, and a dry run reports it.
+    branch vouches for another. The head of an open pull request that only a line holds is
+    refused, as in the sweep (GitHub #966). Nothing is pushed:
+    :func:`delete_remote_branches` deletes what this accepts, and a dry run reports it.
     """
     unique = list(dict.fromkeys(branch_name(name) for name in names))
     refused: list[str] = []
@@ -2253,9 +2301,10 @@ def judge_remote_branches(
             refused.append(f"{config.remote}/{name}: {problem}")
     proof = RemoteProof(tips={}, problems={}, evidence={})
     if judged:
-        proof = prove_remote_merged(
+        merged = prove_remote_merged(
             repo, config.remote, judged, default, config, also_deleting=unique
         )
+        proof = _less_open_pr_heads(repo, config, default, merged)
         refused += [
             f"{config.remote}/{name}: {proof.problems.get(name, 'the proof did not accept it')}"
             for name in judged

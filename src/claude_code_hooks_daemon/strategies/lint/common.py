@@ -13,6 +13,7 @@ from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.strategies.lint.protocol import (
     DeclaresFindingsExitCodes,
     DeclaresOptionalTool,
+    NamesUnavailableCause,
     ProvidesCommandValues,
 )
 from claude_code_hooks_daemon.utils.path_segments import matches_path_segment
@@ -249,6 +250,17 @@ def resolve_wrapped_tool(
 
 #: Shell exit codes for "found but cannot execute" and "command not found".
 _LAUNCHER_FAULT_EXIT_CODES: Final[frozenset[int]] = frozenset({126, 127})
+
+
+def unavailable_reason(strategy: object, output: str) -> str:
+    """Why the tool could not judge a file, on one line; empty when it said nothing.
+
+    The strategy's own word where it has one (:class:`NamesUnavailableCause`), else the
+    first line of the output.
+    """
+    if isinstance(strategy, NamesUnavailableCause):
+        return strategy.tool_unavailable_cause(output)
+    return output.strip().splitlines()[0] if output.strip() else ""
 
 
 def is_findings_exit(strategy: object, returncode: int) -> bool:

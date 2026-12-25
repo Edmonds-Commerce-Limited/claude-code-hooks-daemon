@@ -5,7 +5,10 @@ import subprocess
 import pytest
 
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.utils.plain_heredoc_text import with_plain_heredocs_quoted
+from claude_code_hooks_daemon.utils.plain_heredoc_text import (
+    with_plain_heredocs_quoted,
+    with_stored_heredocs_quoted,
+)
 
 _REWRITTEN = [
     ("cat <<EOF\na *.md b\nEOF", "cat <<'EOF'\na *.md b\nEOF"),
@@ -64,3 +67,34 @@ def test_bash_prints_the_same_for_both(command: str, expected: str) -> None:
 @pytest.mark.parametrize("command", _KEPT)
 def test_any_other_heredoc_is_kept_as_written(command: str) -> None:
     assert with_plain_heredocs_quoted(command) == command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ('cat > b <<EOF\n"\\$*" $x\nEOF', "cat > b <<'EOF'\n\"$*\" $x\nEOF"),
+        ("cat <<EOF\n${x} \\$1 *.md\nEOF", "cat <<'EOF'\n${x} $1 *.md\nEOF"),
+        ("cat > a <<A\n$x\nA\nbash <<B\n$x\nB", "cat > a <<'A'\n$x\nA\nbash <<B\n$x\nB"),
+    ],
+)
+def test_a_stored_body_that_fills_in_a_variable_is_read_as_its_text(
+    command: str, expected: str
+) -> None:
+    assert with_stored_heredocs_quoted(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF\n$x\nEOF",
+        "cat <<EOF | bash\n$x\nEOF",
+        "cat <<EOF\n$x $(cat y)\nEOF",
+        "cat <<EOF\n$x `cat y`\nEOF",
+        "cat <<EOF\n${x:-*}\nEOF",
+        "cat <<EOF\n$((x * 2))\nEOF",
+        "$(cat <<EOF\n$x\nEOF\n)",
+        "echo no heredoc",
+    ],
+)
+def test_a_body_that_runs_or_expands_more_is_kept(command: str) -> None:
+    assert with_stored_heredocs_quoted(command) == command

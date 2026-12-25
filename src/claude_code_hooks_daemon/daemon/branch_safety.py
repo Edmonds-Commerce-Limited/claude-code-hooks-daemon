@@ -237,6 +237,9 @@ _REFUSAL_DETAIL = {
     REFUSAL_PROTECTED: "is a protected branch name",
     REFUSAL_NOT_A_BRANCH: "does not resolve to a local branch",
 }
+_PROTECTED_SETTINGS = (
+    " (the default branch, or a name in branches.protected_names or branches.exempt)"
+)
 
 _TIER_DETAIL = {
     TIER_MERGED: "tip is an ancestor of the protected ref — nothing can be lost",
@@ -904,7 +907,7 @@ def classify_branch(
         return BranchClassification(
             name=name,
             refusal=REFUSAL_PROTECTED,
-            detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED],
+            detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED] + _PROTECTED_SETTINGS,
         )
     keep_rules = (
         refusals
@@ -1246,10 +1249,13 @@ def _rejected_voted(
 
     reviewers = ", ".join(v.reviewer.identity for v in approval.verdicts)
     reasons = approval.reasons or "(none recorded)"
+    # A vote-3 removal carries the decider's verdict alone: nobody need have conceded (#847).
+    at_vote_3 = any(v.vote == branch_reject.VOTE_DECIDE for v in approval.verdicts)
+    who = "decided at vote 3 by the decider" if at_vote_3 else "conceded by the defender"
     return replace(
         classification,
         tier=branch_reject.TIER_REJECTED_VOTED,
-        detail=f"conceded by the defender {reviewers}; requester's reasons: {reasons}",
+        detail=f"{who} {reviewers}; requester's reasons: {reasons}",
     )
 
 
@@ -1432,6 +1438,7 @@ def _classify_in_slices(
     run would (a record never allows a delete by itself).
     """
     recorded_total = 0
+    named: set[str] = set()
     classifications: tuple[BranchClassification, ...] = ()
     session = ProofSession()
     live = True
@@ -1450,9 +1457,17 @@ def _classify_in_slices(
             classifications = classify_all(live)
         recorded_total += run.recorded
         if progress is not None and until_judged:
+            # Named once each, so a run a time limit ends has said what it found (#818).
+            news = [
+                f"{c.name} ({c.refusal or c.tier})"
+                for c in classifications
+                if c.name not in run.unfinished and c.name not in named
+            ]
+            named.update(c.name for c in classifications if c.name not in run.unfinished)
             progress(
                 f"judged {len(names) - len(run.unfinished)} of {len(names)} branches, "
                 f"{recorded_total} holder checks recorded"
+                + (f"; settled: {', '.join(news)}" if news else "")
             )
         ended = run.cut == 0
         if not ended and run.recorded == 0:

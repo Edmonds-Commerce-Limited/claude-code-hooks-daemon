@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.install.forwarder_generator import (
     generate_forwarder_content,
     load_transport_config,
 )
+from claude_code_hooks_daemon.install.replace_script import replace_script
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 CONFLICT_MARKER_PREFIXES: Final[tuple[str, ...]] = ("<<<<<<<", "=======", ">>>>>>>")
@@ -36,7 +37,6 @@ _CLAUDE_DIR: Final[str] = ".claude"
 _HOOKS_DIR: Final[str] = "hooks"
 _INIT_SH: Final[str] = "init.sh"
 _SETTINGS_JSON: Final[str] = "settings.json"
-_EXEC_BITS: Final[int] = 0o111
 _BASH_SYNTAX_TIMEOUT_SECONDS: Final[int] = Timeout.REQUEST_DEFAULT
 
 
@@ -86,18 +86,12 @@ def _relative(path: Path, project_root: Path) -> str:
     return path_relative_to(path, project_root).as_posix()
 
 
-def _make_executable(path: Path) -> None:
-    path.chmod(path.stat().st_mode | _EXEC_BITS)
-
-
 def _write_if_different(path: Path, content: str, *, check: bool) -> bool:
     """Write ``content`` unless identical; True when a write is (or would be) needed."""
     if path.is_file() and path.read_text() == content:
         return False
     if not check:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
-        _make_executable(path)
+        replace_script(path, content)
     return True
 
 

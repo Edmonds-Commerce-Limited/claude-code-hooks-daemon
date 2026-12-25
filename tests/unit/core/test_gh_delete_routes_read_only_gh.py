@@ -124,10 +124,16 @@ def test_a_quote_inside_a_comment_does_not_make_a_later_read_look_quoted() -> No
     assert names_a_gh_delete(command.replace("pulls/$n", "git/refs/heads/$n")) is True
 
 
-def test_a_comment_makes_the_quoting_untrusted_so_any_expansion_is_refused() -> None:
-    command = 'for n in 1 2; do # note\n gh api "repos/o/r/pulls/$n"; done'
+def test_a_quote_in_a_comment_makes_the_quoting_untrusted() -> None:
+    command = 'for n in 1 2; do # a " note\n gh api "repos/o/r/pulls/$n"; done'
     assert names_a_gh_delete(command) is False
     assert names_a_gh_delete(command.replace("pulls/$n", "git/refs/heads/$n")) is True
+
+
+def test_a_comment_without_a_quote_leaves_a_read_of_a_ref_a_read() -> None:
+    read = 'for n in 1 2; do # note\n gh api "repos/o/r/git/refs/heads/$n"; done'
+    assert names_a_gh_delete(read) is False
+    assert names_a_gh_delete(read.replace("gh api", "gh api -X DELETE")) is True
 
 
 def test_a_quoted_loop_value_in_a_verb_is_refused() -> None:

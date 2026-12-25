@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     git_invocations,
     is_git_commit,
     tokenise_command,
+    with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
@@ -678,7 +679,7 @@ class ConflictMarkerCommitGateHandler(PreToolUseHandlerBase):
         """True for a command that records a commit; the tree decides the verdict."""
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
-        command = get_bash_command(hook_input)
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         if not command:
             return False
         # The directory only matters to handle(); matching needs the shape.
@@ -686,7 +687,7 @@ class ConflictMarkerCommitGateHandler(PreToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny when an added line of the recorded tree carries a marker."""
-        command = get_bash_command(hook_input) or ""
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         findings: list[_Finding] = []
         # A commit that cannot be checked warns; it never hides a marker found in
         # another commit of the same command, so every commit is still scanned.

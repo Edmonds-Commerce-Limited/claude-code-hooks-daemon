@@ -95,6 +95,14 @@ GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
     "-c",
     "maintenance.auto=false",
 )
+#: A ``git diff`` of the working tree refreshes the index and takes its lock for that even
+#: when :data:`_OPTIONAL_LOCKS_VAR` declines it (#1100). With ``--quiet`` the refresh can be
+#: turned off. A listing needs it: without it git also names files whose time alone changed.
+_DIFF: Final[str] = "diff"
+_QUIET: Final[str] = "--quiet"
+_QUIET_DIFF_ARGS: Final[tuple[str, ...]] = ("-c", "diff.autoRefreshIndex=false")
+#: How long a git that ran out of time gets to remove its lock before it is killed.
+_LOCK_RELEASE_SECONDS: Final[float] = 0.5
 #: ``git fetch`` also takes the setting as a flag (git 2.29 and later).
 NO_AUTO_MAINTENANCE_FETCH_FLAG: Final[str] = "--no-auto-maintenance"
 _FETCH_FLAG_NAME: Final[str] = "no-auto-maintenance"
@@ -452,7 +460,13 @@ def run_git(
 
 def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
     """``git`` with automatic maintenance off, then ``-C <cwd>`` and ``args``."""
-    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, "-C", str(cwd), *args]
+    quiet = _QUIET_DIFF_ARGS if args[:1] == (_DIFF,) and _QUIET in args else ()
+    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, *quiet, "-C", str(cwd), *args]
+
+
+def _may_hold_the_index_lock(args: Sequence[str]) -> bool:
+    """Whether these ``args`` are a ``git diff`` that refreshes the index (see :data:`_DIFF`)."""
+    return args[:1] == (_DIFF,) and not {_QUIET, "--cached", "--staged"}.intersection(args)
 
 
 def _spawn_git(
@@ -463,7 +477,8 @@ def _spawn_git(
     child_env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
-    return _spawn(_git_argv(cwd, args), stdin_text, timeout, child_env)
+    run = _spawn_ending_gently if _may_hold_the_index_lock(args) else _spawn
+    return run(_git_argv(cwd, args), stdin_text, timeout, child_env)
 
 
 def run_ssh_config(argv: Sequence[str], *, timeout: float) -> GitResult:
@@ -502,6 +517,43 @@ def _spawn(
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(
+            argv, PROCESS_UNAVAILABLE, "", f"{type(exc).__name__}: {exc}"
+        )
+
+
+def _spawn_ending_gently(
+    argv: list[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str] | None,
+) -> subprocess.CompletedProcess[str]:
+    """:func:`_spawn` for a git that may hold the index lock: past ``timeout`` it is asked to
+    end (SIGTERM), on which git removes its lock, and killed only when it does not."""
+    try:
+        with subprocess.Popen(  # nosec B603 B607 — fixed argv, no shell, trusted binary
+            argv,
+            stdin=None if stdin_text is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            env=child_env,
+        ) as process:
+            try:
+                output, errors = process.communicate(stdin_text, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                process.terminate()
+                try:
+                    process.wait(_LOCK_RELEASE_SECONDS)
+                except subprocess.TimeoutExpired as still_running:
+                    log_and_continue(
+                        logger, still_running, reason="a git that does not end is killed next"
+                    )
+                    process.kill()
+                return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
+            return subprocess.CompletedProcess(argv, process.returncode, output, errors)
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(
             argv, PROCESS_UNAVAILABLE, "", f"{type(exc).__name__}: {exc}"

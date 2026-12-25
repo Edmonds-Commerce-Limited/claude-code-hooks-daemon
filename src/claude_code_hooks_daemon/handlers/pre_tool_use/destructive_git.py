@@ -135,6 +135,10 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
 )
 from claude_code_hooks_daemon.utils.github_issue_validity import GhRunner, make_gh_runner
+from claude_code_hooks_daemon.utils.message_sink import (
+    only_gives_a_reason,
+    only_posts_literal_text,
+)
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE, is_regenerable
@@ -632,7 +636,8 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "form), every ignored entry matches a `branches.cleanup_after_merge.regenerable` glob "
     "(`untracked/scratch/` never does) or is a `worktree_create` copy-mode seeded file "
     "byte-identical to its source in the main checkout (a copy that differs, or whose "
-    "source is gone, blocks and is named as differing from its source), and the HEAD is held by a branch, tag "
+    "source is gone, blocks and is named as differing from its source) or holds only "
+    "links into the main checkout that lead to something there, and the HEAD is held by a branch, tag "
     "or remote-tracking ref (one the same command deletes or moves does not count), and "
     "so is every commit its "
     "reflog names, unless that commit's change has landed or a recorded no-value vote covers "
@@ -649,10 +654,15 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`nice` and the like. `$HOME`, `$PWD` and `~` are expanded; a symlink is judged as the "
     "worktree behind it only with a trailing slash (`rm -rf link/`), otherwise only the "
     "link goes. A clean worktree is allowed with a reminder to run `git worktree prune`. A "
-    "target the guard cannot read (another `$VAR`, `$( )`, a brace expansion) is refused as "
+    "target the guard cannot read behind a written-out folder (`trees/w$N`, `$( )`, a brace "
+    "expansion) is refused as "
     "unverifiable when the directory it starts from holds a worktree, as is any `rm -r` "
     "while `git worktree list` fails; a plain `rm` and an `rm -r` that reaches no "
-    "worktree are not judged."
+    "worktree are not judged. A target that BEGINS with another `$VAR` is judged when the same "
+    "command gives the variable a literal value. Otherwise it is allowed: a value set elsewhere "
+    "is not known here, and refusing it would refuse every clean-up of a `mktemp -d` folder. "
+    "The answer then only names the worktrees below the current directory, so write a "
+    "worktree's path out."
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.
@@ -1157,7 +1167,9 @@ class _ForceRemovalJudge:
                 tip=_commit_of(path, "HEAD"),
                 # A tag, not a branch: the branch WIP cap refuses `switch -c`, and a tag is a
                 # surviving ref this proof counts.
-                advice=f"hold it with a tag: `git -C {path} tag --no-sign <name>`",
+                advice=f"hold it with a tag: `git -C {path} tag --no-sign <name>`; when a "
+                "no-value vote covers it, run "
+                f"`{whole_reap_command(path.name)}` instead, which counts that vote",
             )
         )
         self._records.append(
@@ -1673,6 +1685,16 @@ def _plain_revision(word: str) -> bool:
     return bool(_LITERAL_COMMIT.match(word)) and not _SHELL_EXPANSION_PATTERN.search(word)
 
 
+#: What a refused ``git checkout --ours|--theirs`` protects, and the ways on (GitHub #1071).
+_SIDE_REFUSAL: Final[str] = (
+    "Not taken: {loss}. A conflicted file may have been edited by hand, and taking a side "
+    "writes over that. `git checkout --ours|--theirs -- <paths>` is allowed as the one command, "
+    "while a merge, rebase, cherry-pick or revert is stopped on a conflict, when every path is one "
+    "literal unmerged file that still holds exactly the conflict text git wrote. Otherwise read a "
+    "side without writing the file, `git show :2:<path>` (ours) or `git show :3:<path>` "
+    "(theirs), and resolve the file with Edit. `git checkout -m -- <path>` writes the "
+    "conflict anew and discards the edits too, so ask the user to run it."
+)
 _PATH_SEPARATOR: Final[str] = "/"
 # Path components that do not name one entry: `a//b`, `a/.`, `a/../b`, a trailing `/`.
 _NON_NAMING_COMPONENTS: Final[frozenset[str]] = frozenset({"", ".", ".."})
@@ -1694,6 +1716,13 @@ def _checkout_note(
     loss = _checkout_command_loss(command, cwd, generated)
     if loss is None:
         return None
+    if any(
+        step.git is not None
+        and step.git.subcommand == _CHECKOUT
+        and not _SIDE_OPTIONS.isdisjoint(step.git.arguments)
+        for step in simple_commands(command)
+    ):
+        return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(_SIDE_REFUSAL.format(loss=loss))
     return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
         f"Not restored: {loss}. Only a command that is ONE plain "
         "`git checkout <commit> -- <paths>` (or `git checkout <commit> <paths>`, when the "
@@ -1702,7 +1731,9 @@ def _checkout_note(
         "`git diff` and `git diff --cached` are both clean for them, since that discards "
         "nothing local. `git checkout -- <paths>` (no commit) is allowed only when every path "
         "is a tracked regular file matching the project's `generated_paths` option. Paths supplied by `xargs`, `find -exec` or a pipe are never judged. "
-        "`git show <commit>:<path>` reads a file without writing it."
+        "`git show <commit>:<path>` reads a file without writing it. To switch beside other "
+        "commands use `git switch <branch>` or `git switch --detach <commit>`: it never "
+        "restores a path."
     )
 
 
@@ -2485,13 +2516,77 @@ def _may_change_what_a_switch_reads(step: SimpleCommand) -> bool:
     return True
 
 
+_SWITCH: Final[str] = "switch"
+_FETCH: Final[str] = "fetch"
+#: The words of a ``git switch`` that moves HEAD, or creates a branch, and nothing else.
+_PLAIN_SWITCH_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-q", "--quiet", "-c", "--create", "-d", "--detach", _PREVIOUS_BRANCH}
+)
+_PLAIN_FETCH_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-q", "--quiet", "-v", "--verbose", "-p", "--prune", "--all", "-t", "--tags", "--no-tags"}
+)
+#: Options of ``git checkout`` that move an existing branch or carry local changes along.
+_MOVING_CHECKOUT_OPTIONS: Final[re.Pattern[str]] = re.compile(
+    r"-[a-zA-Z]*[Bm].*|--(?:merge|conflict|orphan).*"
+)
+_FULL_COMMIT_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _keeps_names(step: SimpleCommand) -> bool:
+    """Whether ``step`` is a plain switch or fetch (GitHub #815).
+
+    It moves HEAD, adds a branch or updates remote refs, so a local branch and a full commit
+    id name afterwards what they named before. A switch that is none (``git checkout f``)
+    is judged on its own.
+    """
+    run = step.git
+    if run is None or step.words[0] != _GIT_WORD or step.redirects:
+        return False
+    options = iter(run.global_options)
+    if any(option != _DASH_C or next(options, None) is None for option in options):
+        return False
+    options_given = [word for word in run.arguments if word.startswith("-")]
+    if run.subcommand == _CHECKOUT:
+        operands = _switch_operands(run.arguments)
+        return (
+            operands is not None
+            and len(operands) < 2
+            and not any(_MOVING_CHECKOUT_OPTIONS.fullmatch(word) for word in options_given)
+        )
+    if run.subcommand == _SWITCH:
+        return _PLAIN_SWITCH_OPTIONS.issuperset(options_given)
+    if run.subcommand == _FETCH:
+        return _PLAIN_FETCH_OPTIONS.issuperset(options_given) and not any(
+            ":" in word for word in run.arguments
+        )
+    return False
+
+
+def _names_a_settled_commit(run: GitInvocation, cwd: Path | None) -> bool:
+    """Whether the one operand of the checkout ``run`` names the same commit after a plain
+    switch or fetch: a full commit id the repository holds, or a local branch where no
+    fetch writes local branches."""
+    operands = _switch_operands(run.arguments)
+    if cwd is None or operands is None or len(operands) != 1 or not _plain_revision(operands[0]):
+        return False
+    if _switch_reading_problem(run, cwd) is not None:
+        return False
+    directory, name = invocation_directory(run, cwd), operands[0]
+    if _FULL_COMMIT_ID.fullmatch(name):
+        return _resolves(directory, name, "commit")
+    branch = run_git(
+        directory, "show-ref", "--verify", f"{HEADS_PREFIX}{name}", timeout=Timeout.GIT_CONTEXT
+    )
+    return branch.returncode == 0 and _standard_fetch_remotes(directory) is not None
+
+
 # A subshell, a brace group or a background `&` (not `&&`, `>&`, `&>`): the flattened steps
 # then hide which statements run beside each other.
 _GROUPING_OR_BACKGROUND: Final[re.Pattern[str]] = re.compile(r"[(){}]|(?<![&<>])&(?![&>])")
 
 
 def _stale_readings(
-    steps: list[SimpleCommand], *, hidden: bool, grouped: bool = True
+    steps: list[SimpleCommand], *, hidden: bool, grouped: bool = True, settled: bool = False
 ) -> dict[int, bool]:
     """For each step of one parse (keyed by ``id``), whether a switch there would be read
     against state another statement may change first.
@@ -2506,10 +2601,16 @@ def _stale_readings(
     False (the text holds no grouping and no background ``&``) narrows that to the
     statements joined to the switch by pipes. Under
     ``_ANY_STATEMENT``: the answer for a run found only by re-parsing a segment, whose
-    place in the order is not known.
+    place in the order is not known. With ``settled`` a statement that keeps what names name
+    (:func:`_keeps_names`) counts as changing nothing, unless statements may run beside
+    each other: two switches at once are not one after the other.
     """
-    changes = [_may_change_what_a_switch_reads(step) for step in steps]
     concurrent = any(step.operator in _CONCURRENT_OPERATORS for step in steps)
+    settled = settled and not grouped and not concurrent
+    changes = [
+        _may_change_what_a_switch_reads(step) and not (settled and _keeps_names(step))
+        for step in steps
+    ]
     changed_after = [False] * (len(steps) + 1)
     # Without grouping or `&`, only the statements joined to a step by pipes run beside it:
     # `git status | head; git checkout x && make` runs `make` after the checkout.
@@ -3973,9 +4074,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return []
         found: set[str] = set()
         steps = simple_commands(blanked)
-        stale = _stale_readings(
-            steps, hidden=hidden, grouped=bool(_GROUPING_OR_BACKGROUND.search(blanked))
-        )
+        grouped = bool(_GROUPING_OR_BACKGROUND.search(blanked))
+        stale = _stale_readings(steps, hidden=hidden, grouped=grouped)
+        # Stale also for an operand that names a settled commit (GitHub #815).
+        unsettled = _stale_readings(steps, hidden=hidden, grouped=grouped, settled=True)
         # A segment is parsed with no `cd` before it, so its copy of a run the full parse
         # already holds (in the directory the chain reached) is not read a second time.
         parsed_words = {step.words for step in steps}
@@ -3996,6 +4098,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             )
         # A run is read once per distinct spelling and place, never per repetition.
         seen: set[tuple[tuple[str, ...], tuple[str | None, ...], bool]] = set()
+        # Whether the operand of a run names a settled commit, asked once per run.
+        settles: dict[tuple[tuple[str, ...], tuple[str | None, ...], bool], bool] = {}
         readings = 0
         # One deadline bounds every git call of the reading, however many runs the command
         # holds; a call past it reports a timeout, which reads as a possible restore.
@@ -4011,17 +4115,27 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 is_stale = stale.get(id(step), stale[_ANY_STATEMENT])
                 if rule in found or (key in seen and not is_stale):
                     continue
+                repeated = key in seen
                 seen.add(key)
                 position = _COMMAND_POSITION_RUN[run.subcommand]
                 if not self._segment_matches(position, shlex.join(step.words)):
                     continue
-                fed = _feeding_problem(step) is not None
+                refused = _feeding_problem(step) is not None
                 if run.subcommand == _RESTORE:
-                    if fed and _restores_worktree(run.arguments):
+                    if refused and _restores_worktree(run.arguments):
                         found.add(rule)
                     continue
-                if fed or (is_stale and not _names_nothing(run)):
+                if not refused and is_stale and not _names_nothing(run):
+                    refused = unsettled.get(id(step), unsettled[_ANY_STATEMENT])
+                    if not refused:
+                        if key not in settles:
+                            settles[key] = _names_a_settled_commit(run, cwd)
+                        refused = not settles[key]
+                if refused:
                     found.add(rule)
+                    continue
+                if repeated:
+                    # It names what it named the first time, and that was read.
                     continue
                 readings += 1
                 if readings > _MAX_SWITCH_READINGS or _undashed_may_restore(run, cwd):
@@ -4052,6 +4166,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         """Check if this is a destructive git command."""
         command = get_bash_command(hook_input)
         if not command:
+            return False
+        # The whole command posts or records text: nothing in it runs (GitHub #830).
+        if only_posts_literal_text(command) or only_gives_a_reason(command):
             return False
         # A `gh` route deletes a remote branch with no `git` in the command at all.
         if names_a_gh_delete(command, self._payload_cwd(hook_input)):

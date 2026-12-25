@@ -63,7 +63,11 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
-from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    IGNORED_FILES_KEEP_A_WORKTREE,
+    REASONS_ARGUMENT,
+    VOTE_REQUEST_LINE,
+)
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
 from claude_code_hooks_daemon.constants.permissions import FileMode
@@ -2684,6 +2688,11 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _bare_version(text: str) -> str:
+    """An argparse type: a version without its leading ``v``, which the output adds."""
+    return text.removeprefix("v")
+
+
 def _positive_seconds(text: str) -> float:
     """An argparse type: a finite number of seconds above zero.
 
@@ -3250,6 +3259,10 @@ def _warn_if_qa_run_in_progress(args: argparse.Namespace) -> None:
     )
 
 
+#: The kernel counts a process's start in clock ticks from a boot time in whole seconds.
+_START_TIME_ROUNDING: Final[float] = 1.0
+
+
 def cmd_restart(args: argparse.Namespace) -> int:
     """Restart daemon (stop + start).
 
@@ -3267,6 +3280,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
     # Query current mode before stopping (best-effort, ignore failures)
     pre_mode = _get_current_mode(args)
 
+    asked_at = time.time()
+
     # Stop daemon. If stop fails the old daemon may still be alive; starting
     # then would hit cmd_start's REUSE gate ("Daemon already running", exit 0)
     # and restart would FALSELY report success while the OLD code keeps
@@ -3283,6 +3298,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
     # Start daemon
     time.sleep(0.5)  # Brief delay between stop and start
     result = cmd_start(args)
+    if result == 0:
+        result = _started_since(args, asked_at)
 
     # After successful start, print mode advisory if non-default mode was lost
     if result == 0 and pre_mode is not None:
@@ -3291,6 +3308,47 @@ def cmd_restart(args: argparse.Namespace) -> int:
         _warn_if_venv_not_built_for_source(get_project_path(getattr(args, "project_root", None)))
 
     return result
+
+
+def _started_since(args: argparse.Namespace, asked_at: float) -> int:
+    """0 when the daemon now running started after ``asked_at``, 1 when it did not.
+
+    ``cmd_start`` reuses a live daemon and returns 0 (GitHub #954). One a hook started
+    behind the stop is fresh; one older than the restart runs the code it was started with.
+    A start time nobody may read proves neither, so it is said and does not fail the restart.
+    """
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
+    record = read_pid_record(str(_resolve_pid_path(args, project_path)), verify_daemon=True)
+    if record is None:
+        print(
+            "WARNING: the daemon that answers left no PID on record, so it is not proven to be "
+            "a new one",
+            file=sys.stderr,
+        )
+        return 0
+    try:
+        started = psutil.Process(record.pid).create_time()
+    except psutil.NoSuchProcess:
+        print(
+            f"ERROR: the new daemon (PID {record.pid}) exited right after its start; see 'logs'",
+            file=sys.stderr,
+        )
+        return 1
+    except psutil.AccessDenied:
+        print(
+            f"WARNING: the start time of the daemon (PID {record.pid}) could not be read, so "
+            "it is not proven to be a new one",
+            file=sys.stderr,
+        )
+        return 0
+    if started >= asked_at - _START_TIME_ROUNDING:
+        return 0
+    print(
+        f"ERROR: the daemon that answers (PID {record.pid}) was already running before this "
+        "restart, so it may run old code or config; run 'restart' again",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _warn_if_venv_not_built_for_source(project_root: Path) -> None:
@@ -7891,6 +7949,24 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_local_copy_first(repo: Path, name: str, tip: str) -> None:
+    """Advise to delete the local branch at ``tip`` before its remote copy goes.
+
+    While the remote holds the commits the local branch is proven and needs no vote.
+    Afterwards it needs one of its own, for the same commits (GitHub #980).
+    """
+    from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+
+    held = run_git(repo, "rev-parse", "--verify", "--quiet", f"{branch_ref(name)}^{{commit}}")
+    if held.returncode == 0 and held.stdout.strip() == tip:
+        print(
+            f"The local branch {name} is at the same commit, and this vote does not cover it. "
+            "Delete it before the remote copy, while it needs no vote: "
+            f"hooks-daemon delete-branch {name}",
+            file=sys.stderr,
+        )
+
+
 def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -> None:
     """Name the remote route when ``name`` has a remote copy (ledger N763).
 
@@ -8010,6 +8086,7 @@ def _branch_reject_request_remote(
             print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
         _print_review_prompts(issued)
         print(f"Then run: hooks-daemon delete-branch --remote-only {name}")
+    _print_local_copy_first(repo, name, subject.tip)
     return 0
 
 
@@ -8117,6 +8194,43 @@ def _kept_branch_default_refs(repo: Path, branches: BranchesConfig) -> tuple[str
     return completion_default_refs(
         git_sync.resolve_default_branch(branches, repo) or "", branches.remote
     )
+
+
+def cmd_branch_reject_fold(args: argparse.Namespace) -> int:
+    """Append the waiting removal records to the tracked ledger (GitHub #1054).
+
+    While git tracks the ledger the daemon writes its records to an untracked side-file.
+    This appends them to the ledger of the project's checkout, or of the linked worktree
+    ``--into`` names, and leaves the commit to the caller.
+
+    Returns:
+        0 when they are appended or none waits; 1 when ``--into`` is no checkout of this
+        repository; 2 when a ledger file cannot be read or written.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    into = repo if args.into is None else args.into.resolve()
+    name = _branches_config(repo).reject.ledger_path
+    try:
+        main = branch_reject.main_checkout(repo)
+        if into != repo and not (
+            (into / ".git").exists() and branch_reject.main_checkout(into) == main
+        ):
+            print(f"REFUSED: {into} is not a checkout of {main}", file=sys.stderr)
+            return 1
+        added = branch_reject.fold_side_file(main / name, into / name)
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: the removal records cannot be folded: {exc}", file=sys.stderr)
+        return 2
+    if not added:
+        print(f"{into / name}: nothing waits to be added")
+        return 0
+    print(
+        f"{into / name}: added {added} record(s); commit the file there with "
+        f"`git commit -m '<message>' -- {name}`"
+    )
+    return 0
 
 
 def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
@@ -8288,6 +8402,12 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     # The no-value route (Plan 00620) judges rejected work against the DEFAULT only,
     # never the integration line `--protected-ref` may name.
     reject_route, route_unavailable = _delete_reject_route(repo, branches, resolved_default)
+    print(
+        f"judging {len(args.branches)} branch(es); each step names what it settled, and "
+        "a re-run continues from the checks already recorded",
+        file=sys.stderr,
+        flush=True,
+    )
 
     try:
         report = delete_branches(
@@ -8302,7 +8422,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             reject_route=reject_route,
             skip_refused=True,
             until_judged=True,
-            progress=lambda line: print(line, file=sys.stderr),
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
             slice_ceiling=branches.delete.slice_ceiling_seconds,
         )
     except ValueError as e:
@@ -11790,6 +11910,7 @@ def cmd_worktree_reap(
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
+        held_line,
         is_other_side,
         unstarted_refusal,
     )
@@ -11896,7 +12017,7 @@ def cmd_worktree_reap(
     # #696: a recorded no-value removal whose judged tip covers HEAD is a proof too.
     from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
 
-    conceded_fn = conceded_removal_fn(repo_root, reap_config)
+    conceded_fn = conceded_removal_fn(repo_root, reap_config, one_run=True)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12097,9 +12218,7 @@ def cmd_worktree_reap(
             continue
         if verdict.blockers:
             refused += 1
-            print(
-                f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, verdict.blockers)}"
-            )
+            print(f"KEEP    {state.name}: {held_line(state, verdict.blockers)}")
             continue
         # The state carries the path git reported. Rebuilding it here picked
         # `.claude/worktrees/` unconditionally, which named a path that does
@@ -14440,6 +14559,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_migrations.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading from (e.g. 2.10.0)",
@@ -14447,6 +14567,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_migrations.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading to (e.g. 2.15.2)",
@@ -14489,12 +14610,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser_effective.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version upgraded from",
     )
     parser_effective.add_argument(
-        "--to", dest="to_version", required=True, metavar="VERSION", help="Version upgraded to"
+        "--to",
+        dest="to_version",
+        type=_bare_version,
+        required=True,
+        metavar="VERSION",
+        help="Version upgraded to",
     )
     parser_effective.add_argument(
         "--config",
@@ -14589,6 +14716,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_truth.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading from (e.g. 3.15.0)",
@@ -14596,6 +14724,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_check_truth.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you are upgrading to (e.g. 3.18.0)",
@@ -14630,6 +14759,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_post_upgrade.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you upgraded from (e.g. 3.62.1)",
@@ -14637,6 +14767,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_post_upgrade.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         required=True,
         metavar="VERSION",
         help="Version you upgraded to (e.g. 3.66.0)",
@@ -15335,8 +15466,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Actually remove the worktrees the predicate cleared, and their branches. "
-            "A worktree holding ignored content a removal would lose (scratch notes, "
-            "anything outside branches.cleanup_after_merge.regenerable) is kept"
+            f"{IGNORED_FILES_KEEP_A_WORKTREE}. --whole removes such files with it"
         ),
     )
     parser_worktree_reap.add_argument(
@@ -15855,6 +15985,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: text (default) or json",
     )
     parser_reject_digest.set_defaults(func=cmd_branch_reject_digest)
+    parser_reject_fold = reject_sub.add_parser(
+        "fold",
+        help="Append the removal records waiting in the untracked side-file to the tracked "
+        "ledger, for you to commit",
+    )
+    parser_reject_fold.add_argument(
+        "--into",
+        type=Path,
+        metavar="CHECKOUT",
+        help="The linked worktree whose branch will carry the records (default: the project's "
+        "own checkout)",
+    )
+    parser_reject_fold.set_defaults(func=cmd_branch_reject_fold)
     parser_reject_report = reject_sub.add_parser(
         "report",
         help="The daily-report lines: each remote branch the no-value route retired "
@@ -15949,8 +16092,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--apply",
         action="store_true",
         help=f"With --clean: delete, in batches of {BULK_BATCH_SIZE}, printing a restore line per branch "
-        "and making one remote push per batch, removing a linked worktree "
-        "only when it holds nothing outside branches.cleanup_after_merge.regenerable. An "
+        "and making one remote push per batch, removing a linked worktree with its branch. "
+        f"{IGNORED_FILES_KEEP_A_WORKTREE}. An "
         "interrupted run is resumed by running the same command again",
     )
     parser_branch_sweep.add_argument(
@@ -16127,6 +16270,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_release_notes.add_argument(
         "--from",
         dest="from_version",
+        type=_bare_version,
         metavar="VERSION",
         default=None,
         help="Range start, excluded (version you are upgrading from)",
@@ -16134,6 +16278,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_release_notes.add_argument(
         "--to",
         dest="to_version",
+        type=_bare_version,
         metavar="VERSION",
         default=None,
         help="Range end, included (version you are upgrading to)",

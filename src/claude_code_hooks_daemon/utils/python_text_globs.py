@@ -17,6 +17,7 @@ import tokenize
 from collections.abc import Iterator, Mapping
 from typing import Final
 
+from claude_code_hooks_daemon.utils.note_redirections import is_note
 from claude_code_hooks_daemon.utils.shell_expansion import python_programs
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
@@ -81,11 +82,43 @@ _ACTIVE_METHODS: Final = frozenset(
 )
 _OPEN: Final = "open"
 _READ_MODES: Final = frozenset({"r", "rb", "rt"})
+_WRITE_MODES: Final = frozenset({"a", "at", "w", "wt", "x", "xt"})
+#: Methods that put text into a file ``open`` or ``Path`` has named.
+_WRITING_METHODS: Final = frozenset({"write", "write_text", "writelines"})
+_PATH: Final = "Path"
+#: What makes another path of a path, gives a file another name, or is no file of its own.
+_LEADS_ELSEWHERE: Final = frozenset(
+    {
+        "copy",
+        "copy_into",
+        "hardlink_to",
+        "iterdir",
+        "joinpath",
+        "move",
+        "move_into",
+        "parent",
+        "parents",
+        "relative_to",
+        "rename",
+        "symlink_to",
+        "with_name",
+        "with_stem",
+        "with_suffix",
+    }
+    | {"stderr", "stdout"}
+)
+_TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
+#: A command that is one Python program, behind at most one ``cd``: what is before it and
+#: behind it. Nothing else is there to run what the program writes.
+_ONLY_A_PROGRAM_BEFORE: Final = re.compile(
+    r"""\s*(?:cd [\w./-]+ && )?python[0-9.]*[ ]+(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\1\n)"""
+)
+_ONLY_A_PROGRAM_BEHIND: Final = re.compile(r"""['"]?\s*|\n?\w+\s*""")
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
 
 
-def literal_glob_offsets(command: str) -> Iterator[int]:
+def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterator[int]:
     """The offset in ``command`` of each glob character that only Python reads, as no glob."""
     if _PYTHON not in command or _GLOB_CHARACTERS.isdisjoint(command):
         return
@@ -94,11 +127,31 @@ def literal_glob_offsets(command: str) -> Iterator[int]:
         found = _code_offsets(source)
         if found is None:
             continue
-        if not writes_a_file and _keeps_its_text(source):
+        alone = (
+            whole_command
+            and _ONLY_A_PROGRAM_BEFORE.fullmatch(command, 0, start) is not None
+            and _ONLY_A_PROGRAM_BEHIND.fullmatch(command, end) is not None
+        )
+        if not writes_a_file and _keeps_its_text(source, may_write_notes=alone):
             found = range(len(source))
         for offset in found:
             if source[offset] in _GLOB_CHARACTERS:
                 yield start + offset
+
+
+def literal_group_offsets(command: str) -> Iterator[int]:
+    """The offset in ``command`` of each group opener only Python reads, as no glob (#1107).
+
+    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is.
+    """
+    if _PYTHON not in command or GROUP_OPENING.search(command) is None:
+        return
+    for start, end, writes_a_file in python_programs(command):
+        source = command[start:end]
+        if writes_a_file or _code_offsets(source) is None or not _keeps_its_text(source):
+            continue
+        for opening in GROUP_OPENING.finditer(source):
+            yield start + opening.start()
 
 
 def groups_are_code(source: str) -> bool:
@@ -146,9 +199,14 @@ def _code_offsets(source: str) -> list[int] | range | None:
     return offsets if readable else None
 
 
-def _keeps_its_text(source: str) -> bool:
-    """Whether the program expands, runs and writes none of the text it holds."""
+def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
+    """Whether the program expands, runs and writes none of the text it holds.
+
+    With ``may_write_notes`` it may write to files that are notes by their literal names
+    (GitHub #1107): Markdown holds many a ``*``, and nothing runs it.
+    """
     tree = ast.parse(source)
+    writing = _WRITING_METHODS if may_write_notes and _writes_only_notes(tree) else frozenset()
     modules: dict[str, str] = {}
     #: The names read as the base of an attribute, and ``open`` where it is called to read.
     placed: set[int] = set()
@@ -167,13 +225,17 @@ def _keeps_its_text(source: str) -> bool:
                 return False
     for node in nodes:
         if isinstance(node, ast.Attribute):
-            if node.attr in _ACTIVE_METHODS or node.attr.startswith("_"):
+            if (node.attr in _ACTIVE_METHODS and node.attr not in writing) or node.attr.startswith(
+                "_"
+            ):
                 return False
             if isinstance(node.value, ast.Name) and node.value.id in modules:
                 if not _may_take(modules[node.value.id], node.attr):
                     return False
                 placed.add(id(node.value))
-        elif isinstance(node, ast.Call) and _opens_to_read(node):
+        elif isinstance(node, ast.Call) and (
+            _opens_to_read(node) or (writing and _opens_a_note(node))
+        ):
             placed.add(id(node.func))
         elif isinstance(node, ast.keyword) and node.arg in (None, _FILE_KEYWORD):
             return False
@@ -187,6 +249,67 @@ def _keeps_its_text(source: str) -> bool:
             or node.id.startswith("__")
         )
         for node in nodes
+    )
+
+
+def _writes_only_notes(tree: ast.Module) -> bool:
+    """Whether each file the program can write to is named, and by its name is a note.
+
+    ``open`` is looked at where it is called. A ``Path`` can be written to wherever it goes,
+    so each one must be a note, and the class itself may not be handed on.
+    """
+    made: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _named(node.func) == _PATH:
+            if len(node.args) != 1 or node.keywords or not _is_note_name(node.args[0]):
+                return False
+            made.add(id(node.func))
+        elif _leads_elsewhere(node):
+            return False
+    return all(
+        id(node) in made
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Name, ast.Attribute)) and _named(node) == _PATH
+    ) and not any(
+        isinstance(node, ast.alias) and node.asname is not None for node in ast.walk(tree)
+    )
+
+
+def _leads_elsewhere(node: ast.AST) -> bool:
+    """Whether ``node`` may make another path, rename a file, or write to a stream."""
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, ast.Div)
+    if isinstance(node, ast.Attribute):
+        return node.attr in _LEADS_ELSEWHERE
+    if not isinstance(node, ast.Call):
+        return False
+    # What a call returns may be a class (``type(path)("n.sh")``), and ``replace`` with one
+    # argument is not the method of a string but of a path.
+    return isinstance(node.func, ast.Call) or (
+        _named(node.func) == "replace" and len(node.args) < 2
+    )
+
+
+def _named(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else None
+
+
+def _is_note_name(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and is_note(node.value)
+
+
+def _opens_a_note(call: ast.Call) -> bool:
+    """Whether ``call`` is ``open(name, mode)`` of a note, both written out."""
+    return (
+        isinstance(call.func, ast.Name)
+        and call.func.id == _OPEN
+        and len(call.args) == 2
+        and _is_note_name(call.args[0])
+        and isinstance(call.args[1], ast.Constant)
+        and call.args[1].value in _WRITE_MODES
+        and all(keyword.arg in _TEXT_KEYWORDS for keyword in call.keywords)
     )
 
 

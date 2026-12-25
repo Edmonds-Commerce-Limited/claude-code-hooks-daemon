@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
@@ -23,7 +24,47 @@ _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
 _DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
 #: Commands that run no file, whatever their words are.
-_HARMLESS: Final = frozenset({"cd", "date", "echo", "mkdir", "printf", "true"})
+_HARMLESS: Final = frozenset(
+    {
+        "[",
+        "cat",
+        "cd",
+        "date",
+        "echo",
+        "false",
+        "grep",
+        "head",
+        "ls",
+        "mkdir",
+        "printf",
+        "pwd",
+        "rm",
+        "sleep",
+        "stat",
+        "tail",
+        "test",
+        "touch",
+        "true",
+        "wc",
+    }
+)
+#: Subcommands of the same kind, where they stand right behind the command: an option between
+#: them (``git -c``) may name a program.
+_HARMLESS_BELOW: Final = {
+    "git": frozenset({"add", "commit", "diff", "log", "rm", "show", "status"}),
+    "gh": frozenset({"issue", "pr", "release"}),
+}
+#: ``git -C <folder>`` in front of a subcommand; a quoted folder may hold more words.
+_GIT_FOLDER: Final = re.compile(r"(?<=\Agit)[ \t]+-C[ \t]+[A-Za-z0-9_./~-]+(?=[ \t])")
+#: Whole git commands. ``push`` and ``fetch`` can be given a program by an option, which git
+#: also takes shortened, or by an ``ext::`` address, so only these words may follow them.
+_HARMLESS_WHOLE: Final = re.compile(
+    r"git[ \t]+(?:branch[ \t]+--show-current|(?:push|fetch)(?:[ \t]+(?:"
+    r"-[nquv]|--(?:all|dry-run|prune|quiet|set-upstream|tags|verbose)"
+    r"|(?![^\s]*::)[A-Za-z0-9_./@][A-Za-z0-9_./@:-]*))*)"
+)
+#: A note given to a command as its input, at the end of it.
+_FED_NOTE: Final = re.compile(rf"(?<![<0-9])<[ \t]*(?:{_NOTE}|'{_NOTE}'|\"{_NOTE}\")\s*\Z")
 _SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
 #: Unquoted, each may start a command the split does not see: a pipe or background job, a
 #: group or function, a read file, a comment whose quotes are none.
@@ -31,10 +72,16 @@ _OTHER_SIGN: Final = re.compile(r"[|&(){}<#]")
 _COMPUTED: Final = re.compile(r"[$`]")
 
 
+def is_note(name: str) -> bool:
+    """Whether ``name`` is a plain name of a file people read and nothing runs."""
+    return re.fullmatch(_NOTE, name) is not None and name.rsplit("/", 1)[-1].lower() != _PROGRAM
+
+
 def without_note_redirections(text: str) -> str:
     """``text``, the whole command, offsets kept, with each redirection into a note blanked.
 
-    It comes back as it is unless every command in it is one of :data:`_HARMLESS`.
+    So is a note a teamchat message verb posts (GitHub #740). It comes back as it is unless
+    every command in it is such a verb or runs no file (:func:`_is_harmless`).
     """
     if ">" not in text:
         return text
@@ -46,8 +93,32 @@ def without_note_redirections(text: str) -> str:
         name = target.group(target.lastgroup or "bare").rsplit("/", 1)[-1]
         if name.lower() != _PROGRAM:
             out[operator.start() : target.end()] = " " * (target.end() - operator.start())
-    left = "".join(out)
+    left = _without_posted_notes("".join(out))
     return left if left != text and _runs_no_file(left) else text
+
+
+def _without_posted_notes(text: str) -> str:
+    """``text``, offsets kept, with the note blanked that a message verb takes as its input."""
+    signs = mask_quoted(text, keep_double=False)
+    start = 0
+    for end, following in [
+        *(found.span() for found in _SEPARATOR.finditer(signs)),
+        (len(text),) * 2,
+    ]:
+        fed = _FED_NOTE.search(text[start:end])
+        if fed is not None and is_message_sink_stage(text[start : start + fed.start()]):
+            text = text[: start + fed.start()] + " " * len(fed.group()) + text[end:]
+        start = following
+    return text
+
+
+def _is_harmless(stage: str) -> bool:
+    """Whether the command ``stage`` is known to run no file."""
+    stage = _GIT_FOLDER.sub("", stage.strip(), count=1)
+    first, second, *_ = [*stage.split(maxsplit=2), "", ""]
+    if first in _HARMLESS or second in _HARMLESS_BELOW.get(first, frozenset()):
+        return True
+    return _HARMLESS_WHOLE.fullmatch(stage) is not None
 
 
 def _runs_no_file(text: str) -> bool:
@@ -60,8 +131,8 @@ def _runs_no_file(text: str) -> bool:
         *(found.span() for found in _SEPARATOR.finditer(signs)),
         (len(text),) * 2,
     ]:
-        words = text[start:end].split(maxsplit=1)
-        if words and words[0] not in _HARMLESS:
+        stage = text[start:end]
+        if stage.strip() and not _is_harmless(stage) and not is_message_sink_stage(stage):
             return False
         if _OTHER_SIGN.search(signs, start, end) is not None:
             return False

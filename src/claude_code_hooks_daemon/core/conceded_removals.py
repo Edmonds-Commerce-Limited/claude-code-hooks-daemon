@@ -17,8 +17,9 @@ verdict route, so a worktree whose commits a defender already conceded can be re
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -79,28 +80,63 @@ def conceded_removal(
     ``ledger_paths`` and every ledger in ``committed`` is read; one that is missing holds
     nothing, one that is damaged or unreadable proves nothing from any of them.
     """
-    from claude_code_hooks_daemon.core.branch_reject import (
-        RejectError,
-        effective_removals,
-        read_ledger_entries,
-    )
+    return _covering(repo, commit, branch, _removals(ledger_paths, committed, run_fn), run_fn)
 
-    entries = []
-    try:
-        for path in dict.fromkeys(ledger_paths):
-            entries.extend(read_ledger_entries(path))
-        for source in dict.fromkeys(committed):
-            entries.extend(_committed_entries(source, run_fn))
-    except RejectError as exc:
-        log_and_continue(_LOG, exc, reason="a removal ledger is unreadable, so it proves nothing")
-        return None
-    for line in effective_removals(entries):
+
+def _covering(
+    repo: Path,
+    commit: str,
+    branch: str | None,
+    removals: Iterable[LedgerEntry],
+    run_fn: Callable[..., Any],
+) -> ConcededRemoval | None:
+    """The first of ``removals`` whose judged tip covers ``commit``, or None."""
+    for line in removals:
         if branch is not None and line.branch != branch:
             continue
         covered = run_fn(repo, "merge-base", "--is-ancestor", commit, line.tip)
         if covered.returncode == _IS_ANCESTOR:
             return ConcededRemoval(branch=line.branch, tip=line.tip)
     return None
+
+
+def _removals(
+    ledger_paths: Sequence[Path],
+    committed: Sequence[CommittedLedger],
+    run_fn: Callable[..., Any],
+) -> list[LedgerEntry]:
+    """Every removal the ledgers record as done; none when one of them is unreadable."""
+    from claude_code_hooks_daemon.core.branch_reject import (
+        RejectError,
+        effective_removals,
+        read_ledger_entries,
+    )
+
+    entries: list[LedgerEntry] = []
+    readable = False
+    try:
+        for path in dict.fromkeys(ledger_paths):
+            entries.extend(read_ledger_entries(path))
+        for source in dict.fromkeys(committed):
+            entries.extend(_committed_entries(source, run_fn))
+        readable = True
+    except RejectError as exc:
+        log_and_continue(_LOG, exc, reason="a removal ledger is unreadable, so it proves nothing")
+    return list(effective_removals(entries)) if readable else []
+
+
+def _held_here(
+    repo: Path, removals: Sequence[LedgerEntry], run_fn: Callable[..., Any]
+) -> list[LedgerEntry]:
+    """The ``removals`` whose judged tip ``repo`` holds; all of them when git cannot say."""
+    if not removals:
+        return []
+    tips = "".join(f"{line.tip}\n" for line in removals)
+    listed = run_fn(repo, "rev-list", "--no-walk", "--ignore-missing", "--stdin", stdin_text=tips)
+    if listed.returncode != 0:
+        return list(removals)
+    held = set(listed.stdout.split())
+    return [line for line in removals if line.tip in held]
 
 
 def _committed_entries(source: CommittedLedger, run_fn: Callable[..., Any]) -> list[LedgerEntry]:
@@ -154,9 +190,20 @@ def project_ledgers(repo: Path, config: BranchesConfig) -> ProjectLedgers:
 
 
 def conceded_removal_fn(
-    repo: Path, config: BranchesConfig, *, run_fn: Callable[..., Any] = run_git
+    repo: Path,
+    config: BranchesConfig,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    one_run: bool = False,
 ) -> ConcededFn:
-    """A :data:`ConcededFn` reading ``repo``'s ledgers at the moment it is asked."""
+    """A :data:`ConcededFn` reading ``repo``'s ledgers at the moment it is asked.
+
+    With ``one_run`` they are read at the first question only, and a removal whose judged
+    tip this clone lacks is dropped there: a run that asks about many commits then pays no
+    git call for it (GitHub #946).
+    """
+    if one_run:
+        return _one_run_fn(repo, config, run_fn)
 
     def prove(commit: str, branch: str | None) -> ConcededRemoval | None:
         ledgers = project_ledgers(repo, config)
@@ -168,5 +215,20 @@ def conceded_removal_fn(
             committed=ledgers.committed,
             run_fn=run_fn,
         )
+
+    return prove
+
+
+def _one_run_fn(repo: Path, config: BranchesConfig, run_fn: Callable[..., Any]) -> ConcededFn:
+    """:func:`conceded_removal_fn` for one run over many commits."""
+
+    @cache
+    def removals() -> tuple[LedgerEntry, ...]:
+        ledgers = project_ledgers(repo, config)
+        return tuple(_held_here(repo, _removals(ledgers.files, ledgers.committed, run_fn), run_fn))
+
+    @cache
+    def prove(commit: str, branch: str | None) -> ConcededRemoval | None:
+        return _covering(repo, commit, branch, removals(), run_fn)
 
     return prove

@@ -156,6 +156,21 @@ class TestSingleVerbCalls:
         )
         assert len(found) == 1
 
+    @pytest.mark.parametrize(
+        ("words", "count"),
+        [
+            ('"cat-file", "commit", "HEAD"', 0),
+            ('"-C", other, "commit", "x"', 1),
+            ('"-c", "a.b=c", "commit", "x"', 1),
+        ],
+    )
+    def test_only_the_subcommand_is_the_verb(self, tmp_path: Path, words: str, count: int) -> None:
+        code = f"""
+            def read(cwd, other):
+                run_git(cwd, {words})
+            """
+        assert len(_scan(tmp_path, code)) == count
+
     def test_a_scaled_verb_call_passes_and_its_neighbours_are_not_judged(
         self, tmp_path: Path
     ) -> None:

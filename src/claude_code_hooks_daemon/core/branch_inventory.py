@@ -1539,6 +1539,12 @@ def _classify(
     )
     if unmeasurable is not None:
         row, verdict = unmeasurable
+        if verdict.reason == BUDGET_REASON:
+            # A park is a fact of its own: how far the time went does not decide on it (#824).
+            candidate = next(r for r, v in judged if v.state not in _DONE_RANK)
+            held = _parked_facts(run, context, name, candidate, local)
+            if held is not None:
+                return BranchRecord(state=BranchState.PARKED, **fixed, **held, **unmeasured)
         return BranchRecord(
             state=BranchState.UNCLASSIFIED,
             reason=verdict.reason,
@@ -1570,32 +1576,11 @@ def _classify(
         return BranchRecord(
             state=BranchState.BLOCKED, blocked_on=waiting_on, **fixed, **facts, **own
         )
-    expired = _park_clock_expired(run, name, row, context.moment)
-    # Past the total parked time, or held by a completion record, the work is open:
-    # the parked pool is a short pause, and kept work is forced to an end (D7, D9).
-    unparked = expired or run.kept(name, context.default, context.moment)
-    if unparked:
-        facts = {**facts, "parked_reason": None}
-    if (
-        not unparked
-        and row.parked_reason is None
-        and isinstance(local, _RefRow)
-        and local.sha == row.sha
-    ):
-        # A park with no trailer commit lives only in the record; its age is the record's.
-        standing = run.park_records().get(name)
-        if standing is not None and park_covers_tip(
-            standing,
-            row.sha,
-            max_age_days=run.config.effective_pool_max_age(Pool.PARKED),
-            is_ancestor=run.is_ancestor,
-        ):
-            facts["parked_reason"] = standing.reason
-            facts["age_days"] = (context.moment - standing.parked_at) / _SECONDS_PER_DAY
-            return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
-    if row.parked_reason is not None and not unparked:
-        return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
-    own = {**own, "expired_park": expired}
+    parked = _parked_facts(run, context, name, row, local)
+    if parked is not None:
+        return BranchRecord(state=BranchState.PARKED, **fixed, **parked, **own)
+    facts = {**facts, "parked_reason": None}
+    own = {**own, "expired_park": _park_clock_expired(run, name, row, context.moment)}
     stage = _stage(facts["age_days"], run.config)
     if stage is None:
         return BranchRecord(state=BranchState.LIVE, **fixed, **facts, **own)
@@ -1609,6 +1594,39 @@ def _classify(
         **facts,
         **own,
     )
+
+
+def _parked_facts(
+    run: _Pass, context: _Context, name: str, row: _RefRow, local: _RefRow | _BadRow | None
+) -> dict[str, Any] | None:
+    """The row facts of ``name`` as a parked branch; None when no park stands.
+
+    Past the total parked time, or held by a completion record, the work is open:
+    the parked pool is a short pause, and kept work is forced to an end (D7, D9).
+    """
+    if _park_clock_expired(run, name, row, context.moment) or run.kept(
+        name, context.default, context.moment
+    ):
+        return None
+    facts = _row_facts(row, context.moment)
+    if row.parked_reason is not None:
+        return facts
+    if not isinstance(local, _RefRow) or local.sha != row.sha:
+        return None
+    # A park with no trailer commit lives only in the record; its age is the record's.
+    standing = run.park_records().get(name)
+    if standing is None or not park_covers_tip(
+        standing,
+        row.sha,
+        max_age_days=run.config.effective_pool_max_age(Pool.PARKED),
+        is_ancestor=run.is_ancestor,
+    ):
+        return None
+    return {
+        **facts,
+        "parked_reason": standing.reason,
+        "age_days": (context.moment - standing.parked_at) / _SECONDS_PER_DAY,
+    }
 
 
 def _park_clock_expired(run: _Pass, name: str, row: _RefRow, moment: float) -> bool:

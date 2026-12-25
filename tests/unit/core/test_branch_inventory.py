@@ -554,9 +554,11 @@ class TestLinks:
 class TestBudgetAndCache:
     def test_zero_budget_leaves_unmerged_branches_unclassified(self, repo: Path) -> None:
         records = build_inventory(repo, _with("sweep", budget_ms=0), now=NOW).records
-        for name in ("cherry", "live", "dormant-nowhere", "parked", "twin-a"):
+        for name in ("cherry", "live", "dormant-nowhere", "twin-a"):
             assert records[name].state == BranchState.UNCLASSIFIED, name
             assert records[name].ahead is None
+        # A park is read from the tip itself, so a spent budget cannot touch it.
+        assert records["parked"].state == BranchState.PARKED
         # merged-default sits behind main's tip, where a branch counts as merged, not as
         # just created, so no reflog is read and the spent budget cannot touch it.
         assert records["merged-default"].state == BranchState.MERGED_DEFAULT

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,6 +22,7 @@ from claude_code_hooks_daemon.core.conceded_removals import (
     conceded_removal,
     conceded_removal_fn,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
 
@@ -236,3 +238,63 @@ class TestTheProjectLedger:
 
         assert prove(b, None) is None
         assert prove(a, None) == ConcededRemoval(branch="feat", tip=a)
+
+
+class TestOneRun:
+    """GitHub #946: a run over many commits reads the ledgers once."""
+
+    @staticmethod
+    def _counted(calls: list[str]) -> Any:
+        def run(cwd: Path, *argv: str, **options: Any) -> Any:
+            calls.append(argv[0])
+            return run_git(cwd, *argv, **options)
+
+        return run
+
+    def test_a_tip_this_clone_lacks_costs_no_comparison(
+        self, chain: tuple[Path, str, str, str]
+    ) -> None:
+        repo, a, b, c = chain
+        config = BranchesConfig()
+        absent = [_line(f"gone-{n}", f"{n:x}" * 40) for n in range(1, 9)]
+        _write_ledger(repo / config.reject.ledger_path, *absent, _line("feat", b))
+        calls: list[str] = []
+        prove = conceded_removal_fn(repo, config, run_fn=self._counted(calls), one_run=True)
+
+        covered = ConcededRemoval(branch="feat", tip=b)
+        assert [prove(sha, None) for sha in (a, b, c, a)] == [covered, covered, None, covered]
+        assert calls.count("merge-base") == 3
+        assert calls.count("rev-list") == 1
+
+    def test_the_ledger_is_read_once(self, chain: tuple[Path, str, str, str]) -> None:
+        repo, a, b, _c = chain
+        config = BranchesConfig()
+        ledger = repo / config.reject.ledger_path
+        _write_ledger(ledger, _line("feat", b))
+        prove = conceded_removal_fn(repo, config, one_run=True)
+        assert prove(b, "feat") is not None
+        ledger.unlink()
+        assert prove(a, "feat") is not None
+        assert prove(a, "other") is None
+
+    def test_no_answer_on_the_tips_compares_them_all(
+        self, chain: tuple[Path, str, str, str]
+    ) -> None:
+        repo, a, b, _c = chain
+        config = BranchesConfig()
+        _write_ledger(repo / config.reject.ledger_path, _line("feat", b))
+
+        def run(cwd: Path, *argv: str, **options: Any) -> Any:
+            broken = argv[0] == "rev-list"
+            return run_git(cwd, *argv, *(["--no-such-option"] if broken else []), **options)
+
+        prove = conceded_removal_fn(repo, config, run_fn=run, one_run=True)
+        assert prove(a, None) == ConcededRemoval(branch="feat", tip=b)
+
+    def test_a_damaged_ledger_proves_nothing(self, chain: tuple[Path, str, str, str]) -> None:
+        repo, _a, b, _c = chain
+        config = BranchesConfig()
+        ledger = repo / config.reject.ledger_path
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("not json\n", encoding="utf-8")
+        assert conceded_removal_fn(repo, config, one_run=True)(b, None) is None

@@ -17,6 +17,12 @@ if [ -z "${OUTPUT_SH_LOADED+x}" ]; then
     source "$INSTALL_LIB_DIR/output.sh"
 fi
 
+# Ensure replace_file.sh is loaded
+if ! declare -F replace_file_with > /dev/null; then
+    # shellcheck source=replace_file.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/replace_file.sh"
+fi
+
 # Canonical hook entrypoint basenames the installer deploys to .claude/hooks/.
 # Single source of truth for which files the installer OWNS and may mark
 # executable. Permission functions must restrict themselves to these names so
@@ -202,7 +208,10 @@ deploy_hook_scripts() {
         # _strip_relay_guard_block's own docstring for why this must happen
         # here, unconditionally, ahead of the (venv-gated) Python
         # regeneration step that runs later in deploy_all_hooks.
-        _strip_relay_guard_block "$source" > "$target"
+        if ! replace_file_with "$target" _strip_relay_guard_block "$source"; then
+            print_error "Could not deploy hook script: $target"
+            return 1
+        fi
         print_verbose "Copied: $hook_file"
 
         deployed_count=$((deployed_count + 1))
@@ -260,7 +269,10 @@ deploy_init_script() {
     print_verbose "Deploying init.sh..."
 
     # Normal mode: copy file (never symlink)
-    cp "$source_init" "$target_init"
+    if ! replace_file_with "$target_init" cat "$source_init"; then
+        print_error "Could not deploy init.sh: $target_init"
+        return 1
+    fi
     print_verbose "Copied init.sh"
 
     return 0
@@ -308,7 +320,10 @@ deploy_provision_script() {
     fi
 
     print_verbose "Deploying provision.sh..."
-    cp "$source_provision" "$target_provision"
+    if ! replace_file_with "$target_provision" cat "$source_provision"; then
+        print_error "Could not deploy provision.sh: $target_provision"
+        return 1
+    fi
     chmod +x "$target_provision"
     print_verbose "Copied provision.sh"
 
@@ -361,14 +376,14 @@ set_hook_permissions() {
     # Issue #29: do NOT silence chmod failures. A silently-failing chmod
     # leaves wrappers non-executable, which the daemon cannot detect and
     # the user only notices when hooks silently stop firing.
-    for hook_file in $hook_files; do
+    while IFS= read -r hook_file; do
         if chmod "$_DEPLOYED_EXECUTABLE_MODE" "$hook_file"; then
             chmod_count=$((chmod_count + 1))
         else
             chmod_failed=$((chmod_failed + 1))
             failed_files="$failed_files $hook_file"
         fi
-    done
+    done <<< "$hook_files"
 
     if [ "$chmod_failed" -gt 0 ]; then
         print_error "Failed to set executable on $chmod_failed hook script(s):$failed_files"
@@ -473,7 +488,7 @@ git_force_executable() {
         local hook_files
         hook_files=$(list_deployed_hook_paths "$hooks_dir")
 
-        for hook_file in $hook_files; do
+        while IFS= read -r hook_file; do
             local rel_path
             # stderr suppressed: file may not be tracked by git (expected case)
             rel_path=$(git -C "$project_root" ls-files --full-name "$hook_file" 2>/dev/null) || rel_path=""
@@ -485,7 +500,7 @@ git_force_executable() {
                     print_verbose "Could not force executable on $rel_path (file may not be staged)"
                 fi
             fi
-        done
+        done <<< "$hook_files"
     fi
 
     # Force executable on init.sh (if tracked by git)

@@ -5,6 +5,7 @@ from typing import cast
 
 import pytest
 
+import claude_code_hooks_daemon
 from claude_code_hooks_daemon.docs_qa.checks import all_checks, scratch_reference
 from claude_code_hooks_daemon.docs_qa.checks.scratch_reference import (
     CHECK_ID,
@@ -48,6 +49,18 @@ class _Head:
 
     def head_file_text(self, path: str) -> str | None:
         return self._head.get(path)
+
+
+def test_no_document_the_daemon_ships_names_a_concrete_entry() -> None:
+    """A client cannot fix a finding in a file the daemon deploys (GitHub #1104)."""
+    shipped = sorted(Path(claude_code_hooks_daemon.__file__).parent.rglob("*.md"))
+    assert any("skills" in path.parts for path in shipped)
+    named = {
+        path.name: found
+        for path in shipped
+        if (found := concrete_references(path.read_text(encoding="utf-8")))
+    }
+    assert named == {}
 
 
 def test_registered_for_edit_staged_and_sweep() -> None:

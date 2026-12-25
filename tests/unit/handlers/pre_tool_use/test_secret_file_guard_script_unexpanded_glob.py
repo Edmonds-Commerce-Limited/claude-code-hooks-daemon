@@ -174,6 +174,17 @@ class TestAGlobASecondShellReadsIsJudged:
         assert "?" not in sfm.unexpanded_globs_masked(command + " x\\?")
 
 
+class TestAnEscapedQuoteInAStringWithEscapes:
+    """It does not close ``$'...'``, so what follows is read as it stands (GitHub #842)."""
+
+    def test_quoted_option_text_after_it_is_masked(self) -> None:
+        assert "?" not in sfm.unexpanded_globs_masked("a $'b\\'c' --format='%G?'")
+
+    def test_a_glob_between_two_strings_is_kept(self) -> None:
+        command = "a $'b\\'c'; d=x*; e='f'"
+        assert sfm.unexpanded_globs_masked(command) == command
+
+
 class TestOnlyTextNoShellRunsIsMasked:
     """A quoted glob is literal only in glued option text; a body some shell runs is not."""
 

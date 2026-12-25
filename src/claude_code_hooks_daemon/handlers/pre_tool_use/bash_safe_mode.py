@@ -446,7 +446,7 @@ class BashSafeModeHandler(PreToolUseHandlerBase):
         return [
             AcceptanceTest(
                 title="Bash safe mode - sequenced statements without a prelude",
-                command="git status --short\ngit tag --list",
+                command="git status --short\ngit add --dry-run README.md",
                 dispatch_as_bash=True,
                 description=(
                     "Two newline-sequenced read-only statements with no `set` "
@@ -459,20 +459,20 @@ class BashSafeModeHandler(PreToolUseHandlerBase):
                         "names the missing flags."
                     )
                     + " The second statement is shaped like a mutator "
-                    "(`git tag`) so this fixture still fires when "
-                    "`only_with_mutator` is enabled -- `--list` keeps it "
+                    "(`git add`) so this fixture still fires when "
+                    "`only_with_mutator` is enabled -- `--dry-run` keeps it "
                     "read-only."
                 ),
                 expected_decision=Decision.DENY if blocking else Decision.ALLOW,
                 expected_message_patterns=[r"errexit", r"pipefail"],
-                safety_notes="Both statements are read-only; --list tags nothing.",
+                safety_notes="Both statements are read-only; --dry-run adds nothing.",
                 test_type=TestType.BLOCKING if blocking else TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
             ),
             AcceptanceTest(
                 title="Bash safe mode - a pure && chain is exempt",
-                command="git status --short && git tag --list",
+                command="git status --short && git add --dry-run README.md",
                 dispatch_as_bash=True,
                 description=(
                     "A pure `&&` chain is one statement, so explicit gating "
@@ -480,7 +480,7 @@ class BashSafeModeHandler(PreToolUseHandlerBase):
                 ),
                 expected_decision=Decision.ALLOW,
                 expected_message_patterns=[],
-                safety_notes="Both commands are read-only; --list tags nothing.",
+                safety_notes="Both commands are read-only; --dry-run adds nothing.",
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
@@ -503,7 +503,7 @@ class BashSafeModeHandler(PreToolUseHandlerBase):
             ),
             AcceptanceTest(
                 title="Bash safe mode - a declared prelude is silent",
-                command="set -euo pipefail\ngit status --short\ngit tag --list",
+                command="set -euo pipefail\ngit status --short\ngit add --dry-run README.md",
                 dispatch_as_bash=True,
                 description=(
                     "The prelude satisfies the default require list. Same "
@@ -513,7 +513,7 @@ class BashSafeModeHandler(PreToolUseHandlerBase):
                 ),
                 expected_decision=Decision.ALLOW,
                 expected_message_patterns=[],
-                safety_notes="Both statements are read-only; --list tags nothing.",
+                safety_notes="Both statements are read-only; --dry-run adds nothing.",
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,

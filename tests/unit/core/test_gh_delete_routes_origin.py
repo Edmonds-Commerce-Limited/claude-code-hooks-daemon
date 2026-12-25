@@ -131,7 +131,7 @@ def test_a_canonical_shape_is_read_as_a_route(command: str, kind: str, repositor
         "gh pr close 5 --delete-branch --repo=Acme/Widgets",
         "gh pr close 5 --delete-branch -R {owner}/{repo}",
         "gh pr close 5 --delete-branch --repo=$R",
-        "gh pr close 5 --delete-branch=false -R github.com/Acme/Widgets",
+        "gh pr close 5 --delete-branch=$D -R github.com/Acme/Widgets",
         "gh pr close 5 --delete-branch --delete-branch=true -R github.com/Acme/Widgets",
         # a URL selector, a host option
         "gh pr close https://github.com/Acme/Widgets/pull/5 --delete-branch -R github.com/Acme/Widgets",

@@ -1,4 +1,4 @@
-"""Where the program of an ``awk`` command stands: behind its name and its ``-F`` options."""
+"""Where the program of an ``awk`` command stands: behind its name and its ``-F`` and ``-v`` options."""
 
 import time
 
@@ -22,6 +22,9 @@ from tests.load_scaling import scaled_cpu_seconds
         "awk -F: -F'x' ",
         "awk -F awk ",
         "awk 'p' f; awk -F, ",
+        "awk -v a=b ",
+        "awk -F: -v a=b ",
+        "awk -F'a'b ",
     ],
 )
 def test_a_program_stands_next(text: str) -> None:
@@ -36,12 +39,9 @@ def test_a_program_stands_next(text: str) -> None:
         "awk -F:",
         "awk -F ",
         "awk -F'x ",
-        "awk -v a=b ",
-        "awk -F: -v a=b ",
         "awk 'p' ",
         "hawk ",
         "awkward ",
-        "awk -F'a'b ",
     ],
 )
 def test_no_program_stands_next(text: str) -> None:
@@ -49,7 +49,7 @@ def test_no_program_stands_next(text: str) -> None:
 
 
 @pytest.mark.perf_sweep
-@pytest.mark.parametrize("repeated", ["\t-F!", " -F awk", " awk", " -F''"])
+@pytest.mark.parametrize("repeated", ["\t-F!", " -F awk", " awk", " -F''", " -v a=b"])
 def test_a_long_line_is_read_in_linear_time(repeated: str) -> None:
     started = time.monotonic()
     _ends_before_an_awk_program("awk" + repeated * 20000 + "'")

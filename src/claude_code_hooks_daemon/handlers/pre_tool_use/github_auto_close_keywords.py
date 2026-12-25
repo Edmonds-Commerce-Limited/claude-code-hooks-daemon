@@ -54,7 +54,11 @@ from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.command_evasion import GIT_INVOCATION
 from claude_code_hooks_daemon.utils.command_position import segment_spans
 from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
-from claude_code_hooks_daemon.utils.message_files import message_file_writers, read_message_files
+from claude_code_hooks_daemon.utils.message_files import (
+    message_file_writers,
+    message_places,
+    read_message_files,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -318,19 +322,15 @@ class GithubAutoCloseKeywordsHandler(PreToolUseHandlerBase):
                 segments.append(text[start + token.start("token") : end])
         return segments
 
-    def _message_file_texts(self, segment: str, hook_input: dict[str, Any]) -> list[str]:
-        """Content of every readable message file named in ``segment``.
+    def _message_file_texts(self, segment: str, folders: list[str | None]) -> list[str]:
+        """Content of every readable message file named in ``segment``, run in ``folders``.
 
         The reading lives in `utils.message_files` because `sensitive_content`
         had its own copy of it, wired into one of that handler's two branches —
         so a term in a git message file went unscanned there while the same
         term inline was denied (Plan 00412, D-PUB-2).
         """
-        cwd = hook_input.get(HookInputField.CWD)
-        return [
-            found.text
-            for found in read_message_files(segment, cwd if isinstance(cwd, str) else None)
-        ]
+        return [found.text for folder in folders for found in read_message_files(segment, folder)]
 
     def _compute_match(self, hook_input: dict[str, Any]) -> str | None:
         """First matched keyword+reference span across all message routes."""
@@ -338,18 +338,20 @@ class GithubAutoCloseKeywordsHandler(PreToolUseHandlerBase):
         if not command:
             return None
         segments = self._message_segments(command)
+        cwd = hook_input.get(HookInputField.CWD)
+        start = cwd if isinstance(cwd, str) else None
+        folders = message_places(command, start)
         for segment in segments:
             direct = _AUTO_CLOSE_PATTERN.search(segment)
             if direct:
                 return direct.group(0)
-            for text in self._message_file_texts(segment, hook_input):
+            for text in self._message_file_texts(segment, folders):
                 file_match = _AUTO_CLOSE_PATTERN.search(text)
                 if file_match:
                     return file_match.group(0)
         # A message file the same command creates is not on disk yet, so its
         # text is only visible in the segment that writes it.
-        cwd = hook_input.get(HookInputField.CWD)
-        for text in message_file_writers(command, segments, cwd if isinstance(cwd, str) else None):
+        for text in message_file_writers(command, segments, start):
             written = _AUTO_CLOSE_PATTERN.search(text)
             if written:
                 return written.group(0)

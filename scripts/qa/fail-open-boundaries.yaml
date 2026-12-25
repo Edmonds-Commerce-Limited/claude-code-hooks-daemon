@@ -441,17 +441,6 @@ boundaries:
 
   # ------------------------------------------------------------------ init.sh
   - surface: init.sh
-    scope: is_hooks_daemon_repo
-    construct: "2>/dev/null"
-    ordinal: 0
-    verdict: not-fail-open
-    reason: >-
-      `git remote get-url origin` failing IS the answer -- a repo with no
-      origin is a normal state, and `|| echo ""` supplies the value the caller
-      branches on. Suppressing git's complaint discards nothing the script
-      does not already know.
-
-  - surface: init.sh
     scope: _exec_bit_selfheal
     construct: "2>/dev/null"
     ordinal: 0
@@ -492,15 +481,6 @@ boundaries:
     scope: is_daemon_running
     construct: "2>/dev/null"
     ordinal: 0
-    verdict: not-fail-open
-    reason: >-
-      Reading a pidfile that legitimately may not exist; `|| echo ""` supplies
-      the value and the caller branches on it.
-
-  - surface: init.sh
-    scope: is_daemon_running
-    construct: "2>/dev/null"
-    ordinal: 1
     verdict: not-fail-open
     reason: >-
       `kill -0` is a liveness probe: its failure is the answer the function

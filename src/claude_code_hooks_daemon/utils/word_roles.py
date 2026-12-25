@@ -45,7 +45,6 @@ from typing import Final
 from claude_code_hooks_daemon.utils.command_position import (
     SHELL_NAMES,
     is_plain_data_word,
-    is_shell_command_option,
     runs_written_script,
     segment_spans,
 )
@@ -58,6 +57,7 @@ from claude_code_hooks_daemon.utils.message_sink import (
     RECEIVER_WRAPPERS,
     is_message_sink_stage,
 )
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     is_inert_pipeline_stage,
     peel_command_wrappers,
@@ -755,33 +755,29 @@ def _shell_roles(
 ) -> list[RoledWord] | None:
     """A shell's `-c` body is EXECUTED; a single-quoted literal body is read
     again one level down, its MESSAGE words kept only if ``message_ok``."""
-    for offset, arg in enumerate(args[:-1]):
-        value = arg.value
-        if value is None or not value.startswith("-"):
-            break
-        if not is_shell_command_option(value):
-            continue
-        body = args[offset + 1]
-        roles[indexes[offset + 1]] = (WordRole.EXECUTED, _WHY_SHELL_BODY)
-        raw = body.raw
-        if not (len(raw) >= 2 and raw[0] == raw[-1] == "'" and "'" not in raw[1:-1]):
-            return []
-        inner = _classify(raw[1:-1], context.depth + 1)
-        if not inner.complete:
-            return None
-        shift = body.start + 1
-        return [
-            RoledWord(
-                word.start + shift,
-                word.end + shift,
-                word.raw,
-                word.value,
-                word.role if message_ok or word.role is not WordRole.MESSAGE else WordRole.UNKNOWN,
-                word.why if message_ok or word.role is not WordRole.MESSAGE else _NO_REASON,
-            )
-            for word in inner.words
-        ]
-    return []
+    code = shell_code_position([arg.value for arg in args])
+    if code is None:
+        return []
+    body = args[code]
+    roles[indexes[code]] = (WordRole.EXECUTED, _WHY_SHELL_BODY)
+    raw = body.raw
+    if not (len(raw) >= 2 and raw[0] == raw[-1] == "'" and "'" not in raw[1:-1]):
+        return []
+    inner = _classify(raw[1:-1], context.depth + 1)
+    if not inner.complete:
+        return None
+    shift = body.start + 1
+    return [
+        RoledWord(
+            word.start + shift,
+            word.end + shift,
+            word.raw,
+            word.value,
+            word.role if message_ok or word.role is not WordRole.MESSAGE else WordRole.UNKNOWN,
+            word.why if message_ok or word.role is not WordRole.MESSAGE else _NO_REASON,
+        )
+        for word in inner.words
+    ]
 
 
 def _incomplete(command: str) -> CommandRoles:

@@ -99,10 +99,10 @@ PYTHON_EOF
 
     # Run validation
     local validation_output
-    local validation_exit_code
+    local validation_exit_code=0
 
-    validation_output=$("$venv_python" -c "$validation_script" 2>&1)
-    validation_exit_code=$?
+    # Tested, so that a caller's `set -e` does not end the script before the reason is printed.
+    validation_output=$("$venv_python" -c "$validation_script" 2>&1) || validation_exit_code=$?
 
     if [ $validation_exit_code -eq 0 ]; then
         echo "$validation_output"
@@ -204,10 +204,10 @@ PYTHON_EOF
 
     # Run validation
     local validation_output
-    local validation_exit_code
+    local validation_exit_code=0
 
-    validation_output=$("$venv_python" -c "$validation_script" 2>&1)
-    validation_exit_code=$?
+    # Tested, so that a caller's `set -e` does not end the script before the reason is printed.
+    validation_output=$("$venv_python" -c "$validation_script" 2>&1) || validation_exit_code=$?
 
     if [ $validation_exit_code -eq 0 ]; then
         echo "$validation_output"

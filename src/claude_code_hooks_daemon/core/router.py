@@ -12,6 +12,7 @@ from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.session_start_tiers import prefix_context_with_tier
 from claude_code_hooks_daemon.utils.secret_redaction import redact_structure_active
+from claude_code_hooks_daemon.utils.stamped_fields import as_sent
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.handler import Handler
@@ -205,7 +206,7 @@ class EventRouter:
         if event_type == EventType.PRE_TOOL_USE:
             import json
 
-            payload = redact_structure_active(hook_input)
+            payload = redact_structure_active(as_sent(hook_input))
             logger.debug(
                 "PRE_TOOL_USE hook_input:\n%s",
                 json.dumps(payload, indent=2, default=str),

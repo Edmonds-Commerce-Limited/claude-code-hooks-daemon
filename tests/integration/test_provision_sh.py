@@ -392,6 +392,41 @@ class TestRefusals:
         assert "repair" in out
         assert snapshot(fresh.clone) == before
 
+    @staticmethod
+    def _without_wrapper_and_venv(fresh: Provisioning) -> None:
+        """Make the clone one from before ``bin/``: no wrapper to repair it with, and no venv."""
+        assert fresh.provision().returncode == 0
+        for venv in (fresh.clone / "untracked").glob("venv-*"):
+            shutil.rmtree(venv)
+        _git(fresh.clone, "rm", "-q", "bin/hooks-daemon")
+        _git(fresh.clone, "commit", "-q", "-m", "a release that predates the wrapper")
+
+    def test_a_clone_too_old_to_have_the_repair_command_is_synced(
+        self, fresh: Provisioning
+    ) -> None:
+        self._without_wrapper_and_venv(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision()
+
+        assert result.returncode == 0, _out(result)
+        assert fresh.clone_version() == MAIN_VERSION
+        assert fresh.box.resolves()
+        assert "bin/hooks-daemon repair" not in _out(result)
+
+    def test_a_clone_without_the_repair_command_is_never_told_to_run_it(
+        self, fresh: Provisioning
+    ) -> None:
+        self._without_wrapper_and_venv(fresh)
+        before = snapshot(fresh.clone)
+
+        result = fresh.provision()
+
+        assert result.returncode != 0
+        assert "bin/hooks-daemon repair" not in _out(result)
+        assert f"Move {fresh.clone} aside" in _out(result)
+        assert snapshot(fresh.clone) == before
+
     def test_a_tag_that_does_not_exist_fails_with_the_tag_named_and_leaves_no_clone(
         self, tmp_path: Path
     ) -> None:
@@ -733,6 +768,19 @@ class TestTheTargetsPreDeployGate:
         assert fresh.starts() == starts
         assert len(fresh.box.uv_calls()) == uv_calls
 
+    def test_the_documents_it_asks_to_read_are_still_there(self, fresh: Provisioning) -> None:
+        """It named files in the stage and removed the stage before it ended (GitHub #827)."""
+        _provisioned_at(fresh, CLONE_VERSION)
+        fresh.expect(GATED_VERSION)
+
+        out = _out(fresh.provision())
+
+        named = re.findall(rf"/\S*/{re.escape(GUIDE_NAME)}\S*", out)
+        assert named, out
+        assert all(Path(name).is_file() for name in named), named
+        stage = fresh.clone / "untracked" / STAGE_DIR_NAME
+        assert f"stay in {stage}" in out
+
     def test_the_digest_flag_lets_the_sync_proceed(self, fresh: Provisioning) -> None:
         _provisioned_at(fresh, CLONE_VERSION)
         fresh.expect(GATED_VERSION)
@@ -745,6 +793,7 @@ class TestTheTargetsPreDeployGate:
         assert result.returncode == 0, _out(result)
         assert fresh.clone_version() == GATED_VERSION
         assert fresh.starts() == 2
+        assert _no_switch_left(fresh), "the stage kept for the reading is gone"
 
     def test_a_wrong_digest_does_not_proceed(self, fresh: Provisioning) -> None:
         _provisioned_at(fresh, CLONE_VERSION)

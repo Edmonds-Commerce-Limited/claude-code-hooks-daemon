@@ -310,7 +310,7 @@ class TestThisProjectHasNotFallenIntoTheTrap:
         # which omits pseudo_events_config, so it silently deleted both nitpick
         # handlers' guidance on every QA run. The chain is what this test wants;
         # the file write is not.
-        with _mock_git_subprocess(), patch.object(ClaudeMdInjector, "inject", lambda _self: None):
+        with _mock_git_subprocess(), patch.object(ClaudeMdInjector, "inject"):
             controller.initialise(
                 handler_config=config.handlers.model_dump(),
                 workspace_root=workspace,

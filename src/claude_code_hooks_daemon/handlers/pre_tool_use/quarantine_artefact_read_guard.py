@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import re
 from typing import Any, Final, NamedTuple
 
@@ -191,10 +192,27 @@ _OUTPUT_REDIRECT: Final[str] = ">"
 #: Why a Bash reach is denied: the file is named, whatever the verb.
 _NAMED_CAUSE: Final[str] = (
     "Cause: a quarantined file is named in this command, or lies in a folder the command "
-    "searches or hands to a script (or an interactive `git add` could show one). The guard judges a command by the file it names, not by its verb; the file "
+    "searches (or an interactive `git add` could show one). The guard judges a command by the file it names, not by its verb; the file "
     "is quarantined, so its content is never read into this context. Its summary is the "
     "paired `*-opus-security-SUMMARY*` artefact."
 )
+
+
+def _may_name_a_holder(word: str, index: ProtectedFileIndex) -> bool:
+    """Could the relative ``word``, read from some directory, name a folder above an artefact?
+
+    After a move nobody can place, warning on every relative word would warn on each
+    ``cd "$D" && python3 manage.py migrate`` (GitHub #990). ``.`` and ``..`` name any folder.
+    """
+    if posixpath.isabs(word):
+        return False
+    named = [part for part in posixpath.normpath(word).split("/") if part not in (".", "..")]
+    size = len(named)
+    for entry in index.files:
+        above = f"{index.project_root}/{entry.relpath}".split("/")[:-1]
+        if any(above[at : at + size] == named for at in range(len(above) - size + 1)):
+            return True
+    return False
 
 
 class _UnplacedOperandsError(Exception):
@@ -213,8 +231,8 @@ class _UnplacedOperandsError(Exception):
         )
 
 
-class _OptionFolderError(Exception):
-    """A run is given, as an option's value, a folder that holds an artefact (GitHub #1082).
+class _HandedFolderError(Exception):
+    """A run is handed a folder that holds an artefact (GitHub #1082).
 
     Raised once every known read is judged and none reaches an artefact; never a
     :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
@@ -223,7 +241,7 @@ class _OptionFolderError(Exception):
     def __init__(self, folder: str) -> None:
         super().__init__(folder)
         self.reason = (
-            f"a script or program was given `{folder}` as an option's value; that folder holds "
+            f"a script or program was given the argument `{folder}`; that folder holds "
             "a quarantined artefact, and whether the program prints it is not known"
         )
 
@@ -299,11 +317,13 @@ class _Matched(NamedTuple):
     ``detail`` is the glob itself on a real reach, else the reason. ``cause`` is set by
     every give-up route (GitHub #1037) and None on a real reach and on the advisory,
     so the verdict log's null cause on a deny means the call was judged and found.
+    ``folder`` is the searched folder a real reach was found under, when one led to it.
     """
 
     pattern: str
     detail: str
     cause: DenyCause | None = None
+    folder: str | None = None
 
 
 def _give_up(patterns: tuple[str, ...], detail: str, cause: DenyCause) -> _Matched | None:
@@ -404,7 +424,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
         except (
-            _OptionFolderError,
+            _HandedFolderError,
             _UnplacedOperandsError,
             _UnplacedReadError,
             _ScanStoppedError,
@@ -452,8 +472,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return self._literal_finding_or_advisory(
                 hook_input, f"an internal error ({type(exc).__name__})"
             )
-        if pattern is None:
-            return None
+        if pattern is None or isinstance(pattern, _Matched):
+            return pattern
         if pattern == _NOT_JUDGED_PATTERN:
             return _Matched(_NOT_JUDGED_PATTERN, _NO_INDEX_REASON)
         return _Matched(pattern, pattern)
@@ -515,7 +535,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
         try:
-            # As this guard's own search_reads call: a script run's operands are reads (#911).
+            # As this guard's own search_reads call: a glob handed to a script run that
+            # names an artefact is a finding, a folder is not.
             return lexical_reach(command, cwd, index, program_operands=True)
         except Exception as exc:
             log_and_continue(
@@ -540,7 +561,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         root = resolve_project_root()
         return None if root is None else protected_file_index.index_for(root, patterns)
 
-    def _evaluate_matched_pattern(self, hook_input: dict[str, Any]) -> str | None:
+    def _evaluate_matched_pattern(self, hook_input: dict[str, Any]) -> str | _Matched | None:
         """The real evaluation ``_matched_pattern`` wraps."""
         if not isinstance(hook_input, dict):
             return None
@@ -633,7 +654,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         command: str,
         patterns: tuple[str, ...],
         cwd: str | None = None,
-    ) -> str | None:
+    ) -> str | _Matched | None:
         """First quarantine glob a segment names as a file it reads, or None.
 
         A command is judged by the file it names, not by its verb (see the module
@@ -643,8 +664,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return None
         glob_unjudged = False
         unknown_directories: list[str] = []
-        states = variable_states(command)
+        states_of: dict[str, VariableStates] = {}
         for segment in _segments(command):
+            for scope in segment.scopes:
+                if scope not in states_of:
+                    states_of[scope] = variable_states(scope)
+            states = [states_of[scope] for scope in segment.scopes]
             if segment.reading.interactive_add:
                 # `git add -p` shows hunks of any changed file, so it can print an artefact.
                 return patterns[0]
@@ -672,18 +697,18 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                         return mention
             # Where such a glob lands is not known, so it cannot be judged: it is
             # allowed with an advisory once nothing else denies the command.
-            for known in (states.succeeded, states.failed):
+            for known in _known_variables(states):
                 unknown_directories.extend(
                     _unknown_directory_globs(expand_known_variables(judged, known))
                 )
             # With no index the glob was never expanded: say so.
             glob_unjudged = glob_unjudged or (index is None and sfm.has_name_agnostic_glob(judged))
         # A recursive search reads every artefact under its roots without
-        # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
-        # script or program run counts too (GitHub #911): its text is never read.
+        # naming one (Plan 00483 D1, ledger 00474 N144). What a directory handed to a
+        # script or program run is used for is not known, so it warns (GitHub #1082).
         unplaced: list[str] = []
         unplaced_reads: list[tuple[str, str]] = []
-        folders: list[recursive_search.OptionFolder] = []
+        folders: list[recursive_search.HandedFolder] = []
         # Where the command shows every value of its variables, it is read with each.
         reads = [
             read
@@ -694,7 +719,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 program_operands=True,
                 unplaced=unplaced,
                 unplaced_reads=unplaced_reads,
-                option_folders=folders,
+                handed_folders=folders,
             )
         ]
         folders = [folder for folder in folders if not _is_own_launcher(folder.program)]
@@ -720,12 +745,17 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             if failed:
                 # The first hit ends the search, so this one is the walk that failed closed.
                 raise _LinkWalkFailedClosedError(failed[0])
-            return reached[0]
+            return _Matched(reached[0], reached[0], folder=reached[1])
         given_reach = recursive_search.protected_reached(
             given, index, on_stopped=stopped.append, on_fail_closed=stopped.append
         )
         if given_reach is not None:
-            raise _OptionFolderError(given_reach[1])
+            raise _HandedFolderError(given_reach[1])
+        unplaced.extend(
+            folder.word
+            for folder in folders
+            if folder.moved and _may_name_a_holder(folder.word, index)
+        )
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
             raise _ScanStoppedError(stopped[0])
@@ -758,7 +788,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         matched = self._matched_pattern(hook_input)
         if matched is None:
             return GatingResult(decision=Decision.ALLOW)
-        pattern, detail, cause = matched
+        pattern, detail, cause, folder = matched
         if pattern == _NOT_JUDGED_PATTERN:
             # It quotes the caller's word, so a secret-list term is taken out first.
             detail = str(secret_redaction.redact_structure_active(detail))
@@ -789,6 +819,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
         elif hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
             message += "\n\n" + _NAMED_CAUSE
+            if folder is not None:
+                shown = secret_redaction.redact_structure_active(folder)
+                message += f"\n\nThis command searches `{shown}`, which holds it."
 
         if cause is None and detail != pattern:
             # A give-up route that set no cause (a newer one) still never logs null (#1037).
@@ -911,11 +944,16 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         ]
 
 
-def _segment_forms(segment: str, states: VariableStates) -> list[str]:
+def _known_variables(states: list[VariableStates]) -> list[dict[str, str]]:
+    """The variables of the command and of each body around a segment, in each end state."""
+    return [known for state in states for known in (state.succeeded, state.failed)]
+
+
+def _segment_forms(segment: str, states: list[VariableStates]) -> list[str]:
     """``segment`` as written, then with the variables of each state of the command
     spelled out, where that differs. A variable a state does not pin stays as written."""
     forms = [segment]
-    for known in (states.succeeded, states.failed):
+    for known in _known_variables(states):
         form = expand_known_variables(segment, known)
         if form not in forms:
             forms.append(form)
@@ -937,13 +975,20 @@ def _unknown_directory_globs(form: str) -> list[str]:
 
 
 class _Segment(NamedTuple):
-    """One command of the call and what it reads by name."""
+    """One command of the call, what it reads by name, and the code it stands in.
+
+    ``scopes`` is the whole command, then each shell body around this one: a variable set in
+    any of them can hold the name this one reads.
+    """
 
     text: str
     reading: SegmentReading
+    scopes: tuple[str, ...]
 
 
-def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> list[_Segment]:
+def _segments(
+    command: str, depth: int = 0, output_escapes: bool = False, around: tuple[str, ...] = ()
+) -> list[_Segment]:
     """The commands of ``command`` with what each reads: statements, then pipe/&&/|| spans
     within each, then the same of every body run as code (a shell ``-c`` body, an ``eval``,
     a substitution, a here-string handed to a receiver that may run it).
@@ -966,25 +1011,41 @@ def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> lis
             if text:
                 piped = statement.startswith("|", end) and not statement.startswith("||", end)
                 texts.append((text, escapes or piped))
-    found = [_Segment(text, read_segment(text, output_escapes=piped)) for text, piped in texts]
-    if depth >= _MAX_NESTED_SHELLS:
+    scopes = (*around, command)
+    nested = depth < _MAX_NESTED_SHELLS
+    found = [
+        _Segment(
+            text,
+            read_segment(
+                text, output_escapes=piped, judged_bodies=_shell_bodies(text) if nested else ()
+            ),
+            scopes,
+        )
+        for text, piped in texts
+    ]
+    if not nested:
         return found
     for (_text, piped), segment in zip(texts, list(found), strict=True):
         found.extend(_run_as_code(segment, piped, depth))
     return found
 
 
-def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
-    """The segments of every body ``segment`` hands to a shell to run."""
-    bodies = [
-        (body, output_escapes)
-        for simple in simple_commands(segment.text, known_verbs=SHELL_INTERPRETERS)
+def _shell_bodies(text: str) -> list[str]:
+    """The code each shell or ``eval`` of ``text`` is handed as a word."""
+    return [
+        body
+        for simple in simple_commands(text, known_verbs=SHELL_INTERPRETERS)
         for body in nested_command_strings(simple)
     ]
+
+
+def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
+    """The segments of every body ``segment`` hands to a shell to run."""
+    bodies = [(body, output_escapes) for body in _shell_bodies(segment.text)]
     bodies.extend((body, True) for body in substitution_bodies(segment.text))
     bodies.extend((unquote(word), output_escapes) for word in segment.reading.stdin_code)
     return [
         found
         for body, escapes in bodies
-        for found in _segments(body, depth + 1, output_escapes=escapes)
+        for found in _segments(body, depth + 1, escapes, segment.scopes)
     ]

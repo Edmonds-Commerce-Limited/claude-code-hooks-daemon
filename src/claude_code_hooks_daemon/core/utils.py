@@ -12,6 +12,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.ansi_c import ansi_c_string
 from claude_code_hooks_daemon.utils.command_evasion import normalise_line_continuations
+from claude_code_hooks_daemon.utils.comment_start import hashes_that_are_text
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.heredoc_operators import (
     COMMENT_PRECEDERS,
@@ -862,8 +863,8 @@ def bash_text_for_shlex(text: str) -> str | None:
     never closes or the text ends in a lone backslash, the two things POSIX
     shlex raises on.
 
-    Bash's comments are removed (a ``#`` starting a word, outside quotes, up to
-    the newline), so shlex can run with no comment character of its own: shlex
+    Bash's comments are removed (a ``#`` starting a word, outside quotes and not
+    in a construct that reads it as text, up to the newline), so shlex can run with no comment character of its own: shlex
     would also start one INSIDE a word, where bash does not. Each ANSI-C
     ``$'...'`` string is decoded and re-quoted as a plain single-quoted word;
     shlex reads ``$'it\\'s'`` as a quote closed at the escaped one. ``$$`` is
@@ -873,6 +874,7 @@ def bash_text_for_shlex(text: str) -> str | None:
     out: list[str] = []
     index = 0
     length = len(text)
+    plain = hashes_that_are_text(text)
     while index < length:
         char = text[index]
         if char == "\\" and index + 1 == length:
@@ -901,7 +903,11 @@ def bash_text_for_shlex(text: str) -> str | None:
                 return None
             value, index = decoded
             out.append("'" + value.replace("'", "'\"'\"'") + "'")
-        elif char == "#" and (index == 0 or text[index - 1] in COMMENT_PRECEDERS):
+        elif (
+            char == "#"
+            and (index == 0 or text[index - 1] in COMMENT_PRECEDERS)
+            and index not in plain
+        ):
             line_end = text.find("\n", index)
             index = length if line_end < 0 else line_end
         else:

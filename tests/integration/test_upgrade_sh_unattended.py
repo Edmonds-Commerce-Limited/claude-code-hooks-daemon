@@ -538,6 +538,28 @@ class TestUnattendedReviewRefusals:
         assert "self-install" in result.stderr
         assert _git(fixture.project, "rev-parse", "HEAD") == project_head
 
+    @pytest.mark.parametrize("has_daemon_dir", [True, False])
+    def test_a_person_is_refused_a_self_install_upgrade_too(
+        self, tmp_path: Path, has_daemon_dir: bool
+    ) -> None:
+        """GitHub #1098: refused before the checkout of the tag, and before a clone."""
+        fixture = _build(tmp_path)
+        config = fixture.project / ".claude" / "hooks-daemon.yaml"
+        config.write_text("daemon:\n  self_install_mode: true\n", encoding="utf-8")
+        daemon_dir = fixture.project / ".claude" / "hooks-daemon"
+        if not has_daemon_dir:
+            daemon_dir.rename(tmp_path / "set-aside")
+        _git(fixture.project, "switch", "-q", "-c", "work")
+
+        result = fixture.run("v1.1.0")
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Nothing was changed" in result.stderr
+        assert "git pull --ff-only" in result.stderr
+        assert _git(fixture.project, "branch", "--show-current") == "work"
+        assert daemon_dir.exists() is has_daemon_dir
+        assert not fixture.flags_out.exists()
+
     def test_the_major_baseline_is_the_clone_not_the_tracked_stamp(self, tmp_path: Path) -> None:
         # A stamp claiming v2.0.0 over a v1.0.0 clone must not turn 1.x -> 2.0 into "minor".
         fixture = _build(tmp_path)

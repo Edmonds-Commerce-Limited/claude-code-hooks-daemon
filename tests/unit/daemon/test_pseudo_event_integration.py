@@ -6,6 +6,7 @@ DaemonController lifecycle (initialise + process_event).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -74,7 +75,7 @@ class TestConfigPseudoEventsField:
 class TestControllerPseudoEventInitialise:
     """Test PseudoEventDispatcher creation during initialise()."""
 
-    def test_initialise_accepts_pseudo_events_config(self) -> None:
+    def test_initialise_accepts_pseudo_events_config(self, tmp_path: Path) -> None:
         """DaemonController.initialise() accepts pseudo_events_config parameter."""
         controller = DaemonController()
         pe_config = {
@@ -96,12 +97,12 @@ class TestControllerPseudoEventInitialise:
             mock_pc._initialized = True
             controller.initialise(
                 handler_config={},
-                workspace_root=MagicMock(),
+                workspace_root=tmp_path,
                 pseudo_events_config=pe_config,
             )
         assert controller._pseudo_dispatcher is not None
 
-    def test_initialise_without_pseudo_events(self) -> None:
+    def test_initialise_without_pseudo_events(self, tmp_path: Path) -> None:
         """DaemonController works without pseudo_events_config."""
         controller = DaemonController()
         with (
@@ -116,7 +117,7 @@ class TestControllerPseudoEventInitialise:
             mock_pc._initialized = True
             controller.initialise(
                 handler_config={},
-                workspace_root=MagicMock(),
+                workspace_root=tmp_path,
             )
         assert controller._pseudo_dispatcher is None
 

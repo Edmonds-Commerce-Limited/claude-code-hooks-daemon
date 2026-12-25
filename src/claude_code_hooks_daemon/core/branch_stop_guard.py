@@ -89,6 +89,11 @@ _MAIN_UNREADABLE_NOTE: Final[str] = (
 
 #: Issue 540: no baseline tells the shared main checkout's older dirt from the agent's,
 #: so the dirt still holds the stop, and the wording blames nobody for it.
+#: GitHub #1021: the remedies delete the directory the agent runs in.
+_PARENT_CLEARS_NOTE: Final[str] = (
+    "it is merged and checked out in this sub-agent's own worktree; the session that "
+    "started the agent removes both after it has stopped, so nothing is left to do here"
+)
 _SHARED_MAIN_NOTE: Final[str] = (
     "checked out in the main worktree, which this sub-agent shares with its coordinator: "
     "some of this change may predate this sub-agent; commit only the files you changed, "
@@ -392,6 +397,16 @@ def _in_main_worktree(
     if agent is not None and record.worktree.resolve() == agent.path:
         return agent.is_main
     return None
+
+
+def _in_own_worktree(record: BranchRecord, agent: AgentWorktree | None) -> bool:
+    """Whether the branch is checked out in the linked worktree the sub-agent runs in."""
+    return (
+        agent is not None
+        and not agent.is_main
+        and record.worktree is not None
+        and record.worktree.resolve() == agent.path
+    )
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -1125,6 +1140,19 @@ def _branch_findings(
             )
             return findings, False
         if not in_main and not _never_worked(repo, record.name, budget):
+            if subagent and _in_own_worktree(record, agent):
+                findings.append(
+                    StopFinding(
+                        record.name,
+                        StopCheck.MERGED,
+                        tip,
+                        (),
+                        advisory=True,
+                        on_remote=record.remote_tip is not None,
+                        note=_PARENT_CLEARS_NOTE,
+                    )
+                )
+                return findings, finished
             findings.append(
                 StopFinding(
                     record.name,

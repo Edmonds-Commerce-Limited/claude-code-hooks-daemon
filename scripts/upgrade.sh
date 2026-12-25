@@ -1152,7 +1152,52 @@ find_compatible_python "$_DAEMON_PYPROJECT_DIR"
 
 # Step 3: Determine daemon directory and mode
 DAEMON_DIR="$PROJECT_ROOT/.claude/hooks-daemon"
+
+# The daemon's own repository (self-install mode) is moved with git, never by this script:
+# Layer 2 refuses it, so it is refused here, before a clone or a checkout changes anything.
+# A config that cannot be read is not a "no" (GitHub #1175). A Python without PyYAML is
+# normal here, before the daemon's venv is used: the key is then read from its line.
 SELF_INSTALL="false"
+_PROJECT_CONFIG="$PROJECT_ROOT/.claude/hooks-daemon.yaml"
+if [ -f "$_PROJECT_CONFIG" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
+    _config_status=0
+    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c '
+import importlib.util
+import sys
+
+if importlib.util.find_spec("yaml") is None:
+    sys.exit(3)
+import yaml
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as config:
+        daemon = (yaml.safe_load(config) or {}).get("daemon") or {}
+    print("true" if daemon.get("self_install_mode", False) else "false")
+except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+    sys.exit(f"{sys.argv[1]}: {exc}")
+' "$_PROJECT_CONFIG") || _config_status=$?
+    if [ "$_config_status" -eq 3 ]; then
+        _config_status=0
+        SELF_INSTALL=$(awk '
+            { sub(/(^|[ \t])#.*/, ""); gsub(/["\047]/, ""); line = tolower($0) }
+            line ~ /(^|[{, \t])self_install_mode[ \t]*:[ \t]*(true|yes|on)([ \t,}\r]|$)/ { found = 1 }
+            END { print (found ? "true" : "false") }
+        ' "$_PROJECT_CONFIG") || _config_status=$?
+    fi
+    if [ "$_config_status" -ne 0 ]; then
+        _unread="$_PROJECT_CONFIG could not be read (the cause is above), so it is not known whether this is the daemon's own repository"
+        if [ "$_UNATTENDED" = "true" ]; then
+            _needs_human "$_unread"
+        fi
+        _fail "$_unread. Nothing was changed. Correct the file, then run the upgrade again"
+    fi
+fi
+if [ "$SELF_INSTALL" = "true" ]; then
+    if [ "$_UNATTENDED" = "true" ]; then
+        _needs_human "this is the daemon's own repository (self-install mode); --unattended never runs here"
+    fi
+    _fail "this is the daemon's own repository (self-install mode), which this script does not upgrade. Nothing was changed. Move it with git (git switch main && git pull --ff-only), then run bin/hooks-daemon repair and bin/hooks-daemon restart"
+fi
 
 # Plan 00291 Task 1.2: the fresh-clone client state. A teammate who clones an
 # existing client repository gets its committed config and forwarders but no
@@ -1176,25 +1221,6 @@ if [ ! -e "$DAEMON_DIR" ]; then
     fi
 fi
 
-if [ -f "$PROJECT_ROOT/.claude/hooks-daemon.yaml" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
-    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c "
-import yaml
-try:
-    with open('$PROJECT_ROOT/.claude/hooks-daemon.yaml') as f:
-        c = yaml.safe_load(f) or {}
-    print('true' if c.get('daemon', {}).get('self_install_mode', False) else 'false')
-except Exception:
-    print('false')
-" 2>/dev/null || echo "false")
-    if [ "$SELF_INSTALL" = "true" ]; then
-        DAEMON_DIR="$PROJECT_ROOT"
-    fi
-fi
-# Here the "clone" is the developer's own repository: an unattended checkout
-# of a tag would move their working tree. Refused before anything else runs.
-if [ "$_UNATTENDED" = "true" ] && [ "$SELF_INSTALL" = "true" ]; then
-    _needs_human "this is the daemon's own repository (self-install mode); --unattended never runs here"
-fi
 
 # The daemon dir must be the TOPLEVEL of its OWN git repository.
 #
@@ -1214,8 +1240,12 @@ fi
 # Deliberately NOT a `--show-toplevel` string comparison: that mis-fires
 # whenever symlinks make two spellings of the same path differ.
 # Pinned by tests/integration/test_upgrade_sh_daemon_dir_detection.py.
-DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix 2>/dev/null)" \
-    || _fail "Daemon directory is not a git repository: $DAEMON_DIR"
+DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix)" \
+    || _fail "git could not read the daemon directory as a repository (its message is above): $DAEMON_DIR"
+if [ -n "$DAEMON_DIR_PREFIX" ] && [ -e "$DAEMON_DIR/.git" ] \
+    && ! git --git-dir="$DAEMON_DIR/.git" rev-parse --git-dir > /dev/null; then
+    _fail "The daemon directory $DAEMON_DIR holds a .git that git does not accept as a repository (its message is above), so git answers for the repository above it. Nothing was changed. Repair the clone or reinstall the daemon"
+fi
 [ -z "$DAEMON_DIR_PREFIX" ] || _fail \
     "Daemon directory is not the root of its own git repository: $DAEMON_DIR (it sits ${DAEMON_DIR_PREFIX%/} inside a repository rooted above it, so upgrading here would modify THAT repository). Reinstall the daemon into $DAEMON_DIR."
 _ok "Daemon directory: $DAEMON_DIR"
@@ -1617,11 +1647,8 @@ _clear_attempt_records() {
 # stranded the client. The forced reset covers all of them, so the special case
 # is now dead code rather than a safety net.
 #
-# SELF-INSTALL -- $DAEMON_DIR is the project root ITSELF: the developer's own
-# repository, with their own branches and uncommitted work. Forcing there would
-# silently destroy it. This path deliberately keeps the checkout that REFUSES
-# on a dirty tree; an aborted upgrade is the correct outcome for a developer
-# who has work in flight.
+# A self-install, where the repository is the developer's own, never gets here: it is refused
+# above, before anything changes.
 #
 # Pinned by tests/integration/test_upgrade_sh_forced_checkout.py, which
 # extracts the client invocation from this file and runs it against dirty
@@ -1631,22 +1658,10 @@ _clear_attempt_records() {
 # the daemon dir back on the INSTALLED version; this ref is its last resort
 # when neither the venv stamp nor HOOKS-DAEMON.md names one. Handed over in
 # the Step 8 handoff file, never in the environment.
-_PREVIOUS_REF=""
-if [ "$SELF_INSTALL" != "true" ]; then
-    _PREVIOUS_REF="$(git -C "$DAEMON_DIR" rev-parse HEAD)"
-fi
+_PREVIOUS_REF="$(git -C "$DAEMON_DIR" rev-parse HEAD)"
 
 _info "Checking out $TARGET_DISPLAY..."
-if [ "$SELF_INSTALL" = "true" ]; then
-    git -C "$DAEMON_DIR" checkout "$TARGET_VERSION" --quiet
-else
-    git -C "$DAEMON_DIR" reset --hard --quiet "$TARGET_VERSION"
-fi
-if [ "$SELF_INSTALL" = "true" ] && [ "$_BRANCH_INSTALL" = "true" ]; then
-    # The developer's own repository: land on the branch itself rather than
-    # its detached commit, so their working state stays a branch.
-    git -C "$DAEMON_DIR" checkout "$_TRACK_REF" --quiet
-fi
+git -C "$DAEMON_DIR" reset --hard --quiet "$TARGET_VERSION"
 _ok "Checked out $TARGET_DISPLAY"
 
 # Step 7: Clean up nested install artifacts
@@ -1654,13 +1669,11 @@ _ok "Checked out $TARGET_DISPLAY"
 # can end up with runtime artifacts at the wrong path:
 #   .claude/hooks-daemon/.claude/hooks-daemon/untracked/ (socket, pid, log files)
 # This is a nested install artifact, not a legitimate directory.
-if [ "$SELF_INSTALL" != "true" ]; then
-    NESTED_INSTALL="$DAEMON_DIR/.claude/hooks-daemon"
-    if [ -d "$NESTED_INSTALL" ]; then
-        _warn "Cleaning up nested install artifacts: $NESTED_INSTALL"
-        rm -rf "$NESTED_INSTALL"
-        _ok "Nested install artifacts removed"
-    fi
+NESTED_INSTALL="$DAEMON_DIR/.claude/hooks-daemon"
+if [ -d "$NESTED_INSTALL" ]; then
+    _warn "Cleaning up nested install artifacts: $NESTED_INSTALL"
+    rm -rf "$NESTED_INSTALL"
+    _ok "Nested install artifacts removed"
 fi
 
 # Step 8: Delegate to Layer 2 (now available after checkout)
@@ -2288,6 +2301,36 @@ printf 'modified_files=%s\n' "$_metadata_modified_files"
 printf 'config_diff_summary=%s\n' "$_metadata_config_summary"
 printf 'handler_changes=%s\n' "$_metadata_handler_changes"
 printf 'UPGRADE_METADATA>>>\n'
+
+# The version the running daemon serves (GitHub #870): the last thing printed, so a
+# reader of only the end of the output knows whether the upgrade is live. `status`
+# compares what the daemon has loaded with what is installed.
+if [ -n "$_metadata_python_path" ]; then
+    _running_status=""
+    if ! _running_status="$("$_metadata_python_path" -m claude_code_hooks_daemon.daemon.cli \
+        --project-root "$PROJECT_ROOT" status 2>&1)"; then
+        : # Not running, or not healthy: the text below says which.
+    fi
+    _running_warning=""
+    _running_version=""
+    while IFS= read -r _running_line; do
+        case "$_running_line" in
+            "WARNING: the running daemon has loaded version"* | "WARNING: the version the running daemon"*)
+                _running_warning="${_running_line#WARNING: }"
+                ;;
+            "Version: v"*) _running_version="${_running_line#Version: }" ;;
+        esac
+    done <<< "$_running_status"
+    if [ -n "$_running_warning" ]; then
+        _warn "The upgrade is installed but not live: $_running_warning"
+    elif [ -n "$_running_version" ]; then
+        _ok "The running daemon serves $_running_version."
+    elif [[ "$_running_status" == *"Daemon: RUNNING"* ]]; then
+        _info "The installed release does not say which version the running daemon serves. To be sure: $DAEMON_DIR/bin/hooks-daemon restart"
+    else
+        _warn "The daemon is not running, so $TARGET_DISPLAY is not serving yet. Start it: $DAEMON_DIR/bin/hooks-daemon restart"
+    fi
+fi
 
 # 0, or 4 when Layer 2's relay binary step failed (GitHub #977).
 exit "$_LAYER1_FINAL_EXIT"

@@ -35,6 +35,7 @@ last two part of this ONE guard rather than a sibling):
 """
 
 import logging
+import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -76,10 +77,13 @@ from claude_code_hooks_daemon.utils.fake_values import (
     load_fake_values,
 )
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    COMMIT_TREE,
     CommitForm,
     CommitReading,
+    commit_tree_runs,
     commits_working_tree,
     read_commit_form,
+    with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import (
     NO_RELATIVE,
@@ -90,8 +94,14 @@ from claude_code_hooks_daemon.utils.git_facts import (
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, run_git
 from claude_code_hooks_daemon.utils.message_files import (
     COMMAND_SEPARATORS,
+    STATEMENT_SEPARATORS,
+    MessageFile,
     message_file_writers,
+    message_places,
+    pipeline_input_names,
     read_message_files,
+    read_message_input_files,
+    read_named_files,
 )
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 from claude_code_hooks_daemon.utils.path_exclusion import (
@@ -102,6 +112,7 @@ from claude_code_hooks_daemon.utils.path_predicates import read_text_or_reason
 from claude_code_hooks_daemon.utils.realpath import has_symlink_loop, realpath
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
+from claude_code_hooks_daemon.utils.simple_commands import substitution_bodies
 from claude_code_hooks_daemon.utils.staging_simulation import (
     INCOMPLETE_SIMULATION_REPHRASE,
     SimulationIncompleteError,
@@ -292,6 +303,10 @@ _DIFF_HUNK_PREFIX: Final[str] = "@@"
 # commit, the working tree against HEAD for `git commit -a`.
 _INDEX_TARGET: Final[str] = "--cached"
 _WORKING_TREE_TARGET: Final[str] = "HEAD"
+# How a parent's line starts in the header of a commit object.
+_PARENT_LINE: Final[str] = "parent "
+# What an amending commit keeps of the commit it replaces: that commit against its parent.
+_REPLACED_COMMIT_TARGET: Final[str] = "replaced"
 _DIFF_HEADER_PREFIX: Final[str] = "diff --git "
 _DIFF_ADDED_PREFIX: Final[str] = "+"
 _DIFF_FILE_HEADER_PREFIX: Final[str] = "+++ "
@@ -308,11 +323,23 @@ _NUMSTAT_BINARY_COUNT: Final[str] = "-"
 _UNKNOWN_LINE_COUNT: Final[int] = -1
 _PER_FILE_BOUND_REASON: Final[str] = "over the per-file size bound"
 _COMMIT_BOUND_REASON: Final[str] = "past the whole-commit size bound"
+_POINTER_REASON: Final[str] = "a large-file pointer: its content is stored outside the commit"
+# The added lines of a new or changed large-file pointer, and nothing else. A change
+# leaves the version line, and sometimes the size, as it was (GitHub #1086).
+_LARGE_FILE_POINTER: Final[re.Pattern[str]] = re.compile(
+    r"(?:version https://\S+\n)?(?:ext-\d\S* \S+\n)*oid sha256:[0-9a-f]{64}\n?(?:size \d+\n?)?"
+)
 _STAND_DOWN_NAMED_PATHS: Final[int] = 3
 _STAND_DOWN_REPHRASE: Final[str] = (
-    "Review the unscanned files by hand or commit them separately; this guard "
-    "warns on a size stand-down and never blocks on it."
+    "Review the unscanned files by hand, or commit those over a size bound separately; "
+    "this guard warns about a file it did not scan and never blocks on it."
 )
+# A commit made with plumbing (GitHub #1087).
+_PLUMBING_SUBJECT: Final[str] = "git commit-tree"
+_PLUMBING_UNCHECKED: Final[str] = (
+    "the content of the commit `git commit-tree` makes, whose tree this command does not write"
+)
+_PLUMBING_REPHRASE: Final[str] = "Make the commit with `git commit`, so its content is scanned."
 _BLOB_SIZE_ARGS: Final[tuple[str, ...]] = ("cat-file", "-s")
 _NUL: Final[str] = "\0"
 _UNIFIED_ZERO_FLAG: Final[str] = "--unified=0"
@@ -488,7 +515,9 @@ class _ScanPass(NamedTuple):
     directory. ``skip`` leaves out paths another pass answers for: under
     ``--include`` the index pass must not read a named path's staged content,
     which the commit replaces with the working tree's. ``env`` points git at the
-    index a same-command ``git add`` leaves (ledger 00474 N246).
+    index a same-command ``git add`` leaves (ledger 00474 N246). ``base`` is the
+    tree the commit is compared with: HEAD, or for an amending commit the parent
+    of the commit it replaces (#1089).
     """
 
     target: str
@@ -496,6 +525,37 @@ class _ScanPass(NamedTuple):
     directory: Path | None = None
     skip: frozenset[str] = frozenset()
     env: Mapping[str, str] | None = None
+    base: str | None = None
+
+    def diff_target(self) -> tuple[str, ...]:
+        """The ``git diff`` words that ask for this pass."""
+        if self.base is None:
+            return (self.target,)
+        if self.target == _INDEX_TARGET:
+            return (_INDEX_TARGET, self.base)
+        if self.target == _REPLACED_COMMIT_TARGET:
+            return (self.base, _WORKING_TREE_TARGET)
+        return (self.base,)
+
+
+def _amended_base(repo_root: Path) -> str | None:
+    """The tree an amended commit of ``repo_root`` adds to; None to compare with HEAD.
+
+    HEAD's parent, or the empty tree when HEAD is the first commit. A merge is compared
+    with HEAD: against one parent it would show everything the other one brought. So is a
+    commit whose parent this clone lacks. The parents are read from the commit itself, since
+    in a shallow clone git lists none for the oldest commit it holds.
+    """
+    commit = run_git(repo_root, "cat-file", "commit", "HEAD")
+    if commit.returncode != 0:
+        return None
+    header = commit.stdout.partition("\n\n")[0].splitlines()
+    parents = [line.split()[1] for line in header if line.startswith(_PARENT_LINE)]
+    if parents:
+        held = run_git(repo_root, "cat-file", "-e", f"{parents[0]}^{{commit}}")
+        return parents[0] if len(parents) == 1 and held.returncode == 0 else None
+    empty = run_git(repo_root, "hash-object", "-t", "tree", os.devnull)
+    return (empty.stdout.strip() or None) if empty.returncode == 0 else None
 
 
 class _Haystack(NamedTuple):
@@ -1243,7 +1303,11 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         # just rewritten clean. A `gh` body inline on the command line
         # is judged the same way, as the command that records it.
         cwd = hook_input.get(HookInputField.CWD)
-        for recording in self._metadata_commands(command, cwd if isinstance(cwd, str) else None):
+        place = cwd if isinstance(cwd, str) else None
+        recordings = self._metadata_commands(command, place)
+        folders = message_places(command, place)
+        haystacks.extend(self._file_haystacks(read_message_input_files(command, recordings, place)))
+        for recording in recordings:
             haystacks.append(
                 _Haystack(
                     subject=recording, text=recording, location=self._metadata_location(recording)
@@ -1254,8 +1318,31 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             # reader placed under the `gh` branch alone is how `git commit -F`
             # went unscanned while `git commit -m` was denied (Plan 00412,
             # D-PUB-2).
-            haystacks.extend(self._message_file_haystacks(recording, hook_input))
+            for folder in folders:
+                haystacks.extend(self._message_file_haystacks(recording, folder))
+        plumbing = commit_tree_runs(command)
+        haystacks.extend(
+            _Haystack(
+                subject=_PLUMBING_SUBJECT,
+                text=" ".join(run.arguments),
+                location=_PLUMBING_SUBJECT,
+            )
+            for run in plumbing
+        )
+        if plumbing:
+            haystacks.extend(self._plumbing_messages(command, hook_input))
+        command = with_plumbing_commit(command)
         is_commit, commits_all = _is_git_commit(command)
+        if plumbing and not is_commit:
+            haystacks.append(
+                _Haystack(
+                    subject=_PLUMBING_SUBJECT,
+                    text="",
+                    public_patterns_apply=False,
+                    unchecked=_PLUMBING_UNCHECKED,
+                    unchecked_rephrase=_PLUMBING_REPHRASE,
+                )
+            )
         alternate = alternate_git_location(command) if is_commit else None
         if alternate is not None:
             # The commit is judged from where it runs all the same; this only
@@ -1291,8 +1378,38 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 )
         return haystacks
 
-    def _message_file_haystacks(self, command: str, hook_input: dict[str, Any]) -> list[_Haystack]:
-        """Content of every readable message/body file named in ``command``.
+    def _plumbing_messages(self, command: str, hook_input: dict[str, Any]) -> Iterator[_Haystack]:
+        """What each ``git commit-tree`` of ``command`` takes as its message, beside ``-m``.
+
+        ``-F`` names a file as it does for ``git commit``. With no message option the
+        message is the input: a heredoc, a here-string, a file or the pipe before it.
+        """
+        cwd = hook_input.get(HookInputField.CWD)
+        place = cwd if isinstance(cwd, str) else None
+        without_bodies, heredocs = split_heredocs(command)
+        texts = [heredoc.body for heredoc in heredocs if COMMIT_TREE in heredoc.opener_line]
+        pipelines: list[str] = []
+        pending = [without_bodies]
+        while pending:
+            text = pending.pop()
+            pending.extend(body for body in substitution_bodies(text) if COMMIT_TREE in body)
+            pipelines.extend(
+                piece
+                for piece in split_unquoted(text, STATEMENT_SEPARATORS)
+                if COMMIT_TREE in piece
+            )
+        texts += [*pipelines, *message_file_writers(command, pipelines, place)]
+        for text in texts:
+            yield _Haystack(subject=_PLUMBING_SUBJECT, text=text, location=_PLUMBING_SUBJECT)
+        names = [name for pipeline in pipelines for name in pipeline_input_names(pipeline)]
+        for folder in message_places(command, place, inputs=True):
+            yield from self._file_haystacks(read_named_files(names, folder))
+        for folder in message_places(command, place):
+            for pipeline in pipelines:
+                yield from self._message_file_haystacks(pipeline, folder)
+
+    def _message_file_haystacks(self, command: str, folder: str | None) -> list[_Haystack]:
+        """Content of every readable message/body file named in ``command``, run in ``folder``.
 
         A missing, unreadable, stdin (``-``) or oversized file cannot be
         judged and is skipped by the shared reader: ``git`` and ``gh`` each
@@ -1303,14 +1420,18 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         exactly that reason -- a deny reports which file carried a term, never
         the line that did.
         """
-        cwd = hook_input.get(HookInputField.CWD)
+        return self._file_haystacks(read_message_files(command, folder))
+
+    @staticmethod
+    def _file_haystacks(files: list[MessageFile]) -> list[_Haystack]:
+        """One haystack per message file, named by its path."""
         return [
             _Haystack(
                 subject=f"message file {found.path}",
                 text=found.text,
                 location=f"message file {found.path}",
             )
-            for found in read_message_files(command, cwd if isinstance(cwd, str) else None)
+            for found in files
         ]
 
     @staticmethod
@@ -1389,7 +1510,15 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         haystacks: list[_Haystack] = []
         with simulated_staging(reading, directory, repo_root) as env:
             facts = commit_facts(reading, repo_root, directory, index_env=env)
-            for scan in self._recorded_passes(commits_all, reading.form, facts):
+            passes = self._recorded_passes(commits_all, reading.form, facts)
+            base = _amended_base(repo_root) if reading.form.amend else None
+            if base is not None:
+                passes = [scan._replace(base=base) for scan in passes]
+                if all(scan.target == _WORKING_TREE_TARGET and scan.pathspecs for scan in passes):
+                    # The paths it does not name stay as the replaced commit has them.
+                    named = facts.named_paths() or frozenset()
+                    passes.append(_ScanPass(target=_REPLACED_COMMIT_TARGET, skip=named, base=base))
+            for scan in passes:
                 haystacks.extend(
                     self._scan_staged_paths(
                         repo_root, scan, self._select_staged_paths(repo_root, scan)
@@ -1516,7 +1645,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             *_DIFF_FLAGS,
             f"--diff-filter={_DIFF_FILTER}",
             NO_RELATIVE,
-            scan.target,
+            *scan.diff_target(),
             *pathspec_args,
             env=scan.env,
         )
@@ -1618,7 +1747,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 *_DIFF_FLAGS,
                 f"--diff-filter={_DIFF_FILTER}",
                 NO_RELATIVE,
-                scan.target,
+                *scan.diff_target(),
             ]
             if chunk:
                 args += [_END_OF_OPTIONS, *chunk]
@@ -1657,6 +1786,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
                 not_scanned.append((relpath, _COMMIT_BOUND_REASON))
                 continue
             total += size
+            if _LARGE_FILE_POINTER.fullmatch(added):
+                not_scanned.append((relpath, _POINTER_REASON))
             haystacks.append(
                 _Haystack(
                     subject=f"staged content of {relpath}",
@@ -1671,7 +1802,7 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
 
     @staticmethod
     def _stand_down_haystack(not_scanned: list[tuple[str, str]]) -> _Haystack:
-        """The advisory marker for files a size bound kept out of the scan.
+        """The advisory marker for files whose content was kept out of the scan.
 
         Carries no text, so everything that WAS read is still judged and a
         finding is never hidden behind it. The paths are named the way a

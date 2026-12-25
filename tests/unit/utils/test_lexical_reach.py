@@ -113,11 +113,11 @@ def test_nothing_the_index_knows_is_reached(
         "source tools/env.sh CLAUDE",
     ],
 )
-def test_a_script_runs_operands_are_judged_only_where_the_guard_reads_them(
+def test_a_folder_handed_to_a_script_run_is_no_known_read(
     project: tuple[Path, ProtectedFileIndex], command: str
 ) -> None:
-    """GitHub #911 reads a run's operands in the quarantine guard, not the secret guard."""
-    assert _reach(project, command, program_operands=True) == _PATTERNS[0]
+    """What the script does with the folder is not known (GitHub #1082)."""
+    assert _reach(project, command, program_operands=True) is None
     assert _reach(project, command, program_operands=False) is None
 
 

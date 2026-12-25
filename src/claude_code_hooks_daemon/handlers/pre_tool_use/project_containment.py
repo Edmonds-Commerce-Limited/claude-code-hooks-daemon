@@ -85,6 +85,7 @@ from claude_code_hooks_daemon.utils.scratch_dir import (
     SCRATCH_LIFECYCLE_GUIDANCE,
     acceptance_path,
 )
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     VariableStates,
     body_may_run,
@@ -175,7 +176,6 @@ _ALL_ARG_DEST_COMMANDS = frozenset({"mkdir"})
 #: still a command, so it is re-extracted rather than treated as an opaque
 #: argument — otherwise `sh -c "echo x > /tmp/y"` walks straight through.
 _NESTED_SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
-_NESTED_SHELL_FLAG = "-c"
 #: `eval` runs its (space-joined) arguments as a command, like a `-c` body.
 _EVAL_COMMAND = "eval"
 _MAX_NESTED_DEPTH = 2
@@ -1092,14 +1092,8 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         A target the accessor could not resolve is returned as written, so the
         caller judges it unknown.
         """
-        if _NESTED_SHELL_FLAG not in arguments:
-            return []
-
-        index = arguments.index(_NESTED_SHELL_FLAG)
-        if index + 1 >= len(arguments):
-            return []
-
-        return self._inner_command_targets(arguments[index + 1], depth)
+        code = shell_code_position(arguments)
+        return [] if code is None else self._inner_command_targets(arguments[code], depth)
 
     def _inner_command_targets(self, inner: str, depth: int) -> list[tuple[str, bool]]:
         """Destinations named by a command string a shell or ``eval`` will run.

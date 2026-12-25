@@ -53,6 +53,7 @@ from tests.unit.core.test_branch_reject import (
     config,
     repo,
     store,
+    window_of,
 )
 
 __all__ = ["config", "repo", "store"]
@@ -237,7 +238,7 @@ class TestRouteStrictness:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         route = _route(repo, store, config)
-        for _ in range(config.refuse_after):
+        for _ in range(window_of(config)):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         _issue(repo, store)
         report = _delete(repo, route)
@@ -250,7 +251,7 @@ class TestRouteStrictness:
     ) -> None:
         """Vote 2 is one defender (D5): a busy window never asks for a second."""
         route = _route(repo, store, config)
-        for _ in range(config.refuse_after - 1):
+        for _ in range(window_of(config) - 1):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         _issue(repo, store)
         assert _delete(repo, route).deleted == ("feat",)
@@ -352,7 +353,7 @@ class TestBatchAndFailures:
         """Nothing is appended until phase two, so the batch itself must be counted."""
         _second_branch(repo)
         route = _route(repo, store, config)
-        for _ in range(config.refuse_after - 1):
+        for _ in range(window_of(config) - 1):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         before = len(read_ledger_entries(route.ledger_path))
         _issue(repo, store)

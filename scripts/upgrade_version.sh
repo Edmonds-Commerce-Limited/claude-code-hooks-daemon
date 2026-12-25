@@ -1134,9 +1134,12 @@ ensure_normal_mode_only "$PROJECT_ROOT"
 # Deliberately NOT a `--show-toplevel` string comparison: that mis-fires
 # whenever symlinks make two spellings of the same path differ.
 # Pinned by tests/integration/test_upgrade_sh_daemon_dir_detection.py.
-DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix 2>/dev/null)" \
-    || fail_fast "Daemon directory is not a git repository: $DAEMON_DIR"
+DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix)" \
+    || fail_fast "git could not read the daemon directory as a repository (its message is above): $DAEMON_DIR"
 if [ -n "$DAEMON_DIR_PREFIX" ]; then
+    if [ -e "$DAEMON_DIR/.git" ] && ! git --git-dir="$DAEMON_DIR/.git" rev-parse --git-dir > /dev/null; then
+        fail_fast "The daemon directory $DAEMON_DIR holds a .git that git does not accept as a repository (its message is above), so git answers for the repository above it. Nothing was changed. Repair the clone or reinstall the daemon"
+    fi
     fail_fast "Daemon directory is not the root of its own git repository: $DAEMON_DIR (it sits ${DAEMON_DIR_PREFIX%/} inside a repository rooted above it, so upgrading here would modify THAT repository). Reinstall the daemon into $DAEMON_DIR."
 fi
 
@@ -1169,15 +1172,24 @@ log_step "2" "Pre-upgrade checks"
 # directly rather than reporting "unknown" for a checkout that plainly says.
 # Layer 1 hands the true pre-checkout version over in the environment, which
 # takes precedence because on its path the checkout has already moved.
+# _venv_version() - the version the installed package names, or "unknown" with the cause
+# on stderr. It is only shown, so a failed read stops nothing.
+_venv_version() {
+    if ! "$VENV_PYTHON" -c "
+from claude_code_hooks_daemon.version import __version__
+print(__version__)
+"; then
+        print_warning "The daemon's version could not be read (the cause is above)"
+        echo "unknown"
+    fi
+}
+
 CURRENT_VERSION="unknown"
 VERSION_FILE="$DAEMON_DIR/src/claude_code_hooks_daemon/version.py"
 if [ -n "${HOOKS_DAEMON_UPGRADE_PREVIOUS_VERSION:-}" ]; then
     CURRENT_VERSION="$HOOKS_DAEMON_UPGRADE_PREVIOUS_VERSION"
 elif [ -f "$VERSION_FILE" ] && venv_python_usable "$VENV_PYTHON"; then
-    CURRENT_VERSION=$("$VENV_PYTHON" -c "
-from claude_code_hooks_daemon.version import __version__
-print(__version__)
-" 2>/dev/null || echo "unknown")
+    CURRENT_VERSION=$(_venv_version)
 elif [ -f "$VERSION_FILE" ]; then
     CURRENT_VERSION=$(awk -F'"' '/^__version__[[:space:]]*=/ { print $2; exit }' "$VERSION_FILE")
     if [ -z "$CURRENT_VERSION" ]; then
@@ -1185,13 +1197,15 @@ elif [ -f "$VERSION_FILE" ]; then
     fi
 fi
 
-# Get current git ref for rollback
-ROLLBACK_REF=$(git -C "$DAEMON_DIR" describe --tags --exact-match 2>/dev/null || \
-               git -C "$DAEMON_DIR" rev-parse --short HEAD 2>/dev/null || \
-               echo "")
+# Get current git ref for rollback: the tag when HEAD has one, else the commit. With
+# neither, a later rollback has nothing to return to, so stop here (GitHub #1175).
+if ! ROLLBACK_REF=$(git -C "$DAEMON_DIR" describe --tags --exact-match 2>/dev/null) \
+    && ! ROLLBACK_REF=$(git -C "$DAEMON_DIR" rev-parse --short --verify 'HEAD^{commit}'); then
+    fail_fast "git could not name the current commit of $DAEMON_DIR (the cause is above), so a failed upgrade could not be rolled back. The upgrade did not start"
+fi
 
 print_info "Current version: $CURRENT_VERSION"
-print_info "Current git ref: ${ROLLBACK_REF:-unknown}"
+print_info "Current git ref: $ROLLBACK_REF"
 
 # Idempotent deployment path.
 #
@@ -1420,7 +1434,9 @@ fi
 
 log_step "3" "Creating state snapshot for rollback"
 
-SNAPSHOT_ID=$(create_state_snapshot "$PROJECT_ROOT" "$DAEMON_DIR" "normal" 2>/dev/null | tail -1)
+if ! SNAPSHOT_ID=$(create_state_snapshot "$PROJECT_ROOT" "$DAEMON_DIR" "normal" | tail -1); then
+    fail_fast "The state snapshot could not be made (the cause is above), so a failed upgrade could not be rolled back. The upgrade did not start"
+fi
 
 if [ -n "$SNAPSHOT_ID" ]; then
     print_success "Snapshot created: $SNAPSHOT_ID"
@@ -2019,10 +2035,7 @@ cleanup_old_snapshots "$DAEMON_DIR" 3
 # Get new version
 NEW_VERSION="unknown"
 if [ -f "$VERSION_FILE" ] && venv_python_usable "$VENV_PYTHON"; then
-    NEW_VERSION=$("$VENV_PYTHON" -c "
-from claude_code_hooks_daemon.version import __version__
-print(__version__)
-" 2>/dev/null || echo "unknown")
+    NEW_VERSION=$(_venv_version)
 fi
 
 # ============================================================

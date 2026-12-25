@@ -1,0 +1,105 @@
+"""Which folder a command is in for certain once its first ``cd`` has run (GitHub #1170).
+
+``cd sub && wc -l *`` opens what lies in ``sub``, and nothing of the folder it started in. A
+guard that judges a word from every folder a command passes through may leave the first out
+here. The answer relaxes a guard, so a shape that is not known for certain has none.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+
+_SIGN: Final = r"[ \t]*(?P<sign>&&|;(?!;)|\n)"
+#: A ``cd`` to one literal folder and the sign that ends it. After ``;`` or a line break the
+#: rest also runs when ``cd`` failed, so the folder must exist whichever sign it is.
+_MOVE: Final = re.compile(
+    r"\s*cd[ \t]+(?:'(?P<single>[\w./@%+,: -]+)'|\"(?P<double>[\w./@%+,: -]+)\""
+    r"|(?P<bare>[\w./@%+,:-]+))" + _SIGN
+)
+_NAME: Final = r"(?:'[\w./@%+,: -]+'|\"[\w./@%+,: -]+\"|[\w./@%+,:][\w./@%+,:-]*)"
+#: A ``mkdir`` of literal folders. One that is not there yet is made empty, so ``cd`` into it
+#: that must succeed (``&&``) leaves the first folder just as well.
+_MAKE: Final = re.compile(rf"\s*mkdir(?P<parents>[ \t]+-p)?(?P<names>(?:[ \t]+{_NAME})+)" + _SIGN)
+#: A group that is the whole command, and holds no other.
+_WHOLE_GROUP: Final = re.compile(r"\s*\((?P<body>[^()]*)\)\s*")
+_QUOTES: Final = str.maketrans("", "", "'\"\\")
+#: Text with which a later command may be back in the first folder, or in one not known here.
+_MAY_RETURN: Final = re.compile(
+    r"OLDPWD|CDPATH|popd|~[-+0-9]"
+    r"|\b(?:cd|pushd)\b(?![ \t]+[\w./@%+,:])"
+    r"|(?:-C|--chdir)[=\s]*[$`]"
+)
+
+
+#: What may stand in one ``&&`` chain although it holds a ``&``.
+_CHAIN_SIGNS: Final = re.compile(r"&&|\d*>&(?:\d+|-)|&>")
+#: A sign behind which a command runs whatever became of the ones before it.
+_LEAVES_CHAIN: Final = re.compile(r"[;&\n]|\|\|")
+
+
+def _is_one_chain(text: str) -> bool:
+    """Whether nothing in ``text`` runs once a command before it has failed.
+
+    A sign inside quotes counts as one, which only withholds the answer.
+    """
+    return _LEAVES_CHAIN.search(_CHAIN_SIGNS.sub(" ", text.strip())) is None
+
+
+def _made_folders(make: re.Match[str], base: str | None) -> set[str]:
+    """The folders ``make`` names, seen from ``base``; with ``-p`` those above them too."""
+    made: set[str] = set()
+    for name in re.findall(_NAME, make.group("names")):
+        named = name.strip("'\"")
+        if base is None and not named.startswith("/"):
+            continue
+        folder = Path(os.path.normpath(Path(base or "/") / named))
+        made.add(str(folder))
+        if make.group("parents"):
+            made.update(str(above) for above in folder.parents)
+    return made
+
+
+def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None:
+    """The folder ``command`` is in once its first moves have run, and the text that follows.
+
+    ``None`` when it starts with no ``cd`` that is certain to succeed, or may move back.
+    """
+    group = _WHOLE_GROUP.fullmatch(command)
+    rest = command if group is None else group.group("body")
+    folder: str | None = None
+    made: set[str] = set()
+    # Whether a mkdir that fails skips what follows, up to the next ``;`` or line break.
+    hangs = False
+    ahead = rest
+    while True:
+        make = _MAKE.match(ahead)
+        if make is not None:
+            made |= _made_folders(make, folder or cwd)
+            hangs = make.group("sign") == "&&"
+            ahead = ahead[make.end() :]
+            continue
+        move = _MOVE.match(ahead)
+        if move is None:
+            break
+        target = move.group("single") or move.group("double") or move.group("bare")
+        if target.startswith("-") or (cwd is None and not target.startswith("/")):
+            break
+        reached = os.path.normpath(Path(folder or cwd or "/") / target)
+        is_new = reached in made and move.group("sign") == "&&" and not os.path.lexists(reached)
+        if not is_new and (
+            not path_is_dir(reached, unreadable_means=False) or not os.access(reached, os.X_OK)
+        ):
+            break
+        chained = move.group("sign") == "&&" and _is_one_chain(ahead[move.end() :])
+        if (hangs or is_new) and not chained:
+            break
+        ahead = ahead[move.end() :]
+        folder, rest = reached, ahead
+    if folder is None or _MAY_RETURN.search(rest.translate(_QUOTES)) is not None:
+        return None
+    return folder, rest

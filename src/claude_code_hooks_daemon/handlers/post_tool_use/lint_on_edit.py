@@ -7,6 +7,9 @@ implementations. The handler itself has ZERO language awareness.
 import logging
 import shlex
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
+import time
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -37,6 +40,11 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     resolve_lint_executable,
     resolve_wrapped_tool,
     session_path_from_hook_input,
+    unavailable_reason,
+)
+from claude_code_hooks_daemon.strategies.lint.edit_comparison import (
+    introduced_findings,
+    text_before_edit,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -46,16 +54,22 @@ from claude_code_hooks_daemon.strategies.lint.module_context import (
 from claude_code_hooks_daemon.strategies.lint.protocol import (
     ClassifiesMidEditOutput,
     ClassifiesToolUnavailable,
+    GradesFindings,
     HasPrecheckCommands,
+    LintFinding,
     LintStrategy,
+    ListsFindingsOfText,
 )
 from claude_code_hooks_daemon.strategies.lint.registry import LintStrategyRegistry
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
+from claude_code_hooks_daemon.utils.scratch_dir_creation import scratch_roots
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +102,38 @@ _LINT_FAILURE_RULE = Rule(
 LINT_TIMEOUT_NOTICE: Final[str] = (
     "⚠️ {language} lint check timed out after {budget}s for {file_name}"
 )
+
+
+#: What the top folder of a clone (a folder) or a linked worktree (a file) holds.
+_GIT_MARKER: Final = ".git"
+
+
+def _is_scratch(file_path: str) -> bool:
+    """True for a file that lies, links followed, in a scratch folder of the project.
+
+    A copy there often lacks the files it stands beside in the project, and the same
+    text is checked again once it is written to a project path. A file of a worktree or
+    clone below the folder is no such copy: it reaches the project by a commit.
+    """
+    project_root = resolve_project_root()
+    if not project_root:
+        return False
+    try:
+        real = Path(file_path).resolve()
+        for root in (found.resolve() for found in scratch_roots(Path(project_root))):
+            if path_is_relative_to(real, root):
+                between = [parent for parent in real.parents if path_is_relative_to(parent, root)]
+                return not any(
+                    path_exists(parent / _GIT_MARKER, unreadable_means=True) for parent in between
+                )
+    except (OSError, RuntimeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{file_path} could not be placed, so it is judged as a project file",
+            level=logging.WARNING,
+        )
+    return False
 
 
 class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolUseHandlerBase):
@@ -288,12 +334,16 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         if not paths:
             return BlockingResult(decision=Decision.ALLOW, reason="No file path found")
 
+        shown: list[str] = []
         for file_path in paths:
             result = self._lint_one(hook_input, file_path)
-            if result is not None:
+            if result is None:
+                continue
+            if result.decision == Decision.DENY:
                 return result
+            shown.extend(result.context)
 
-        return BlockingResult(decision=Decision.ALLOW)
+        return BlockingResult(decision=Decision.ALLOW, context=shown)
 
     def get_rules(self) -> list[Rule]:
         """Return the single Rule backing this handler's blocking behaviour."""
@@ -329,7 +379,12 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         # Run extended lint command if configured and default passed
         if extended_cmd:
             return self._run_lint_command(
-                hook_input, extended_cmd, file_path, strategy.language_name, strategy
+                hook_input,
+                extended_cmd,
+                file_path,
+                strategy.language_name,
+                strategy,
+                compares_edit=True,
             )
 
         return None
@@ -399,8 +454,14 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         file_path: str,
         language_name: str,
         strategy: LintStrategy | None = None,
+        *,
+        compares_edit: bool = False,
     ) -> BlockingResult | None:
         """Run a lint command and return BlockingResult if it fails, None if it passes.
+
+        With ``compares_edit`` a failure whose findings were all in the file before this
+        ``Edit`` is an advisory (GitHub #1095). The syntax tier is not compared: a file that
+        does not parse is broken as a whole.
 
         Returns:
             BlockingResult with DENY if lint fails, None if lint passes.
@@ -518,7 +579,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                     # more than one cause, and telling a Go user to "install go"
                     # when go is installed sends them somewhere there is nothing
                     # to find.
-                    reason = error_output.strip().splitlines()[0] if error_output.strip() else ""
+                    reason = unavailable_reason(strategy, error_output)
                     return BlockingResult(
                         decision=Decision.ALLOW,
                         context=[
@@ -545,14 +606,102 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                         ],
                     )
 
+                # A command the project chose has the level the project wants.
+                is_own_command = (
+                    strategy is not None and command_template == strategy.extended_lint_command
+                )
+                if (
+                    is_own_command
+                    and isinstance(strategy, GradesFindings)
+                    and strategy.is_advice_only(error_output)
+                ):
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {language_name} lint has only notes and style remarks on "
+                            f"{Path(file_path).name}, so it was NOT denied:\n"
+                            f"{error_output.strip()}"
+                        ],
+                    )
+
+                introduced: list[LintFinding] | None = None
+                if compares_edit and isinstance(strategy, ListsFindingsOfText):
+
+                    def lint_text(argv: list[str], text: str, budget: float) -> str:
+                        return subprocess.run(  # nosec B603 - the same trusted lint tool
+                            argv,
+                            input=text,
+                            capture_output=True,
+                            text=True,
+                            timeout=budget,
+                            cwd=working_dir,
+                            env=lint_subprocess_env(module_context.env, session_path),
+                        ).stdout
+
+                    listing: list[list[str]] = []
+                    for of_file in (True, False):
+                        listing_command = strategy.text_lint_command(
+                            command_template, of_file=of_file
+                        )
+                        argv = listing_command and resolve_wrapped_tool(
+                            build_lint_argv(
+                                listing_command, file_path, strategy, effective_path=effective_path
+                            ),
+                            lambda name: self._resolve_executable(
+                                name, workspace.bin_dirs, session_path
+                            ),
+                        )
+                        if argv:
+                            listing.append(argv)
+                    if len(listing) == 2:
+                        introduced = self._introduced_by_edit(
+                            hook_input,
+                            file_path,
+                            strategy,
+                            (listing[0], listing[1]),
+                            lint_text,
+                            timeout_seconds,
+                        )
+                if introduced is not None and all(
+                    is_own_command and finding.is_advice for finding in introduced
+                ):
+                    besides = " or is only a note" if introduced else ""
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {language_name} lint: every finding in {Path(file_path).name} "
+                            f"was there before this edit{besides}, so the edit was NOT "
+                            f"denied:\n"
+                            f"{error_output.strip()}"
+                        ],
+                    )
+
+                new_here = ""
+                if introduced:
+                    listed = "\n".join(
+                        f"  line {finding.line}: {finding.rule} {finding.message}"
+                        for finding in introduced
+                    )
+                    new_here = (
+                        f"New in this edit (fix these; anything else below was there "
+                        f"before):\n{listed}\n\n"
+                    )
                 dynamic_detail = (
                     f"{language_name} lint FAILED for {Path(file_path).name}\n\n"
-                    f"{error_output}\n\n"
+                    f"{new_here}{error_output}\n\n"
                     f"Command: {command}"
                 )
                 config_note = missing_config_note(language_name, module_context)
                 if config_note:
                     dynamic_detail = f"{dynamic_detail}\n\n{config_note}"
+                if _is_scratch(file_path):
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {Path(file_path).name} is a scratch file, so it was NOT "
+                            f"denied for this:\n{dynamic_detail}"
+                        ],
+                    )
                 return BlockingResult(
                     decision=Decision.DENY,
                     reason=self._deny_reason(hook_input, dynamic_detail),
@@ -593,6 +742,48 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
             return BlockingResult(decision=Decision.ALLOW, context=[message])
 
         return None
+
+    @staticmethod
+    def _introduced_by_edit(
+        hook_input: dict[str, Any],
+        file_path: str,
+        strategy: ListsFindingsOfText,
+        listing: tuple[list[str], list[str]],
+        lint_text: Callable[[list[str], str, float], str],
+        budget: float,
+    ) -> list[LintFinding] | None:
+        """The findings this edit brought into the file, or None when that cannot be told.
+
+        ``listing`` holds the command that lists the findings of the file and the one for a
+        text, all run within ``budget`` seconds. A finding that only the file shows, for the
+        settings or a script beside it, cannot be looked for in the text before the edit. So
+        it settles nothing, and neither does a run that lists no finding at all.
+        """
+        of_file, of_text = listing
+        introduced: list[LintFinding] | None = None
+        deadline = time.monotonic() + budget
+        try:
+            after = Path(file_path).read_text(encoding="utf-8")
+            before = text_before_edit(hook_input, after)
+            if before is not None:
+                lists: list[list[LintFinding]] = []
+                for argv, text in ((of_file, ""), (of_text, after), (of_text, before)):
+                    left = deadline - time.monotonic()
+                    listed = (
+                        strategy.read_findings(lint_text(argv, text, left)) if left > 0 else None
+                    )
+                    if listed is None:
+                        break
+                    lists.append(listed)
+                if len(lists) == 3 and lists[0] and not Counter(lists[0]) - Counter(lists[1]):
+                    introduced = introduced_findings(before, lists[2], after, lists[0])
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the findings of an edit that cannot be compared all count as its own",
+            )
+        return introduced
 
     def _deny_reason(self, hook_input: dict[str, Any], dynamic_detail: str) -> str:
         """Build a DENY reason, verbose-first/terse-after per (transcript_path, rule_id).
@@ -711,6 +902,13 @@ reported problems with `Edit`. Do NOT re-`Write` the file from scratch: that
 rewrites content already on disk from memory, and loses anything you no longer
 have in hand.
 
+**An `Edit` answers only for the `shellcheck` and `ruff` findings it brought in.** The text
+before the edit is linted too, and a finding is old when the same rule said the same
+about an equal line. If all are old the edit is ALLOWED and they are listed as an advisory;
+otherwise the denial names the new ones first. A `Write`, a file a command writes, the
+syntax check, another linter and a `command_overrides` command with its own output format are
+judged as a whole file.
+
 Sibling tool calls batched in the same turn are answered independently and
 may already have run, so check their results before re-issuing them.
 
@@ -737,6 +935,9 @@ language's `default`/`extended` command (set `extended: null` to run only the
 syntax check), and `exclude_paths` exempts paths entirely via gitignore-style
 globs. The project-wide `daemon.exclude_paths` applies here too; the two are
 additive and neither overrides the other.
+
+**In a scratch folder findings are shown and refuse nothing.** The same text is
+judged again when it is written to a project path.
 
 **Ansible needs its `ansible.cfg` in effect.** The nearest `ansible.cfg` above
 a play is used automatically. A play kept OUTSIDE that config's tree is declared

@@ -81,6 +81,24 @@ class TestNestedForeignClone:
         result = handler.handle(_bash(f"git -C {nested} switch -c upgrade-pr", project))
         assert result.decision == Decision.ALLOW
 
+    def test_the_first_creation_there_says_that_no_cap_applies(
+        self, handler: BranchCreationGuardHandler, project: Path, nested: Path
+    ) -> None:
+        """GitHub #1112: else a seat takes the silence for a pool with room."""
+        event = {**_bash("git worktree add -b extra ../wt main", nested), "session_id": "s1"}
+        first = handler.handle(event)
+        assert first.decision == Decision.ALLOW
+        assert "untracked/repos/other" in "\n".join(first.context)
+        assert "not counted" in "\n".join(first.context)
+        assert handler.handle(event).context == []
+        assert handler.handle({**event, "session_id": "s2"}).context != []
+
+    def test_a_creation_in_the_project_says_nothing_of_it(
+        self, handler: BranchCreationGuardHandler, project: Path
+    ) -> None:
+        result = handler.handle(_bash("git switch -c fresh", project))
+        assert "not counted" not in "\n".join(result.context)
+
     def test_creation_in_the_project_is_still_judged(
         self, handler: BranchCreationGuardHandler, project: Path, nested: Path
     ) -> None:

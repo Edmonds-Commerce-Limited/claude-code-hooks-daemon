@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
+from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     is_inert_pipeline_stage,
@@ -520,15 +521,18 @@ def command_position_code_segments(command: str) -> list[str]:
     return [without_comment(segment) for segment in command_position_segments(command)]
 
 
-def command_position_code_segments_with_separators(command: str) -> list[tuple[str, str]]:
+def command_position_code_segments_with_separators(
+    command: str, *, message_receivers: bool = False
+) -> list[tuple[str, str]]:
     """:func:`command_position_code_segments` paired with the operator before each.
 
     Each item is ``(separator, segment)``: the separator text that split this
     segment from the one before (``;``, ``&&``, ``|``, ``|&``...), empty for
     the first. A blank segment is dropped and its separator merged into the
     next one, so `a |& b` reads as ``("", "a")`` then ``("|&", "b")``.
+    ``message_receivers`` is passed on to :func:`command_position_view`.
     """
-    view = command_position_view(command)
+    view = command_position_view(command, message_receivers=message_receivers)
     result: list[tuple[str, str]] = []
     previous_end = 0
     pending = ""
@@ -1155,22 +1159,18 @@ def _narrow_shell_body(
     )
     if shell_at is None:
         return segment
-    for offset in range(shell_at + 1, len(words) - 1):
-        option = resolve_shell_word(words[offset])
-        if option is None or not option.startswith("-"):
-            return segment
-        if is_shell_command_option(option):
-            body = resolve_shell_word(words[offset + 1])
-            if body is None:
-                return segment
-            start, end = spans[offset + 1]
-            body_view = command_position_view(
-                body, depth + 1, keep_text, data_heads, message_receivers=message_receivers
-            )
-            if _is_elevated(words[:shell_at]):
-                body_view = _elevate_later_segments(body_view)
-            return segment[:start] + body_view + segment[end:]
-    return segment
+    resolved = [resolve_shell_word(word) for word in words[shell_at + 1 :]]
+    code = shell_code_position(resolved)
+    body = None if code is None else resolved[code]
+    if code is None or body is None:
+        return segment
+    start, end = spans[shell_at + 1 + code]
+    body_view = command_position_view(
+        body, depth + 1, keep_text, data_heads, message_receivers=message_receivers
+    )
+    if _is_elevated(words[:shell_at]):
+        body_view = _elevate_later_segments(body_view)
+    return segment[:start] + body_view + segment[end:]
 
 
 def _is_elevated(words_before_shell: list[str]) -> bool:

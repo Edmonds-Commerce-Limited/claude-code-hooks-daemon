@@ -24,8 +24,9 @@ reason, and two readers of one grammar drift.
 
 Scope, deliberately: literal spellings. A search hidden behind an obfuscated
 command word (``g\\rep``, ``"grep"``, ``$G``) is dismissed (ledger 00474 N152),
-and a producer other than ``find`` feeding ``xargs`` names no root, so the directory
-``xargs`` runs in is judged instead (the paths it will be handed are unknown). Commands
+and a producer other than ``find`` or a search that lists names (``grep -rl x src``)
+feeding ``xargs`` names no root, so the directory ``xargs`` runs in is judged instead
+(the paths it will be handed are unknown). Commands
 that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``cp``,
 ``diff``, ``zip``, ``rsync``, ``git diff --no-index``) are judged the same way as a search.
 """
@@ -46,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
 
-from claude_code_hooks_daemon.utils import linear_shlex, path_exclusion
+from claude_code_hooks_daemon.utils import git_pathspec, linear_shlex, path_exclusion
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
@@ -135,10 +136,10 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 _unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
     contextvars.ContextVar("unplaced_program_operands", default=None)
 )
-# Where a folder given to a run as an option's value is set aside (GitHub #1082): it
-# says where the program works, so the caller warns. With no list, it counts as read.
-_option_folders: Final[contextvars.ContextVar["list[OptionFolder] | None"]] = (
-    contextvars.ContextVar("option_folders", default=None)
+# Where a folder handed to a run is set aside (GitHub #1082): it says where the
+# program works, so the caller warns. With no list, it counts as read.
+_handed_folders: Final[contextvars.ContextVar["list[HandedFolder] | None"]] = (
+    contextvars.ContextVar("handed_folders", default=None)
 )
 # Where a read only the running shell can place is set aside, as its word and why it could
 # not be placed (GitHub #1075): a doubt the caller warns on. With no list, it raises.
@@ -147,7 +148,7 @@ _unplaced_reads: Final[contextvars.ContextVar[list[tuple[str, str]] | None]] = (
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
-    r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
+    r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?[0-9.]*|deno|bun|tsx|ts-node"
     r"|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|lua[0-9.]*|tclsh|Rscript|pwsh|osascript"
 )
 
@@ -193,6 +194,14 @@ _END_OF_OPTIONS: Final[str] = "--"
 _SHELL_COMMAND_FLAG: Final[str] = "-c"
 _EVAL: Final[str] = "eval"
 _XARGS: Final[str] = "xargs"
+#: The options with which a search prints the names of files and no line of them. To ``rg``
+#: ``-L`` means to follow links.
+_NAMES_ONLY_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-l", "--files-with-matches", "--files-without-match", "--name-only"}
+)
+_NAMES_ONLY_FLAGS_NOT_RG: Final[frozenset[str]] = _NAMES_ONLY_FLAGS | {"-L"}
+#: A pathspec that is more than a plain path: magic, or a wildcard that crosses directories.
+_GIT_MATCHED_PATHSPEC: Final[re.Pattern[str]] = re.compile(r"\A:|[*?\[]")
 _XARGS_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
     {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J"}
 )
@@ -708,16 +717,19 @@ def _current_evaluation() -> _Evaluation:
 
 
 @dataclass(frozen=True)
-class OptionFolder:
-    """What a script or program run is given as a long option's value (GitHub #1082).
+class HandedFolder:
+    """What a script or program run is handed as an argument (GitHub #1082).
 
     ``program`` is where the command word may lie, empty or holding None when that is not
     known. ``reads`` are the trees ``word`` names, or None when it cannot be placed.
+    ``moved`` says that the run starts in a directory nobody knows (GitHub #990), so a
+    relative ``word`` may name another tree than ``reads``.
     """
 
     program: tuple[str | None, ...]
     word: str
     reads: tuple[Read, ...] | None
+    moved: bool = False
 
 
 @fails_closed
@@ -728,7 +740,7 @@ def search_reads(
     program_operands: bool = False,
     unplaced: list[str] | None = None,
     unplaced_reads: list[tuple[str, str]] | None = None,
-    option_folders: list[OptionFolder] | None = None,
+    handed_folders: list[HandedFolder] | None = None,
 ) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
@@ -744,18 +756,18 @@ def search_reads(
     #988), so the caller can warn on the doubt; with none it raises. With a list for
     ``unplaced_reads``, any root or statement that cannot be placed is appended to it, as
     its word and the reason, and the rest of the command is still read (GitHub #1075).
-    With a list for ``option_folders``, what a run is given as a long option's value is
-    appended to it instead of read (:class:`OptionFolder`, GitHub #1082).
+    With a list for ``handed_folders``, what a run is handed is appended to it instead
+    of read (:class:`HandedFolder`, GitHub #1082).
     """
     reads_reset = _unplaced_reads.set(unplaced_reads)
     operands_reset = _program_operands_read.set(program_operands)
     unplaced_reset = _unplaced_program_operands.set(unplaced)
-    folders_reset = _option_folders.set(option_folders)
+    folders_reset = _handed_folders.set(handed_folders)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
         _unplaced_reads.reset(reads_reset)
-        _option_folders.reset(folders_reset)
+        _handed_folders.reset(folders_reset)
         _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
@@ -1244,6 +1256,7 @@ def _takes_next_word(word: str) -> bool:
 
 _SHELL_STDIN_LETTER: Final[str] = "s"
 _HERE_STRING: Final[str] = "<<<"
+_HERE_STRING_WORD: Final[re.Pattern[str]] = re.compile(r"\d*<<<")
 _HEREDOC: Final[str] = "<<"
 _ECHO: Final[str] = "echo"
 _PRINTF: Final[str] = "printf"
@@ -2021,7 +2034,7 @@ def _segment_state(
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     """The roots a segment feeds the next one, and the directories it leaves the command in.
 
-    A stage that is not a ``find`` passes the producer's roots on
+    A stage that lists no files passes the producer's roots on
     (``find d | sort | xargs cat``).
     """
     if _DECODED_QUOTING.search(segment):
@@ -2072,7 +2085,7 @@ def _segment_state(
         tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
         return _find_roots(words), current
-    return fed_by, current
+    return _listed_roots(words) or fed_by, current
 
 
 def runs_a_program(words: list[str]) -> bool:
@@ -2089,11 +2102,20 @@ def _runs_a_program(words: list[str], head: str) -> bool:
 
     A path-qualified command word (``./x.sh``, ``tools/x``, ``/opt/x``), ``source``/``.``,
     or an interpreter handed a script file rather than only a ``-c`` body or a module.
+    A launcher (``uv run``, ``npx``) is judged by what it launches: a script file, or one
+    of the forms above. ``awk -f PROGRAM`` and ``make -C DIRECTORY`` run a file too (#935).
     """
     if not words:
         return False
     if posixpath.sep in words[0] or head in _SOURCING:
         return True
+    launched = _launched_words(words, head)
+    if launched:
+        program = posixpath.basename(launched[0])
+        return bool(_SCRIPT_FILE.fullmatch(program)) or _runs_a_program(launched, program)
+    if head in _FILE_RUN_OPTIONS:
+        options = _FILE_RUN_OPTIONS[head]
+        return any(word.partition("=")[0] in options for word in _before_background(words[1:]))
     if not _SCRIPT_INTERPRETER.fullmatch(head):
         return False
     for word in _before_background(words[1:]):
@@ -2104,6 +2126,55 @@ def _runs_a_program(words: list[str], head: str) -> bool:
         if _PYTHON_HEAD.fullmatch(head) and _PYTHON_MODULE_FLAG.fullmatch(word):
             return False  # `python3 -m pytest tests/`: a module run, its operands are not scripts
     return False
+
+
+#: Launchers of another command, with the subcommands that launch it (none: it always does).
+_LAUNCHERS: Final[dict[str, frozenset[str]]] = {
+    "uv": frozenset({"run"}),
+    "poetry": frozenset({"run"}),
+    "pipenv": frozenset({"run"}),
+    "bundle": frozenset({"exec"}),
+    "npm": frozenset({"exec", "x"}),
+    "pnpm": frozenset({"exec", "dlx"}),
+    "yarn": frozenset({"exec", "dlx"}),
+    "npx": frozenset(),
+    "bunx": frozenset(),
+    "uvx": frozenset(),
+}
+#: Their options whose value is the next word.
+_LAUNCHER_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"--with", "--with-editable", "--with-requirements", "--from", "--python", "--project"}
+    | {"--directory", "--extra", "--group", "--package", "--env-file", "--index", "--filter"}
+    | {"--dir", "-p", "-P", "-C", "-F"}
+)
+#: A script a launcher runs by its name alone.
+_SCRIPT_FILE: Final[re.Pattern[str]] = re.compile(r".+\.(?:py|[cm]?[jt]s|sh|bash|rb|pl|php|lua)")
+#: Options with which a command that is no interpreter runs a file the hook never reads.
+_AWK_PROGRAM_FILE: Final[frozenset[str]] = frozenset({"-f", "--file"})
+_MAKE_DIRECTORY: Final[frozenset[str]] = frozenset({"-C", "--directory"})
+_FILE_RUN_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    **dict.fromkeys(("awk", "gawk", "mawk", "nawk"), _AWK_PROGRAM_FILE),
+    **dict.fromkeys(("make", "gmake"), _MAKE_DIRECTORY),
+}
+
+
+def _launched_words(words: list[str], head: str) -> list[str]:
+    """The command a launcher (``uv run tool.py d``) runs, or an empty list for no launcher."""
+    verbs = _LAUNCHERS.get(head)
+    if verbs is None:
+        return []
+    awaiting_verb = bool(verbs)
+    skip = False
+    for position, word in enumerate(words[1:], start=1):
+        if skip or word.startswith("-"):
+            skip = not skip and word in _LAUNCHER_VALUE_OPTIONS
+        elif not awaiting_verb:
+            return words[position:]
+        elif word in verbs:
+            awaiting_verb = False
+        else:
+            return []
+    return []
 
 
 #: Interpreter options whose value is program text to run, not a script file.
@@ -2215,7 +2286,10 @@ def _command_reads(
             raise UncertainReadRootError(words[0], "an alias only the running shell can expand")
         # An alias defined earlier in the command may run in place of the command word.
         yield from _reads(f"{alias} {shlex.join(words[1:])}", here, depth + 1, tracker)
-    relocating_env = _relocating_assignments(segment, words)
+    assigned = _leading_assignments(segment, words)
+    relocating_env = tuple(
+        word for word in assigned if word.partition("=")[0] in RELOCATING_VARIABLES
+    )
     # `env -C dir cmd` runs cmd in dir; the wrapper is peeled from `words`. The
     # segment already split cleanly into `words`, so this split cannot raise.
     raw_words = _past_command_prefix(_split_words(segment))
@@ -2243,14 +2317,15 @@ def _command_reads(
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
         # GitHub #988: a file the run's output is redirected to is written, never read.
-        handed = _without_output_redirections(_before_background(words[1:]))
-        folders = _option_folders.get()
-        operands, values = program_operands_and_values(handed)
-        for operand in _path_operands(handed) if folders is None else operands:
-            yield from _program_operand_reads(operand, here)
-        if folders is not None:
+        handed = _without_unread_redirections(_before_background(words[1:]))
+        folders = _handed_folders.get()
+        operands = path_operands(handed)
+        if folders is None:
+            for operand in operands:
+                yield from _program_operand_reads(operand, here)
+        else:
             moved = tracker.unplaceable is not None
-            folders.extend(_option_folder(words[0], value, here, moved) for value in values)
+            folders.extend(_handed_folder(words[0], word, here, moved) for word in operands)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -2347,14 +2422,23 @@ def _command_reads(
             for base in here or (None,):
                 yield from _search_reads(inner_words, base, piped_in=True)
         if _runs_a_reader(inner_words):
-            # Fed by `find`, xargs reads what `find` lists. Fed by anything else the paths are
-            # unknown, so the tree it runs in is judged.
+            # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
+            # paths are unknown, so the tree it runs in is judged.
             yield from _reads_from_each(fed_by or (".",), here)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
         for base in here or (None,):
-            yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
+            yield from _search_reads(
+                words,
+                base,
+                piped_in=piped_in,
+                relocating_env=relocating_env,
+                # An `export` earlier in the command counts, wherever it stands.
+                redefined=git_pathspec.pathspecs_are_redefined(
+                    (*assigned, *words, *tracker.command.split())
+                ),
+            )
 
 
 def _body_word_expands(segment: str, body: _ShellBody) -> bool:
@@ -2646,7 +2730,7 @@ _HOOKS_DAEMON: Final[str] = "hooks-daemon"
 _INPUT_REDIRECT: Final[str] = "<"
 #: An interpreter one-liner may make a link: :func:`_program_link` reads the ends it writes out.
 _INTERPRETER: Final[re.Pattern[str]] = re.compile(
-    r"(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun|perl|ruby|php|lua"
+    r"(?:python|pypy)[0-9.]*|node(?:js)?[0-9.]*|deno|bun|perl|ruby|php|lua"
 )
 #: A call of a link-making function (``os.symlink(``, ``fs.symlinkSync(``,
 #: ``Path.symlink_to(``, ``os.link(``, perl ``symlink "a", "b"``) or an ``ln``
@@ -2961,7 +3045,7 @@ def _reads_through_made_links(
         (_reads_files(words, head) and not _git_follows_no_link(words))
         or (_program_operands_read.get() and _runs_a_program(words, head))
     )
-    candidates = [*_path_operands(words[1:]), *(["."] if recursive else [])]
+    candidates = [*path_operands(words[1:]), *(["."] if recursive else [])]
     mentioned = path_mention_words(segment)
     named: list[str | None] = []
     for base in here or (None,):
@@ -3343,8 +3427,8 @@ def _git_short_cluster(cluster: str, grammar: _GitOptionGrammar) -> tuple[set[st
     return letters, False
 
 
-def _relocating_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
-    """Each ``GIT_DIR=x``/``GIT_WORK_TREE=x``/... ``segment`` sets for the command ``words``.
+def _leading_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
+    """Each ``NAME=value`` ``segment`` sets for the command ``words``.
 
     The assignments are the words :func:`_command_words` stripped: those the
     segment holds before its command word, as a prefix or after ``env``.
@@ -3354,11 +3438,7 @@ def _relocating_assignments(segment: str, words: list[str]) -> tuple[str, ...]:
     except ValueError:
         return ()
     stripped = every_word[: len(every_word) - len(words)]
-    return tuple(
-        word
-        for word in stripped
-        if _ASSIGNMENT.match(word) and word.partition("=")[0] in RELOCATING_VARIABLES
-    )
+    return tuple(word for word in stripped if _ASSIGNMENT.match(word))
 
 
 def _command_words(segment: str) -> list[str]:
@@ -3506,9 +3586,17 @@ def _is_search(words: list[str]) -> bool:
 
 
 def _search_reads(
-    words: list[str], cwd: str | None, *, piped_in: bool, relocating_env: tuple[str, ...] = ()
+    words: list[str],
+    cwd: str | None,
+    *,
+    piped_in: bool,
+    relocating_env: tuple[str, ...] = (),
+    redefined: bool = False,
 ) -> Iterator[Read]:
-    """The trees one grep-family command reads, if it recurses."""
+    """The trees one grep-family command reads, if it recurses.
+
+    ``redefined`` says an option or a variable gives git's pathspecs another meaning.
+    """
     # An earlier `-C` does not move what `~+` names, so it is the shell's directory itself.
     words = [_settled_tilde(word, cwd or ".") for word in words]
     found = search_command(words)
@@ -3521,7 +3609,9 @@ def _search_reads(
     if not scan.recursive:
         return
     if tool == TOOL_GIT:
-        yield from _relocated_git_grep_reads(words, start, scan, cwd, relocating_env)
+        yield from _relocated_git_grep_reads(
+            words, start, scan, cwd, relocating_env, redefined=redefined
+        )
         return
     roots = tuple(scan.operands)
     if scan.default_root_possible and not (tool == TOOL_RG and piped_in):
@@ -3609,6 +3699,8 @@ def _relocated_git_grep_reads(
     scan: SearchArguments,
     cwd: str | None,
     relocating_env: tuple[str, ...],
+    *,
+    redefined: bool,
 ) -> Iterator[Read]:
     """The trees a ``git grep`` reads once git's global options have moved it.
 
@@ -3630,14 +3722,24 @@ def _relocated_git_grep_reads(
         else:
             foreign = move.configured or bool(move.work_trees)
             directory = behind_link or move.directory
-            yield from _git_grep_reads(words[start:], scan, directory, foreign=foreign)
+            yield from _git_grep_reads(
+                words[start:], scan, directory, foreign=foreign, redefined=redefined
+            )
         for tree in move.trees(cwd):
             yield Read(tree, view=TreeView.ALL)
         return
     if behind_link is not None:
-        yield from _git_grep_reads(words[start:], scan, behind_link, foreign=True)
+        yield from _git_grep_reads(
+            words[start:], scan, behind_link, foreign=True, redefined=redefined
+        )
         return
-    yield from _git_grep_reads(words[start:], scan, placement.directory, foreign=placement.foreign)
+    yield from _git_grep_reads(
+        words[start:],
+        scan,
+        placement.directory,
+        foreign=placement.foreign,
+        redefined=redefined,
+    )
     for tree in placement.work_trees:
         yield Read(tree, view=TreeView.ALL)
 
@@ -3676,14 +3778,21 @@ def _git_directory_behind_link(words: list[str], cwd: str | None) -> str | None:
 
 
 def _git_grep_reads(
-    arguments: list[str], scan: SearchArguments, cwd: str | None, *, foreign: bool = False
+    arguments: list[str],
+    scan: SearchArguments,
+    cwd: str | None,
+    *,
+    foreign: bool = False,
+    redefined: bool = False,
 ) -> Iterator[Read]:
     """The trees ``git grep`` reads: tracked files, or the working tree with ``--no-index``.
 
     Operands before a ``--`` are revisions and pathspecs are the words after it;
-    with no ``--`` an operand is a path only if it exists. A pathspec carrying
-    magic (``:(exclude)``) cannot be placed and is left out, so the search is
-    judged over the rest. ``foreign`` (a moved work tree) reads every file,
+    with no ``--`` an operand is a path only if it exists. An exclusion that is
+    surely understood (:func:`git_pathspec.exclusion_of`) is kept from the read,
+    unless ``redefined`` says pathspecs mean something else here; a pathspec with
+    other magic cannot be placed and is left out, so the search is judged over the
+    rest. ``foreign`` (a moved work tree) reads every file,
     because the project's index does not say what that tree tracks.
     """
     for word in arguments:
@@ -3695,7 +3804,7 @@ def _git_grep_reads(
         if foreign or any(word in _GIT_GREP_WORKING_TREE_FLAGS for word in arguments)
         else TreeView.TRACKED
     )
-    named = (
+    named = _without_unread_redirections(
         arguments[arguments.index(_END_OF_OPTIONS) + 1 :]
         if _END_OF_OPTIONS in arguments
         else scan.operands
@@ -3716,8 +3825,22 @@ def _git_grep_reads(
         roots = (*roots, ".")
     # git reads a tracked link as a link; only a working-tree read is not proven so.
     follows = LinkFollow.ALL if view is TreeView.ALL else LinkFollow.NONE
+    skip = None if redefined else _left_out_by_git(named, cwd)
     for root in _placed(roots, cwd):
-        yield Read(root, view=view, follows=follows)
+        yield Read(root, view=view, skip=skip, follows=follows)
+
+
+def _left_out_by_git(named: list[str], cwd: str | None) -> Callable[[str, bool], bool] | None:
+    """The ``skip(path, is_dir)`` hook of the exclusions in ``named``, placed from ``cwd``."""
+    exclusions = [found for word in named if (found := git_pathspec.exclusion_of(word))]
+    if cwd is None or not exclusions:
+        return None
+
+    def skip(path: str, is_dir: bool) -> bool:
+        relative = posixpath.relpath(path, cwd)
+        return any(found.leaves_out(relative, is_dir=is_dir) for found in exclusions)
+
+    return skip
 
 
 def _exists(operand: str, cwd: str | None) -> bool:
@@ -3735,6 +3858,31 @@ def _find_roots(words: list[str]) -> tuple[str, ...]:
             break
         roots.append(word)
     return tuple(roots) or (".",)
+
+
+def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
+    """The roots of a search that prints file NAMES only (``grep -rl x src``), else None.
+
+    Every name it prints lies under a root it was given, so a later ``xargs`` reads nothing
+    outside them. None when that is not certain: an option that cannot be placed, no root
+    given, a moved ``git``, or a pathspec ``git`` matches by its own rules.
+    """
+    found = search_command(words) if _is_search(words) else None
+    if found is None:
+        return None
+    tool, start, relocated = found
+    arguments, command = words[start:], words[start - 1]
+    config = _rg_config_named.get()
+    parsed = parse_arguments(
+        grammar_for(command, git_grep=tool == TOOL_GIT, rg_config=config), arguments
+    )
+    listing = _NAMES_ONLY_FLAGS if tool == TOOL_RG else _NAMES_ONLY_FLAGS_NOT_RG
+    if relocated or parsed.uncertain or not listing.intersection(parsed.flags):
+        return None
+    roots = scan_options(arguments, tool=tool, command=command, rg_config=config).operands
+    if tool == TOOL_GIT and any(_GIT_MATCHED_PATHSPEC.search(root) for root in roots):
+        return None
+    return tuple(roots) or None
 
 
 def _find_execs_a_reader(words: list[str]) -> bool:
@@ -4010,7 +4158,7 @@ def _python_archive_roots(arguments: list[str]) -> tuple[str, ...] | None:
         else:
             continue
         if module in _PYTHON_ARCHIVE_MODULES and any(w in _PYTHON_ARCHIVE_CREATE for w in after):
-            return tuple(_path_operands(after))
+            return tuple(path_operands(after))
         return None
     return None
 
@@ -4019,7 +4167,7 @@ def _pax_roots(arguments: list[str]) -> tuple[str, ...] | None:
     """The paths ``pax -w`` (write mode) archives, else None."""
     if _PAX_WRITE_LETTER not in _short_letters(arguments):
         return None
-    return tuple(_path_operands(arguments))
+    return tuple(path_operands(arguments))
 
 
 def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
@@ -4030,7 +4178,7 @@ def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
     letters = set(arguments[0]) if bundled else _short_letters(arguments)
     if not letters & _JAR_WRITING_LETTERS and not any(w in _JAR_WRITING_LONG for w in arguments):
         return None
-    return tuple(_path_operands(arguments[1:] if bundled else arguments))
+    return tuple(path_operands(arguments[1:] if bundled else arguments))
 
 
 def _runs_a_reader(command: list[str]) -> bool:
@@ -4061,9 +4209,9 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
     if head in _DIFF_COMMANDS:
         # The value is a pattern of names to leave out, never a path that is read.
         excluded = _EXCLUDE_OPTION + "="
-        return tuple(_path_operands([word for word in arguments if not word.startswith(excluded)]))
+        return tuple(path_operands([word for word in arguments if not word.startswith(excluded)]))
     if head in _ARCHIVE_COMMANDS:
-        return tuple(_path_operands(arguments))
+        return tuple(path_operands(arguments))
     if head in _TAR_COMMANDS:
         if _tar_reads_only_its_archive(arguments):
             return _tar_archive_only_roots(arguments)
@@ -4101,53 +4249,28 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
         and _RECURSIVE_LONG.startswith(name)
         for word in arguments
     )
-    return tuple(_path_operands(arguments)) if recursive else None
+    return tuple(path_operands(arguments)) if recursive else None
 
 
-def program_operands_and_values(arguments: list[str]) -> tuple[list[str], list[str]]:
-    """The bare operands of a run, and the values of its long options (GitHub #1082).
-
-    A value is what ``--opt=`` carries, or the word after a ``--opt``. That word may
-    also be an operand (``--verbose DIR``); which of the two is not known, so it is a
-    value here. After ``--`` every word is an operand.
-    """
-    operands: list[str] = []
-    values: list[str] = []
-    option_open = False
-    for position, word in enumerate(arguments):
-        if word == _END_OF_OPTIONS:
-            operands.extend(arguments[position + 1 :])
-            break
-        if word.startswith("-"):
-            _option, equals, value = word.partition("=")
-            is_long = word.startswith(_LONG_OPTION_PREFIX)
-            if is_long and value:
-                values.append(value)
-            option_open = is_long and not equals
-            continue
-        (values if option_open else operands).append(word)
-        option_open = False
-    return operands, values
-
-
-def _option_folder(
+def _handed_folder(
     program: str, value: str, bases: tuple[str, ...], moved_unknown: bool
-) -> OptionFolder:
-    """What the run of ``program`` is given as ``value``, placed from each of ``bases``."""
+) -> HandedFolder:
+    """What the run of ``program`` is handed as ``value``, placed from each of ``bases``."""
     places = () if moved_unknown else tuple(_place(program, base) for base in bases)
     unlisted = _unplaced_reads.set(None)
     try:
-        return OptionFolder(places, value, tuple(_reads_from_each((value,), bases)))
+        reads = tuple(_reads_from_each((value,), bases))
+        return HandedFolder(places, value, reads, moved_unknown)
     except ReadRootDeadlineError:
         raise
     except UncertainReadRootError as exc:
         log_and_continue(
             logger,
             exc,
-            reason="an option's value that cannot be placed is handed to the caller, which warns",
+            reason="an argument that cannot be placed is handed to the caller, which warns",
             level=logging.DEBUG,
         )
-        return OptionFolder(places, value, None)
+        return HandedFolder(places, value, None, moved_unknown)
     finally:
         _unplaced_reads.reset(unlisted)
 
@@ -4178,15 +4301,21 @@ def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
         _unplaced_reads.reset(unlisted)
 
 
-def _without_output_redirections(arguments: list[str]) -> list[str]:
-    """``arguments`` less each output redirection and the file it names (``> f``, ``2>&1``, ``&>f``).
+def _without_unread_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` less each redirection that reads no file, with its word.
 
-    An input redirection (``<``, ``<&``, ``<>``) is kept: the file it names is read.
+    That is an output redirection (``> f``, ``2>&1``, ``&>f``) and a here-string, whose word
+    is text (GitHub #990). An input redirection (``<``, ``<&``, ``<>``) is kept: the file it
+    names is read.
     """
     kept: list[str] = []
     index = 0
     while index < len(arguments):
         word = arguments[index]
+        here_string = _HERE_STRING_WORD.match(word)
+        if here_string is not None:
+            index += 1 if here_string.end() < len(word) else 2
+            continue
         if _BARE_REDIRECTION.fullmatch(word) and _is_output_redirection(word):
             index += 2
             continue
@@ -4204,7 +4333,7 @@ def _is_output_redirection(word: str) -> bool:
     return operator.startswith((">", "&>"))
 
 
-def _path_operands(arguments: list[str]) -> list[str]:
+def path_operands(arguments: list[str]) -> list[str]:
     """The words of ``arguments`` that can be a path: operands, and values attached to ``--opt=``."""
     operands: list[str] = []
     options_ended = False
@@ -4248,7 +4377,7 @@ def _copy_sources(command: str, arguments: list[str]) -> tuple[str, ...]:
         elif command == _CP and word.startswith(_COPY_TARGET_DIRECTORY_OPTION + "="):
             destination_is_option = True
         else:
-            operands.extend(_path_operands([word]))
+            operands.extend(path_operands([word]))
     if not destination_is_option and len(operands) > 1:
         operands = operands[:-1]
     return tuple(operands)
@@ -4286,9 +4415,9 @@ def _single_file_words(words: list[str]) -> frozenset[str]:
             for word in arguments
             if word.startswith("-")
         )
-        return frozenset() if recursive else frozenset(_path_operands(arguments))
+        return frozenset() if recursive else frozenset(path_operands(arguments))
     if head in _ARCHIVE_COMMANDS:
-        operands = _path_operands(arguments)
+        operands = path_operands(arguments)
         return frozenset(operands[:1])
     if head in _TAR_COMMANDS:
         return frozenset(_tar_archive_names(arguments))
@@ -4493,7 +4622,7 @@ def _tar_roots(arguments: list[str]) -> tuple[str, ...]:
             base = _under(base, directory)
             roots.append(base)
         else:
-            roots.extend(_under(base, operand) for operand in _path_operands([word]))
+            roots.extend(_under(base, operand) for operand in path_operands([word]))
         index += 1
     return tuple(roots)
 
@@ -4512,7 +4641,7 @@ def _git_no_index_roots(arguments: list[str]) -> tuple[str, ...] | None:
     rest = arguments[position + 1 :]
     if _GIT_NO_INDEX_FLAG not in rest:
         return None
-    return tuple(_under(base, operand) for operand in _path_operands(rest))
+    return tuple(_under(base, operand) for operand in path_operands(rest))
 
 
 def _under(base: str | None, path: str) -> str:

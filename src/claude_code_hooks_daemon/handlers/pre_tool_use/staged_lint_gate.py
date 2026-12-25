@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     resolve_lint_executable,
     resolve_wrapped_tool,
     session_path_from_hook_input,
+    unavailable_reason,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -79,10 +80,13 @@ from claude_code_hooks_daemon.utils.commit_location import (
     ALTERNATE_LOCATION_REPHRASE,
     alternate_git_location,
     alternate_location_cause,
-    commit_runs_in_foreign_repo,
+    commit_checkout,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
+from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    read_commit_form,
+    with_plumbing_commit,
+)
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
@@ -219,14 +223,14 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
     def matches(self, hook_input: dict[str, Any]) -> bool:
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
-        command = get_bash_command(hook_input)
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         if not command:
             return False
         return _is_git_commit_command(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Judge the commit from where it runs; add an advisory when it names another location."""
-        command = get_bash_command(hook_input) or ""
+        command = with_plumbing_commit(get_bash_command(hook_input) or "")
         result = self._judge(hook_input, command)
         alternate = alternate_git_location(command)
         if alternate is None:
@@ -239,13 +243,14 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         )
 
     def _judge(self, hook_input: dict[str, Any], command: str) -> GatingResult:
-        project_root = ProjectContext.project_root()
         reading = read_commit_form(command)
         cwd = hook_input.get(HookInputField.CWD)
-        # Where the commit runs, after any `cd`/`-C` move (ledger 00474 N305).
-        if commit_runs_in_foreign_repo(
-            reading, cwd if isinstance(cwd, str) else None, project_root
-        ):
+        # Where the commit runs, after any `cd`/`-C` move (ledger 00474 N305):
+        # the main checkout or a linked worktree of it, each with its own index.
+        checkout = commit_checkout(
+            reading, cwd if isinstance(cwd, str) else None, ProjectContext.project_root()
+        )
+        if checkout is None:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
         # What the commit RECORDS, by its form (ledger 00474 N245): the index
@@ -255,8 +260,8 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         # A same-command `git add` is applied to a copy of the index first
         # (ledger 00474 N246), so a file it stages is recorded too.
         try:
-            with simulated_staging(reading, cwd, project_root) as env:
-                facts = commit_facts(reading, project_root, cwd, index_env=env)
+            with simulated_staging(reading, cwd, checkout) as env:
+                facts = commit_facts(reading, checkout, cwd, index_env=env)
                 recorded = [
                     change.path
                     for change in facts.staged_changes()
@@ -270,7 +275,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 INCOMPLETE_SIMULATION_REPHRASE,
             )
 
-        lintable = self.lintable_files(project_root, recorded)
+        lintable = self.lintable_files(checkout, recorded)
         if not lintable:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -489,9 +494,10 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             # commit -- the same classification lint_on_edit applies.
             logger.warning(
                 "staged_lint_gate: %s was NOT checked: %s could not analyse it, "
-                "which is not a finding about the file",
+                "which is not a finding about the file: %s",
                 file_path,
                 parts[0],
+                unavailable_reason(strategy, output),
             )
             return None
         diagnosis = output.strip() or f"exit code {result.returncode}"

@@ -1,0 +1,18 @@
+# GitHub #1045: the pacing of agreed branch removals is opt-in.
+version: "3.84.0"
+date: "2026-12-25"
+
+breaking: false
+
+config_changes:
+  added: []
+  renamed: []
+  removed: []
+  changed:
+    - key: branches.reject.refuse_after
+      description: >-
+        The default changed from 10 to no limit, so an agreed branch removal
+        no longer waits for the window. null is the off value.
+      migration_note: >-
+        To keep the old pacing set branches.reject.refuse_after to 10. A large
+        number that was set only to switch the limit off can be deleted.

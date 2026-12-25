@@ -72,6 +72,9 @@ class TestListRemoteRefs:
         assert listing.failure is not None
         assert "Permission denied (publickey)" in listing.failure
         assert "SSH_AUTH_SOCK" in listing.failure
+        # The CLI asks in its own process, where restarting the daemon helps nothing (#863).
+        assert "set it in the shell that runs the command" in listing.failure
+        assert "restart the daemon" in listing.failure
 
     def test_ssh_auth_failure_with_agent_socket_adds_no_hint(
         self, scratch: archive_remote.ArchiveRepo, monkeypatch: pytest.MonkeyPatch

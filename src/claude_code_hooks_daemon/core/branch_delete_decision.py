@@ -168,14 +168,19 @@ def _glob(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatchcase(name, pattern) for pattern in patterns)
 
 
-def _never_rules(config: BranchesConfig, default: str) -> tuple[tuple[Sequence[str], str], ...]:
-    """The never-a-candidate rules in order: the name patterns, and why they refuse."""
+def _never_rules(config: BranchesConfig, default: str) -> tuple[tuple[str, str], ...]:
+    """The never-a-candidate rules in order: a name pattern, and why it refuses."""
     return (
-        ((default,), "is the default branch"),
+        (default, "is the default branch"),
         # ``release/*`` is in the default protected names; it is kept until merged instead.
-        (
-            tuple(p for p in (*config.protected_names, *config.exempt) if p != RELEASE_GLOB),
-            "is protected or exempt",
+        *(
+            (pattern, f"is protected or exempt: `{pattern}` in branches.{setting}")
+            for setting, patterns in (
+                ("protected_names", config.protected_names),
+                ("exempt", config.exempt),
+            )
+            for pattern in patterns
+            if pattern != RELEASE_GLOB
         ),
     )
 
@@ -191,15 +196,13 @@ def until_merged_reason(name: str, config: BranchesConfig) -> str | None:
 
 def never_candidate_patterns(config: BranchesConfig, default: str) -> tuple[str, ...]:
     """Every name pattern :func:`never_a_candidate` refuses, for routes that take a glob list."""
-    return tuple(
-        pattern for patterns, _why in _never_rules(config, default) for pattern in patterns
-    )
+    return tuple(pattern for pattern, _why in _never_rules(config, default))
 
 
 def never_a_candidate(name: str, config: BranchesConfig, default: str) -> str | None:
     """Why ``name`` may never be deleted, whatever proves it, or None."""
-    for patterns, why in _never_rules(config, default):
-        if _glob(name, patterns):
+    for pattern, why in _never_rules(config, default):
+        if _glob(name, (pattern,)):
             return why
     return None
 
@@ -684,12 +687,41 @@ def decide_deletions(
                 decisions[name] = replace(
                     decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
                 )
+        generic = [n for n, (plain, _) in staleness.items() if decisions[n].refusal == plain]
+        elsewhere = _other_remotes(repo, prefix) if generic and clock() < deadline else {}
+        if elsewhere:
+            for name in generic:
+                note = _one_remote_note(name, own_tips[name], config.remote, elsewhere)
+                decisions[name] = replace(
+                    decisions[name], refusal=f"{decisions[name].refusal}; {note}"
+                )
     finally:
         _RECORDS.reset(token)
         _flush_records(repo, config, records)
     if run is not None and memo_key is not None:
         run.memo[memo_key] = decisions
     return dict(decisions)
+
+
+def _other_remotes(repo: Path, prefix: str) -> dict[str, str]:
+    """``<remote>/<branch> -> commit`` for every remote-tracking ref not under ``prefix``."""
+    listed = _refs(repo, _TRACKING.rstrip("/")) or {}
+    return {
+        ref.removeprefix(_TRACKING): sha
+        for ref, sha in listed.items()
+        if not ref.startswith(prefix)
+    }
+
+
+def _one_remote_note(name: str, tip: str | None, remote: str, elsewhere: Mapping[str, str]) -> str:
+    """That only ``remote`` was asked, and who holds ``tip`` on another one (GitHub #955)."""
+    asked = f"only the remote {remote} was asked (branches.remote)"
+    same = sorted(
+        ref for ref, sha in elsewhere.items() if sha == tip and not ref.endswith(f"/{name}")
+    )
+    if not same:
+        return asked
+    return f"{asked}, and {same[0]} on another remote was at the same commit when last fetched"
 
 
 def _flush_records(repo: Path, config: BranchesConfig, records: ProofRecords) -> None:

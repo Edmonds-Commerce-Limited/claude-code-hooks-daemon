@@ -1252,7 +1252,7 @@ handlers:
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
-**A repository that never uses pull requests** is what `branches.mode: single-branch` is for: it lets direct pushes to the default branch through and declares there are no feature branches. `allow_direct_commits` is the narrower switch. Either is the owner's decision.
+**A repository that never uses pull requests** is what `branches.mode: single-branch` is for: it lets direct pushes to the default branch through and declares there are no feature branches. `allow_direct_commits` is the narrower switch. Either is the owner's decision. At a new session `forge_settings_advisor` names a repository whose recent history is mostly direct commits, before its next push is refused.
 
 **Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
@@ -4256,7 +4256,7 @@ handlers:
 | **Type**       | Blocking       |
 | **Event**      | PostToolUse    |
 
-**Description:** Runs a language-aware lint check on source files after they are written, and DENIES on failure. Each language runs a cheap syntax check first (`python -m py_compile`, `bash -n`, `go vet`, `php -l`, …) then an optional deeper linter (`ruff`, `shellcheck`, `golangci-lint`, `rubocop`, …). Tools resolve from the daemon's venv before `PATH`. A linter that is not installed ALLOWs with an advisory — that message means the check was skipped, not that it passed (the optional workflow linter, below, is silent instead). `.ts`/`.tsx` files are handled by `validate_eslint_on_write` instead, which is stricter.
+**Description:** Runs a language-aware lint check on source files after they are written, and DENIES on failure. Each language runs a cheap syntax check first (`python -m py_compile`, `bash -n`, `go vet`, `php -l`, …) then an optional deeper linter (`ruff`, `shellcheck`, `golangci-lint`, `rubocop`, …). Tools resolve from the daemon's venv before `PATH`. A linter that is not installed ALLOWs with an advisory — that message means the check was skipped, not that it passed (the optional workflow linter, below, is silent instead). Findings of `shellcheck` at the levels `info` and `style` are shown and refuse nothing, unless the project sets its own command in `command_overrides`. `.ts`/`.tsx` files are handled by `validate_eslint_on_write` instead, which is stricter.
 
 **Bash-authored files**: as for `validate_eslint_on_write` above — authoring routes are linted, relocation routes are not. A command that authors several files (`tee a.py b.py`) has each linted, and the first failure is reported.
 
