@@ -2041,8 +2041,8 @@ _TEXT_CONSUMER_HEADS: Final[frozenset[str]] = (
 )
 #: Text consumers whose quoted operand never reaches their output (it is the
 #: matched content of the files read), the only ones relaxed inside a
-#: substitution. Not ``rg`` (``-r`` prints its replacement text) and not ``awk``
-#: (a program prints its string literals).
+#: substitution. Not ``rg`` (``-r`` prints its replacement text). ``awk`` prints its
+#: string literals, so only :func:`_is_silent_awk_program` relaxes its program.
 _SEARCH_HEADS: Final[frozenset[str]] = _GREP_HEADS
 #: ``gh`` flags whose value is prose published as written.
 _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
@@ -2055,6 +2055,14 @@ _AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
 _AWK_HIDDEN_PROGRAM: Final = re.compile(
     r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
 )
+#: The words of an ``awk`` command before its program; other options may set a variable.
+_AWK_BEFORE_PROGRAM: Final = re.compile(
+    r"""(?:^|[\s/(`])[gm]?awk(?:\s+-F\s*(?:'[^']*'|"[^"]*"|[^\s'"]+))*\s+$"""
+)
+#: A program is looked for in no later quoted operand, so a long list costs little.
+_AWK_LEADING_OPERANDS: Final = 3
+#: What lets an ``awk`` program print text it was given: a string, an argument, a typed regex.
+_AWK_OWN_TEXT_MARKERS: Final[tuple[str, ...]] = ('"', "ARGV", "PROCINFO", "SYMTAB", "@")
 #: Heads whose pattern operand is a regular expression, never a path.
 _REGEX_PATTERN_HEADS: Final[frozenset[str]] = _GREP_HEADS | frozenset({_RG_HEAD})
 _GIT_HEAD: Final[str] = "git"
@@ -2192,6 +2200,20 @@ def _awk_hands_text_on(command: str) -> bool:
     )
 
 
+def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
+    """Whether ``segment[start:end]`` is an ``awk`` program that cannot print its own text.
+
+    What it prints then comes from its input, so in a substitution the program is a
+    pattern as ``grep``'s is (GitHub #842).
+    """
+    program = segment[start + 1 : end - 1]
+    return (
+        _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
+        and not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
+        and not _awk_hands_text_on(segment)
+    )
+
+
 def _text_operand_spans(
     text: str,
     offset: int,
@@ -2215,8 +2237,8 @@ def _text_operand_spans(
     or the whole program's output is (``handed_on``). Nor does any operand where ``$_`` may
     hold it.
 
-    Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
-    there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
+    Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands and
+    :func:`_is_silent_awk_program` there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
@@ -2237,6 +2259,7 @@ def _text_operand_spans(
         placed = False
     operands: dict[tuple[int, int], str] = {}
     programs: list[tuple[int, int, bool]] = []
+    silent: set[tuple[int, int]] = set()
     rereads = OperandRereads(text, inner_regions)
     # GitHub #842: a note is no script.
     noted = without_note_redirections(text) if whole_command else text
@@ -2287,15 +2310,23 @@ def _text_operand_spans(
                     first, last = (region_start + start + edge for edge in program)
                     programs.append((first, last, goes_on))
             operands.update(dict.fromkeys(spans, head))
+            if region_start > 0 and head in _AWK_HEADS:
+                at = offset + region_start + start
+                silent.update(
+                    span
+                    for span in sorted(spans)[:_AWK_LEADING_OPERANDS]
+                    if _is_silent_awk_program(segment, span[0] - at, span[1] - at)
+                )
     found: set[tuple[int, int]] = set()
     for (operand_start, operand_end), head in operands.items():
         # By start offset: an outer-pass word can run on past the closing delimiter.
         inside_substitution = any(
             start <= operand_start - offset < end for start, end in inner_regions
         )
-        if inside_substitution and head not in _SEARCH_HEADS:
+        operand = (operand_start, operand_end)
+        if inside_substitution and head not in _SEARCH_HEADS and operand not in silent:
             continue
-        found.add((operand_start, operand_end))
+        found.add(operand)
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
         for program_start, program_end, program_handed_on in programs:
             found |= _text_operand_spans(

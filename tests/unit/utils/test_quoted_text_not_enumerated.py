@@ -157,6 +157,53 @@ class TestTextOperandsAreNotJudgedAsGlobs:
         assert decision != Decision.DENY, reason
 
 
+#: A program whose anchor, a dollar sign, once ended the word read as a file pattern.
+_AWK_ANCHORED = r"awk '/^tests\/.*bash$/' log.txt"
+
+
+class TestAnAwkProgramInASubstitution:
+    """An awk program prints no text of its own unless it holds a string (GitHub #842)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"n=$({_AWK_ANCHORED})",
+            f"n=`{_AWK_ANCHORED}`",
+            f'echo "$({_AWK_ANCHORED} | wc -l)"',
+            f"for f in $({_AWK_ANCHORED}); do echo done; done",
+            r"n=$(sort log.txt | awk -F : '/^tests\/.*bash$/ {print $1}')",
+            r"n=$(awk -F: '/^tests\/.*bash$/ {n++} END {print n}' log.txt)",
+            r"n=$(awk -F ' ' '/^tests\/.*bash$/ {print $1}' log.txt)",
+            r"n=$(awk -F ':' -F '|' '/^tests\/.*bash$/ {print $1}' log.txt)",
+            r"n=$(/usr/bin/awk '$2 ~ /^tests\/.*bash$/' log.txt)",
+            "bash -c 'n=$(awk \"/^tests\\/.*bash$/\" log.txt)'",
+        ],
+    )
+    def test_is_text(self, command: str, tmp_path: Path) -> None:
+        decision, reason = _verdict(command, tmp_path)
+        assert decision == Decision.ALLOW, reason
+        assert not reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"cat $(awk 'BEGIN {{print \"{_PREFIX}*\"}}')",
+            f"cat `awk 'BEGIN {{print \"{_PREFIX}*\"}}'`",
+            f"cat $(awk 'BEGIN {{print ARGV[1]}}' '{_PREFIX}*')",
+            f"cat $(awk 'END {{print s}}' 's={_PREFIX}*' log.txt)",
+            f"cat $(awk -v 's={_PREFIX}*' 'BEGIN {{print s}}')",
+            f"cat $(awk -F '{_PREFIX}*' 'BEGIN {{print FS}}')",
+            r"cat $(gawk 'BEGIN {r = @/^tests\/.*bash$/; print r}')",
+            f"n=$(awk '/bash$/' {_PROTECTED})",
+            f"n=$(awk '/bash$/' {_PREFIX}*)",
+            f"n=$(awk '/bash$/' '{_PROTECTED}')",
+        ],
+    )
+    def test_what_it_can_print_or_read_is_still_denied(self, command: str, tmp_path: Path) -> None:
+        (tmp_path / _PROTECTED).write_text("x")
+        assert _verdict(command, tmp_path)[0] == Decision.DENY
+
+
 class TestWhatStillDenies:
     """The other direction: the relaxation must not open these."""
 
