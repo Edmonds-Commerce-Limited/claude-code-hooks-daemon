@@ -5574,7 +5574,8 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-        return _overflow_mention(token, effective_cwds, patterns, project_root)
+        if not is_quoted_literal():
+            return _overflow_mention(token, effective_cwds, patterns, project_root)
     return None
 
 

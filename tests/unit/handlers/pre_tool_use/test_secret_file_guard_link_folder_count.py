@@ -68,6 +68,15 @@ SHAPES = [
     f"push{_CD} {_REPO} && shellscripts/toolbox/run.sh",
 ]
 
+#: A computed move, then a glob character bash never expands: the exit status, quoted text.
+UNEXPANDED = [
+    f'{_CD} {_REPO} && run; echo "exit $?"',
+    f"{_CD} {_REPO} && run; echo exit $?",
+    f'{_CD} {_REPO} || exit 1\necho "static exit $?"\ncode=$?\necho "exit $code"',
+    f"{_CD} {_REPO}; [ $? -eq 0 ] && echo yes",
+    f"{_CD} {_REPO} && echo '?'",
+]
+
 #: A script preamble in the reported style.
 PREAMBLE = (
     f'repo="$({_CD} "$(dirname "$0")/.." && pwd)"\n'
@@ -209,6 +218,12 @@ def _add_reaching_links(project: Project) -> None:
     (holder / "late").symlink_to(project.outside / _PROTECTED)
 
 
+def _add_one_letter_link(project: Project) -> None:
+    """In every link-holding folder, a link of one letter to the protected dummy."""
+    for holder in [project.root / "shellscripts", *project.root.glob("w*/.bin")]:
+        (holder / "k").symlink_to(project.outside / _PROTECTED)
+
+
 def test_the_fixture_is_past_the_cap_only_where_meant(project: Project) -> None:
     cwds = sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root))
     holders = len(list(project.root.glob("w*/.bin"))) + 1
@@ -224,6 +239,21 @@ def test_a_reported_shape_is_allowed(project: Project, command: str) -> None:
 @pytest.mark.parametrize("command", SHAPES)
 def test_a_pattern_list_matching_nothing_allows(project: Project, command: str) -> None:
     assert _both(command, project.root, _NOTHING_MATCHES) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("command", UNEXPANDED)
+def test_a_glob_character_bash_never_expands_reaches_nothing(
+    project: Project, command: str
+) -> None:
+    _add_one_letter_link(project)
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("beside", ["", "run; echo $?; ", "echo '?'; "])
+def test_an_expanded_glob_character_still_reaches(project: Project, beside: str) -> None:
+    _add_one_letter_link(project)
+    command = f"{_CD} {_REPO} && {beside}cat ?"
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
 
 
 def test_the_reported_preamble_is_allowed(project: Project) -> None:
