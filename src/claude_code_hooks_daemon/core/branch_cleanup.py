@@ -1241,11 +1241,14 @@ def _line_name(remote: str, holder: str | None, default: str) -> str:
     return holder.removeprefix(f"{remote}/")
 
 
-def _proof_words(tier: str | None, holder: str) -> str:
-    """How a dry-run line states its proof against ``holder``, the line that proved it."""
-    if tier is None or tier == TIER_MERGED:
+def _proof_words(evidence: str | None, holder: str) -> str:
+    """How a dry-run line states its proof against ``holder``, the line that proved it.
+
+    Evidence other than :data:`TIER_MERGED` is a sentence that names its holders itself.
+    """
+    if evidence is None or evidence == TIER_MERGED:
         return f"proven merged into {holder}"
-    return f"proven {tier} against {holder}"
+    return f"proven: {evidence}"
 
 
 def whole_way_out(held_by: Path) -> str:
@@ -2266,11 +2269,10 @@ def would_delete_lines(config: BranchesConfig, proof: RemoteProof) -> list[str]:
     lines: list[str] = []
     for name, tip in proof.tips.items():
         holder = proof.holders.get(name)
-        held = f", held by {holder}" if holder else ""
-        lines.append(
-            f"Would delete {config.remote}/{name} at {tip[:12]} "
-            f"(proof: {proof.evidence.get(name, 'accepted')}{held})"
-        )
+        evidence = proof.evidence.get(name, "accepted")
+        # Any other evidence names what holds the content; the tip itself is held by nothing.
+        held = f", held by {holder}" if holder and evidence == TIER_MERGED else ""
+        lines.append(f"Would delete {config.remote}/{name} at {tip[:12]} (proof: {evidence}{held})")
     return lines
 
 
