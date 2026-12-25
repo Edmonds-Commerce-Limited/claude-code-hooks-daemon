@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Final, TextIO, cast
 
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.linear_shlex import LinearShlex
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -47,11 +48,12 @@ _MAX_NESTING: Final[int] = 3
 _MKTEMP_TEMPLATE: Final[str] = "tmp.XXXXXXXXXX"
 #: How many substitutions are placed after a ``cd``: each reads the text before it.
 _MAX_PLACED: Final[int] = 32
+#: Fills a substitution scanned on its own; no command has a name made of it.
+_FILLER: Final[str] = "_"
 _EXEC_PREFIXES: Final[frozenset[str]] = frozenset({"exec", "time", "builtin"})
 _ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _REDIRECT_ALONE: Final[re.Pattern[str]] = re.compile(r"\d*(?:[<>]{1,2}|&>>?|>&|<&|>\|)")
 _REDIRECT_GLUED: Final[re.Pattern[str]] = re.compile(r"\d*(?:[<>]{1,2}|&>>?|>&|<&)\S")
-_HEREDOC: Final[re.Pattern[str]] = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 _CLONE_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
     {
         "-b",
@@ -120,23 +122,22 @@ class _KeepNewlineAfterComment:
 
 
 def _strip_heredocs(command: str) -> str:
-    """Drop heredoc bodies: their text is data, never a command."""
+    """Drop heredoc bodies: their text is data, never a command. A here-string has none."""
+    if "<<" not in command:
+        return command
     kept: list[str] = []
-    delimiter: str | None = None
-    for line in command.split("\n"):
-        if delimiter is not None:
-            if line.strip() == delimiter:
-                delimiter = None
-            continue
-        kept.append(line)
-        match = _HEREDOC.search(line)
-        if match:
-            delimiter = match.group(1)
-    return "\n".join(kept)
+    copied_to = 0
+    for heredoc in sorted(scan_heredocs(command).heredocs, key=lambda found: found.body_start):
+        if heredoc.body_start >= copied_to:
+            kept.append(command[copied_to : heredoc.body_start])
+            copied_to = heredoc.closer_end
+    return "".join([*kept, command[copied_to:]])
 
 
 def _statements(command: str) -> Iterator[tuple[list[str], str]]:
     """Yield each simple statement's words with the separator that ends it.
+
+    ``command`` holds no heredoc body (:func:`_strip_heredocs`).
 
     Raises :class:`UnparseableCommand` at the first text the lexer cannot read
     (an unbalanced quote, or valid bash such as ``$'it\\'s'`` that shlex
@@ -146,8 +147,7 @@ def _statements(command: str) -> Iterator[tuple[list[str], str]]:
     at its newline. The separator is ``""`` at the end of the command, and a
     statement may be empty when two separators meet (``(`` then ``cd``).
     """
-    text = _strip_heredocs(command).replace("\\\n", " ")
-    stream = cast("TextIO", _KeepNewlineAfterComment(text))
+    stream = cast("TextIO", _KeepNewlineAfterComment(command.replace("\\\n", " ")))
     lexer = LinearShlex(stream, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -198,7 +198,7 @@ def peeled_statements(command: str) -> Iterator[list[str]]:
     redirects and wrappers stripped, the first word reduced to its name.
 
     Raises :class:`UnparseableCommand` where the text cannot be lexed."""
-    for raw, _separator in _statements(command):
+    for raw, _separator in _statements(_strip_heredocs(command)):
         words = _command_words(raw)
         if words:
             yield [command_word(words[0]), *words[1:]]
@@ -464,13 +464,21 @@ def _scan(command: str, cwd: Target, depth: int) -> Iterator[Target]:
     """Every creation target in ``command``, following ``cd`` and subshells.
 
     Text the lexer cannot read yields one UNRESOLVED target: it may create a
-    directory anywhere, and the cap guard fails toward detecting.
+    directory anywhere. A command substitution is scanned on its own, and blanked for the
+    lexer, which would end a double-quoted word at the first quote inside one.
     """
+    text = _strip_heredocs(command)
+    try:
+        spans = _outermost(substitution_inner_spans(text))
+    except UnplaceableSubstitutionError:
+        yield None
+        spans = []
+    outside = _blanked(text, spans)
     current = cwd
     moved = False
     saved: list[Target] = []
     try:
-        for raw, separator in _statements(command):
+        for raw, separator in _statements(outside):
             words = _command_words(raw)
             if words:
                 name, args = command_word(words[0]), words[1:]
@@ -482,8 +490,33 @@ def _scan(command: str, cwd: Target, depth: int) -> Iterator[Target]:
             current = _through(separator, current, saved)
     except UnparseableCommand:
         yield None
-        return
-    yield from _substituted(command, cwd, moved, depth)
+    for index, (start, stop) in enumerate(spans):
+        if depth >= _MAX_NESTING:
+            yield None
+        elif not moved:
+            yield from _scan(text[start:stop], cwd, depth + 1)
+        else:
+            place = _directory_after(outside[:start], cwd) if index < _MAX_PLACED else None
+            yield from _scan(text[start:stop], place, depth + 1)
+
+
+def _outermost(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """``spans`` in order, without those that lie inside another."""
+    kept: list[tuple[int, int]] = []
+    for start, stop in sorted(spans):
+        if not kept or start >= kept[-1][1]:
+            kept.append((start, stop))
+    return kept
+
+
+def _blanked(text: str, spans: list[tuple[int, int]]) -> str:
+    """``text`` with a plain word in place of each of ``spans``, offsets kept."""
+    parts: list[str] = []
+    copied_to = 0
+    for start, stop in spans:
+        parts.extend((text[copied_to:start], _FILLER * (stop - start)))
+        copied_to = stop
+    return "".join([*parts, text[copied_to:]])
 
 
 def _directory_after(text: str, cwd: Target) -> Target:
@@ -500,29 +533,6 @@ def _directory_after(text: str, cwd: Target) -> Target:
         # The text ends inside the quotes around the substitution: what came before counts.
         return current
     return current
-
-
-def _substituted(command: str, cwd: Target, moved: bool, depth: int) -> Iterator[Target]:
-    """The targets of every command substitution, a double-quoted one too."""
-    text = _strip_heredocs(command)
-    try:
-        spans = substitution_inner_spans(text)
-    except UnplaceableSubstitutionError:
-        yield None
-        return
-    end = placed = 0
-    for start, stop in sorted(spans):
-        if start < end:
-            continue
-        end = stop
-        if depth >= _MAX_NESTING:
-            yield None
-        else:
-            place = cwd
-            if moved:
-                placed += 1
-                place = _directory_after(text[:start], cwd) if placed <= _MAX_PLACED else None
-            yield from _scan(text[start:stop], place, depth + 1)
 
 
 def _targets(name: str, words: list[str], cwd: Target, depth: int) -> list[Target]:
