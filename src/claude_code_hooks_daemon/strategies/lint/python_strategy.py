@@ -4,6 +4,8 @@ import sys
 from typing import Any
 
 from claude_code_hooks_daemon.strategies.lint.common import COMMON_SKIP_PATHS
+from claude_code_hooks_daemon.strategies.lint.edit_comparison import json_records
+from claude_code_hooks_daemon.strategies.lint.protocol import LintFinding
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 
 # Language-specific constants
@@ -12,6 +14,10 @@ _EXTENSIONS: tuple[str, ...] = (".py",)
 # Use the same Python interpreter running the daemon (works in any environment)
 _DEFAULT_LINT_COMMAND = f"{sys.executable} -m py_compile {{file}}"
 _EXTENDED_LINT_COMMAND = "ruff check {file}"
+_RUFF_CHECK = ["ruff", "check"]
+_FILE = "{file}"
+#: Options that print another format, or change the file.
+_OTHER_OUTPUT = ("--output-format", "--fix", "--unsafe-fixes", "--diff", "--stdin-filename")
 #: Acceptance-test fixture directory, below the gitignored acceptance root.
 _FIXTURE_DIR = "acceptance-test-lint-python"
 
@@ -42,6 +48,27 @@ class PythonLintStrategy:
     @property
     def skip_paths(self) -> tuple[str, ...]:
         return COMMON_SKIP_PATHS
+
+    def text_lint_command(self, command: str) -> str | None:
+        """A ``ruff check`` command as one that lists the findings of standard input."""
+        parts = command.split()
+        if parts[:2] != _RUFF_CHECK or parts[-1] != _FILE:
+            return None
+        if any(part.startswith(_OTHER_OUTPUT) for part in parts):
+            return None
+        return " ".join([*parts[:-1], "--output-format", "json", "--stdin-filename", _FILE, "-"])
+
+    def read_findings(self, output: str) -> list[LintFinding] | None:
+        """The findings ``ruff check --output-format json`` printed."""
+        findings: list[LintFinding] = []
+        records = json_records(output)
+        for record in records or []:
+            location, message = record.get("location"), record.get("message")
+            row = location.get("row") if isinstance(location, dict) else None
+            if not isinstance(row, int) or not isinstance(message, str):
+                return None
+            findings.append(LintFinding(str(record.get("code") or ""), message, row))
+        return None if records is None else findings
 
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for Python lint strategy."""

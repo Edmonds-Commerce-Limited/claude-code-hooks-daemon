@@ -3,6 +3,8 @@
 from typing import Any
 
 from claude_code_hooks_daemon.strategies.lint.common import COMMON_SKIP_PATHS
+from claude_code_hooks_daemon.strategies.lint.edit_comparison import json_records
+from claude_code_hooks_daemon.strategies.lint.protocol import LintFinding
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 
 # Language-specific constants
@@ -10,6 +12,9 @@ _LANGUAGE_NAME = "Shell"
 _EXTENSIONS: tuple[str, ...] = (".sh", ".bash")
 _DEFAULT_LINT_COMMAND = "bash -n {file}"
 _EXTENDED_LINT_COMMAND = "shellcheck -x {file}"
+_SHELLCHECK = "shellcheck"
+_FILE = "{file}"
+_FORMAT_OPTIONS = ("-f", "--format")
 #: Acceptance-test fixture directory, below the gitignored acceptance root.
 _FIXTURE_DIR = "acceptance-test-lint-shell"
 
@@ -40,6 +45,26 @@ class ShellLintStrategy:
     @property
     def skip_paths(self) -> tuple[str, ...]:
         return COMMON_SKIP_PATHS
+
+    def text_lint_command(self, command: str) -> str | None:
+        """A ``shellcheck`` command as one that lists the findings of standard input."""
+        parts = command.split()
+        if parts[:1] != [_SHELLCHECK] or parts[-1] != _FILE:
+            return None
+        if any(part.startswith(_FORMAT_OPTIONS) for part in parts):
+            return None
+        return " ".join([*parts[:-1], "-f", "json", "-"])
+
+    def read_findings(self, output: str) -> list[LintFinding] | None:
+        """The findings ``shellcheck -f json`` printed."""
+        findings: list[LintFinding] = []
+        records = json_records(output)
+        for record in records or []:
+            line, code, message = record.get("line"), record.get("code"), record.get("message")
+            if not isinstance(line, int) or code is None or not isinstance(message, str):
+                return None
+            findings.append(LintFinding(f"SC{code}", message, line))
+        return None if records is None else findings
 
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for Shell lint strategy."""

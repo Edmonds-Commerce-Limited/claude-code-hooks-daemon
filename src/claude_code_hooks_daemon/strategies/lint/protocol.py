@@ -1,6 +1,6 @@
 """Lint Strategy Protocol - interface for language-specific lint enforcement."""
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -180,6 +180,36 @@ class ClassifiesMidEditOutput(Protocol):
         Returns:
             True to degrade this run to an advisory ALLOW, False to DENY.
         """
+        ...
+
+
+class LintFinding(NamedTuple):
+    """One finding of a linter: its rule, what it says, and the line it is about."""
+
+    rule: str
+    message: str
+    line: int
+
+
+@runtime_checkable
+class ListsFindingsOfText(Protocol):
+    """Optional capability: a strategy whose linter can list the findings of a text.
+
+    With it the text a file held before an edit is linted without being written anywhere, so
+    ``lint_on_edit`` can tell a finding the edit brought in from one that was there. Only for a
+    linter that judges a file alone: one that reads the package around it would see the edited
+    file beside the old text.
+    """
+
+    def text_lint_command(self, command: str) -> str | None:
+        """``command`` changed to lint standard input and list its findings.
+
+        None when ``command`` is not one this strategy knows how to change.
+        """
+        ...
+
+    def read_findings(self, output: str) -> list[LintFinding] | None:
+        """The findings such a run printed, or None when ``output`` is no such list."""
         ...
 
 

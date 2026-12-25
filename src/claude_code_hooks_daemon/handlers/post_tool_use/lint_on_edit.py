@@ -7,6 +7,8 @@ implementations. The handler itself has ZERO language awareness.
 import logging
 import shlex
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -38,6 +40,10 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     resolve_wrapped_tool,
     session_path_from_hook_input,
 )
+from claude_code_hooks_daemon.strategies.lint.edit_comparison import (
+    introduced_findings,
+    text_before_edit,
+)
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
     missing_config_note,
@@ -47,10 +53,13 @@ from claude_code_hooks_daemon.strategies.lint.protocol import (
     ClassifiesMidEditOutput,
     ClassifiesToolUnavailable,
     HasPrecheckCommands,
+    LintFinding,
     LintStrategy,
+    ListsFindingsOfText,
 )
 from claude_code_hooks_daemon.strategies.lint.registry import LintStrategyRegistry
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
@@ -329,7 +338,12 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         # Run extended lint command if configured and default passed
         if extended_cmd:
             return self._run_lint_command(
-                hook_input, extended_cmd, file_path, strategy.language_name, strategy
+                hook_input,
+                extended_cmd,
+                file_path,
+                strategy.language_name,
+                strategy,
+                compares_edit=True,
             )
 
         return None
@@ -399,8 +413,14 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         file_path: str,
         language_name: str,
         strategy: LintStrategy | None = None,
+        *,
+        compares_edit: bool = False,
     ) -> BlockingResult | None:
         """Run a lint command and return BlockingResult if it fails, None if it passes.
+
+        With ``compares_edit`` a failure whose findings were all in the file before this
+        ``Edit`` is an advisory (GitHub #1095). The syntax tier is not compared: a file that
+        does not parse is broken as a whole.
 
         Returns:
             BlockingResult with DENY if lint fails, None if lint passes.
@@ -545,9 +565,58 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                         ],
                     )
 
+                introduced: list[LintFinding] | None = None
+                if compares_edit and isinstance(strategy, ListsFindingsOfText):
+
+                    def lint_text(argv: list[str], text: str, budget: float) -> str:
+                        return subprocess.run(  # nosec B603 - the same trusted lint tool
+                            argv,
+                            input=text,
+                            capture_output=True,
+                            text=True,
+                            timeout=budget,
+                            cwd=working_dir,
+                            env=lint_subprocess_env(module_context.env, session_path),
+                        ).stdout
+
+                    text_command = strategy.text_lint_command(command_template)
+                    text_argv = None
+                    if text_command is not None:
+                        text_argv = resolve_wrapped_tool(
+                            build_lint_argv(
+                                text_command, file_path, strategy, effective_path=effective_path
+                            ),
+                            lambda name: self._resolve_executable(
+                                name, workspace.bin_dirs, session_path
+                            ),
+                        )
+                    if text_argv is not None:
+                        introduced = self._introduced_by_edit(
+                            hook_input, file_path, strategy, text_argv, lint_text, timeout_seconds
+                        )
+                if introduced == []:
+                    return BlockingResult(
+                        decision=Decision.ALLOW,
+                        context=[
+                            f"⚠️ {language_name} lint: every finding in {Path(file_path).name} "
+                            f"was there before this edit, so the edit was NOT denied:\n"
+                            f"{error_output.strip()}"
+                        ],
+                    )
+
+                new_here = ""
+                if introduced:
+                    listed = "\n".join(
+                        f"  line {finding.line}: {finding.rule} {finding.message}"
+                        for finding in introduced
+                    )
+                    new_here = (
+                        f"New in this edit (fix these; anything else below was there "
+                        f"before):\n{listed}\n\n"
+                    )
                 dynamic_detail = (
                     f"{language_name} lint FAILED for {Path(file_path).name}\n\n"
-                    f"{error_output}\n\n"
+                    f"{new_here}{error_output}\n\n"
                     f"Command: {command}"
                 )
                 config_note = missing_config_note(language_name, module_context)
@@ -593,6 +662,40 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
             return BlockingResult(decision=Decision.ALLOW, context=[message])
 
         return None
+
+    @staticmethod
+    def _introduced_by_edit(
+        hook_input: dict[str, Any],
+        file_path: str,
+        strategy: ListsFindingsOfText,
+        argv: list[str],
+        lint_text: Callable[[list[str], str, float], str],
+        budget: float,
+    ) -> list[LintFinding] | None:
+        """The findings this edit brought into the file, or None when that cannot be told.
+
+        Both texts are linted the same way, within ``budget`` seconds together. A run that
+        lists nothing for the edited text has not seen what failed, so it settles nothing.
+        """
+        introduced: list[LintFinding] | None = None
+        deadline = time.monotonic() + budget
+        try:
+            after = Path(file_path).read_text(encoding="utf-8")
+            before = text_before_edit(hook_input, after)
+            if before is not None:
+                found = strategy.read_findings(lint_text(argv, after, budget))
+                left = max(deadline - time.monotonic(), 0.0)
+                if found and left:
+                    old = strategy.read_findings(lint_text(argv, before, left))
+                    if old is not None:
+                        introduced = introduced_findings(before, old, after, found)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the findings of an edit that cannot be compared all count as its own",
+            )
+        return introduced
 
     def _deny_reason(self, hook_input: dict[str, Any], dynamic_detail: str) -> str:
         """Build a DENY reason, verbose-first/terse-after per (transcript_path, rule_id).
@@ -710,6 +813,13 @@ report, not a rollback — the file exists, with your content in it. Fix the
 reported problems with `Edit`. Do NOT re-`Write` the file from scratch: that
 rewrites content already on disk from memory, and loses anything you no longer
 have in hand.
+
+**An `Edit` answers only for the `shellcheck` and `ruff` findings it brought in.** The text
+before the edit is linted too, and a finding is old when the same rule said the same
+about an equal line. If all are old the edit is ALLOWED and they are listed as an advisory;
+otherwise the denial names the new ones first. A `Write`, a file a command writes, the
+syntax check, another linter and a `command_overrides` command with its own output format are
+judged as a whole file.
 
 Sibling tool calls batched in the same turn are answered independently and
 may already have run, so check their results before re-issuing them.
