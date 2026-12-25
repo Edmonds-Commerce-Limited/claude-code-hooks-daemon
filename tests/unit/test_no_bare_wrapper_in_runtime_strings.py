@@ -29,6 +29,7 @@ _ALLOWED: dict[str, str] = {
     "install/forwarder_generator.py": "generated shell messages; no Python mode is available",
     "issue_report/reproduction.py": "list of launcher spellings the reproduction scrubber knows",
     "config/models.py": "provenance label recorded in generated config docs",
+    "utils/message_sink.py": "a pattern matched against a typed command, never shown as one",
 }
 
 
