@@ -100,12 +100,16 @@ class CommandSignature:
             read-only are alternatives, not a set: ``--syntax-check`` and
             ``--check`` each independently make ``ansible-playbook`` a verifier.
         forbidden_flags: If ANY of these appears, the signature does not match.
-            Used for the mutator half of the same binary.
+            Used for the mutator half of the same binary. One that takes a value
+            also counts with it in the same word (``--contains=HEAD``).
+        needs_operand: The signature matches only with a word behind the name that is
+            neither an option nor a redirect: without one, `git tag` lists.
     """
 
     name: str
     required_any_flags: tuple[str, ...] = ()
     forbidden_flags: tuple[str, ...] = ()
+    needs_operand: bool = False
 
 
 # Verifiers: a non-zero exit means "do not proceed".
@@ -125,12 +129,27 @@ _VERIFIERS: Final[tuple[CommandSignature, ...]] = (
     CommandSignature("hooks-daemon plan-qa"),
 )
 
+# The options with which `git tag` lists or verifies, whatever names stand beside them.
+_TAG_READING_FLAGS: Final[tuple[str, ...]] = (
+    "-l",
+    "--list",
+    "-v",
+    "--verify",
+    "--contains",
+    "--no-contains",
+    "--points-at",
+    "--merged",
+    "--no-merged",
+)
+
+_REDIRECT: Final[re.Pattern[str]] = re.compile(r"\d*[<>]")
+
 # Mutators: state-changing, outward-facing, or hard to reverse.
 _MUTATORS: Final[tuple[CommandSignature, ...]] = (
     CommandSignature("git add"),
     CommandSignature("git commit"),
     CommandSignature("git push"),
-    CommandSignature("git tag"),
+    CommandSignature("git tag", forbidden_flags=_TAG_READING_FLAGS, needs_operand=True),
     CommandSignature("gh pr create"),
     CommandSignature("gh issue create"),
     CommandSignature("gh pr merge"),
@@ -204,14 +223,20 @@ _COMPILED_MUTATORS: Final = _compile_table(_MUTATORS)
 
 
 def _signature_matches(signature: CommandSignature, pattern: re.Pattern[str], span: str) -> bool:
-    if pattern.search(span) is None:
+    found = pattern.search(span)
+    if found is None:
         return False
     tokens = span.split()
+    if signature.needs_operand and not any(
+        not token.startswith("-") and _REDIRECT.match(token) is None
+        for token in span[found.end() :].split()
+    ):
+        return False
     if signature.required_any_flags and not any(
         flag in tokens for flag in signature.required_any_flags
     ):
         return False
-    return not any(flag in tokens for flag in signature.forbidden_flags)
+    return not any(token.partition("=")[0] in signature.forbidden_flags for token in tokens)
 
 
 def _first_match(
@@ -516,7 +541,7 @@ class VerificationResultGateHandler(PreToolUseHandlerBase):
         """Return acceptance tests for the verification result gate.
 
         Both use a real verifier name with ``--help``, which runs nothing and
-        changes nothing, paired with a ``git tag --list`` that is equally
+        changes nothing, paired with a ``git add --dry-run README.md`` that is equally
         read-only. The handler judges the SHAPE of the invocation, so a safe
         pair exercises it exactly as a dangerous one would.
         """
@@ -527,7 +552,7 @@ class VerificationResultGateHandler(PreToolUseHandlerBase):
                 title="Verification result gate - newline-separated verifier then mutator",
                 command=(
                     'MUST_SKIP_SAFE_MODE_BECAUSE="acceptance probe"; '
-                    "yamllint --version\ngit tag --list"
+                    "yamllint --version\ngit add --dry-run README.md"
                 ),
                 dispatch_as_bash=True,
                 description=(
@@ -537,15 +562,15 @@ class VerificationResultGateHandler(PreToolUseHandlerBase):
                     "before this gate speaks, so the probe declares the skip."
                 ),
                 expected_decision=Decision.ALLOW,
-                expected_message_patterns=[r"yamllint", r"git tag"],
-                safety_notes="--version and --list are read-only; nothing is tagged.",
+                expected_message_patterns=[r"yamllint", r"git add"],
+                safety_notes="--version and --dry-run change nothing.",
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
             ),
             AcceptanceTest(
                 title="Verification result gate - a set -e prelude does not gate the pair",
-                command="set -euo pipefail; yamllint --version; git tag --list",
+                command="set -euo pipefail; yamllint --version; git add --dry-run README.md",
                 dispatch_as_bash=True,
                 description=(
                     "Under the current Claude Code Bash tool a top-level `set -e` "
@@ -556,20 +581,20 @@ class VerificationResultGateHandler(PreToolUseHandlerBase):
                     "`mode: block` denies it."
                 ),
                 expected_decision=Decision.ALLOW,
-                expected_message_patterns=[r"yamllint", r"git tag"],
-                safety_notes="--version and --list are read-only; nothing is tagged.",
+                expected_message_patterns=[r"yamllint", r"git add"],
+                safety_notes="--version and --dry-run change nothing.",
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
             ),
             AcceptanceTest(
                 title="Verification result gate - a gated pair is silent",
-                command="yamllint --version && git tag --list",
+                command="yamllint --version && git add --dry-run README.md",
                 dispatch_as_bash=True,
                 description="`&&` consumes the result, so nothing is reported.",
                 expected_decision=Decision.ALLOW,
                 expected_message_patterns=[],
-                safety_notes="--version and --list are read-only; nothing is tagged.",
+                safety_notes="--version and --dry-run change nothing.",
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
