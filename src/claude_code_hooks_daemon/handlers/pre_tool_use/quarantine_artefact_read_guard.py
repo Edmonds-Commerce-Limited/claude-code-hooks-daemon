@@ -191,7 +191,7 @@ _OUTPUT_REDIRECT: Final[str] = ">"
 #: Why a Bash reach is denied: the file is named, whatever the verb.
 _NAMED_CAUSE: Final[str] = (
     "Cause: a quarantined file is named in this command, or lies in a folder the command "
-    "searches or hands to a script (or an interactive `git add` could show one). The guard judges a command by the file it names, not by its verb; the file "
+    "searches (or an interactive `git add` could show one). The guard judges a command by the file it names, not by its verb; the file "
     "is quarantined, so its content is never read into this context. Its summary is the "
     "paired `*-opus-security-SUMMARY*` artefact."
 )
@@ -213,8 +213,8 @@ class _UnplacedOperandsError(Exception):
         )
 
 
-class _OptionFolderError(Exception):
-    """A run is given, as an option's value, a folder that holds an artefact (GitHub #1082).
+class _HandedFolderError(Exception):
+    """A run is handed a folder that holds an artefact (GitHub #1082).
 
     Raised once every known read is judged and none reaches an artefact; never a
     :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
@@ -223,7 +223,7 @@ class _OptionFolderError(Exception):
     def __init__(self, folder: str) -> None:
         super().__init__(folder)
         self.reason = (
-            f"a script or program was given `{folder}` as an option's value; that folder holds "
+            f"a script or program was given the argument `{folder}`; that folder holds "
             "a quarantined artefact, and whether the program prints it is not known"
         )
 
@@ -299,11 +299,13 @@ class _Matched(NamedTuple):
     ``detail`` is the glob itself on a real reach, else the reason. ``cause`` is set by
     every give-up route (GitHub #1037) and None on a real reach and on the advisory,
     so the verdict log's null cause on a deny means the call was judged and found.
+    ``folder`` is the searched folder a real reach was found under, when one led to it.
     """
 
     pattern: str
     detail: str
     cause: DenyCause | None = None
+    folder: str | None = None
 
 
 def _give_up(patterns: tuple[str, ...], detail: str, cause: DenyCause) -> _Matched | None:
@@ -404,7 +406,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
         except (
-            _OptionFolderError,
+            _HandedFolderError,
             _UnplacedOperandsError,
             _UnplacedReadError,
             _ScanStoppedError,
@@ -452,8 +454,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return self._literal_finding_or_advisory(
                 hook_input, f"an internal error ({type(exc).__name__})"
             )
-        if pattern is None:
-            return None
+        if pattern is None or isinstance(pattern, _Matched):
+            return pattern
         if pattern == _NOT_JUDGED_PATTERN:
             return _Matched(_NOT_JUDGED_PATTERN, _NO_INDEX_REASON)
         return _Matched(pattern, pattern)
@@ -515,7 +517,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
         try:
-            # As this guard's own search_reads call: a script run's operands are reads (#911).
+            # As this guard's own search_reads call: a glob handed to a script run that
+            # names an artefact is a finding, a folder is not.
             return lexical_reach(command, cwd, index, program_operands=True)
         except Exception as exc:
             log_and_continue(
@@ -540,7 +543,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         root = resolve_project_root()
         return None if root is None else protected_file_index.index_for(root, patterns)
 
-    def _evaluate_matched_pattern(self, hook_input: dict[str, Any]) -> str | None:
+    def _evaluate_matched_pattern(self, hook_input: dict[str, Any]) -> str | _Matched | None:
         """The real evaluation ``_matched_pattern`` wraps."""
         if not isinstance(hook_input, dict):
             return None
@@ -633,7 +636,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         command: str,
         patterns: tuple[str, ...],
         cwd: str | None = None,
-    ) -> str | None:
+    ) -> str | _Matched | None:
         """First quarantine glob a segment names as a file it reads, or None.
 
         A command is judged by the file it names, not by its verb (see the module
@@ -683,11 +686,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             # With no index the glob was never expanded: say so.
             glob_unjudged = glob_unjudged or (index is None and sfm.has_name_agnostic_glob(judged))
         # A recursive search reads every artefact under its roots without
-        # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
-        # script or program run counts too (GitHub #911): its text is never read.
+        # naming one (Plan 00483 D1, ledger 00474 N144). What a directory handed to a
+        # script or program run is used for is not known, so it warns (GitHub #1082).
         unplaced: list[str] = []
         unplaced_reads: list[tuple[str, str]] = []
-        folders: list[recursive_search.OptionFolder] = []
+        folders: list[recursive_search.HandedFolder] = []
         # Where the command shows every value of its variables, it is read with each.
         reads = [
             read
@@ -698,7 +701,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 program_operands=True,
                 unplaced=unplaced,
                 unplaced_reads=unplaced_reads,
-                option_folders=folders,
+                handed_folders=folders,
             )
         ]
         folders = [folder for folder in folders if not _is_own_launcher(folder.program)]
@@ -724,12 +727,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             if failed:
                 # The first hit ends the search, so this one is the walk that failed closed.
                 raise _LinkWalkFailedClosedError(failed[0])
-            return reached[0]
+            return _Matched(reached[0], reached[0], folder=reached[1])
         given_reach = recursive_search.protected_reached(
             given, index, on_stopped=stopped.append, on_fail_closed=stopped.append
         )
         if given_reach is not None:
-            raise _OptionFolderError(given_reach[1])
+            raise _HandedFolderError(given_reach[1])
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
             raise _ScanStoppedError(stopped[0])
@@ -762,7 +765,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         matched = self._matched_pattern(hook_input)
         if matched is None:
             return GatingResult(decision=Decision.ALLOW)
-        pattern, detail, cause = matched
+        pattern, detail, cause, folder = matched
         if pattern == _NOT_JUDGED_PATTERN:
             # It quotes the caller's word, so a secret-list term is taken out first.
             detail = str(secret_redaction.redact_structure_active(detail))
@@ -793,6 +796,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
         elif hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
             message += "\n\n" + _NAMED_CAUSE
+            if folder is not None:
+                shown = secret_redaction.redact_structure_active(folder)
+                message += f"\n\nThis command searches `{shown}`, which holds it."
 
         if cause is None and detail != pattern:
             # A give-up route that set no cause (a newer one) still never logs null (#1037).

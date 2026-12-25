@@ -136,10 +136,10 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 _unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
     contextvars.ContextVar("unplaced_program_operands", default=None)
 )
-# Where a folder given to a run as an option's value is set aside (GitHub #1082): it
-# says where the program works, so the caller warns. With no list, it counts as read.
-_option_folders: Final[contextvars.ContextVar["list[OptionFolder] | None"]] = (
-    contextvars.ContextVar("option_folders", default=None)
+# Where a folder handed to a run is set aside (GitHub #1082): it says where the
+# program works, so the caller warns. With no list, it counts as read.
+_handed_folders: Final[contextvars.ContextVar["list[HandedFolder] | None"]] = (
+    contextvars.ContextVar("handed_folders", default=None)
 )
 # Where a read only the running shell can place is set aside, as its word and why it could
 # not be placed (GitHub #1075): a doubt the caller warns on. With no list, it raises.
@@ -717,8 +717,8 @@ def _current_evaluation() -> _Evaluation:
 
 
 @dataclass(frozen=True)
-class OptionFolder:
-    """What a script or program run is given as a long option's value (GitHub #1082).
+class HandedFolder:
+    """What a script or program run is handed as an argument (GitHub #1082).
 
     ``program`` is where the command word may lie, empty or holding None when that is not
     known. ``reads`` are the trees ``word`` names, or None when it cannot be placed.
@@ -737,7 +737,7 @@ def search_reads(
     program_operands: bool = False,
     unplaced: list[str] | None = None,
     unplaced_reads: list[tuple[str, str]] | None = None,
-    option_folders: list[OptionFolder] | None = None,
+    handed_folders: list[HandedFolder] | None = None,
 ) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
@@ -753,18 +753,18 @@ def search_reads(
     #988), so the caller can warn on the doubt; with none it raises. With a list for
     ``unplaced_reads``, any root or statement that cannot be placed is appended to it, as
     its word and the reason, and the rest of the command is still read (GitHub #1075).
-    With a list for ``option_folders``, what a run is given as a long option's value is
-    appended to it instead of read (:class:`OptionFolder`, GitHub #1082).
+    With a list for ``handed_folders``, what a run is handed is appended to it instead
+    of read (:class:`HandedFolder`, GitHub #1082).
     """
     reads_reset = _unplaced_reads.set(unplaced_reads)
     operands_reset = _program_operands_read.set(program_operands)
     unplaced_reset = _unplaced_program_operands.set(unplaced)
-    folders_reset = _option_folders.set(option_folders)
+    folders_reset = _handed_folders.set(handed_folders)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
         _unplaced_reads.reset(reads_reset)
-        _option_folders.reset(folders_reset)
+        _handed_folders.reset(folders_reset)
         _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
@@ -2253,13 +2253,14 @@ def _command_reads(
         # GitHub #911: the run's operands may be searched by a script no one reads.
         # GitHub #988: a file the run's output is redirected to is written, never read.
         handed = _without_output_redirections(_before_background(words[1:]))
-        folders = _option_folders.get()
-        operands, values = program_operands_and_values(handed)
-        for operand in _path_operands(handed) if folders is None else operands:
-            yield from _program_operand_reads(operand, here)
-        if folders is not None:
+        folders = _handed_folders.get()
+        operands = path_operands(handed)
+        if folders is None:
+            for operand in operands:
+                yield from _program_operand_reads(operand, here)
+        else:
             moved = tracker.unplaceable is not None
-            folders.extend(_option_folder(words[0], value, here, moved) for value in values)
+            folders.extend(_handed_folder(words[0], word, here, moved) for word in operands)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -2970,7 +2971,7 @@ def _reads_through_made_links(
         (_reads_files(words, head) and not _git_follows_no_link(words))
         or (_program_operands_read.get() and _runs_a_program(words, head))
     )
-    candidates = [*_path_operands(words[1:]), *(["."] if recursive else [])]
+    candidates = [*path_operands(words[1:]), *(["."] if recursive else [])]
     mentioned = path_mention_words(segment)
     named: list[str | None] = []
     for base in here or (None,):
@@ -4044,7 +4045,7 @@ def _python_archive_roots(arguments: list[str]) -> tuple[str, ...] | None:
         else:
             continue
         if module in _PYTHON_ARCHIVE_MODULES and any(w in _PYTHON_ARCHIVE_CREATE for w in after):
-            return tuple(_path_operands(after))
+            return tuple(path_operands(after))
         return None
     return None
 
@@ -4053,7 +4054,7 @@ def _pax_roots(arguments: list[str]) -> tuple[str, ...] | None:
     """The paths ``pax -w`` (write mode) archives, else None."""
     if _PAX_WRITE_LETTER not in _short_letters(arguments):
         return None
-    return tuple(_path_operands(arguments))
+    return tuple(path_operands(arguments))
 
 
 def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
@@ -4064,7 +4065,7 @@ def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
     letters = set(arguments[0]) if bundled else _short_letters(arguments)
     if not letters & _JAR_WRITING_LETTERS and not any(w in _JAR_WRITING_LONG for w in arguments):
         return None
-    return tuple(_path_operands(arguments[1:] if bundled else arguments))
+    return tuple(path_operands(arguments[1:] if bundled else arguments))
 
 
 def _runs_a_reader(command: list[str]) -> bool:
@@ -4095,9 +4096,9 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
     if head in _DIFF_COMMANDS:
         # The value is a pattern of names to leave out, never a path that is read.
         excluded = _EXCLUDE_OPTION + "="
-        return tuple(_path_operands([word for word in arguments if not word.startswith(excluded)]))
+        return tuple(path_operands([word for word in arguments if not word.startswith(excluded)]))
     if head in _ARCHIVE_COMMANDS:
-        return tuple(_path_operands(arguments))
+        return tuple(path_operands(arguments))
     if head in _TAR_COMMANDS:
         if _tar_reads_only_its_archive(arguments):
             return _tar_archive_only_roots(arguments)
@@ -4135,53 +4136,27 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
         and _RECURSIVE_LONG.startswith(name)
         for word in arguments
     )
-    return tuple(_path_operands(arguments)) if recursive else None
+    return tuple(path_operands(arguments)) if recursive else None
 
 
-def program_operands_and_values(arguments: list[str]) -> tuple[list[str], list[str]]:
-    """The bare operands of a run, and the values of its long options (GitHub #1082).
-
-    A value is what ``--opt=`` carries, or the word after a ``--opt``. That word may
-    also be an operand (``--verbose DIR``); which of the two is not known, so it is a
-    value here. After ``--`` every word is an operand.
-    """
-    operands: list[str] = []
-    values: list[str] = []
-    option_open = False
-    for position, word in enumerate(arguments):
-        if word == _END_OF_OPTIONS:
-            operands.extend(arguments[position + 1 :])
-            break
-        if word.startswith("-"):
-            _option, equals, value = word.partition("=")
-            is_long = word.startswith(_LONG_OPTION_PREFIX)
-            if is_long and value:
-                values.append(value)
-            option_open = is_long and not equals
-            continue
-        (values if option_open else operands).append(word)
-        option_open = False
-    return operands, values
-
-
-def _option_folder(
+def _handed_folder(
     program: str, value: str, bases: tuple[str, ...], moved_unknown: bool
-) -> OptionFolder:
-    """What the run of ``program`` is given as ``value``, placed from each of ``bases``."""
+) -> HandedFolder:
+    """What the run of ``program`` is handed as ``value``, placed from each of ``bases``."""
     places = () if moved_unknown else tuple(_place(program, base) for base in bases)
     unlisted = _unplaced_reads.set(None)
     try:
-        return OptionFolder(places, value, tuple(_reads_from_each((value,), bases)))
+        return HandedFolder(places, value, tuple(_reads_from_each((value,), bases)))
     except ReadRootDeadlineError:
         raise
     except UncertainReadRootError as exc:
         log_and_continue(
             logger,
             exc,
-            reason="an option's value that cannot be placed is handed to the caller, which warns",
+            reason="an argument that cannot be placed is handed to the caller, which warns",
             level=logging.DEBUG,
         )
-        return OptionFolder(places, value, None)
+        return HandedFolder(places, value, None)
     finally:
         _unplaced_reads.reset(unlisted)
 
@@ -4238,7 +4213,7 @@ def _is_output_redirection(word: str) -> bool:
     return operator.startswith((">", "&>"))
 
 
-def _path_operands(arguments: list[str]) -> list[str]:
+def path_operands(arguments: list[str]) -> list[str]:
     """The words of ``arguments`` that can be a path: operands, and values attached to ``--opt=``."""
     operands: list[str] = []
     options_ended = False
@@ -4282,7 +4257,7 @@ def _copy_sources(command: str, arguments: list[str]) -> tuple[str, ...]:
         elif command == _CP and word.startswith(_COPY_TARGET_DIRECTORY_OPTION + "="):
             destination_is_option = True
         else:
-            operands.extend(_path_operands([word]))
+            operands.extend(path_operands([word]))
     if not destination_is_option and len(operands) > 1:
         operands = operands[:-1]
     return tuple(operands)
@@ -4320,9 +4295,9 @@ def _single_file_words(words: list[str]) -> frozenset[str]:
             for word in arguments
             if word.startswith("-")
         )
-        return frozenset() if recursive else frozenset(_path_operands(arguments))
+        return frozenset() if recursive else frozenset(path_operands(arguments))
     if head in _ARCHIVE_COMMANDS:
-        operands = _path_operands(arguments)
+        operands = path_operands(arguments)
         return frozenset(operands[:1])
     if head in _TAR_COMMANDS:
         return frozenset(_tar_archive_names(arguments))
@@ -4527,7 +4502,7 @@ def _tar_roots(arguments: list[str]) -> tuple[str, ...]:
             base = _under(base, directory)
             roots.append(base)
         else:
-            roots.extend(_under(base, operand) for operand in _path_operands([word]))
+            roots.extend(_under(base, operand) for operand in path_operands([word]))
         index += 1
     return tuple(roots)
 
@@ -4546,7 +4521,7 @@ def _git_no_index_roots(arguments: list[str]) -> tuple[str, ...] | None:
     rest = arguments[position + 1 :]
     if _GIT_NO_INDEX_FLAG not in rest:
         return None
-    return tuple(_under(base, operand) for operand in _path_operands(rest))
+    return tuple(_under(base, operand) for operand in path_operands(rest))
 
 
 def _under(base: str | None, path: str) -> str:

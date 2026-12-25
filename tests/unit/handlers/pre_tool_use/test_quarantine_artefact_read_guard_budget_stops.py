@@ -143,7 +143,6 @@ class TestAKnownReachUnderASpentDeadline:
             "grep -R raw CLAUDE/Plan",
             "grep -r raw .",
             "cat CLAUDE/Plan/00001-topic/*",
-            "bash scripts/run.sh CLAUDE/Plan",
             "rg raw",
             "cd sub && grep -r raw ../CLAUDE",
         ],
@@ -159,7 +158,12 @@ class TestAKnownReachUnderASpentDeadline:
         assert _bash(handler, command, project_with_artefact).decision == Decision.DENY
 
     @pytest.mark.parametrize(
-        "command", ["python3 -m pytest CLAUDE/Plan", "python3 -c 'print(1)' CLAUDE/Plan"]
+        "command",
+        [
+            "python3 -m pytest CLAUDE/Plan",
+            "python3 -c 'print(1)' CLAUDE/Plan",
+            "bash scripts/run.sh CLAUDE/Plan",
+        ],
     )
     def test_what_the_full_evaluation_allows_is_never_denied_after_a_stop(
         self,
@@ -168,7 +172,7 @@ class TestAKnownReachUnderASpentDeadline:
         monkeypatch: pytest.MonkeyPatch,
         command: str,
     ) -> None:
-        """A module run hands its operands to no script (#911): allowed in time, so warned spent."""
+        """A module or script run handed a folder is allowed in time, so it is warned when spent."""
         assert _bash(handler, command, project_with_artefact).decision == Decision.ALLOW
         lengthen_deadlines(monkeypatch, _SPENT)
         result = _bash(handler, command, project_with_artefact)
