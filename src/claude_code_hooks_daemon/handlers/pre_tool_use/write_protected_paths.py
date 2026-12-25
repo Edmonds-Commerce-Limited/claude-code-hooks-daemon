@@ -46,7 +46,10 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     iter_normalised_shell_words,
     shell_word_spellings,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import strip_quoted_heredoc_bodies
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    shell_word_spans,
+    strip_quoted_heredoc_bodies,
+)
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
     SimpleCommand,
@@ -401,6 +404,10 @@ _RECURSIVE: Final[str] = "**"
 _WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]|\[(?:\][^\]]*\]|[^\]]+\])")
 #: A value of wildcards alone (``*``, ``**``): it names no file and no folder.
 _ONLY_WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]+")
+_SSH: Final = "ssh"
+#: Signs with which the shell here or on the other host works a word out or splits it.
+_WORKED_OUT: Final[re.Pattern[str]] = re.compile(r"[$`\\{]")
+_SHELL_SIGNS: Final[re.Pattern[str]] = re.compile(r"[;&|<>()]+")
 _EXPANSION_CHARS: Final[str] = "$`"
 #: Verbs that never glob an operand themselves: a wildcard the shell left quoted
 #: reaches them as text (a jq program, a message), so it names no file. Every
@@ -591,6 +598,32 @@ def _matches_in_full(path: Sequence[str], glob: Sequence[str]) -> bool:
     if head == _RECURSIVE:
         return any(_matches_in_full(path[skip:], rest) for skip in range(len(path) + 1))
     return bool(path) and fnmatch.fnmatchcase(path[0], head) and _matches_in_full(path[1:], rest)
+
+
+def _ssh_words(operand: str, raw: str) -> list[tuple[str, str]]:
+    """The words of a quoted command line given to ``ssh``, each unquoted and as written.
+
+    An operand that is no such line, or that cannot be split for certain, is its own one word.
+    """
+    whole = [(operand, raw)]
+    if (
+        _WILDCARDS.search(operand) is None
+        or has_unquoted_glob(raw)
+        or _WORKED_OUT.search(operand) is not None
+    ):
+        return whole
+    spans = shell_word_spans(operand)
+    left = operand
+    for start, end in spans:
+        left = left[:start] + " " * (end - start) + left[end:]
+    if len(spans) < 2 or left.strip():
+        return whole
+    found: list[tuple[str, str]] = []
+    for start, end in spans:
+        word = operand[start:end]
+        pieces = [word] if "'" in word or '"' in word else _SHELL_SIGNS.split(word)
+        found.extend((unquote(piece), piece) for piece in pieces if piece)
+    return found
 
 
 def _is_ancestor(path: Sequence[str], glob: Sequence[str]) -> bool:
@@ -1737,6 +1770,19 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 )
                 if glob is not None:
                     return glob
+                continue
+            if command.verb == _SSH and (line := _ssh_words(operand, raw)) != [(operand, raw)]:
+                for word, written in line:
+                    glob = self._operand_naming(
+                        word,
+                        roots,
+                        base,
+                        untrusted,
+                        parent=True,
+                        literal=not has_unquoted_glob(written),
+                    )
+                    if glob is not None:
+                        return glob
                 continue
             glob = self._operand_naming(
                 operand,
