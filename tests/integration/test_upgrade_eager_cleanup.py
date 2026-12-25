@@ -34,6 +34,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.daemon.paths import (
     _compute_project_lock_hash_stdlib,
     project_path_slug,
@@ -157,6 +159,54 @@ class TestEagerCleanupRemovesPositivelyStale:
 
         assert not bare.exists(), "pre-v3.7.0 untracked/venv must be removed"
         assert "legacy-name" in result.stdout + result.stderr
+
+
+class TestEagerCleanupStaysInTheUntrackedFolder:
+    """The classifier's lines are split at tabs and line breaks, and a project path may hold both."""
+
+    @pytest.mark.parametrize(
+        "parent", ["plain", "my project", "my\tproject", "my\nproject", "proj[1]", "proj*"]
+    )
+    def test_only_the_stale_venv_goes(self, tmp_path: Path, parent: str) -> None:
+        daemon_dir = _make_daemon_dir(tmp_path / parent)
+        untracked = daemon_dir / "untracked"
+        current = untracked / f"venv-{_own_slug(daemon_dir)}-py313-deadbeef"
+        stale = untracked / f"venv-{_own_slug(daemon_dir)}-py312-abc12345"
+        _seed_venv_dir(current, _current_hash(daemon_dir))
+        _seed_venv_dir(stale, STALE_HASH)
+        neighbours = [tmp_path / name / "work.txt" for name in ("my", "proj1", "project")]
+        for neighbour in neighbours:
+            neighbour.parent.mkdir()
+            neighbour.write_text("work\n")
+
+        result = _cleanup(daemon_dir, current)
+
+        assert all(neighbour.exists() for neighbour in neighbours), result.stdout
+        assert not stale.exists(), result.stdout + result.stderr
+        assert (current / "bin" / "python").exists()
+        assert f"Removed stale venv: {stale}" in result.stdout
+
+    @pytest.mark.parametrize(
+        "name", ["{outside}", "../../outside", "venv-x/../../../outside", "", "."]
+    )
+    def test_a_name_that_is_no_venv_is_never_removed(self, tmp_path: Path, name: str) -> None:
+        daemon_dir = _make_daemon_dir(tmp_path)
+        untracked = daemon_dir / "untracked"
+        current = untracked / f"venv-{_own_slug(daemon_dir)}-py313-deadbeef"
+        _seed_venv_dir(current, _current_hash(daemon_dir))
+        (untracked / "venv-x").mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        line = "remove\t" + name.format(outside=outside) + "\tany reason"
+        paths_py = daemon_dir / "src" / "claude_code_hooks_daemon" / "daemon" / "paths.py"
+        paths_py.write_text(f"print({line!r})\n")
+
+        result = _cleanup(daemon_dir, current)
+
+        assert outside.exists(), result.stdout
+        assert (current / "bin" / "python").exists(), result.stdout
+        assert "Removed stale venv" not in result.stdout
+        assert "not a venv name" in result.stderr
 
 
 class TestEagerCleanupKeepsEverythingElse:

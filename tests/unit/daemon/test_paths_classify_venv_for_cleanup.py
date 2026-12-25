@@ -168,6 +168,27 @@ class TestListStaleVenvsCli:
         out = capsys.readouterr().out.splitlines()
         assert code == 0
         assert out == [
-            f"remove\t{stale.resolve()}\tlock_hash differs from the current source",
-            f"unproven\t{unproven.resolve()}\tno usable .daemon-metadata.json",
+            f"remove\t{stale.name}\tlock_hash differs from the current source",
+            f"unproven\t{unproven.name}\tno usable .daemon-metadata.json",
         ]
+
+    @pytest.mark.parametrize("mark", ["\t", "\n"])
+    def test_a_name_that_would_split_is_never_for_removal(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], mark: str
+    ) -> None:
+        daemon_dir = tmp_path / "proj"
+        untracked = daemon_dir / "untracked"
+        daemon_dir.mkdir()
+        (daemon_dir / "pyproject.toml").write_text("[project]\n")
+        slug = project_path_slug(daemon_dir)
+        current = _venv(untracked, f"venv-{slug}-py311-deadbeef", OTHER_HASH)
+        _venv(untracked, f"venv-{slug}{mark}-py310-abc12345", OTHER_HASH)
+
+        argv = ["--daemon-dir", str(daemon_dir), "--current-venv", str(current)]
+        code = main(["list-stale-venvs", *argv])
+
+        lines = capsys.readouterr().out.splitlines()
+        assert code == 0
+        assert len(lines) == 1
+        assert not lines[0].startswith("remove")
+        assert lines[0].count("\t") == 2
