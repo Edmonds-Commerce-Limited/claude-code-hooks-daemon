@@ -492,16 +492,22 @@ cleanup_old_snapshots() {
         return 0
     fi
 
-    local snapshots
-    snapshots=$(find "$snapshot_base" -mindepth 1 -maxdepth 1 -type d | sort -r)
+    # Names only, and only names create_state_snapshot gives: a path may hold spaces,
+    # line breaks and glob characters, and the removal below must never see a part of one.
+    local -a snapshot_ids=()
+    local entry
+    while IFS= read -r -d '' entry; do
+        entry="${entry##*/}"
+        if [[ "$entry" =~ ^[0-9]{8}_[0-9]{6}$ ]]; then
+            snapshot_ids+=("$entry")
+        fi
+    done < <(find "$snapshot_base" -mindepth 1 -maxdepth 1 -type d -print0)
 
-    if [ -z "$snapshots" ]; then
+    local snapshot_count=${#snapshot_ids[@]}
+    if [ "$snapshot_count" -eq 0 ]; then
         print_verbose "No snapshots to clean up"
         return 0
     fi
-
-    local snapshot_count
-    snapshot_count=$(echo "$snapshots" | wc -l)
 
     if [ "$snapshot_count" -le "$keep_count" ]; then
         print_verbose "Only $snapshot_count snapshots, keeping all (threshold: $keep_count)"
@@ -514,16 +520,8 @@ cleanup_old_snapshots() {
     local removed_count=0
     local snapshot_index=0
 
-    # Read by the line: split on spaces, a path would hand its parts to the removal.
-    local snapshot_dir
-    while IFS= read -r snapshot_dir; do
-        case "$snapshot_dir" in
-            "$snapshot_base"/?*) ;;
-            *)
-                print_error "Not a snapshot, so nothing is removed: $snapshot_dir"
-                return 1
-                ;;
-        esac
+    local snapshot_id snapshot_dir
+    while IFS= read -r snapshot_id; do
         snapshot_index=$((snapshot_index + 1))
 
         # Skip the first keep_count snapshots
@@ -531,13 +529,11 @@ cleanup_old_snapshots() {
             continue
         fi
 
-        local snapshot_id
-        snapshot_id=$(basename "$snapshot_dir")
-
+        snapshot_dir="$snapshot_base/$snapshot_id"
         rm -rf "$snapshot_dir"
         print_verbose "Removed snapshot: $snapshot_id"
         removed_count=$((removed_count + 1))
-    done <<< "$snapshots"
+    done < <(printf '%s\n' "${snapshot_ids[@]}" | sort -r)
 
     print_success "Removed $removed_count old snapshot(s)"
     return 0
