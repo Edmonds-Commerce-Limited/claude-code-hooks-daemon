@@ -17,6 +17,12 @@ if [ -z "${OUTPUT_SH_LOADED+x}" ]; then
     source "$INSTALL_LIB_DIR/output.sh"
 fi
 
+# Ensure replace_file.sh is loaded
+if ! declare -F replace_file_with > /dev/null; then
+    # shellcheck source=replace_file.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/replace_file.sh"
+fi
+
 # Canonical hook entrypoint basenames the installer deploys to .claude/hooks/.
 # Single source of truth for which files the installer OWNS and may mark
 # executable. Permission functions must restrict themselves to these names so
@@ -202,7 +208,10 @@ deploy_hook_scripts() {
         # _strip_relay_guard_block's own docstring for why this must happen
         # here, unconditionally, ahead of the (venv-gated) Python
         # regeneration step that runs later in deploy_all_hooks.
-        _strip_relay_guard_block "$source" > "$target"
+        if ! replace_file_with "$target" _strip_relay_guard_block "$source"; then
+            print_error "Could not deploy hook script: $target"
+            return 1
+        fi
         print_verbose "Copied: $hook_file"
 
         deployed_count=$((deployed_count + 1))
@@ -260,7 +269,10 @@ deploy_init_script() {
     print_verbose "Deploying init.sh..."
 
     # Normal mode: copy file (never symlink)
-    cp "$source_init" "$target_init"
+    if ! replace_file_with "$target_init" cat "$source_init"; then
+        print_error "Could not deploy init.sh: $target_init"
+        return 1
+    fi
     print_verbose "Copied init.sh"
 
     return 0
@@ -308,7 +320,10 @@ deploy_provision_script() {
     fi
 
     print_verbose "Deploying provision.sh..."
-    cp "$source_provision" "$target_provision"
+    if ! replace_file_with "$target_provision" cat "$source_provision"; then
+        print_error "Could not deploy provision.sh: $target_provision"
+        return 1
+    fi
     chmod +x "$target_provision"
     print_verbose "Copied provision.sh"
 

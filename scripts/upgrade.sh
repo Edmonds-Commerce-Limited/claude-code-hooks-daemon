@@ -1155,17 +1155,41 @@ DAEMON_DIR="$PROJECT_ROOT/.claude/hooks-daemon"
 
 # The daemon's own repository (self-install mode) is moved with git, never by this script:
 # Layer 2 refuses it, so it is refused here, before a clone or a checkout changes anything.
+# A config that cannot be read is not a "no" (GitHub #1175). A Python without PyYAML is
+# normal here, before the daemon's venv is used: the key is then read from its line.
 SELF_INSTALL="false"
-if [ -f "$PROJECT_ROOT/.claude/hooks-daemon.yaml" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
-    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c "
+_PROJECT_CONFIG="$PROJECT_ROOT/.claude/hooks-daemon.yaml"
+if [ -f "$_PROJECT_CONFIG" ] && [ -n "${HOOKS_DAEMON_PYTHON:-}" ]; then
+    _config_status=0
+    SELF_INSTALL=$("$HOOKS_DAEMON_PYTHON" -c '
+import importlib.util
+import sys
+
+if importlib.util.find_spec("yaml") is None:
+    sys.exit(3)
 import yaml
+
 try:
-    with open('$PROJECT_ROOT/.claude/hooks-daemon.yaml') as f:
-        c = yaml.safe_load(f) or {}
-    print('true' if c.get('daemon', {}).get('self_install_mode', False) else 'false')
-except Exception:
-    print('false')
-" 2>/dev/null || echo "false")
+    with open(sys.argv[1], encoding="utf-8") as config:
+        daemon = (yaml.safe_load(config) or {}).get("daemon") or {}
+    print("true" if daemon.get("self_install_mode", False) else "false")
+except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+    sys.exit(f"{sys.argv[1]}: {exc}")
+' "$_PROJECT_CONFIG") || _config_status=$?
+    if [ "$_config_status" -eq 3 ]; then
+        _config_status=0
+        SELF_INSTALL=$(awk '
+            $1 == "self_install_mode:" && tolower($2) == "true" { found = 1 }
+            END { print (found ? "true" : "false") }
+        ' "$_PROJECT_CONFIG") || _config_status=$?
+    fi
+    if [ "$_config_status" -ne 0 ]; then
+        _unread="$_PROJECT_CONFIG could not be read (the cause is above), so it is not known whether this is the daemon's own repository"
+        if [ "$_UNATTENDED" = "true" ]; then
+            _needs_human "$_unread"
+        fi
+        _fail "$_unread. Nothing was changed. Correct the file, then run the upgrade again"
+    fi
 fi
 if [ "$SELF_INSTALL" = "true" ]; then
     if [ "$_UNATTENDED" = "true" ]; then

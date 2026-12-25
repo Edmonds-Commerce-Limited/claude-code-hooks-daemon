@@ -77,7 +77,9 @@ class TestLayerOneChecksOutBeforeDelegating:
         """Checkout must precede the Layer 2 call, or Layer 2 is the old code."""
         content = LAYER1.read_text()
 
-        checkout = re.search(r'git -C "\$DAEMON_DIR" checkout "\$TARGET_VERSION"', content)
+        checkout = re.search(
+            r'^git -C "\$DAEMON_DIR" reset --hard --quiet "\$TARGET_VERSION"', content, re.MULTILINE
+        )
         # Plan 00376 review3: the interpreter is no longer the literal word
         # `bash` -- Layer 2 is launched via `_LAYER2_LAUNCH`, an array built
         # from `_gate_tool bash`/`_gate_tool env` plus an explicit env

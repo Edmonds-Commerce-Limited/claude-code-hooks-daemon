@@ -17,6 +17,12 @@ if [ -z "${OUTPUT_SH_LOADED+x}" ]; then
     source "$INSTALL_LIB_DIR/output.sh"
 fi
 
+# Ensure replace_file.sh is loaded
+if ! declare -F restore_file_whole > /dev/null; then
+    # shellcheck source=replace_file.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/replace_file.sh"
+fi
+
 # Ensure the SSOT venv resolver is loaded. Snapshot metadata captures the
 # venv Python version, which requires finding the actual venv (fingerprint-
 # keyed or legacy) rather than hardcoding the pre-v3.7.0 path.
@@ -130,6 +136,15 @@ create_state_snapshot() {
     fi
     local snapshot_dir="$snapshot_base/$snapshot_id"
 
+    # Capture git ref (current version). `-e`, not `-d`: a daemon dir that is a
+    # linked worktree or submodule stores .git as a FILE. A repository git cannot
+    # read has no ref to return to, so it gets no snapshot (GitHub #1175).
+    local git_ref="unknown"
+    if [ -e "$daemon_dir/.git" ] && ! git_ref=$(git -C "$daemon_dir" rev-parse HEAD); then
+        print_error "create_state_snapshot: git could not name the commit of $daemon_dir (see stderr above)"
+        return 1
+    fi
+
     print_info "Creating state snapshot: $snapshot_id"
 
     # Create snapshot directory
@@ -137,13 +152,6 @@ create_state_snapshot() {
 
     # Create manifest
     local manifest="$snapshot_dir/manifest.json"
-
-    # Capture git ref (current version). `-e`, not `-d`: a daemon dir that is a
-    # linked worktree or submodule stores .git as a FILE.
-    local git_ref="unknown"
-    if [ -e "$daemon_dir/.git" ]; then
-        git_ref=$(git -C "$daemon_dir" rev-parse HEAD 2>/dev/null || echo "unknown")
-    fi
 
     # Capture venv metadata. Use the shared resolver so fingerprint-keyed
     # venvs are picked up (install_mode doesn't affect layout — daemon_dir
@@ -341,7 +349,10 @@ restore_state_snapshot() {
 
     # Restore init.sh
     if [ -f "$snapshot_dir/files/init/init.sh" ]; then
-        cp "$snapshot_dir/files/init/init.sh" "$project_root/.claude/init.sh"
+        if ! restore_file_whole "$snapshot_dir/files/init/init.sh" "$project_root/.claude/init.sh"; then
+            print_error "Could not restore init.sh"
+            return 1
+        fi
         print_verbose "Restored: init.sh"
     fi
 
@@ -353,7 +364,10 @@ restore_state_snapshot() {
         for hook_file in $hook_files; do
             local hook_name
             hook_name=$(basename "$hook_file")
-            cp -P "$hook_file" "$project_root/.claude/hooks/$hook_name"
+            if ! restore_file_whole "$hook_file" "$project_root/.claude/hooks/$hook_name"; then
+                print_error "Could not restore hooks/$hook_name"
+                return 1
+            fi
             print_verbose "Restored: hooks/$hook_name"
         done
     fi
