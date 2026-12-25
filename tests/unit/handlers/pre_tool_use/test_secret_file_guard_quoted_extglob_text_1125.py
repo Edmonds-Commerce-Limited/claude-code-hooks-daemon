@@ -42,6 +42,18 @@ NOT_EXPANDED = {
     "awk-beside-a-variable-piped-on": f"cat ${{x}} | wc -l; {_AWK} f.txt\n",
     "grep-in-a-loop-piped-on": "for a in b; do grep -E 'x+(b|c)' f.txt; done | sort\n",
     "grep-in-a-substitution": "n=$(grep -cE 'x.*(error|fail)' f.txt)\n",
+    # The program prints none of its own text, so neither a redirection nor a shell beside it
+    # can hand the text on.
+    "awk-reads-a-redirect": "awk '{exit !($1<40)}' < f.txt\n",
+    "awk-output-to-a-file": "awk '{exit !($1<40)}' f.txt > out.txt\n",
+    "awk-beside-a-script": "awk '{exit !($1<40)}' < f.txt && bash s.bash\n",
+    "awk-in-double-quotes-beside-a-script": 'awk "BEGIN{exit !($l<40)}" && bash s.bash\n',
+    "awk-in-a-pipe-beside-a-script": (
+        "uptime | awk -F'[, ]+' '{exit !($(NF-2)<40)}' && bash s.bash\n"
+    ),
+    "awk-prints-a-field-beside-a-script": "awk '!(a) {print $1}' f.txt > o; bash s.bash\n",
+    "awk-in-a-group-beside-a-script": "{ awk '{exit !($1<40)}' f.txt; } && bash s.bash\n",
+    "awk-in-a-shell-body": "bash -c 'awk \"END { exit !(a) }\" f.txt'\n",
 }
 
 #: A shell reads the text, or bash expands a glob beside it.
@@ -98,6 +110,17 @@ EXPANDED = {
     "last-argument-of-printf": "printf '!(x)'; cat $_\n",
     "printf-into-a-variable": "printf -v x '%s' '!(x)'; cat $x\n",
     "echo-in-a-process-substitution-in-a-substitution": "cat $(grep . <(echo '!(x)'))\n",
+    "operand-beside-a-silent-awk-and-a-script": f"{_AWK} f.txt && bash s.bash !(x)\n",
+    "shell-body-beside-a-silent-awk": f"{_AWK} f.txt && bash -c 'cat !(x)'\n",
+    "echo-to-a-shell-beside-a-silent-awk": f"{_AWK} f.txt; echo 'cat !(x)' | bash\n",
+    "awk-file-operand-beside-a-script": "awk '{exit !($1<40)}' !(x) && bash s.bash\n",
+    "awk-text-to-a-shell": "awk 'BEGIN { print \"cat !(x)\" }' | bash\n",
+    "awk-argument-to-a-shell": "awk '{ print ARGV[1] }' 'cat !(x)' | bash\n",
+    "awk-is-a-function-that-runs-it": "awk() { eval \"$1\"; }; awk 'cat !(x)'\n",
+    "eval-of-an-awk-word": "eval awk '!(x)'\n",
+    "substitution-in-the-program-beside-a-script": (
+        'awk "END { exit $(cat !(x)) }" f.txt && bash s.bash\n'
+    ),
     "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
     "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
 }

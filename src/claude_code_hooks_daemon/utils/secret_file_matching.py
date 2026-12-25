@@ -2215,7 +2215,8 @@ def _is_silent_awk_program(segment: str, start: int, end: int) -> bool:
     return (
         _AWK_BEFORE_PROGRAM.search(segment[:start]) is not None
         and not any(marker in program for marker in _AWK_OWN_TEXT_MARKERS)
-        and not _awk_hands_text_on(segment)
+        # A redirection behind the program is the shell's, and moves only what is printed.
+        and not _awk_hands_text_on(segment[:end])
     )
 
 
@@ -2227,6 +2228,7 @@ def _text_operand_spans(
     never_reread: bool = False,
     handed_on: bool = False,
     whole_command: bool = False,
+    silent_only: bool = False,
 ) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
     at ``offset`` in the whole command.
@@ -2235,7 +2237,9 @@ def _text_operand_spans(
     counts. ``echo`` and ``awk`` print theirs, so they count only at the top level,
     in no group and with no compound command piped on; ``printf`` never does
     (``-v`` assigns); and an operand of an outer command never reaches into a
-    substitution, whose own commands are read on their own.
+    substitution, whose own commands are read on their own. An ``awk`` program that cannot
+    print its text (:func:`_is_silent_awk_program`) counts in all these places, and with
+    ``silent_only`` nothing else does.
 
     ``echo`` and ``printf`` operands never count where the text comes back as a word: what
     their group, loop or function prints is handed on (:class:`PrintedOutput`, GitHub #1129),
@@ -2281,6 +2285,16 @@ def _text_operand_spans(
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
             prints = never_reread and (head in _ECHO_HEADS or head in _AWK_HEADS)
+            at = offset + region_start + start
+            unprinted = [
+                span
+                for span in sorted(spans)[:_AWK_LEADING_OPERANDS]
+                if never_reread
+                and head in _AWK_HEADS
+                and _is_silent_awk_program(segment, span[0] - at, span[1] - at)
+                and rereads.never_reread(span[0] - offset, (region_start, region_end), prints=False)
+            ]
+            silent.update(unprinted)
             spans = [
                 span
                 for span in spans
@@ -2301,11 +2315,11 @@ def _text_operand_spans(
                     text, inner_regions if placed else None, _SENT_TEXT_FILTERS
                 )
                 # A segment begins before the `{` or `(` that opens its group.
-                at = region_start + start + program[0] if program else spans[0][0] - offset
+                printed_at = region_start + start + program[0] if program else spans[0][0] - offset
                 goes_on = (
                     handed_on
                     or region_start > 0
-                    or output.is_reused(at)
+                    or output.is_reused(printed_at)
                     or writes_a_file
                     or not _only_sent_text_filters_follow(region, segments, position)
                 )
@@ -2314,9 +2328,8 @@ def _text_operand_spans(
                 if program is not None:
                     first, last = (region_start + start + edge for edge in program)
                     programs.append((first, last, goes_on))
-            operands.update(dict.fromkeys(spans, head))
+            operands.update(dict.fromkeys([*spans, *unprinted], head))
             if region_start > 0 and head in _AWK_HEADS:
-                at = offset + region_start + start
                 silent.update(
                     span
                     for span in sorted(spans)[:_AWK_LEADING_OPERANDS]
@@ -2329,7 +2342,9 @@ def _text_operand_spans(
             start <= operand_start - offset < end for start, end in inner_regions
         )
         operand = (operand_start, operand_end)
-        if inside_substitution and head not in _SEARCH_HEADS and operand not in silent:
+        if operand not in silent and (
+            silent_only or (inside_substitution and head not in _SEARCH_HEADS)
+        ):
             continue
         found.add(operand)
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
@@ -2340,6 +2355,7 @@ def _text_operand_spans(
                 depth + 1,
                 never_reread=never_reread,
                 handed_on=program_handed_on,
+                silent_only=silent_only,
             )
     return found
 
@@ -4538,17 +4554,25 @@ _EXTGLOB_OPERATORS: Final[frozenset[str]] = frozenset("?*+@!")
 _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
 
 
+#: What gives the name ``awk`` another meaning.
+_DEFINES_AWK: Final = re.compile(r"\b[gm]?awk[ \t]*\([ \t]*\)|\bfunction[ \t]+[gm]?awk\b|\balias\b")
+
+
 def _without_quoted_extglob_text(command: str) -> str:
     """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
     extended globs, but a quoted operand reaches awk, grep or echo as written.
-    Nothing is blanked where something may pick the text up again: a second shell,
-    a here-string (``awk`` and ``grep`` print it), or ``$_``. A heredoc body is left
+    Nothing is blanked where something may pick the text up again: a here-string (``awk``
+    and ``grep`` print it), or ``$_``. Beside a second shell only an ``awk`` program is that
+    cannot print its text, unless the command says what ``awk`` is. A heredoc body is left
     as it is, so a script written by one stays judged, and it is hidden while
     operands are looked for: an apostrophe in it opens no quote.
     """
-    if "<<<" in command or names_earlier_text(command) or _names_a_second_shell(command):
+    if "<<<" in command or names_earlier_text(command):
+        return command
+    second_shell = _names_a_second_shell(command)
+    if second_shell and _DEFINES_AWK.search(command) is not None:
         return command
     scan = scan_heredocs(command)
     if scan.stopped_at is not None:
@@ -4558,8 +4582,12 @@ def _without_quoted_extglob_text(command: str) -> str:
         start, end = heredoc.body_start, heredoc.closer_end
         shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     out = list(command)
-    for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
+    for start, end in _text_operand_spans(
+        "".join(shown), 0, 0, never_reread=True, silent_only=second_shell
+    ):
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    if second_shell:
+        return "".join(out)
     for offset, word, _ in _python_programs_with_groups("".join(shown)):
         for opening in GROUP_OPENING.finditer(word):
             out[offset + opening.start()] = _UNEXPANDED_GLOB_STAND_IN
