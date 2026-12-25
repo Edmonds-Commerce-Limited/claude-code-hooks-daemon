@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_archive_facts import entry_holders, liveness_unknown
-from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 
 
 def entry_in_use(
@@ -14,11 +14,8 @@ def entry_in_use(
     root: Path,
     relative_root: str | None,
     reading: ProcessCwdReading,
-    background: BackgroundRecords,
 ) -> bool:
-    """True when liveness is unknown or a process or background command holds ``name``."""
-    if liveness_unknown(reading, background):
+    """True when liveness is unknown or a process holds ``name``."""
+    if liveness_unknown(reading):
         return True
-    return entry_holders(
-        name, root=root, relative_root=relative_root, reading=reading, background=background
-    ).held
+    return entry_holders(name, root=root, relative_root=relative_root, reading=reading).held
