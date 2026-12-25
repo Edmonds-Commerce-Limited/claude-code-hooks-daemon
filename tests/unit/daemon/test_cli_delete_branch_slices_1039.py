@@ -107,6 +107,18 @@ def test_until_judged_runs_slices_back_to_back_and_reports_progress(world: World
     assert all(c.refusal is None or c.tier for c in report.classifications) or report.refused
 
 
+def test_each_line_names_the_branches_its_slice_settled(world: World) -> None:
+    """A run ended by a time limit has said which verdicts it reached (GitHub #818)."""
+    lines: list[str] = []
+    report = _run(world, until_judged=True, progress=lines.append)
+    verdicts = {c.name: c.refusal or c.tier for c in report.classifications}
+    settled = [part for line in lines for part in line.partition("; settled: ")[2].split(", ")]
+    assert sorted(part for part in settled if part) == sorted(
+        f"{name} ({verdicts[name]})" for name in NAMES
+    )
+    assert "settled" not in lines[0], "the first slice is too short for one branch"
+
+
 def test_a_slice_that_records_nothing_stops_the_loop(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

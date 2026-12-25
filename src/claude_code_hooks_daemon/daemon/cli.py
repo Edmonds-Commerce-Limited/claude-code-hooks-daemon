@@ -8379,6 +8379,12 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     # The no-value route (Plan 00620) judges rejected work against the DEFAULT only,
     # never the integration line `--protected-ref` may name.
     reject_route, route_unavailable = _delete_reject_route(repo, branches, resolved_default)
+    print(
+        f"judging {len(args.branches)} branch(es); each step names what it settled, and "
+        "a re-run continues from the checks already recorded",
+        file=sys.stderr,
+        flush=True,
+    )
 
     try:
         report = delete_branches(
@@ -8393,7 +8399,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             reject_route=reject_route,
             skip_refused=True,
             until_judged=True,
-            progress=lambda line: print(line, file=sys.stderr),
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
             slice_ceiling=branches.delete.slice_ceiling_seconds,
         )
     except ValueError as e:

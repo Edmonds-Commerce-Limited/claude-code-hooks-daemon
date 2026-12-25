@@ -1438,6 +1438,7 @@ def _classify_in_slices(
     run would (a record never allows a delete by itself).
     """
     recorded_total = 0
+    named: set[str] = set()
     classifications: tuple[BranchClassification, ...] = ()
     session = ProofSession()
     live = True
@@ -1456,9 +1457,17 @@ def _classify_in_slices(
             classifications = classify_all(live)
         recorded_total += run.recorded
         if progress is not None and until_judged:
+            # Named once each, so a run a time limit ends has said what it found (#818).
+            news = [
+                f"{c.name} ({c.refusal or c.tier})"
+                for c in classifications
+                if c.name not in run.unfinished and c.name not in named
+            ]
+            named.update(c.name for c in classifications if c.name not in run.unfinished)
             progress(
                 f"judged {len(names) - len(run.unfinished)} of {len(names)} branches, "
                 f"{recorded_total} holder checks recorded"
+                + (f"; settled: {', '.join(news)}" if news else "")
             )
         ended = run.cut == 0
         if not ended and run.recorded == 0:
