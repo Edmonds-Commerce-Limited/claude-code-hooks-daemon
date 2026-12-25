@@ -103,20 +103,27 @@ LINT_TIMEOUT_NOTICE: Final[str] = (
 )
 
 
+#: What the top folder of a clone (a folder) or a linked worktree (a file) holds.
+_GIT_MARKER: Final = ".git"
+
+
 def _is_scratch(file_path: str) -> bool:
     """True for a file that lies, links followed, in a scratch folder of the project.
 
     A copy there often lacks the files it stands beside in the project, and the same
-    text is checked again once it is written to a project path.
+    text is checked again once it is written to a project path. A file of a worktree or
+    clone below the folder is no such copy: it reaches the project by a commit.
     """
     project_root = resolve_project_root()
     if not project_root:
         return False
     try:
         real = Path(file_path).resolve()
-        return any(
-            real.is_relative_to(root.resolve()) for root in scratch_roots(Path(project_root))
-        )
+        for root in (found.resolve() for found in scratch_roots(Path(project_root))):
+            if real.is_relative_to(root):
+                between = [parent for parent in real.parents if parent.is_relative_to(root)]
+                return not any((parent / _GIT_MARKER).exists() for parent in between)
+        return False
     except (OSError, RuntimeError) as exc:
         logger.warning("lint_on_edit: %s could not be placed: %s", file_path, exc)
         return False

@@ -58,6 +58,24 @@ def test_a_link_in_scratch_to_a_project_file_is_refused(root: Path) -> None:
     assert _written(root, link).decision is Decision.DENY
 
 
+@pytest.mark.parametrize("as_folder", [True, False], ids=["clone", "linked worktree"])
+def test_a_checkout_below_scratch_holds_project_files(root: Path, as_folder: bool) -> None:
+    checkout = root / "untracked/scratch/ttl-24h/1-x/tree"
+    script = _broken(root, "untracked/scratch/ttl-24h/1-x/tree/src/job.sh")
+    marker = checkout / ".git"
+    if as_folder:
+        marker.mkdir()
+    else:
+        marker.write_text("gitdir: /elsewhere\n")
+    assert _written(root, script).decision is Decision.DENY
+
+
+def test_the_checkout_that_holds_the_scratch_folder_does_not_count(root: Path) -> None:
+    (root / ".git").mkdir()
+    script = _broken(root, "untracked/scratch/ttl-24h/1-x/job.sh")
+    assert _written(root, script).decision is Decision.ALLOW
+
+
 def test_a_finding_in_scratch_hides_no_refusal_of_another_file(root: Path) -> None:
     scratch = _broken(root, "untracked/scratch/a.sh")
     source = _broken(root, "src/b.sh")
