@@ -90,7 +90,7 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
-from claude_code_hooks_daemon.utils.comment_patterns import with_comment_patterns_blanked
+from claude_code_hooks_daemon.utils.comment_patterns import with_plain_comments
 from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
@@ -408,8 +408,8 @@ def _judged_bash_command(command: str) -> str:
         return sink
     # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
     command = with_stored_heredocs_quoted(with_plain_heredocs_quoted(command))
-    # GitHub #1163: a star in a comment is expanded nowhere.
-    command = with_comment_patterns_blanked(command)
+    # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote opens no string.
+    command = with_plain_comments(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -2811,7 +2811,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         )
         whole = bool(tool_input.get(_FIELD_CONTENT))
 
-        def judge(text: str, *, is_whole: bool) -> tuple[str, str] | None:
+        def judge(text: str, *, is_whole: bool, plain_comments: bool) -> tuple[str, str] | None:
             if context == "bash" and not is_ci_yaml and is_whole:
                 # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
                 # directory. A whole file only: an Edit's fragment may land in a nested body.
@@ -2821,21 +2821,25 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if context == "bash" and not is_whole:
                 text = marked_as_a_part(text)
             if is_shell_extension or is_shebang_shell:
+                if plain_comments:
+                    # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote
+                    # opens no string.
+                    text = with_plain_comments(text)
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
-                if is_whole:
-                    # GitHub #1163: a star in a comment is expanded nowhere. An Edit's fragment
-                    # that looks like a comment may stand inside a string of the file.
-                    text = with_comment_patterns_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(
                 path, text, context, patterns, cwd, index_unavailable
             )
 
-        found = judge(content, is_whole=whole)
+        found = judge(content, is_whole=whole, plain_comments=whole)
         if whole or context != "bash":
             return found
+        if found is None:
+            # An Edit's fragment that looks like a comment may stand inside a string of the
+            # file, so it is judged both ways: its quote may hide the read below it.
+            found = judge(content, is_whole=False, plain_comments=True)
         around = self._file_around_edit(path, tool_input)
         if around is None:
             return found
@@ -2843,11 +2847,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
-            return judge(values + content, is_whole=False) if values else None
+            if not values:
+                return None
+            return judge(values + content, is_whole=False, plain_comments=False)
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
-            return found if judge(edited, is_whole=True) is not None else None
+            cleared = judge(edited, is_whole=True, plain_comments=True) is None
+            return None if cleared else found
         except Exception as exc:
             log_and_continue(
                 logger,

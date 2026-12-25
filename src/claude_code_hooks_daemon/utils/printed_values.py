@@ -27,12 +27,16 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     substitution_inner_spans,
 )
 
-#: ``name='text'`` or ``name="text"`` as a whole command. Only a name with a small letter: one in
-#: capitals may be in the environment already, and then every program the text starts sees it.
+#: ``name='text'``, ``name=$'text'`` or ``name="text"`` as a whole command. Only a name with a
+#: small letter: one in capitals may be in the environment already, and then every program the
+#: text starts sees it.
 _ASSIGNMENT: Final = re.compile(
     r"(?:^|(?<=[\n;]))[ \t]*(?P<name>_*[A-Za-z][A-Za-z0-9_]*)="
-    r"(?:'(?P<single>[^']*)'|\"(?P<double>[^\"$`\\]*)\")(?=[ \t]*(?:[\n;]|$))"
+    r"(?:'(?P<single>[^']*)'|\$'(?P<ansi>(?:[^'\\]|\\[\s\S])*)'"
+    r"|\"(?P<double>[^\"$`\\]*)\")(?=[ \t]*(?:[\n;]|$))"
 )
+#: An interpreter line for a shell that may not know ``$'...'``: there ``\'`` closes the string.
+_PLAIN_SHELL: Final = re.compile(r"\A#![^\n]*[/ \t](?:sh|dash|ash|busybox)\b")
 _NAME: Final = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 
@@ -172,13 +176,18 @@ def values_put_to_use(before: str, after: str) -> str:
     is judged again once an edit takes that reading away, wherever the edit is. A line added to
     the file by a Bash command is a known limit.
     """
-    was = {(name, before[start - 1 : end + 1]) for name, start, end in _printed_values(before)}
+    was = {(name, _quoted(before, start, end)) for name, start, end in _printed_values(before)}
     if not was:
         return ""
-    still = {(name, after[start - 1 : end + 1]) for name, start, end in _printed_values(after)}
+    still = {(name, _quoted(after, start, end)) for name, start, end in _printed_values(after)}
     return "".join(
         f"{name}={quoted}\n" for name, quoted in sorted(was - still) if f"{name}={quoted}" in after
     )
+
+
+def _quoted(text: str, start: int, end: int) -> str:
+    """The value at ``start`` to ``end`` with its quotes, and the ``$`` of ``$'...'``."""
+    return text[start - 1 - text.endswith("$'", 0, start) : end + 1]
 
 
 def _printed_values(text: str) -> list[tuple[str, int, int]]:
@@ -204,11 +213,12 @@ def _printed_values(text: str) -> list[tuple[str, int, int]]:
             continue
         if text.endswith("\\\n", 0, found.start()):
             continue  # an argument of the command on the line before
+        if "'" in (found.group("ansi") or "") and _PLAIN_SHELL.match(text) is not None:
+            continue
         within = bisect_right(list_starts, at) - 1
         if within >= 0 and at < lists[within][1]:
             continue  # an item of a list
-        group = "single" if found.group("single") is not None else "double"
-        values.setdefault(name, []).append(found.span(group))
+        values.setdefault(name, []).append(found.span(found.lastgroup or "double"))
         assigned.add(found.start("name"))
     wanted = {
         name

@@ -2991,15 +2991,19 @@ _RUNNABLE_TEXT_CHARACTERS: Final = frozenset(" \t\n;|&<>()`$")
 
 
 def _quoted_spans(command: str) -> list[tuple[int, int]]:
-    """``(open, close)`` offsets of each closed single- or double-quoted span in ``command``."""
+    """``(open, close)`` offsets of each closed single- or double-quoted span in ``command``.
+
+    An escaped quote closes no ``"..."`` and no ``$'...'``.
+    """
     spans: list[tuple[int, int]] = []
     quote = ""
+    escapes = False
     opened = 0
     index = 0
     while index < len(command):
         char = command[index]
         if quote:
-            if char == _BACKSLASH and quote == '"':
+            if char == _BACKSLASH and escapes:
                 index += 1
             elif char == quote:
                 spans.append((opened, index))
@@ -3008,6 +3012,7 @@ def _quoted_spans(command: str) -> list[tuple[int, int]]:
             index += 1
         elif char in "'\"":
             quote, opened = char, index
+            escapes = char == '"' or command.startswith("$'", index - 1)
         index += 1
     return spans
 

@@ -1,8 +1,8 @@
-"""Words with a wildcard in a shell comment are taken out; everything else is kept (GitHub #1163)."""
+"""Wildcards and quotes in a shell comment are taken out, all else is kept (GitHub #1163, #842)."""
 
 import pytest
 
-from claude_code_hooks_daemon.utils.comment_patterns import with_comment_patterns_blanked
+from claude_code_hooks_daemon.utils.comment_patterns import with_plain_comments
 
 _BLANKED = {
     "a bullet": ("#   * second case\n", "#   _ second case\n"),
@@ -12,7 +12,13 @@ _BLANKED = {
     "after a separator": ("true;# 2 * 3\n", "true;# 2 _ 3\n"),
     "in a substitution": ("x=$(date # *\n)\n", "x=$(date # _\n)\n"),
     "after a heredoc": ("cat <<'E'\n# *\nE\n# *\n", "cat <<'E'\n# *\nE\n# _\n"),
-    "after an apostrophe in a comment": ("# don't\n# *\nls *\n", "# don't\n# _\nls *\n"),
+    "after an apostrophe in a comment": ("# don't\n# *\nls *\n", "# don t\n# _\nls *\n"),
+    "a double quote": ('# 5" wide\necho "*"\n', '# 5  wide\necho "*"\n'),
+    "a backtick": ("# the ` sign\n", "# the   sign\n"),
+    "an open substitution": ("# see $(ls\ncat *\n", "# see   ls\ncat *\n"),
+    "a heredoc sign": ("# a <<E\ncat *\n", "# a   E\ncat *\n"),
+    "a name in quotes": ("# reads 'a.yml'\n", "# reads  a.yml \n"),
+    "a backslash at the end": ("# a\\\ncat *\n", "# a \ncat *\n"),
 }
 _KEPT = {
     "no comment": "cat *\n",
@@ -28,15 +34,15 @@ _KEPT = {
     "a number's base": "echo $((16#ff)) *\n",
     "in a heredoc": "bash <<'E'\n# *\nE\n",
     "after a quote that never closes": "echo 'a\n# *\n",
-    "the next line": "# a\\\ncat *\n",
+    "quotes around a hash": "x='a # b' y=\"# c\"\n",
 }
 
 
 @pytest.mark.parametrize(("script", "expected"), _BLANKED.values(), ids=_BLANKED.keys())
-def test_a_word_with_a_wildcard_in_a_comment_is_blanked(script: str, expected: str) -> None:
-    assert with_comment_patterns_blanked(script) == expected
+def test_a_comment_is_made_plain(script: str, expected: str) -> None:
+    assert with_plain_comments(script) == expected
 
 
 @pytest.mark.parametrize("script", _KEPT.values(), ids=_KEPT.keys())
 def test_everything_else_is_kept(script: str) -> None:
-    assert with_comment_patterns_blanked(script) == script
+    assert with_plain_comments(script) == script

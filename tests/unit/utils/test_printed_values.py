@@ -34,11 +34,15 @@ CLEARED = {
     "after the usual options": "set -euo pipefail\nx='a *'\necho \"$x\"",
     "beside another file": "x='a *'; echo \"$x\"; a > f",
     "beside a longer name": "x='a *'; xy=1; echo \"$x\"",
+    "with escapes": "x=$'a *'; echo \"$x\"",
 }
 
 #: A use hands the value on, is not to be seen, or is not one the reader knows.
 KEPT = {
     "no use": "x='a *'",
+    "with escapes and no use": "x=$'a *'",
+    "with escapes, unquoted": "x=$'a *'; echo $x",
+    "an escaped quote where sh reads it": "#!/bin/sh\nx=$'a \\'; b *; y='c'; echo \"$x\"",
     "unquoted": "x='a *'; echo $x",
     "one use unquoted": "x='a *'; echo \"$x\"; b $x",
     "another command": "x='a *'; b \"$x\"",
@@ -116,6 +120,10 @@ class TestAValueOnlyPrinted:
         assert len(_cleared(text)) == text.count(" *'") + text.count(' *"')
 
 
+def test_an_escaped_quote_ends_no_value() -> None:
+    assert _cleared("x=$'a \\'b* c\\''; echo \"$x\"") == ["a \\'b* c\\'"]
+
+
 class TestAValueUsedAnotherWay:
     @pytest.mark.parametrize("text", KEPT.values(), ids=KEPT.keys())
     def test_nothing_is_reported(self, text: str) -> None:
@@ -152,6 +160,10 @@ class TestAnEditThatPutsAValueToUse:
     @pytest.mark.parametrize("added", ['echo "$x"\n', "cat f\n", "cat $z\n"])
     def test_an_edit_that_uses_none_gives_nothing(self, added: str) -> None:
         assert values_put_to_use(self.BEFORE, self.BEFORE + added) == ""
+
+    def test_a_value_with_escapes_is_given_as_it_is_written(self) -> None:
+        before = "x=$'a *'\necho \"$x\"\n"
+        assert values_put_to_use(before, before + "cat $x\n") == "x=$'a *'\n"
 
     def test_a_value_the_edit_takes_away_is_not_given(self) -> None:
         after = "x=a\ny='b *'\necho \"$y\"\ncat $x\n"
