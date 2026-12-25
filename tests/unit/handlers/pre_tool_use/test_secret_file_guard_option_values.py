@@ -424,6 +424,41 @@ class TestGrepFilterRelaxationNeedsRootsInsideProject:
         assert _verdict(project, f"grep -rl zz {project / 'sub'} --include=*") is Decision.ALLOW
 
 
+class TestAMultipliedGroupInAProgramIsNoPattern:
+    """``100*(d[1])`` in a quoted program is a product, not bash's ``*( )`` (GitHub #842)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'python3 -c "print(100*(d[1]))"',
+            "python3 -c 'print(100*(d[1]))'",
+            r'python3 -c "print(100*(d[\"a\"].get(\"b\",0)))"',
+            "python3 -c 'print(100*(x))'",
+            "python3 -c 'print(100/(d[1]))'",
+            "n=$(python3 -c 'print(100*(d[1]))')",
+        ],
+    )
+    def test_a_python_program_is_allowed(self, project: Path, command: str) -> None:
+        assert _verdict(project, command) is Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cat *(k[e]y|demo).{s}",
+            "cat ?(demo|[x]).{s}",
+            "bash -O extglob -c 'cat *(k[e]y|demo).{s}'",
+            "python3 -c 'print(100*(d[1]))'; cat *(demo|[x]).{s}",
+            "python3 -c 'print(100*(d[1]))' *(demo|[x]).{s}",
+            "python3 -c 'print(100*(d[1])); print(open(\"demo.{s}\").read())'",
+            'python3 -c "print(100*(d[1])); print(open(\\"demo.{s}\\").read())"',
+            'python3 -c "print(open(\\"demo.{s}\\").read())"',
+            'python3 -c "print(open(\\"./demo.{s}\\").read())"',
+        ],
+    )
+    def test_a_group_a_shell_expands_is_still_denied(self, project: Path, template: str) -> None:
+        assert _verdict(project, template.format(s=_SUFFIX)) is Decision.DENY
+
+
 class TestColonSplitYieldsNoWildcardOnlyPart:
     """(c) ``2:**`` is bold markdown, not ``prefix:path``."""
 

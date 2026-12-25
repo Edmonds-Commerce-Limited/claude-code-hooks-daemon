@@ -78,7 +78,11 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
-from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
+from claude_code_hooks_daemon.utils.python_text_globs import (
+    GROUP_OPENING,
+    groups_are_code,
+    literal_glob_offsets,
+)
 from claude_code_hooks_daemon.utils.quoted_groups import (
     letters_around,
     quoted_groups,
@@ -4336,6 +4340,13 @@ def iter_protected_mentions(
             )
         ).union(expanded_words)
 
+    @functools.cache
+    def python_programs_with_groups() -> frozenset[str]:
+        """The programs only Python reads that hold a product spelled like a group (#842)."""
+        if _names_a_second_shell(command) or names_earlier_text(command):
+            return frozenset()
+        return frozenset(program for _, _, program in _python_programs_with_groups(command))
+
     def names_a_protected_file(word: str) -> bool:
         """Whether what is known of the computed group ``word`` names a protected file."""
         filled = with_known_values(word, command)
@@ -4429,6 +4440,8 @@ def iter_protected_mentions(
         else:
             try:
                 pattern = judge(token)
+                if pattern is not None and token in python_programs_with_groups():
+                    pattern = judge(GROUP_OPENING.sub(_UNEXPANDED_GLOB_STAND_IN, token))
                 if pattern is not None and _is_spaced_word(token):
                     # A quoted multi-word argument: its words are judged one by one
                     # (the ordinary stream yields them too), so one that names no
@@ -4510,7 +4523,69 @@ def _without_quoted_extglob_text(command: str) -> str:
     out = list(command)
     for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    for offset, word, _ in _python_programs_with_groups("".join(shown)):
+        for opening in GROUP_OPENING.finditer(word):
+            out[offset + opening.start()] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
+
+
+#: The interpreter of a ``python3 -c`` program, bare or with a path before it.
+_PYTHON_HEAD: Final = re.compile(r"(?:.*/)?python[0-9.]*")
+#: The options of ``python`` that take the next word as their value.
+_PYTHON_VALUE_OPTIONS: Final = frozenset({"-W", "-X"})
+_DASH_C: Final = "-c"
+
+
+def _python_programs_with_groups(text: str) -> Iterator[tuple[int, str, str]]:
+    """``(offset, quoted word, program)`` of each ``python -c`` program whose ``*(`` is all code.
+
+    ``100*(d[1])`` is a product there, not bash's ``*( )`` (GitHub #842).
+    """
+    if _DASH_C not in text or "python" not in text or GROUP_OPENING.search(text) is None:
+        return
+    regions = [(0, len(text))]
+    try:
+        regions.extend(substitution_inner_spans(text))
+    except UnplaceableSubstitutionError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a program inside a substitution that cannot be placed stays judged as shell text",
+            level=logging.DEBUG,
+        )
+    for region_start, region_end in regions:
+        in_python = False
+        program_next = value_next = False
+        for start, end in shell_word_spans(text[region_start:region_end]):
+            begin, finish = region_start + start, region_start + end
+            word = text[begin:finish]
+            if program_next:
+                program = _program_with_code_groups(word)
+                if program is not None:
+                    yield begin, word, program
+                in_python = program_next = False
+            elif value_next:
+                value_next = False
+            elif _PYTHON_HEAD.fullmatch(word):
+                in_python = True
+            elif in_python:
+                program_next = word == _DASH_C
+                value_next = word in _PYTHON_VALUE_OPTIONS
+                in_python = word.startswith("-")
+
+
+def _program_with_code_groups(word: str) -> str | None:
+    """The program of the quoted ``word`` when it holds a ``*(`` and each is Python's own code."""
+    # Bash expands a variable inside double quotes, so that program is not shown whole.
+    if not _is_literal_quoted_word(word) or "$" in mask_quoted(word, keep_double=True):
+        return None
+    try:
+        parts = linear_shlex.split(word)
+    except ValueError:
+        return None
+    if len(parts) != 1 or GROUP_OPENING.search(parts[0]) is None:
+        return None
+    return parts[0] if groups_are_code(parts[0]) else None
 
 
 #: The characters before the parenthesis of an extglob group.
