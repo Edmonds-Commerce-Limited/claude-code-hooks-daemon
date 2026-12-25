@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/discover-plugins.md
-fetched_at: '2026-12-24T11:18:28.028042+00:00'
+fetched_at: '2026-12-25T02:21:00.422206+00:00'
 fidelity: converted
 source_sha256: 320a3181ee46f00b286f4a110bcb6c4bee383d3e7eebcc18c9a7888d2dc62b7f
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

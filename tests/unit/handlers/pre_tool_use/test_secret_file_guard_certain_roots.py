@@ -26,6 +26,7 @@ from unittest.mock import patch
 import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -43,7 +44,6 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 _PROTECTED = "id_" + "rsa"
 _CD = "c" + "d"
 _PUSHD = "push" + "d"
-_REPHRASE = "Rephrase with a plain path"
 #: Run from ``c/`` instead of the project root.
 _FROM_C = "@c "
 
@@ -99,25 +99,52 @@ def project(
     protected_file_index.reset_index_cache()
 
 
-def _judge(case: str, root: Path) -> tuple[Decision, str]:
+def _call(case: str, root: Path) -> dict[str, Any]:
     command, cwd = case, root
     if case.startswith(_FROM_C):
         command, cwd = case[len(_FROM_C) :], root / "c"
+    return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+
+def _judge(case: str, root: Path) -> tuple[Decision, str]:
     handler = SecretFileGuardHandler()
-    hook_input: dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "cwd": str(cwd),
-    }
+    hook_input = _call(case, root)
     if not handler.matches(hook_input):
         return Decision.ALLOW, ""
     result = handler.handle(hook_input)
     return result.decision, result.reason or ""
 
 
+def _warning(case: str, root: Path) -> str:
+    return warning_for(SecretFileGuardHandler(), _call(case, root))
+
+
+#: A root in a variable whose every value the command shows: it is judged as that value.
+KNOWN_VALUE_ROOTS = [
+    'd=a/dl/..; grep -R foo "$d"/',
+    'd=x; grep -R foo "$d"',
+    'for d in x; do grep -R foo "$d"; done',
+]
+#: Everything that says where it reads is written in the command, so it is worked out.
+WORKED_OUT_READS = [
+    f'{_CD} x; grep -R foo "$PWD"',
+    f"{_FROM_C}{_PUSHD} ../x; grep -R foo $PWD",
+    f'x=$({_CD} a/dl/..); grep -R foo "$PWD"',
+    f"{_FROM_C}grep -R foo $(echo ../x)",
+    f"{_FROM_C}grep -R foo `echo ../x`",
+    "bash -c '$0' 'grep -R foo a/dl/..'",
+    "bash -c '$1' _ 'grep -R foo x'",
+    "bash -c '\"$@\"' _ grep -R foo x",
+    "git -C a/dl/.. grep foo",
+    "git -C a/dl/.. grep --no-index foo",
+    "git -C a/dl grep --no-index foo ..",
+    "git -C a/dl grep --untracked foo -- ..",
+    "git -C a/dl grep --no-index foo ../sub",
+    "git -C a/dl/ grep --no-index foo ..",
+    f"{_CD} a/dl && git grep --no-index foo ..",
+]
 #: A root only the running shell can place: a variable, a substitution, a moved `$PWD`.
 EXPANSION_ROOTS = [
-    f'{_CD} x; grep -R foo "$PWD"',
     f"{_FROM_C}PWD=../x; grep -R foo $PWD",
     f"{_FROM_C}PWD=../x grep -R foo $PWD",
     f"{_FROM_C}export PWD=../x; grep -R foo $PWD",
@@ -125,22 +152,13 @@ EXPANSION_ROOTS = [
     f"{_FROM_C}printf -v PWD ../x; grep -R foo $PWD",
     f"{_FROM_C}read PWD <<< ../x; grep -R foo $PWD",
     f"{_FROM_C}for PWD in ../x; do grep -R foo $PWD; done",
-    f"{_FROM_C}{_PUSHD} ../x; grep -R foo $PWD",
     f"{_FROM_C}grep -R foo $OLDPWD",
     f"{_FROM_C}grep -R foo ${{PWD%/c}}/x",
-    'd=a/dl/..; grep -R foo "$d"/',
-    'd=x; grep -R foo "$d"',
-    'for d in x; do grep -R foo "$d"; done',
     'set -- x; grep -R foo "$1"',
     'f() { grep -R foo "$1"; }; f x',
     'g() { grep -R foo "$@"; }; g x',
     "grep -R foo $(pwd)/x",
     'grep -R foo "$(echo x)"',
-    f'x=$({_CD} a/dl/..); grep -R foo "$PWD"',
-    f'{_FROM_C}echo {_CD}; grep -R foo "$PWD"',
-    f'{_FROM_C}grep -R foo "$PWD" # {_CD}',
-    f"{_FROM_C}grep -R foo $(echo ../x)",
-    f"{_FROM_C}grep -R foo `echo ../x`",
     "find $D -name q -exec cat {} +",
     "zip -r o.zip $D",
     "git grep foo -- $D",
@@ -166,27 +184,22 @@ POSIX_CLASS_DOT_GLOBS = [
     "grep -R foo a/dl/.[[:punct:]]/sub",
 ]
 
-#: A place relative to a match `find` hands its command, a shell's handed words, git's `..`.
+#: A place relative to a match `find` hands its command, or a glob in a process substitution.
 UNPLACEABLE_COMMAND_ROOTS = [
+    "cat <(grep -R foo a/dl/.*/)",
+    "diff <(grep -R foo x/+(sub)/) other.txt",
     "find a -name dl -exec grep -R foo {}/.. \\;",
     "find a -name dl -execdir grep -R foo dl/.. \\;",
     "find c -execdir grep -R foo ../x \\;",
     "find a -name dl -exec sh -c 'grep -R foo \"$1\"/..' _ {} \\;",
-    "bash -c '$0' 'grep -R foo a/dl/..'",
-    "bash -c '$1' _ 'grep -R foo x'",
-    "bash -c '\"$@\"' _ grep -R foo x",
-    "git -C a/dl/.. grep foo",
-    "git -C a/dl/.. grep --no-index foo",
     'alias g="$G"; g x',
 ]
 
 #: Recursive reads inside a process substitution, judged as commands of their own.
 PROCESS_SUBSTITUTION_READS = [
     "diff <(grep -R foo x) other.txt",
-    "cat <(grep -R foo a/dl/.*/)",
     "diff <(zip -r /dev/null a/dl/../*/) o",
     f"diff <({_CD} -P a/dl/.. && grep -R foo .) o",
-    "diff <(grep -R foo x/+(sub)/) other.txt",
     "diff <(grep -R foo a/dl/../*/) other.txt",
     "cat <(grep -R foo x) >(cat)",
     "cat <(echo `true`; grep -R foo x)",
@@ -214,6 +227,9 @@ HIDDEN_COMMAND_READS = [
 
 #: Everyday reads that place with certainty and reach nothing protected: still allowed.
 PLAIN_READS = [
+    f'{_FROM_C}echo {_CD}; grep -R foo "$PWD"',
+    f'{_FROM_C}grep -R foo "$PWD" # {_CD}',
+    "git -C a/dl grep foo -- ..",
     "grep -R foo src/",
     f"{_FROM_C}grep -rn x .",
     "find . -name '*.py'",
@@ -270,12 +286,26 @@ PLAIN_READS = [
         *UNPLACEABLE_COMMAND_ROOTS,
     ],
 )
-def test_a_read_root_only_the_shell_can_place_is_denied_with_a_rephrase_hint(
+def test_a_read_root_only_the_shell_can_place_warns(project: Path, command: str) -> None:
+    _warning(command, project)
+
+
+@pytest.mark.parametrize("command", WORKED_OUT_READS)
+def test_a_read_the_command_writes_out_is_worked_out_and_denied(
     project: Path, command: str
 ) -> None:
     decision, reason = _judge(command, project)
     assert decision == Decision.DENY
-    assert _REPHRASE in reason
+    assert "Root that reached it" in reason
+
+
+@pytest.mark.parametrize("command", KNOWN_VALUE_ROOTS)
+def test_a_read_root_with_a_known_value_is_denied_by_naming_that_root(
+    project: Path, command: str
+) -> None:
+    decision, reason = _judge(command, project)
+    assert decision == Decision.DENY
+    assert "Root that reached it: `x`" in reason
 
 
 @pytest.mark.parametrize(
@@ -290,43 +320,32 @@ def test_everyday_reads_placed_with_certainty_stay_allowed(project: Path, comman
     assert _judge(command, project)[0] == Decision.ALLOW
 
 
-#: The hint a recursive read whose evaluation raised is denied with.
-_REWRITE = "Rewrite the command with plain paths"
+def test_a_root_holding_a_nul_byte_warns(project: Path) -> None:
+    _warning("grep -R foo 'x\0y'", project)
 
 
-def test_a_root_holding_a_nul_byte_is_denied_with_a_rephrase_hint(project: Path) -> None:
-    decision, reason = _judge("grep -R foo 'x\0y'", project)
-    assert decision == Decision.DENY
-    assert _REWRITE in reason
-
-
-def test_an_error_while_judging_what_a_read_reaches_is_denied(project: Path) -> None:
+def test_an_error_while_judging_what_a_read_reaches_warns(project: Path) -> None:
     def broken(*_args: object, **_kwargs: object) -> str | None:
         raise RuntimeError("injected")
 
     with patch.object(recursive_search, "reached_through_links", broken):
-        decision, reason = _judge("grep -R foo src", project)
-    assert decision == Decision.DENY
-    assert _REWRITE in reason
+        _warning("grep -R foo src", project)
 
 
-def test_an_error_while_placing_a_read_is_denied(project: Path) -> None:
+def test_an_error_while_placing_a_read_warns(project: Path) -> None:
     def broken(*_args: object, **_kwargs: object) -> Iterator[object]:
         raise KeyError("injected")
 
     with patch.object(recursive_search, "_reads", broken):
-        decision, reason = _judge("grep -R foo src", project)
-    assert decision == Decision.DENY
-    assert _REWRITE in reason
+        _warning("grep -R foo src", project)
 
 
-def test_an_error_while_loading_the_index_for_a_read_is_denied(project: Path) -> None:
+def test_an_error_while_loading_the_index_for_a_read_warns(project: Path) -> None:
     def broken(_self: SecretFileGuardHandler, _patterns: tuple[str, ...]) -> object:
         raise OSError("injected")
 
     with patch.object(SecretFileGuardHandler, "_index", broken):
-        decision, _reason = _judge("grep -R foo src", project)
-    assert decision == Decision.DENY
+        _warning("grep -R foo src", project)
 
 
 _POPD = "pop" + "d"
@@ -343,22 +362,15 @@ DIRECTORY_STACK_MOVES = [
     f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_POPD}; tar cf /dev/null .",
 ]
 
-#: git run from a directory reached through a link, with a pathspec that climbs.
-GIT_THROUGH_A_LINK = [
-    "git -C a/dl grep --no-index foo ..",
-    "git -C a/dl grep --untracked foo -- ..",
-    "git -C a/dl grep foo -- ..",
-    "git -C a/dl grep --no-index foo ../sub",
-    "git -C a/dl/ grep --no-index foo ..",
-    f"{_CD} a/dl && git grep --no-index foo ..",
-]
-
 #: A CDPATH in effect for a later relative `cd`: where it lands is unplaceable.
 CDPATH_MOVES = [
-    f"{_FROM_C}CDPATH=../x {_CD} sub && cat *",
     f"{_FROM_C}CDPATH=../x {_CD} sub && grep -R foo .",
     f"{_FROM_C}export CDPATH=../x; {_CD} sub; grep -R foo .",
     f"{_FROM_C}CDPATH=../x; {_CD} sub; rg foo",
+]
+#: The same move before a word that names a protected file.
+CDPATH_NAMED_READS = [
+    f"{_FROM_C}CDPATH=../x {_CD} sub && cat *",
 ]
 
 #: HOME reassigned before a `~`: the tilde is unplaceable.
@@ -411,17 +423,15 @@ EVERYDAY_SHAPES = [
 ]
 
 
-@pytest.mark.parametrize("command", [*DIRECTORY_STACK_MOVES, *GIT_THROUGH_A_LINK, *HOME_REASSIGNED])
-def test_a_working_directory_or_tilde_that_cannot_be_placed_is_denied_with_a_hint(
+@pytest.mark.parametrize("command", [*DIRECTORY_STACK_MOVES, *CDPATH_MOVES, *HOME_REASSIGNED])
+def test_a_working_directory_or_tilde_that_cannot_be_placed_warns(
     project: Path, command: str
 ) -> None:
-    decision, reason = _judge(command, project)
-    assert decision == Decision.DENY
-    assert _REPHRASE in reason
+    _warning(command, project)
 
 
-@pytest.mark.parametrize("command", [*CDPATH_MOVES, *RECURSIVE_ARCHIVERS])
-def test_a_read_through_a_cdpath_move_glob_or_archiver_is_denied(
+@pytest.mark.parametrize("command", [*CDPATH_NAMED_READS, *RECURSIVE_ARCHIVERS])
+def test_a_named_read_after_a_cdpath_move_or_an_archiver_is_denied(
     project: Path, command: str
 ) -> None:
     assert _judge(command, project)[0] == Decision.DENY

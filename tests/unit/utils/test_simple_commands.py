@@ -15,6 +15,7 @@ from claude_code_hooks_daemon.utils.simple_commands import (
     brace_variants,
     nested_command_strings,
     simple_commands,
+    substitution_bodies,
     unquote,
     unroll_for_loops,
 )
@@ -71,9 +72,33 @@ class TestVerbs:
         assert verb in _verbs(command)
 
     def test_an_unknown_wrapper_over_an_unknown_command_keeps_its_own_verb(self) -> None:
-        (cmd,) = simple_commands("flock /tmp/l python3 x.py", known_verbs=KNOWN)
-        assert cmd.verb == "flock"
+        (cmd,) = simple_commands("setsid python3 x.py", known_verbs=KNOWN)
+        assert cmd.verb == "setsid"
         assert "x.py" in cmd.operands
+
+    @pytest.mark.parametrize(
+        ("command", "verb"),
+        [
+            ("flock /tmp/l python3 x.py", "python3"),
+            ("flock -w 5 /tmp/l cat x", "cat"),
+            ("stdbuf -oL cat x", "cat"),
+            ("ionice -c3 cat x", "cat"),
+            ("time -p cat x", "cat"),
+            ("chronic cat x", "cat"),
+            ("doas -u root cat x", "cat"),
+        ],
+    )
+    def test_a_modelled_wrapper_names_the_command_it_runs(self, command: str, verb: str) -> None:
+        (cmd,) = simple_commands(command, known_verbs=KNOWN)
+        assert cmd.verb == verb
+
+    def test_watch_hands_its_operands_to_a_shell(self) -> None:
+        (cmd,) = simple_commands("watch -n 5 cat x", known_verbs=KNOWN)
+        assert nested_command_strings(cmd) == ["cat x"]
+
+    def test_substitution_bodies_are_found_outside_single_quotes(self) -> None:
+        text = 'a $(b $(c)) `d` <(e) >(f) \'$(g)\' "<(h)" "$(i)" $((1 + $(j)))'
+        assert substitution_bodies(text) == ["b $(c)", "d", "e", "f", "i", "j"]
 
     def test_a_plain_verb_is_not_flagged_for_a_second_look(self) -> None:
         (cmd,) = simple_commands("rm x", known_verbs=KNOWN)

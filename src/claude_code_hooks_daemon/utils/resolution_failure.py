@@ -1,4 +1,4 @@
-"""A failure while working out where a command's words lead is a finding, not an allow.
+"""A failure while working out where a command's words lead is never a silent allow.
 
 Review 614b (Plan 00614): a ``cd`` to a name the filesystem refuses to stat made
 ``Path.is_dir()`` raise inside the directory walk, and the raise reached the
@@ -6,8 +6,10 @@ secret guard's catch-all, which allows the call with an advisory (Plan 00483 A1:
 an internal error never denies). Every protected read in the same command then
 went unjudged. The functions that PLACE a command's words -- the directories it
 moves through, where a link leads, what a glob reaches -- are wrapped in
-:func:`fails_closed`, so a raise there surfaces as :class:`ResolutionFailedError`
-and the guard denies instead.
+:func:`fails_closed`, so a raise there surfaces as :class:`ResolutionFailedError`.
+The secret guard then judges the command's other words and statements, and warns with
+the cause where none of them is a finding (GitHub #1075, the owner's rule: it warns, and
+never fails closed, on what it could not judge). Any other caller denies.
 
 The scan's own limits are not failures of placement and pass through unchanged:
 a deadline (``TimeoutError``) and an expansion cap
@@ -29,22 +31,21 @@ _Result = TypeVar("_Result")
 
 
 class ResolutionFailedError(Exception):
-    """Where a command's words lead could not be worked out; the caller must deny."""
+    """Where a command's words lead could not be worked out; never a silent allow."""
 
 
 class IncompleteScanError(ResolutionFailedError):
-    """A scan a placement depends on stopped before it finished; the caller must deny.
+    """A scan a placement depends on stopped before it finished.
 
     Independent review of Plan 00614 (D1, D2): a scan that stops early is not
-    evidence that what it did not reach is harmless, so it is never logged and
-    allowed.
+    evidence that what it did not reach is harmless, so it is never allowed in silence.
     """
 
 
-class IncompleteScanOnBudgetError(IncompleteScanError):
-    """An :class:`IncompleteScanError` from a scan that stopped only on time or size.
+class IncompleteScanWithCauseError(IncompleteScanError):
+    """An :class:`IncompleteScanError` whose scan says why it stopped (its budget or the tree).
 
-    GitHub #958 and the owner's rule for the secret guard: it warns, and never
+    GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never
     fails closed, on what it could not judge, so the guard allows with an
     advisory naming ``why``. A caller that only knows the base class still denies.
     """
@@ -55,11 +56,11 @@ class IncompleteScanOnBudgetError(IncompleteScanError):
 
 
 class LinkUnresolvedError(ResolutionFailedError):
-    """A word that may pass through a link could not be resolved through it; the caller must deny.
+    """A word that may pass through a link could not be resolved through it.
 
-    GitHub #394: a subclass so the deny can say the path could not be followed
+    GitHub #394: a subclass so the guard can say the path could not be followed
     through a link, rather than claim a protected pattern matched it. ``token``
-    is the word, so the deny can point at it.
+    is the word, so the guard can point at it.
     """
 
     def __init__(self, token: str, detail: str) -> None:
@@ -72,12 +73,20 @@ class UncertainReadRootError(ResolutionFailedError):
 
     Raised for a root whose quoting or expansion hides a glob or a ``..``, an
     extended glob root, and a nested shell that may read startup files before
-    its body runs. ``token`` is the word, so the deny can say what to rephrase.
+    its body runs. ``token`` is the word, so the guard can say what it could not place.
     """
 
     def __init__(self, token: str, detail: str) -> None:
         super().__init__(detail)
         self.token = token
+
+
+class UncertainProgramOperandError(UncertainReadRootError):
+    """An operand handed to a script or program run whose shape the guard cannot model.
+
+    Only a caller that judges those operands meets it, and it is raised to that
+    caller past the statements around it, never set aside as a doubt.
+    """
 
 
 class ShellPlacedRootError(UncertainReadRootError):
@@ -100,7 +109,7 @@ class ReadRootDeadlineError(UncertainReadRootError):
 
 
 class UnscannedWordError(LinkUnresolvedError):
-    """A relative word read after a move the guard could not place; the caller must deny.
+    """A relative word read after a move the guard could not place.
 
     GitHub #406. The link scan the move needed stopped before it finished, so
     ``token`` may lie on a link the scan never reached. A subclass of
@@ -109,13 +118,13 @@ class UnscannedWordError(LinkUnresolvedError):
     """
 
 
-class UnscannedOnBudgetError(UnscannedWordError):
-    """An :class:`UnscannedWordError` whose link scan stopped only on time or size.
+class UnscannedWithCauseError(UnscannedWordError):
+    """An :class:`UnscannedWordError` whose link scan says why it stopped.
 
-    GitHub #958 and the owner's rule for the secret guard: it warns, and never
-    fails closed, on what it could not judge. A scan that ran out of its cap or
-    its deadline is such a case, so the guard allows the command with an
-    advisory naming ``token`` and ``why``. A caller that only knows
+    GitHub #958, #965 and the owner's rule for the secret guard: it warns, and never
+    fails closed, on what it could not judge. A scan that ran out of its cap or its
+    deadline, or met a directory it cannot list, is such a case, so the guard allows
+    the command with an advisory naming ``token`` and ``why``. A caller that only knows
     :class:`UnscannedWordError` still denies.
     """
 

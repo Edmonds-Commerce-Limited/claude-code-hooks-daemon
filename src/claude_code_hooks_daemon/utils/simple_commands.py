@@ -96,6 +96,10 @@ TRANSPARENT_WRAPPERS: frozenset[str] = frozenset(
 _SHELL_FLAGS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 )
+#: ``watch`` runs its operands through ``sh -c`` every few seconds.
+_WATCH: Final[str] = "watch"
+#: ``watch`` options that take the next word as their value.
+_WATCH_FLAGS_WITH_VALUE: Final[frozenset[str]] = frozenset({"-n", "--interval", "-w"})
 _COMMAND_LONG_FLAG = "--command"
 _COMMAND_LONG_FLAG_GLUED = "--command="
 
@@ -561,7 +565,66 @@ def nested_command_strings(command: SimpleCommand) -> list[str]:
         return _shell_code(command.operands)
     if command.verb in _COMMAND_STRING_VERBS:
         return _code_after_command_flag(command.operands)
+    if command.verb == _WATCH:
+        return _watch_code(command.operands)
     return []
+
+
+def _watch_code(operands: tuple[str, ...]) -> list[str]:
+    """The command ``watch`` runs, which it hands to ``sh -c`` as the joined operands."""
+    position = 0
+    while position < len(operands) and operands[position].startswith("-"):
+        flag = operands[position]
+        takes_value = flag in _WATCH_FLAGS_WITH_VALUE
+        position += 2 if takes_value else 1
+    rest = operands[position:]
+    return [_JOIN.join(rest)] if rest else []
+
+
+def substitution_bodies(text: str) -> list[str]:
+    """The body of each outermost ``$(...)``, backtick pair, ``<(...)`` and ``>(...)`` in ``text``.
+
+    Each body is code the shell runs, so a caller reads it as commands of its own, as it
+    reads a ``bash -c`` body. A ``<(``/``>(`` inside quotes is text, as is anything in single
+    quotes; ``$((...))`` is arithmetic, whose own substitutions are still found. A
+    substitution whose end cannot be found ends the scan.
+    """
+    bodies: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        elif quote != "'" and char == "$" and text.startswith("(", index + 1):
+            if text.startswith("(", index + 2):
+                index += 1
+                continue
+            end = substitution_end(text, index + 1)
+            if end is None:
+                break
+            bodies.append(text[index + 2 : end - 1])
+            index = end
+            continue
+        elif not quote and char in "<>" and text.startswith("(", index + 1):
+            end = substitution_end(text, index + 1)
+            if end is None:
+                break
+            bodies.append(text[index + 2 : end - 1])
+            index = end
+            continue
+        elif quote != "'" and char == "`":
+            end = _closing_backtick(text, index)
+            if end is None:
+                break
+            bodies.append(text[index + 1 : end])
+            index = end + 1
+            continue
+        index += 1
+    return bodies
 
 
 def git_subcommand(command: SimpleCommand) -> str | None:

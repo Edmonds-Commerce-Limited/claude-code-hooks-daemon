@@ -67,6 +67,8 @@ def test_the_reported_command_is_allowed(
         "G={gate} && grep x $G/changed2.txt",
         'G={gate}; grep x "$G/changed2.txt"',
         "G={gate} && cat ${{G}}/changed2.txt",
+        "G={gate}; cd $G/clone; ls; grep x $G/changed2.txt",
+        "export G={gate} && cd $G/clone && ls; grep x $G/changed2.txt",
     ],
 )
 def test_a_literal_variable_is_placed(

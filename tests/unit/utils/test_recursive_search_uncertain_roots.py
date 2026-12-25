@@ -2,8 +2,8 @@
 
 ``a/dl`` links to ``x/y``. A ``bash -P -c`` body starts with physical moves, so
 ``a/dl/..`` there lands under ``x``; a shell that may read startup files, a root
-whose quoting or expansion hides a glob or a ``..``, and an extended glob root
-raise :class:`UncertainReadRootError`, which the guards deny.
+whose expansion hides a glob or a ``..``, and an extended glob root raise
+:class:`UncertainReadRootError` here, where the caller binds no list for its doubts.
 """
 
 from pathlib import Path
@@ -157,11 +157,6 @@ class TestUncertainRoots:
     @pytest.mark.parametrize(
         "root",
         [
-            "a/dl/$'..'/*/",
-            "a/dl/..$'/'*/",
-            "x/$'s'*/",
-            'a/dl/$"..""/"*/',
-            "a/dl/$'\\x2e\\x2e'/sub/",
             "$OLDPWD/x/*/",
             "$OLDPWD/a/dl/../sub",
             "`pwd`/x/*/",
@@ -184,6 +179,23 @@ class TestUncertainRoots:
     def test_an_expansion_root_cannot_be_placed(self, tree: Path, root: str) -> None:
         with pytest.raises(UncertainReadRootError):
             rs.search_reads(f"grep -R foo {root}", str(tree))
+
+    @pytest.mark.parametrize(
+        ("quoted", "plain"),
+        [
+            ("a/dl/$'..'/*/", "a/dl/../*/"),
+            ("a/dl/..$'/'*/", "a/dl/../*/"),
+            ("x/$'s'*/", "x/s*/"),
+            ('a/dl/$"..""/"*/', "a/dl/../*/"),
+            ("a/dl/$'\\x2e\\x2e'/sub/", "a/dl/../sub/"),
+        ],
+    )
+    def test_a_quoted_root_is_placed_as_the_word_it_spells(
+        self, tree: Path, quoted: str, plain: str
+    ) -> None:
+        found = _roots(f"grep -R foo {quoted}", tree)
+        assert found
+        assert found == _roots(f"grep -R foo {plain}", tree)
 
     def test_ansi_c_quoting_is_placed_as_its_text(self, tree: Path) -> None:
         assert _roots("grep -R foo $'x'", tree) == [f"{tree}/x"]
@@ -254,7 +266,7 @@ class TestDotGlobRoots:
 
 
 class TestHookWorkingDirectory:
-    """``$PWD`` is the hook cwd until the command may move."""
+    """``$PWD`` is the hook cwd, and after a move that can be followed where it lands."""
 
     @pytest.mark.parametrize(
         ("root", "expected"),
@@ -275,24 +287,33 @@ class TestHookWorkingDirectory:
         assert f"{tree}/x" in _roots("grep -R foo $PWD/a/dl/..", tree)
 
     @pytest.mark.parametrize(
-        "command",
+        ("command", "expected"),
         [
-            f"{_CD} . && grep -R foo $PWD/x/*/",
-            f"{_CD} a/dl && grep -R foo $PWD/..",
-            "pushd a && grep -R foo $PWD/x/*/",
-            "env -C a grep -R foo $PWD/x/*/",
-            "eval c\\d a; grep -R foo $PWD/x/*/",
-            "PWD=/ grep -R foo $PWD/x/*/",
-            f"bash -c '{_CD} a; grep -R foo $PWD/x/*/'",
+            (f"{_CD} . && grep -R foo $PWD/x/*/", "/x/*"),
+            (f"{_CD} a/dl && grep -R foo $PWD/..", "/x"),
+            ("pushd a && grep -R foo $PWD/x/*/", "/a/x/*"),
+            ("eval c\\d a; grep -R foo $PWD/x/*/", "/a/x/*"),
+            (f"bash -c '{_CD} a; grep -R foo $PWD/x/*/'", "/a/x/*"),
+            (f"{_CD} a && grep -R foo $PWD/x", "/a/x"),
         ],
     )
-    def test_pwd_after_a_possible_move_cannot_be_placed(self, tree: Path, command: str) -> None:
+    def test_pwd_after_a_followed_move_is_where_it_lands(
+        self, tree: Path, command: str, expected: str
+    ) -> None:
+        assert f"{tree}{expected}" in [found.rstrip("/") for found in _roots(command, tree)]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "env -C a grep -R foo $PWD/x/*/",
+            "PWD=/ grep -R foo $PWD/x/*/",
+        ],
+    )
+    def test_pwd_beside_a_prefix_that_changes_it_cannot_be_placed(
+        self, tree: Path, command: str
+    ) -> None:
         with pytest.raises(UncertainReadRootError):
             rs.search_reads(command, str(tree))
-
-    def test_pwd_after_a_move_with_no_glob_or_parent_cannot_be_placed(self, tree: Path) -> None:
-        with pytest.raises(UncertainReadRootError):
-            rs.search_reads(f"{_CD} a && grep -R foo $PWD/x", str(tree))
 
     def test_a_longer_name_is_not_pwd_and_cannot_be_placed(self, tree: Path) -> None:
         with pytest.raises(UncertainReadRootError):

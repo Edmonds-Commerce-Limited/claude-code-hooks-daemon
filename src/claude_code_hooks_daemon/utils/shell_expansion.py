@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.command_evasion import STDIN_OPERANDS
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.heredoc_operators import (
     Heredoc,
     scan_heredocs,
@@ -1496,6 +1497,28 @@ def brace_expansion_view(command: str) -> BraceExpansionView:
         tuple(code_words),
         tuple(shell_words),
     )
+
+
+def python_programs(command: str) -> tuple[tuple[int, int, bool], ...]:
+    """``(start, end, writes_a_file)`` of each Python program in ``command`` no shell can read.
+
+    The programs :func:`brace_expansion_view` exempts, on the same conditions; none when the
+    command could not be parsed with confidence.
+    """
+    scanner = _BraceViewScanner(command)
+    programs: list[_Program] = []
+    try:
+        scanner.scan(0, closer=None, top=True, depth=0)
+        programs = scanner.exempt_programs()
+    except _ViewParseError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a command that cannot be parsed has no known Python program, so all of it "
+            "is judged as shell text",
+            level=logging.DEBUG,
+        )
+    return tuple((program.start, program.end, program.writes_a_file) for program in programs)
 
 
 def python_string_literals(source: str) -> tuple[str, ...] | None:

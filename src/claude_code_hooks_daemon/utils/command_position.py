@@ -31,6 +31,7 @@ read is judged as before: a false positive, never a bypass.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from itertools import pairwise
 
 from claude_code_hooks_daemon.utils.command_evasion import (
@@ -97,6 +98,11 @@ _EXPANSION_MARKERS: tuple[str, ...] = ("$", "`", "<(", ">(")
 
 #: `gh` subcommands whose title/body/notes values are human prose.
 _GH_PROSE_SUBCOMMANDS: frozenset[str] = frozenset({"pr", "issue", "release"})
+_GH: str = "gh"
+
+#: How an expansion of the variable another variable names opens.
+_INDIRECT_EXPANSION: str = "${!"
+
 _GH_PROSE_FLAGS: frozenset[str] = frozenset({"--title", "--body", "--notes", "-t", "-b", "-n"})
 
 #: The daemon's own CLI, and the option whose value every subcommand taking it
@@ -384,6 +390,7 @@ def command_position_view(
     """
     if runs_written_script(command):
         return command
+    command = _without_published_assignments(command)
     stripped = strip_inert_spans(command)
     spans = _segment_spans(stripped)
     segments = [stripped[start:end] for start, end in spans]
@@ -991,6 +998,8 @@ def _narrow(
 ) -> str:
     """``segment`` with the text it cannot run blanked; ``expanded`` names the
     variables the whole command expands (:func:`_assigns_expanded_variable`)."""
+    if _runs_gh(segment):
+        return _narrow_gh_prose(segment)
     head = _head(segment)
     if head is None:
         return segment
@@ -1024,8 +1033,6 @@ def _narrow(
         # program) is data for that command, in every guard and inside a
         # `bash -c` body alike: `git grep -n 'pip install --break-system-packages'`.
         return blank_quoted_text_arguments(segment)
-    if head == "gh":
-        return _narrow_gh_prose(segment)
     if head == _DAEMON_CLI:
         return _narrow_daemon_prose(segment)
     return segment
@@ -1184,17 +1191,78 @@ def _elevate_later_segments(body_view: str) -> str:
     return "".join(pieces)
 
 
+def _runs_gh(segment: str) -> bool:
+    """Whether the command of ``segment``, past any assignments ahead of it, is `gh`."""
+    if _GH not in segment:
+        return False
+    for start, end in shell_word_spans(segment):
+        if _ASSIGNMENT_WORD.match(segment[start:end]) is None:
+            return _head(segment[start:]) == _GH
+    return False
+
+
+def _publishes_prose(resolved: list[str | None]) -> bool:
+    """Whether the words, `gh` behind any wrapper or assignment, are `gh pr|issue|release ...`."""
+    names = [(value or "").rsplit("/", 1)[-1] for value in resolved]
+    if _GH not in names:
+        return False
+    arguments = resolved[names.index(_GH) + 1 :]
+    subcommand = next(
+        (value for value in arguments if value is not None and not value.startswith("-")), None
+    )
+    return subcommand in _GH_PROSE_SUBCOMMANDS
+
+
 def _narrow_gh_prose(segment: str) -> str:
     """Blank the title/body/notes values of `gh pr|issue|release ...`."""
     spans = shell_word_spans(segment)
     resolved = [resolve_shell_word(segment[start:end]) for start, end in spans]
-    subcommand = next(
-        (value for value in resolved[1:] if value is not None and not value.startswith("-")),
-        None,
-    )
-    if subcommand not in _GH_PROSE_SUBCOMMANDS:
+    if not _publishes_prose(resolved):
         return segment
     return _blank_flag_values(segment, spans, resolved, _GH_PROSE_FLAGS)
+
+
+def _published_names(segment: str) -> list[str]:
+    """The variable of each title/body/notes value of a `gh` segment that is one variable."""
+    if not _runs_gh(segment):
+        return []
+    raw = [segment[start:end] for start, end in shell_word_spans(segment)]
+    if not _publishes_prose([resolve_shell_word(word) for word in raw]):
+        return []
+    values = [value for flag, value in pairwise(raw) if flag in _GH_PROSE_FLAGS]
+    for word in raw:
+        flag, equals, value = word.partition("=")
+        if equals and flag in _GH_PROSE_FLAGS and flag.startswith("--"):
+            values.append(value)
+    found = (_PRINTED_REFERENCE.fullmatch(value) for value in values)
+    return [match.group("bare") or match.group("braced") for match in found if match is not None]
+
+
+def _without_published_assignments(command: str) -> str:
+    """``command`` with the literal of each variable that only `gh` publishes blanked (#737).
+
+    `T="..."; gh issue create --title "$T"` runs none of T's words. Every expansion of the
+    name in the text must be such a value: one more, wherever it stands, or an indirect
+    `${!n}`, may run the words, so the assignment is kept as written.
+    """
+    if _GH not in command or _INDIRECT_EXPANSION in command:
+        return command
+    spans = _segment_spans(command)
+    published = Counter(
+        name for start, end in spans for name in _published_names(command[start:end])
+    )
+    expanded = Counter(_VARIABLE_REFERENCE.findall(command))
+    only_published = {name for name, count in published.items() if expanded[name] == count}
+    for start, end in reversed(spans):
+        segment = command[start:end]
+        words = [(start + a, start + b) for a, b in shell_word_spans(segment)]
+        if len(words) != 1:
+            continue
+        word_start, word_end = words[0]
+        name, equals, value = command[word_start:word_end].partition("=")
+        if equals and name in only_published and resolve_shell_word(value) is not None:
+            command = f"{command[:word_start]}{name}={_DATA_PLACEHOLDER}{command[word_end:]}"
+    return command
 
 
 def _narrow_daemon_prose(segment: str) -> str:

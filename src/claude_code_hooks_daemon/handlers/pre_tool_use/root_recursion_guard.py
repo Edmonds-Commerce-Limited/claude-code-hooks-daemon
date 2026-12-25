@@ -32,6 +32,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 from enum import IntEnum
+from itertools import zip_longest
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -294,7 +295,7 @@ def _find_roots(args: list[str]) -> tuple[list[str], bool]:
     runs_a_command = any(arg in FIND_EXEC_ACTIONS for arg in args)
     bounded = not runs_a_command and any(
         arg == "-maxdepth" and _depth_within_bound(following)
-        for arg, following in zip(args, [*args[1:], ""], strict=True)
+        for arg, following in zip_longest(args, args[1:], fillvalue="")
     )
     return roots, bounded
 

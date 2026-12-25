@@ -107,6 +107,8 @@ Each line is checked by a test or a measurement.
   - [ ] ⬜ **3.2b** Review of the red tests
   - [ ] ⬜ **3.2c** Implementation
   - [ ] ⬜ **3.2d** Review of the implementation
+- [ ] ⬜ **Task 3.3**: The hygiene unit after the guard group (#1131, #1073, #1140, #644, #903, #895, #1123, #1126,
+  #1127, #1026), red tests first, by the agreed rows in [RED-LIST-hygiene-unit.md](RED-LIST-hygiene-unit.md).
 
 ### Phase 4: Prove it
 

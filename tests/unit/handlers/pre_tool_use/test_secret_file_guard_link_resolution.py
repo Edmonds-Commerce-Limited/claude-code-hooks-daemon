@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 from tests.evaluation_deadlines import generous_deadlines
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 from tests.vault_payloads import vault_file_bytes
 
 from claude_code_hooks_daemon.core import Decision
@@ -365,7 +366,7 @@ class TestDirectoryChangeTheCommandMakes:
         reads = sfm_reads("cd clean && grep -r hello .", checkouts.worktree)
         assert reads == [str(checkouts.worktree / "clean")]
 
-    def test_indeterminate_cd_reads_from_the_project_root(
+    def test_after_an_indeterminate_cd_a_word_naming_a_link_is_judged_and_a_search_warns(
         self, checkouts: Checkouts, project: Path
     ) -> None:
         if project == checkouts.primary:
@@ -375,7 +376,8 @@ class TestDirectoryChangeTheCommandMakes:
         command = 'cd "$D" && cat inner/ilink'
         assert _verdict(clean, "Bash", {"command": command}) is Decision.DENY
         command = 'cd "$D" && grep -r x dlink'
-        assert _verdict(clean, "Bash", {"command": command}) is Decision.DENY
+        hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(clean)}
+        warning_for(SecretFileGuardHandler(), hook_input)
 
 
 def sfm_reads(command: str, cwd: Path) -> list[str]:

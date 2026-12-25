@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/tools-reference.md
-fetched_at: '2026-12-24T11:18:46.578333+00:00'
+fetched_at: '2026-12-25T02:21:10.249192+00:00'
 fidelity: converted
 source_sha256: de1a6433e061ed1cd7fb0e5ae48c2083b087713e3082aa753c5a3d8d498f8d08
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

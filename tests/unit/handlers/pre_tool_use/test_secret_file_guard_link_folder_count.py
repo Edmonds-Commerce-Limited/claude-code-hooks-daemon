@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -192,11 +193,11 @@ def _write_warning(content: str, cwd: Path) -> str:
     return text
 
 
-def _bash_denied_write_warned(command: str, cwd: Path, reason: str) -> None:
-    """Bash denies the command; a Write of it as a script is allowed with a warning naming ``reason``."""
-    assert _bash(command, cwd) is Decision.DENY
-    text = _write_warning(f"{_SHEBANG}{command}\n", cwd)
-    assert reason in text
+def _both_warned(command: str, cwd: Path, reason: str) -> None:
+    """Bash warns naming the command's last word, a Write of it as a script naming ``reason``."""
+    hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    assert command.split()[-1] in warning_for(_handler(None), hook_input)
+    assert reason in _write_warning(f"{_SHEBANG}{command}\n", cwd)
 
 
 def _add_reaching_links(project: Project) -> None:
@@ -242,13 +243,14 @@ def test_a_reaching_word_with_dotdot_is_denied_where_it_can_be_followed(
 ) -> None:
     """Under the cap the word is followed to the protected file: a real match on both tools.
 
-    Past the cap the guard cannot follow a ``..`` word (no protected pattern
-    matches it), so Bash still denies it and a Write of it warns instead
-    (GitHub #516: a Write the guard could not judge is allowed with a warning).
+    Past the cap the guard cannot follow a ``..`` word from every folder. Bash
+    judges the statement alone from the call's folder too, and finds the match
+    there; a Write warns.
     """
     _add_reaching_links(project)
     if sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
-        _bash_denied_write_warned(_DOTDOT_REACHING, project.root, _LINK_REASON)
+        assert _bash(_DOTDOT_REACHING, project.root) is Decision.DENY
+        assert _LINK_REASON in _write_warning(f"{_SHEBANG}{_DOTDOT_REACHING}\n", project.root)
     else:
         assert _both(_DOTDOT_REACHING, project.root) == (Decision.DENY, Decision.DENY)
 
@@ -262,15 +264,13 @@ def test_a_read_through_a_link_in_the_last_holding_folder_is_denied(project: Pro
 
 
 @pytest.mark.parametrize("word", ["t2", "t2/x"])
-def test_a_link_loop_past_the_cap_is_denied_on_bash_and_warns_on_write(
-    project: Project, word: str
-) -> None:
-    """A loop resolves nowhere, so past the cap bash denies it and a write is not fully judged."""
+def test_a_link_loop_past_the_cap_warns_on_both_routes(project: Project, word: str) -> None:
+    """A loop resolves nowhere, so past the cap neither route can judge it."""
     (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
     (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("under the cap a loop is judged by its realpath, as before")
-    _bash_denied_write_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
+    _both_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
 
 
 def test_a_path_through_a_link_to_a_file_not_yet_made_is_allowed(project: Project) -> None:
@@ -668,10 +668,10 @@ def test_an_extglob_reaching_a_protected_file_is_denied(project: Project, word: 
     assert _both(f"shopt -s extglob\ncat {word}", project.root) == (Decision.DENY, Decision.DENY)
 
 
-def test_a_globstar_past_the_cap_is_denied_on_bash_and_warns_on_write(project: Project) -> None:
+def test_a_globstar_past_the_cap_warns_on_both_routes(project: Project) -> None:
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("only the past-the-cap walk expands from every folder")
-    _bash_denied_write_warned(f"{_CD} {_REPO} && cat shellscripts/**", project.root, _LINK_REASON)
+    _both_warned(f"{_CD} {_REPO} && cat shellscripts/**", project.root, _LINK_REASON)
 
 
 def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Project) -> None:
@@ -679,28 +679,26 @@ def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Proj
     assert _both(f"{_CD} {_REPO} && cat .bin/l*", project.root) == (Decision.DENY, Decision.DENY)
 
 
-def test_a_glob_past_the_match_limit_is_denied_on_bash_and_warns_on_write(
-    project: Project,
-) -> None:
-    """An expansion that cannot finish is a bash finding, and a write not fully judged."""
+def test_a_glob_past_the_match_limit_warns_on_both_routes(project: Project) -> None:
+    """An expansion that cannot finish is a doubt."""
     _add_suite(project)
     with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 0):
-        _bash_denied_write_warned(f"{_CD} {_REPO} && cat tests/*", project.root, _RAISED_REASON)
+        _both_warned(f"{_CD} {_REPO} && cat tests/*", project.root, _RAISED_REASON)
 
 
 @pytest.mark.parametrize("word", ["../*", "t*", "t2/*"])
-def test_a_glob_past_the_cap_is_denied_on_bash_and_warns_on_write(
-    project: Project, word: str
-) -> None:
-    """``..``, and a glob meeting a link loop: bash denies past the cap, a write is not judged."""
+def test_a_glob_past_the_cap_warns_on_both_routes(project: Project, word: str) -> None:
+    """``..``, and a glob meeting a link loop, cannot be judged past the cap."""
     (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
     (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("under the cap these are judged by their expansions, as before")
-    _bash_denied_write_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
+    _both_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
 
 
-def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project) -> None:
+def test_a_glob_past_the_cap_beside_an_unlistable_directory_denies(project: Project) -> None:
+    """The glob reaches a protected file from a directory that can be listed."""
+    _add_reaching_links(project)
     _add_suite(project)
     real_scandir = os.scandir
     refused = str(project.root / "tests")
@@ -716,8 +714,31 @@ def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project)
         assert _bash(f"{_CD} {_REPO} && cat *", project.root) is Decision.DENY
 
 
-def test_an_unlistable_directory_still_denies(project: Project) -> None:
-    """A directory the walk cannot list may hold a link: still a finding past the cap."""
+@pytest.mark.parametrize("word", ["t*", "*"])
+def test_a_broken_link_beside_a_link_to_a_protected_file_denies(
+    project: Project, word: str
+) -> None:
+    """The match that resolves decides, wherever it stands beside one that does not."""
+    _add_reaching_links(project)
+    folder = project.root / "shellscripts"
+    (folder / "t1").symlink_to(folder / "t1")
+    (folder / "t2").symlink_to(project.root / ".bin" / "late")
+    (folder / "t3").symlink_to(folder / "t3")
+    assert _bash(f"{_CD} {_REPO} && cat {word}", project.root) is Decision.DENY
+
+
+def test_a_broken_link_in_one_folder_does_not_hide_a_match_in_another(project: Project) -> None:
+    """Past the cap each folder is expanded in turn: the one that reaches a protected file decides."""
+    _add_reaching_links(project)
+    holders = sorted(project.root.glob("w*/.bin"))
+    if not holders:
+        pytest.skip("only the past-the-cap walk expands from every folder")
+    (holders[0] / "l0").symlink_to(holders[0] / "l0")
+    assert _bash(f"{_CD} {_REPO} && cat l*", project.root) is Decision.DENY
+
+
+def test_an_unlistable_directory_warns(project: Project) -> None:
+    """A directory the walk cannot list may hold a link: a doubt past the cap too (#965)."""
     real_scandir = os.scandir
     refused = str(project.root / "shellscripts")
 
@@ -730,4 +751,4 @@ def test_an_unlistable_directory_still_denies(project: Project) -> None:
     if not cwds.overflowed:
         pytest.skip("only the past-the-cap walk lists directories")
     with patch.object(os, "scandir", side_effect=refuse):
-        assert _bash(f"{_CD} {_REPO} && cat late", project.root) is Decision.DENY
+        assert _bash(f"{_CD} {_REPO} && cat late", project.root) is Decision.ALLOW

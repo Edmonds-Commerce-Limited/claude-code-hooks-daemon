@@ -117,7 +117,6 @@ DENIED_UNSCANNED = [
     "cd fx/$R && source repo-a",
     "cd fx/$R && pwd; cat fx",
     "cd fx/$R && cat fx/repo-a; cd fx/repo-a",
-    "cd fx/$R && cpio -o -L <<'-'\nkey\n-",
     "cd fx/$R && cat <<'.'\nrepo-a\n.",
 ]
 
@@ -163,8 +162,7 @@ def scanned_or_not(
 ) -> Project:
     """The project with its link scan finished, then with one that stops early.
 
-    The early stop is a directory the scan cannot list, not a budget stop: a scan
-    stopped on its cap warns instead (GitHub #958, see ``cap_stopped``).
+    The early stop is a directory the scan cannot list (``cap_stopped`` is the other kind).
     """
     if request.param == "unscanned":
         stop_on_unlisted(monkeypatch)
@@ -214,9 +212,7 @@ def test_a_loop_list_is_allowed_while_the_link_scan_is_complete(
 def test_a_loop_list_word_is_named_when_the_link_scan_is_not_complete(
     unlisted: Project, command: str
 ) -> None:
-    reason = _denial(unlisted, command)
-    assert reason is not None
-    assert "`repo-a`" in reason
+    assert "`repo-a`" in _advisory(unlisted, command)
 
 
 @pytest.mark.parametrize("command", DENIED)
@@ -228,8 +224,8 @@ def test_a_read_after_any_cd_is_still_denied(scanned_or_not: Project, command: s
 def unscanned(project: Project, monkeypatch: pytest.MonkeyPatch) -> Project:
     """A link scan stopped on its directory cap, as in a large project (a budget stop).
 
-    A Write it leaves unjudged warns whatever stopped the scan; a Bash word warns too
-    (GitHub #958). The ``unlisted`` fixture is the stop that still denies a Bash word.
+    A Write or a Bash word it leaves unjudged warns, whatever stopped the scan
+    (GitHub #958, #965).
     """
     stop_on_cap(monkeypatch)
     return project
@@ -237,7 +233,7 @@ def unscanned(project: Project, monkeypatch: pytest.MonkeyPatch) -> Project:
 
 @pytest.fixture()
 def unlisted(project: Project, monkeypatch: pytest.MonkeyPatch) -> Project:
-    """A link scan stopped on a directory it cannot list: a Bash word it leaves unplaced is denied."""
+    """A link scan stopped on a directory it cannot list."""
     stop_on_unlisted(monkeypatch)
     return project
 
@@ -353,26 +349,19 @@ def test_a_relative_recursive_read_after_a_cd_is_warned_about_when_the_scan_stop
 
 
 @pytest.mark.parametrize("command", DENIED_UNSCANNED)
-def test_a_relative_word_read_after_an_unplaced_cd_is_denied(
+def test_a_relative_word_read_after_an_unplaced_cd_is_warned_about(
     unlisted: Project, command: str
 ) -> None:
-    assert _decision(unlisted, command) is Decision.DENY
+    """GitHub #965: a directory the scan cannot list is a doubt, as its cap is."""
+    assert "could not place" in _advisory(unlisted, command)
 
 
-def test_an_unplaced_word_is_named_in_the_denial(unlisted: Project) -> None:
-    project = unlisted
-    handler = SecretFileGuardHandler()
-    hook_input: dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": "cd fx/$R && cat repo-a"},
-        "cwd": str(project.root),
-    }
-    assert handler.matches(hook_input)
-    reason = handler.handle(hook_input).reason
-    assert reason is not None
-    assert "`repo-a`" in reason
-    assert "could not place" in reason
-    assert "could not be worked out" not in reason
+def test_the_advisory_names_the_word_and_the_directory_that_cannot_be_listed(
+    unlisted: Project,
+) -> None:
+    text = _advisory(unlisted, "cd fx/$R && cat repo-a")
+    assert "`repo-a`" in text
+    assert "a directory it cannot list" in text
 
 
 # ── The script-author route (GitHub #421) ────────────────────────────────────
@@ -544,21 +533,17 @@ def test_the_warning_quotes_no_line_of_the_script(unscanned: Project, word_list:
     assert "line 4" not in text
 
 
-def test_a_bash_denial_naming_an_unplaced_word_never_quotes_a_secret_term(
-    unlisted: Project, word_list: Path
+@pytest.mark.parametrize(
+    "command",
+    [f"cd fx/$R && cat {_TERM}", f"for r in {_TERM}; do (cd fx/$r && pwd); done"],
+    ids=["read", "loop-list"],
+)
+def test_an_advisory_for_an_unlisted_directory_never_quotes_a_secret_term(
+    unlisted: Project, word_list: Path, command: str
 ) -> None:
-    reason = _denial(unlisted, f"cd fx/$R && cat {_TERM}")
-    assert reason is not None
-    assert _TERM not in reason
-    assert "could not place" in reason
-
-
-def test_a_loop_list_word_denial_never_quotes_a_secret_term(
-    unlisted: Project, word_list: Path
-) -> None:
-    reason = _denial(unlisted, f"for r in {_TERM}; do (cd fx/$r && pwd); done")
-    assert reason is not None
-    assert _TERM not in reason
+    text = _advisory(unlisted, command)
+    assert "could not place" in text
+    assert _TERM not in text
 
 
 def test_a_budget_stop_advisory_never_quotes_a_secret_term(

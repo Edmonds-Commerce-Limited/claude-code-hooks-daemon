@@ -1,10 +1,8 @@
 """Ways to stop the project link scan in a test, by budget or by an unknown (GitHub #958).
 
 The owner's rule for the secret guard: it warns, and never fails closed, on what
-it could not judge. A scan stopped by its cap is a budget stop, so a word read
-after a computed move is allowed with an advisory. A scan stopped because a
-directory cannot be listed is not, and that word is still denied. A test that
-pins either verdict uses the matching helper here.
+it could not judge. A word read after a computed move is allowed with an advisory
+whether the scan stopped on its cap or on a directory it cannot list (GitHub #965).
 """
 
 from __future__ import annotations

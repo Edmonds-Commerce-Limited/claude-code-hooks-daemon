@@ -240,15 +240,21 @@ class TestWorkingDirectoryFollowsCd:
         with patch.object(path_exclusion, "resolve_project_root", return_value=str(tree)):
             return [read.root for read in rs.search_reads(command, str(tree / "sub"))]
 
-    def test_a_cd_with_a_computed_target_reads_from_the_project_root(self, tree: Path) -> None:
-        """Plan 00614 review F1: an unplaceable cd fails closed: root, targets and hook cwd."""
-        expected = [str(tree), str(tree / "sub")]
-        assert self._roots_from_project('cd "$D" && grep -r x .', tree) == expected
-        assert self._roots_from_project("cd $(pwd)/x && grep -r x .", tree) == expected
+    @pytest.mark.parametrize(
+        ("move", "named"),
+        [('cd "$D"', "$D"), ("cd $(pwd)/x", "$(pwd)/x"), ("cd -", "cd -"), ("cd ~-", "~-")],
+    )
+    def test_a_search_after_a_move_only_the_shell_can_place_is_a_doubt(
+        self, tree: Path, move: str, named: str
+    ) -> None:
+        """No stand-in root is read for the unknown folder: the doubt names the move (#1075)."""
+        with pytest.raises(rs.UncertainReadRootError) as raised:
+            self._roots_from_project(f"{move} && grep -r x .", tree)
+        assert raised.value.token == named
 
-    def test_a_bare_cd_goes_home_which_is_unknown(self, tree: Path) -> None:
-        expected = [str(tree), str(tree / "sub")]
-        assert self._roots_from_project("cd && grep -r x .", tree) == expected
+    def test_a_bare_cd_goes_home(self, tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tree / "clean"))
+        assert self._roots_from_project("cd && grep -r x .", tree) == [str(tree / "clean")]
 
     @pytest.mark.parametrize(
         ("command", "root"),
@@ -267,12 +273,11 @@ class TestWorkingDirectoryFollowsCd:
         expected = str(tree) if root == "." else str(tree / root)
         assert expected in roots
 
-    def test_cd_dash_is_unknown(self, tree: Path) -> None:
-        expected = [str(tree), str(tree / "sub")]
-        assert self._roots_from_project("cd - && grep -r x .", tree) == expected
-
     def test_an_absolute_root_is_still_judged_after_an_unplaceable_cd(self, tree: Path) -> None:
-        reads = rs.search_reads(f'cd "$D" && grep -r x {tree / "sub"}', str(tree))
+        unplaced: list[tuple[str, str]] = []
+        reads = rs.search_reads(
+            f'cd "$D" && grep -r x {tree / "sub"}', str(tree), unplaced_reads=unplaced
+        )
 
         assert [read.root for read in reads] == [str(tree / "sub")]
 

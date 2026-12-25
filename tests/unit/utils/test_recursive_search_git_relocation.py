@@ -1,10 +1,10 @@
 """A ``git grep`` moved by a global option reads the tree it is moved to (Plan 00618 S-1).
 
 ``git -C <dir> grep --no-index`` reads ``<dir>`` exactly as ``cd <dir> && git
-grep --no-index`` does, so it is judged the same way. A move that cannot be
-placed literally (an expansion in the value, ``--git-dir``, a ``core.worktree``
-override, a relocating environment variable) is judged over every indexed file:
-it fails closed, never open. Nothing here walks a tree.
+grep --no-index`` does, so it is judged the same way. A move only the running shell
+knows (an expansion in the value) is a doubt the guard warns on, never silence
+(GitHub #1075). Where a ``--git-dir``, a ``core.worktree`` override or a relocating
+variable is written out, every tree it can mean is read too. Nothing here walks a tree.
 """
 
 import shlex
@@ -111,13 +111,18 @@ class TestEquivalentToTheCdForm:
             changed_directory, str(repo)
         )
 
-    def test_a_relative_dash_c_without_a_payload_cwd_is_left_out_like_cd(self, repo: Path) -> None:
-        assert rs.search_reads("git -C deep grep --no-index -e .", None) == []
-        assert rs.search_reads("cd deep && git grep --no-index -e .", None) == []
+    def test_a_relative_move_without_a_payload_cwd_has_no_place(self) -> None:
+        """Claude Code always sends a cwd; without one ``-C`` is left out, and a ``cd`` a doubt."""
+        doubts: list[tuple[str, str]] = []
+        moved = rs.search_reads("git -C deep grep --no-index -e .", None, unplaced_reads=doubts)
+        assert (moved, doubts) == ([], [])
+
+        moved = rs.search_reads("cd deep && git grep .", None, unplaced_reads=doubts)
+        assert (moved, len(doubts)) == ([], 1)
 
 
-class TestAnUnplaceableMoveFailsClosed:
-    """A move whose target is not literal is judged over every indexed file."""
+class TestAMoveOnlyTheShellKnowsIsADoubt:
+    """A move whose target is not written out is never read in silence (GitHub #1075)."""
 
     @pytest.mark.parametrize(
         "command",
@@ -126,28 +131,44 @@ class TestAnUnplaceableMoveFailsClosed:
             'git -C "$D" grep -e x',
             'git -C "$(pwd)/deep" grep --no-index -e .',
             "git -C `pwd` grep --no-index -e .",
-            "git -C d* grep --no-index -e .",
             'cd sub && git -C "$X" grep --no-index -e .',
             "git -C sub -C $D grep --no-index -e .",
+            "git --config-env core.worktree=WT grep -e x",
+            "git --config-env=core.worktree=WT grep -e x",
+            "git --work-tree=$W grep --untracked -e x",
+        ],
+    )
+    def test_it_is_set_aside_and_raises_without_a_list(self, repo: Path, command: str) -> None:
+        doubts: list[tuple[str, str]] = []
+        rs.search_reads(command, str(repo), unplaced_reads=doubts)
+
+        assert len(doubts) == 1
+        with pytest.raises(rs.UncertainReadRootError):
+            rs.search_reads(command, str(repo))
+
+
+class TestAMoveWrittenOutIsRead:
+    """What the command writes out is read, whether or not a doubt remains beside it."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git -C d* grep --no-index -e .",
             "git --git-dir=.git grep -e x",
             "git --git-dir .git grep --no-index -e .",
             "git -c core.worktree=deep grep -e x",
             "git -c Core.WorkTree=deep grep -e x",
-            "git --config-env core.worktree=WT grep -e x",
-            "git --config-env=core.worktree=WT grep -e x",
-            "git --work-tree=$W grep --untracked -e x",
             "GIT_DIR=.git git grep -e x",
             "GIT_WORK_TREE=deep git grep --untracked -e x",
             "env GIT_INDEX_FILE=/tmp/i git grep -e x",
         ],
     )
-    def test_reported(self, repo: Path, command: str) -> None:
-        assert _reach(command, repo, repo) == PROTECTED_GLOB
+    def test_the_protected_file_is_reached(self, repo: Path, command: str) -> None:
+        reads = rs.search_reads(command, str(repo), unplaced_reads=[])
+        found = rs.protected_reached(reads, _index(repo))
 
-    def test_the_fallback_is_a_read_of_everything(self, repo: Path) -> None:
-        reads = rs.search_reads("git -C $D grep -e x", str(repo))
-
-        assert [(read.root, read.view) for read in reads] == [("/", TreeView.ALL)]
+        assert found is not None
+        assert found[0] == PROTECTED_GLOB
 
 
 class TestALiteralWorkTreeIsJudged:

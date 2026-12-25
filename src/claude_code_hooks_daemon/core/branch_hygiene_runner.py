@@ -134,7 +134,7 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
 
 
 class WorktreeScratches(NamedTuple):
-    """The scratch folders beside the main one, and why any of them all is not emptied."""
+    """The scratch folders beside the main one, and why one of them is not emptied."""
 
     beside: tuple[Path, ...]
     held: dict[Path, str]

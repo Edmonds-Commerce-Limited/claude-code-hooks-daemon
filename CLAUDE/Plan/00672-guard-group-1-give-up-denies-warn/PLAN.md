@@ -1,0 +1,105 @@
+# Plan 00672: guard group 1 give up denies warn
+
+**Status**: In Progress
+**Created**: 2026-12-23
+**Owner**: dev
+**Priority**: High
+**Recommended Executor**: Opus
+**Execution Strategy**: Sub-Agent Orchestration
+**GitHub Issue**: #1073, #737, #1072, #1033, #1075
+
+## Overview
+
+The read guards (secret_file_guard, flaggable_content_channel_guard, quarantine_artefact_read_guard) still deny commands they could not judge. A path they could not place, a link index past its cap, a variable root, a `cd` into a directory the command itself names through a variable: each of these ends in a "give-up deny" that names no protected file. The owner's rule is that the secret guard warns and never fails closed. So a command the guard could not judge is allowed, with a not-judged warning that names the case that fired. A literal protected path anywhere in the command is still denied.
+
+This plan is the first guard group of v3.80.17. It runs after #1091 and before #1077 and #1067. It gathers the field cases filed on #737, #1072, #1033 and #1075, plus three shapes found since. Each case gets a red test before any fix. Each deny that becomes a warning gets its own red test and its own commit.
+
+## Goals
+
+- Every give-up deny in the three read guards becomes an allow plus a not-judged warning that names the case that fired, with the known literal substituted where the command assigned one.
+- A literal protected path anywhere in the command still denies (ordering: a literal deny wins).
+- A deny or advisory where no protected name matched never carries the "mentions a protected path" heading.
+- Every case below has a red test on v3.80.16 before its fix, and the 5 passing #1033 forms stay passing.
+
+## Non-Goals
+
+- New protected-path classes or reader verbs.
+- The real-location resolver design note (quarantine findings and the #1033 read-guard half). It is a separate design note, reviewer first, in v3.80.17.
+- The deny-names-the-searched-directory design note (after this group).
+
+## Cases
+
+01. **#1033 read guard: `cd` into a dir named by a known literal variable, then any read.** Today it is a give-up deny. Fix: allow plus a warning naming the case, with the known literal substituted. Red tests for the 3 failing forms; the 5 passing forms stay.
+
+02. **#1033 script-argument advisory** does not substitute the known literal. Red test.
+
+03. **#1075 binding conditions:**
+
+    - every not-judged advisory and remaining deny names the case that fired;
+    - the stdin-unreadable and unresolved-link denies become allow plus a warning, each with its own red test and commit;
+    - the ResolutionFailedError branch in secret_file_guard becomes a warning;
+    - nested-quote `bash -c "$(cat "$P")"`: locate the body from the parsed span, and warn rather than deny;
+    - a smaller deadline for the redirected-script scan.
+
+04. **#1075 comment cases:**
+
+    - a for-loop over a literal dir list is misjudged;
+    - `diff -r` with a variable root names the wrong cause;
+    - `diff -r` with the root assigned in the same `&&` chain must be judged.
+
+05. **#737:**
+
+    - the script-author scanner and its ERE dot-star (comment 7975580497, plus a second data point: vault-password class entry 2 on a `.*--set-var` token in a new bash test suite);
+    - the flaggable printf and the destructive_git gh title quoted-text cases.
+
+06. **#1072: a `mv` inside a variable-rooted dir.** `S=<literal>; W=$S/x/y; mv $W/a $W/b` is denied with "root / ... protected file is behind a link below it" when no such file exists. Red test.
+
+07. **#1073 worktree case.** A held worktree contains a directory named after the calling session. Red test on the `--worktree` route (see the #1073 second comment).
+
+08. **printf -v building a `cd`/HOME command run by `script -qec`** (R-SECRET-SCRIPT-AUTHOR, "at a decoded form of a word"). Red tests in pytest, with the protected file created in `tmp_path`:
+
+    - 8a. a fixture repo root WITH a vault-password-class file, SCRATCH from mktemp under it: allowed, at most with a not-judged warning naming the case;
+    - 8b. the same WITHOUT that file. A deny only in 8a means a misplaced word; a deny in both means an invented match. The result sets the cause text, and the public issue is filed only once 8a or 8b is red;
+    - 8c. a printf -v whose format builds a read of a real protected path, run by `script -qec` or `bash -c`, is still denied.
+
+09. **quarantine_artefact_read_guard give-up deny.** A `bash -c` body that assigns literal paths, runs `git worktree add --detach $R <sha>`, `cd $R`, then reads, is denied "a path in this call could not be placed" with no artefact named. Red tests: the shape is allowed with the warning; the same shape with a literal artefact-glob path is still denied.
+
+10. **Last item, its own branch: #335 with #1076 (error_hiding_blocker).** A Go discarded bool is not an error: `v, _ := answers(...)` returning `(string, bool)` is denied today (probe-confirmed on v3.80.16). The quiet-test idiom and an exact restore are not hidden errors (#1076). Red tests from the probe; reviewer-checked.
+
+## Tasks
+
+### Phase 1: Red tests
+
+- [x] ✅ **Task 1.1**: Red tests for cases 1, 2 and 3, one test file per guard. Commit them alone.
+  - Review notes (Task 1.3, round 1) binding the fix:
+    - Case 1: G is a literal, so the guard substitutes it and judges the call; no not-judged text for it. The live #1033 deny needs the project's link-index state and is not a unit red: its evidence is Task 3.1's corpus comparison plus a client re-run. `_CD_CASE` is only for an unknown value (`G=$(pwd)`).
+    - The "literal still denies" inverses assert the deny is the literal's own (mention heading, protected name, no "could NOT fully judge"). They force the fix to judge literal segments independently of a raising `_evaluate`: a literal deny wins in either order.
+    - Task 2.4 adds `REDIRECTED_SCRIPT_DEADLINE_SECONDS` to the secret guard module; an expired nested deadline is ALLOW plus a warning naming the redirected script, never DENY.
+- [x] ✅ **Task 1.2**: Red tests for cases 4 to 9. Commit them alone.
+- [x] ✅ **Task 1.3**: Reviewer seat reviews the red tests before any fix.
+
+### Phase 2: Fixes
+
+- [x] ✅ **Task 2.1**: The shared not-judged warning: a case name, with the literal substituted.
+- [x] ✅ **Task 2.2**: Each give-up deny becomes allow plus a warning, one commit per deny site.
+- [x] ✅ **Task 2.3**: The case 4, 5, 6 and 8 misjudgments.
+- [x] ✅ **Task 2.3a**: The case 7 fix (#1073) is not needed: Plan 00665 removed the `scratch retire` command (`1b7513da3`), so its red tests are removed too. `tests/unit/daemon/test_scratch_verbs_removed.py` pins the removal.
+- [x] ✅ **Task 2.4**: The redirected-script scan deadline.
+
+### Phase 3: Review and land
+
+- [ ] ⬜ **Task 3.1**: DENY-to-ALLOW comparison against the line over the existing corpus: every flip is a give-up deny with no literal protected path.
+- [ ] ⬜ **Task 3.2**: Independent adversarial review.
+- [ ] ⬜ **Task 3.3**: `--no-ff` merge into `release/3.80.17`; comment each issue with what landed.
+
+## Success Criteria
+
+- [ ] Every case above has a red test that failed on v3.80.16 and passes on the branch.
+- [ ] No literal protected path is allowed: the DENY-to-ALLOW comparison shows only give-up denies flipping.
+- [ ] Every not-judged warning names its case.
+- [ ] The reviewer seat approves the red tests and the fix.
+- [ ] A release note is written to the pending-release holding area (`CLAUDE/UPGRADES/UNRELEASED/release-notes/`).
+
+## Delivery & Milestones
+
+- Branch `fix/3.80.17-guard-group-1`, cut from `release/3.80.17` at e2808b4f7.

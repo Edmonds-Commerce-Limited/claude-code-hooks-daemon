@@ -62,6 +62,7 @@ import ast
 import logging
 import os
 import re
+import shlex
 import textwrap
 import time
 from collections.abc import Iterator
@@ -89,29 +90,30 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
+from claude_code_hooks_daemon.utils.compared_text import text_blanked
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
-    evaluation_deadline_passed,
 )
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
+from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
+from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     UnscannedWordError,
-    fail_closed_finding,
     fails_closed,
     refuse_process_view,
 )
@@ -129,6 +131,7 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     stdin_file_redirects,
     stdin_is_judged,
 )
+from claude_code_hooks_daemon.utils.string_pattern_spans import marked_for_an_unknown_shell
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
     WHY_GIT_MESSAGE,
@@ -195,6 +198,20 @@ _QUOTE_MAX_CHARS: Final[int] = 80
 _QUOTE_ELLIPSIS: Final[str] = "..."
 
 
+def _unplaced_read_advisory(unplaced: list[tuple[str, str]]) -> tuple[str, str, str] | None:
+    """The advisory for reads that could not be placed, naming the first (GitHub #1075)."""
+    if not unplaced:
+        return None
+    word, why = unplaced[0]
+    reason = _UNPLACED_READ_REASON.format(word=_quoted(word), why=_redacted_line(why))
+    return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+
+def _redacted_line(text: str) -> str:
+    """The first line of ``text`` with every secret-list term redacted."""
+    return str(sr.redact_structure_active(text)).split("\n", 1)[0]
+
+
 def _quoted(text: str) -> str:
     """``text`` as a deny reason may quote it: no secret-list term, one line, short.
 
@@ -204,8 +221,7 @@ def _quoted(text: str) -> str:
     withholds the text instead), and only then is it cut, so a cut cannot leave
     half a term behind.
     """
-    redacted = str(sr.redact_structure_active(text))
-    first_line = redacted.split("\n", 1)[0]
+    first_line = _redacted_line(text)
     if len(first_line) <= _QUOTE_MAX_CHARS:
         return first_line
     return first_line[:_QUOTE_MAX_CHARS] + _QUOTE_ELLIPSIS
@@ -258,34 +274,9 @@ _SEARCH_REMEDY: Final[str] = (
 # told, loudly, that this call got no protection from the guard.
 _ADVISORY_ROUTE: Final[str] = "advisory"
 _NOT_JUDGED_PATTERN: Final[str] = "<not-judged>"
-#: The token of a finding whose words could not be placed (review 614b).
-_UNRESOLVED_TOKEN: Final[str] = "<unresolved>"
-_UNRESOLVED_CAUSE: Final[str] = (
-    "Denied because where this command's paths lead could not be worked out: placing "
-    "a directory it moves to, a link or a glob raised an error. A read that cannot be "
-    "checked is denied rather than allowed. Rewrite the command with plain paths, or "
-    "split it into smaller commands."
-)
-#: The pattern of a finding whose word could not be resolved through a link (GitHub #394):
-#: no protected pattern matched it, so none is named.
-_UNRESOLVED_LINK_PATTERN: Final[str] = "<unresolved-link>"
-_UNRESOLVED_LINK_CAUSE: Final[str] = (
-    "Denied because a path in this command could not be resolved through a link: the "
-    "command moves to directories the guard resolves words from by the links they hold, "
-    "and this word holds a `..`, meets a directory that cannot be listed, or meets a link "
-    "that does not resolve (a loop), or is a glob there that cannot be expanded in full. "
-    "No protected pattern matched it; a read that cannot be followed through a link is "
-    "denied rather than allowed. Use a path without `..`, an absolute path, or a literal "
-    "`cd` to a known directory."
-)
-#: The pattern of a finding for a file fed to an interpreter's stdin that could not be judged.
-_STDIN_NOT_JUDGED_PATTERN: Final[str] = "<stdin-file-not-judged>"
-_STDIN_NOT_JUDGED_CAUSE: Final[str] = (
-    "Denied because this command feeds a file to a command interpreter's standard input "
-    "(`bash -s < file`, `ssh host < file`), which runs the file's text, and the guard could "
-    "not read that file to judge it: it is missing, not a plain file, too large, unreadable, "
-    "named by an expansion, or reached through too many nested files. No protected pattern "
-    "matched it. Pass a small plain file by a literal path, or run the program some other way."
+#: Why a word through the calling process's own view leads nowhere the guard can say.
+_PROCESS_VIEW_DETAIL: Final[str] = (
+    "a path through the calling process's own /proc or /dev/fd view is known only to it"
 )
 #: The most a file fed to an interpreter's stdin may hold to be judged.
 _STDIN_FILE_MAX_BYTES: Final[int] = 1024 * 1024
@@ -293,22 +284,8 @@ _STDIN_FILE_MAX_BYTES: Final[int] = 1024 * 1024
 _STDIN_FILE_MAX_DEPTH: Final[int] = 3
 #: The device a stdin redirect reads nothing from.
 _NULL_DEVICE: Final[str] = "/dev/null"
-#: The pattern of a finding for a relative word read after a move the guard could not
-#: place (GitHub #406): the word is named, no protected pattern matched it.
-_UNSCANNED_WORD_PATTERN: Final[str] = "<unscanned-word>"
-_UNSCANNED_WORD_CAUSE: Final[str] = (
-    "Denied because this command moves to a directory the guard could not place (a `cd` "
-    "to a value only known at run time, or a project too large to scan for links in "
-    "full), so it cannot tell whether the relative path named below reaches a protected "
-    "file. No protected pattern matched it. Name the path from a literal `cd` or an "
-    "absolute path, or use `git -C <dir>` instead of `cd`. A `cd` that is followed only "
-    "by command names is not denied."
-)
-#: The pattern of a finding for a recursive read whose root, or starting directory, the
-#: guard could not place with certainty: the word is named, no protected pattern matched it.
-_UNCERTAIN_READ_ROOT_PATTERN: Final[str] = "<uncertain-read-root>"
-#: The word named when an evaluation returned only after the scan deadline had passed.
-_TOO_SLOW_TOKEN: Final[str] = "the command takes too long to judge"
+#: The detail of an evaluation that returned only after the scan deadline had passed.
+_TOO_SLOW_DETAIL: Final[str] = "the command takes too long to judge"
 # The advisory on the deadline, cap and internal-error routes (Plan 00664 2a).
 _TOO_LONG_TO_JUDGE: Final[str] = "the command took too long to judge"
 _ONLY_LITERALS_CHECKED: Final[str] = "so only literal protected names were checked"
@@ -321,29 +298,12 @@ _DOUBT_ROUTE: Final[str] = "gave-up-in-doubt"
 _RECHECK_GRACE_SECONDS: Final[float] = 2.0
 #: The route of a literal re-check that ran out of time: never returned to the caller.
 _RECHECK_TIMED_OUT_ROUTE: Final[str] = "recheck-timed-out"
-_UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
-    "Denied because the guard could not resolve this recursive read's root, or the "
-    "directory it starts in, with certainty: the word named below uses ANSI-C or locale "
-    "quoting ($'...', $\"...\") or an expansion beside a glob or `..`, is an extended "
-    "glob (`+(...)`, `@(...)`, `!(...)`), or is a shell that may run a startup file "
-    "before its body (`-i`, `-l`, `--login`, `--rcfile`, BASH_ENV, ENV, any zsh), or the "
-    "read follows a move no walk can place (`popd`, `pushd +N`, a `cd` under CDPATH, a "
-    "`~` after HOME is reassigned, a git `..` from a directory reached through a link), or "
-    "the command takes too long to judge. No "
-    "protected pattern matched it. Rephrase with a plain path: plain or simply quoted "
-    "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
-)
-#: The token of a finding for a scan that gave up beside a search or glob (review 614c P2).
-_GAVE_UP_TOKEN: Final[str] = "<gave-up>"
-_GAVE_UP_CAUSE: Final[str] = (
-    "Denied because the scan of this command stopped before it finished (it reached a "
-    "size limit or its deadline, met a word it could not read, or failed internally), "
-    "and the command holds a recursive search or a glob. "
-    "Only the full scan can tell which files those read, so they are denied rather than "
-    "allowed unchecked. Split the command into smaller ones, or drop the large brace "
-    "expansion or wide pattern beside the search. In a program given inline or as a "
-    "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
-    "included: write the program to a file and run the file."
+#: Advisory text for a read of what the same command moved, where that leads to a place
+#: that could not be told (GitHub #1072).
+_UNPLACED_MOVE_REASON: Final[str] = (
+    "what a read reaches through the links in what `{statement}` moved, because they may lead "
+    "elsewhere from its new place, it could not be listed in full, or an earlier part of the "
+    "command may have changed it. Moved in one call and read in the next, it is judged"
 )
 #: Advisory text for a link-following read whose link walk stopped (GitHub #952).
 _STOPPED_WALK_REASON: Final[str] = (
@@ -354,74 +314,44 @@ _STOPPED_WALK_REASON: Final[str] = (
 #: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
 _UNSCANNED_ON_BUDGET_REASON: Final[str] = (
     "whether `{word}` reaches a protected file through a link, because it is read after "
-    "a move the guard could not place and {why} (a project too large to scan for links "
-    "in full, or a slow evaluation)"
+    "a move the guard could not place and {why}"
 )
 _UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
     "where this read reaches through links, because it follows a move the guard could "
-    "not place and {why} (a project too large to scan for links in full, or a slow "
-    "evaluation)"
+    "not place and {why}"
 )
+#: Advisory texts for a word, a read or a whole command nobody could place (GitHub #1075):
+#: each names what was not judged and the one cause that fired.
+_UNPLACED_WORD_REASON: Final[str] = "where `{word}` leads, because {why}"
+_UNPLACED_READ_REASON: Final[str] = "what `{word}` reads, because {why}"
+_UNPLACED_COMMAND_REASON: Final[str] = "where the words of this command lead, because {why}"
+_UNSEEN_STDIN_REASON: Final[str] = (
+    "the text of `{path}`: the command runs text the guard did not see, because {why}"
+)
+#: How long the scan of one script fed to an interpreter may take, inside the guard's budget.
+REDIRECTED_SCRIPT_DEADLINE_SECONDS: Final[float] = sfm.SCAN_DEADLINE_SECONDS / 2
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
     "project is not a git repository)"
 )
-#: The deny cause of each finding whose word no protected pattern matched, by its pattern.
-_UNPLACED_CAUSES: Final[dict[str, str]] = {
-    _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
-    _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
-    _STDIN_NOT_JUDGED_PATTERN: _STDIN_NOT_JUDGED_CAUSE,
-    _UNCERTAIN_READ_ROOT_PATTERN: _UNCERTAIN_READ_ROOT_CAUSE,
-}
-#: The deny cause of each finding that names no protected word.
-_CAUSE_BY_TOKEN: Final[dict[str, str]] = {
-    _UNRESOLVED_TOKEN: _UNRESOLVED_CAUSE,
-    _GAVE_UP_TOKEN: _GAVE_UP_CAUSE,
-}
-#: A command with none of these has no glob for the index to judge.
-_MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
-#: Where a search is placed from when the hook gave no cwd: only whether one exists is asked.
-_PLACEHOLDER_CWD: Final[str] = "/"
+#: A command with none of these has no glob for the index to judge: ``$'...'`` can spell one.
+_MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]|\$'")
 
 
-def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
-    """Does this call hold a recursive search or a glob? True when that cannot be told.
+def _unseen_stdin(path: str, why: str) -> tuple[str, str, str]:
+    """The advisory for a script fed to an interpreter that was not judged in full."""
+    reason = _UNSEEN_STDIN_REASON.format(path=_quoted(path), why=why)
+    return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
 
-    Asked only after the full scan gave up (review 614c P2). The Grep tool is a
-    recursive search. In a Bash call, a glob character or an extglob opener
-    (``@(``, ``+(``, ``!(``: Ledger 00474 N720 item 4) anywhere outside a quoted
-    text-fed heredoc counts, and so does any search
-    :func:`recursive_search.search_reads` finds. That search runs against its own
-    deadline and raises past it; a raise counts as holding one (fail closed).
-    """
-    tool_name = hook_input.get(HookInputField.TOOL_NAME)
-    if tool_name == ToolName.GREP:
-        return True
-    tool_input = hook_input.get(HookInputField.TOOL_INPUT)
-    command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
-    if tool_name != ToolName.BASH or not isinstance(command, str):
-        return False
-    if evaluation_deadline_passed():
-        # Past the evaluation's budget the scan below would only raise: it holds one.
-        return True
-    raw_cwd = hook_input.get(HookInputField.CWD)
-    cwd = raw_cwd if isinstance(raw_cwd, str) and Path(raw_cwd).is_absolute() else _PLACEHOLDER_CWD
-    try:
-        stripped = strip_quoted_heredoc_bodies(command, text_readers_only=True)
-        return (
-            bool(_MAY_GLOB.search(stripped))
-            or sfm.holds_extglob_opener(stripped)
-            or bool(recursive_search.search_reads(stripped, cwd))
-        )
-    except Exception as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="a scan that already gave up cannot rule a search or glob out, so the command is judged as holding one (fail closed)",
-            level=logging.ERROR,
-        )
-        return True
+
+def _reach_finding(reached: recursive_search.Reach) -> tuple[str, str, str]:
+    """The finding for a recursive read that reached a protected file, or could not be followed."""
+    if reached.led_by:
+        reason = _UNPLACED_MOVE_REASON.format(statement=_quoted(reached.led_by))
+        return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+    route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
+    return (reached.pattern, reached.root, route)
 
 
 #: The MESSAGE words this guard stops counting as mentions (Plan 00651 P2): text
@@ -455,14 +385,6 @@ def _judged_bash_command(command: str) -> str:
     )
 
 
-def _unplaced_route(hook_input: dict[str, Any]) -> str:
-    """The route a finding whose words could not be placed is denied on, by the tool.
-
-    A Write or Edit never reaches here: its give-ups are allowed with a warning.
-    """
-    return "bash" if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH else "read"
-
-
 def _class_line(pattern: str, patterns: tuple[str, ...]) -> str:
     """The deny line naming ``pattern``'s class and its place in the list, never the glob (N757 c)."""
     cls = sfm.DEFAULT_PATTERN_CLASSES.get(pattern, sfm.CONFIGURED_PATTERN_CLASS)
@@ -470,15 +392,18 @@ def _class_line(pattern: str, patterns: tuple[str, ...]) -> str:
     return _CLASS_LINE.format(cls=cls, number=number, total=len(patterns))
 
 
-def _token_position(haystack: str, token: str) -> str:
+def _token_position(haystack: str, token: str, *, any_shell: bool = False) -> str:
     """``line L, column C`` of ``token``'s first occurrence in ``haystack`` (1-based).
 
     A token the scan decoded (quotes removed, an escape resolved) may not occur
     as written; that is said instead of a position that would be wrong. A glob
     token is placed at its first occurrence whose glob characters bash expands,
     not at a literal one (``$?``, a quoted ``?``) before it (GitHub #938).
+    ``any_shell`` says the text was judged as one any shell may run.
     """
-    at = sfm.unexpanded_globs_masked(haystack).find(token)
+    judged = marked_for_an_unknown_shell(haystack) if any_shell else haystack
+    added = len(judged) - len(haystack)
+    at = sfm.unexpanded_globs_masked(judged).find(token, added) - added
     if at < 0:
         at = haystack.find(token)
     if at < 0:
@@ -605,6 +530,8 @@ _FIELD_PATH: Final[str] = "path"
 _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
+_FIELD_OLD_STRING: Final[str] = "old_string"
+_FIELD_REPLACE_ALL: Final[str] = "replace_all"
 #: The script of a Code Mode ``REPL`` call.
 _FIELD_CODE: Final[str] = "code"
 
@@ -653,7 +580,8 @@ _SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (
 # glob-shaped heuristics), not `context="content"`. A `.py`/`.js`/`.rb` file
 # is source in some OTHER language; nothing here glob-expands its text the
 # way a shell would, so it stays scanned literal-only.
-_SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", ".bash")
+_BASH_EXTENSION: Final[str] = ".bash"
+_SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", _BASH_EXTENSION)
 
 # review 5 MAJOR-2 (further scoping): shell text also shows up with no
 # `.sh`/`.bash` extension at all -- a Makefile recipe line, a CI workflow's
@@ -1785,8 +1713,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         command the reader cannot parse or an internal error ends the full scan;
         the call is then judged on the literal paths in its text alone, and if
         none is found it is allowed with an advisory (the ``advisory`` route).
-        Any of those beside a recursive search or a glob is denied instead
-        (review 614c P2): only the full scan can judge what those read. A
+        So is a command whose words could not all be placed (GitHub #1075). A
         Write or Edit has no literal re-check, so a give-up there is allowed
         with a warning that names what went unjudged (GitHub #516).
 
@@ -1816,7 +1743,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
             return ("", reason, _DOUBT_ROUTE)
-        return self._gave_up_finding_or_advisory(hook_input, reason, warn_on_doubt=True)
+        return self._gave_up_finding_or_advisory(hook_input, reason)
 
     def _timed_out_finding(
         self, hook_input: dict[str, Any], started: float, reason: str
@@ -1834,7 +1761,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         budget_end = started + sfm.SCAN_DEADLINE_SECONDS + _RECHECK_GRACE_SECONDS
         with evaluation_deadline(min(time.monotonic() + _RECHECK_GRACE_SECONDS, budget_end)):
-            return self._gave_up_finding_or_advisory(hook_input, reason, warn_on_doubt=True)
+            return self._gave_up_finding_or_advisory(hook_input, reason)
 
     def _timed_pattern_and_route(
         self, hook_input: dict[str, Any], started: float
@@ -1850,8 +1777,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
-            if isinstance(exc, UnscannedOnBudgetError):
-                # GitHub #958, owner's rule: a scan stopped on time or size warns; a
+            if isinstance(exc, UnscannedWithCauseError):
+                # GitHub #958, #965, owner's rule: a stopped scan warns; a
                 # literal protected path, or a recursive read the stop leaves placed
                 # (an absolute root), is still denied first.
                 searched = self._budget_stopped_search_finding(hook_input)
@@ -1860,68 +1787,59 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input,
                     # The word passes the redactor: no secret-list term enters an advisory.
-                    _UNSCANNED_ON_BUDGET_REASON.format(word=_quoted(exc.token), why=exc.why),
-                    warn_on_doubt=True,
+                    _UNSCANNED_ON_BUDGET_REASON.format(
+                        word=_quoted(exc.token), why=_redacted_line(exc.why)
+                    ),
                 )
-            return self._unresolved_link_finding(
-                hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
-            )
+            return self._found_or_warned(hook_input, _UNPLACED_WORD_REASON, exc, word=exc.token)
         except LinkUnresolvedError as exc:
             logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a path could not be followed through a link"
                 )
-            return self._unresolved_link_finding(hook_input, exc.token)
+            return self._found_or_warned(hook_input, _UNPLACED_WORD_REASON, exc, word=exc.token)
         except ReadRootDeadlineError:
             # The search ran out of its own time: the deadline route, not an unplaced root.
             logger.info("secret_file_guard: the recursive-read search ran out of time")
             if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
                 return _SCAN_TIMED_OUT
-            return self._gave_up_finding_or_advisory(
-                hook_input, _TOO_LONG_TO_JUDGE, warn_on_doubt=True
-            )
+            return self._gave_up_finding_or_advisory(hook_input, _TOO_LONG_TO_JUDGE)
         except UncertainReadRootError as exc:
             logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "where a recursive read starts could not be placed"
                 )
-            return self._unresolved_link_finding(
-                hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
-            )
-        except IncompleteScanOnBudgetError as exc:
+            return self._found_or_warned(hook_input, _UNPLACED_READ_REASON, exc, word=exc.token)
+        except IncompleteScanWithCauseError as exc:
             logger.info("secret_file_guard: a read follows a move whose link scan ran out")
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "placing its words raised an error"
                 )
-            # GitHub #958, owner's rule: as for a word, a scan stopped on time or size warns.
+            # GitHub #958, #965, owner's rule: as for a word, a stopped scan warns.
             searched = self._budget_stopped_search_finding(hook_input)
             if searched is not None:
                 return searched
             return self._gave_up_finding_or_advisory(
                 hook_input,
-                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=exc.why),
-                warn_on_doubt=True,
+                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=_redacted_line(exc.why)),
             )
-        except ResolutionFailedError:
+        except ResolutionFailedError as exc:
             logger.exception("secret_file_guard: placing the command's words raised")
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "placing its words raised an error"
                 )
-            return self._unresolved_finding(hook_input)
+            return self._found_or_warned(hook_input, _UNPLACED_COMMAND_REASON, exc)
         except shell_expansion.SpanNestingTooDeepError:
-            # Not a give-up for Bash: the literal re-check that follows one expands
-            # no brace, so a brace-spelled read beside the deep span passed (PR 482
-            # review). Before TooManyToEnumerateError, its base.
+            # Before TooManyToEnumerateError, its base. The literal re-check reads every
+            # brace spelling it can list, so a protected one beside the deep span denies.
             logger.info("secret_file_guard: spans nest past the scanner's bound")
-            if _is_authored_write(hook_input):
-                return self._gave_up_finding_or_advisory(
-                    hook_input, "its spans nest past the scanner's bound"
-                )
-            return self._unresolved_finding(hook_input)
+            return self._gave_up_finding_or_advisory(
+                hook_input, "its spans nest past the scanner's bound"
+            )
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)
             return self._gave_up_finding_or_advisory(hook_input, "the command could not be parsed")
@@ -1931,9 +1849,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 # Judged on its literal paths once this deadline is unbound
                 # (:meth:`_timed_out_finding`), with a grace of its own.
                 return _SCAN_TIMED_OUT
-            return self._gave_up_finding_or_advisory(
-                hook_input, "the scan deadline passed", warn_on_doubt=True
-            )
+            return self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
         except shell_expansion.TooManyToEnumerateError:
             logger.info("secret_file_guard: scan hit a size limit")
             return self._doubt_route(hook_input, "the command reached a size limit")
@@ -1952,11 +1868,77 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return _SCAN_TIMED_OUT
         return found
 
-    def _too_slow_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
-        """The deny for a Bash evaluation that did not finish within the scan deadline."""
-        return self._unresolved_link_finding(
-            hook_input, _TOO_SLOW_TOKEN, pattern=_UNCERTAIN_READ_ROOT_PATTERN
+    def _found_or_warned(
+        self, hook_input: dict[str, Any], reason: str, exc: Exception, *, word: str = ""
+    ) -> tuple[str, str, str] | None:
+        """What a command nobody could place in full still shows, else a warning with its cause.
+
+        GitHub #1075 and the owner's rule: the guard warns on what it could not judge. A
+        protected path the command names, or a read it can place that reaches one, denies.
+        ``reason`` is the text for the case that fired.
+        """
+        found = (
+            self._named_target_finding(hook_input)
+            or self._budget_stopped_search_finding(hook_input)
+            or self._statement_finding(hook_input)
         )
+        if found is not None:
+            return found
+        said = reason.format(word=_quoted(word), why=_redacted_line(str(exc)))
+        return self._gave_up_finding_or_advisory(hook_input, said)
+
+    def _named_target_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
+        """The protected name a path tool's own target spells out, wherever the path leads."""
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        tool_name = hook_input.get(HookInputField.TOOL_NAME)
+        if not isinstance(tool_input, dict):
+            return None
+        if tool_name == ToolName.GREP:
+            targets = grep_targets(tool_input)
+        else:
+            path = tool_input.get(_PATH_FIELD_BY_TOOL.get(str(tool_name or ""), ""))
+            targets = [path] if isinstance(path, str) and path else []
+        for target in targets:
+            named = self._spelled_out_mention(shlex.quote(target))
+            if named is not None:
+                return (named[0], target, "read")
+        return None
+
+    def _statement_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
+        """What one statement of a Bash command reads, each judged alone from the call's cwd.
+
+        One word nobody can place ends the scan of the whole command, so the statements
+        around it were never judged. Nor were the other words of a statement that names a
+        folder this process may not look into: that folder is read as written here. A
+        statement that cannot be judged alone is passed over: the caller warns on it.
+        """
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
+        if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH or not isinstance(
+            command, str
+        ):
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        statements = recursive_search.command_segments(_judged_bash_command(command))
+        for statement in dict.fromkeys(text for text, _piped in statements):
+            try:
+                with sfm.closed_folders_as_written():
+                    found = self._judge_bash_with_views(
+                        hook_input, statement, self._patterns(), cwd
+                    )
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a statement that cannot be judged alone is what the caller warns "
+                    "on; the statements after it are still judged",
+                    level=logging.INFO,
+                )
+                continue
+            if found is not None and found[2] != _ADVISORY_ROUTE:
+                return found
+        return None
 
     def _budget_stopped_search_finding(
         self, hook_input: dict[str, Any]
@@ -2011,14 +1993,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
             raw_cwd = hook_input.get(HookInputField.CWD)
             cwd = raw_cwd if isinstance(raw_cwd, str) else None
+            literal: tuple[str, str] | None = None
             try:
-                literal = sfm.find_protected_mention_strict(
+                literal = sfm.find_protected_mention_strict_detail(
                     command,
                     self._patterns(),
                     cwd,
                     deadline=deadline_within(_RECHECK_GRACE_SECONDS),
                 ) or self._brace_spelled_literal(command, cwd)
-            except (UnscannedOnBudgetError, IncompleteScanOnBudgetError) as exc:
+            except (UnscannedWithCauseError, IncompleteScanWithCauseError) as exc:
                 log_and_continue(
                     logger,
                     exc,
@@ -2026,9 +2009,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     level=logging.INFO,
                 )
                 literal = None
-            except ResolutionFailedError:
-                logger.exception("secret_file_guard: the literal re-check could not place a word")
-                return self._unresolved_finding(hook_input)
+            except ResolutionFailedError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="the literal re-check could not place a word, so the names are "
+                    "read as they are spelled, with nothing placed",
+                    level=logging.INFO,
+                )
+                literal = self._spelled_out_mention(command)
             except TimeoutError:
                 # A re-check that did not finish cannot clear the command: never an advisory.
                 # The index still answers a known reach with no walk (GitHub #994 review).
@@ -2046,11 +2035,31 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
                 literal = None
             if literal is not None:
-                return (literal, literal, "bash")
+                return (*literal, "bash")
             reached = self._indexed_reach(command, cwd)
             if reached is not None:
                 return reached
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+    def _spelled_out_mention(self, command: str) -> tuple[str, str] | None:
+        """A protected name ``command`` spells out, read as plain text: nothing is resolved."""
+        try:
+            return sfm.find_protected_mention_detail(
+                command,
+                self._patterns(),
+                deadline=deadline_within(_RECHECK_GRACE_SECONDS),
+                context="content",
+                cwds=("/",),
+            )
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the plain reading is the last look at a command nobody could place; if "
+                "it raises, the not-judged advisory is still returned",
+                level=logging.ERROR,
+            )
+            return None
 
     def _indexed_reach(self, command: str, cwd: str | None) -> tuple[str, str, str] | None:
         """A protected file the index places under an operand, with no walk (GitHub #994 review).
@@ -2059,10 +2068,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         in-memory index knows holds a protected file is a known reach, so it is denied,
         on the search route: its remedy and root line fit a read of a tree.
         """
-        index = self._index(self._patterns())
-        if index is None:
-            return None
         try:
+            index = self._index(self._patterns())
+            if index is None:
+                return None
             # As this guard's own search_reads call, which reads no script run's operands.
             found = lexical_reach_from(
                 command, cwd, index, program_operands=False, is_exempt=self._is_encrypted
@@ -2077,7 +2086,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             )
             return None
 
-    def _brace_spelled_literal(self, command: str, cwd: str | None) -> str | None:
+    def _brace_spelled_literal(self, command: str, cwd: str | None) -> tuple[str, str] | None:
         """A protected name one brace spelling of a word in ``command`` gives, else None.
 
         GitHub #484: the scan gives up on deep nesting before it expands a brace
@@ -2089,7 +2098,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             for word in shell_expansion.iter_brace_words(command):
                 found = self._first_protected_spelling(word, patterns, cwd)
                 if found is not None:
-                    return found
+                    return found, word
         except shell_expansion.TooManyToEnumerateError as exc:
             log_and_continue(
                 logger,
@@ -2138,17 +2147,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return True
 
     def _gave_up_finding_or_advisory(
-        self, hook_input: dict[str, Any], reason: str, *, warn_on_doubt: bool = False
+        self, hook_input: dict[str, Any], reason: str
     ) -> tuple[str, str, str] | None:
-        """The literal fallback, then a finding when a search or glob was left unjudged (review 614c P2).
+        """The literal protected path in a call whose scan gave up, else an advisory saying why.
 
         With no protected pattern nothing is protected, so a scan that gave up
-        has nothing it could have found (``fail_closed_finding``'s contract).
-
-        ``warn_on_doubt`` is the deadline, cap and internal-error routes (Plan
-        00664 2a, RR-10a to RR-10c): a literal protected path is still denied,
-        and anything else is allowed with an advisory saying only literal
-        names were checked, a search or glob beside the give-up included.
+        has nothing it could have found.
+        A literal protected path is denied, and anything else is allowed with an
+        advisory saying only literal names were checked (Plan 00664 2a, GitHub #1075).
         """
         patterns = self._patterns()
         if not patterns:
@@ -2170,44 +2176,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] not in (_ADVISORY_ROUTE, _RECHECK_TIMED_OUT_ROUTE):
             return found
-        if warn_on_doubt:
-            checked = (
-                "and the literal protected-name check did not finish either"
-                if found[2] == _RECHECK_TIMED_OUT_ROUTE
-                else _ONLY_LITERALS_CHECKED
-            )
-            return (_NOT_JUDGED_PATTERN, f"{reason}, {checked}", _ADVISORY_ROUTE)
-        if _holds_search_or_glob(hook_input):
-            route = "bash" if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH else "read"
-            return (patterns[0], _GAVE_UP_TOKEN, route)
-        if found[2] == _RECHECK_TIMED_OUT_ROUTE:
-            # The re-check did not finish, so nothing cleared the command: denied.
-            return self._too_slow_finding(hook_input)
-        return found
-
-    def _unresolved_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
-        """A finding for a call whose words could not be placed (review 614b): it is denied.
-
-        None when no pattern is protected: there is nothing a placement could reach.
-        """
-        finding = fail_closed_finding(self._patterns(), _UNRESOLVED_TOKEN)
-        return None if finding is None else (*finding, _unplaced_route(hook_input))
-
-    def _unresolved_link_finding(
-        self,
-        hook_input: dict[str, Any],
-        token: str,
-        *,
-        pattern: str = _UNRESOLVED_LINK_PATTERN,
-    ) -> tuple[str, str, str] | None:
-        """A finding for ``token``, which could not be resolved through a link (GitHub #394).
-
-        Denied under :data:`_UNRESOLVED_LINK_PATTERN`, never a protected glob:
-        none matched. None when no pattern is protected, as for any placement.
-        """
-        if not self._patterns():
-            return None
-        return (pattern, token, _unplaced_route(hook_input))
+        checked = (
+            "and the literal protected-name check did not finish either"
+            if found[2] == _RECHECK_TIMED_OUT_ROUTE
+            else _ONLY_LITERALS_CHECKED
+        )
+        return (_NOT_JUDGED_PATTERN, f"{reason}, {checked}", _ADVISORY_ROUTE)
 
     def prewarm_index(self) -> None:
         """Start building the protected-file and link indexes now; never waits for them."""
@@ -2262,21 +2236,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # is neither judged nor glob-walked (Plan 00474 N256). Only the
             # body is blanked; the command part of the line is still judged.
             command = _judged_bash_command(str(tool_input.get(_FIELD_COMMAND, "")))
-            found = self._judge_bash_with_views(hook_input, command, patterns, cwd)
-            if found is not None and found[2] != _ADVISORY_ROUTE:
-                return found
-            # GitHub #484: a name split across variables the command assigns
-            # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
-            # Only a spelling that names a protected path is judged in place,
-            # so a counter assigned many times costs one cheap test per value.
-            views = assigned_variable_views(
-                command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
-            )
-            for view in views:
-                in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
-                if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
-                    return in_view
-            return found
+            # GitHub #1128: where the command shows every value its variables can have, it is
+            # judged as it reads with each of them; as written, `./$d/*` names the folder above.
+            advisory: tuple[str, str, str] | None = None
+            for spelled_out in literal_value_views(command) or [command]:
+                found = self._judge_bash_and_assigned_names(hook_input, spelled_out, patterns, cwd)
+                if found is not None and found[2] != _ADVISORY_ROUTE:
+                    return found
+                advisory = advisory or found
+            return advisory
 
         if tool_name == ToolName.REPL:
             index_unavailable: list[str] = []
@@ -2327,6 +2295,30 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return (script_mention[0], script_mention[1], "script")
         return None
 
+    def _judge_bash_and_assigned_names(
+        self,
+        hook_input: dict[str, Any],
+        command: str,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str, str] | None:
+        """The verdict on ``command``, and on it with each protected name it assembles joined."""
+        found = self._judge_bash_with_views(hook_input, command, patterns, cwd)
+        if found is not None and found[2] != _ADVISORY_ROUTE:
+            return found
+        # GitHub #484: a name split across variables the command assigns
+        # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
+        # Only a spelling that names a protected path is judged in place,
+        # so a counter assigned many times costs one cheap test per value.
+        views = assigned_variable_views(
+            command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
+        )
+        for view in views:
+            in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
+            if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
+                return in_view
+        return found
+
     def _judge_bash_with_views(
         self,
         hook_input: dict[str, Any],
@@ -2345,7 +2337,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         the whole command with such words naming nothing, and the views pass
         reads only the command with those bodies blanked. A body the command
         may then run (``bash n.md``) stays in the views pass. A process-view
-        finding is reported as the unresolved finding it was.
+        finding is raised as a word nobody can place.
         """
         prose_blanked = strip_never_run_heredoc_bodies(command)
         if prose_blanked == command:
@@ -2360,7 +2352,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 if views is not None:
                     found = views
         if found is not None and found[0] == sfm.PROCESS_VIEW_PATTERN:
-            return self._unresolved_finding(hook_input)
+            raise ResolutionFailedError(_PROCESS_VIEW_DETAIL)
         return found
 
     def _judge_bash(
@@ -2371,7 +2363,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         stdin_depth: int = 0,
     ) -> tuple[str, str, str] | None:
         """The Bash route's mention scan and exemptions, under the active process-view mode."""
-        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        deadline = deadline_within(
+            REDIRECTED_SCRIPT_DEADLINE_SECONDS if stdin_depth else sfm.SCAN_DEADLINE_SECONDS
+        )
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
@@ -2406,7 +2400,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             interpreted = self._interpreted_input_mention(
                 command, patterns, cwd, deadline=deadline, stdin_depth=stdin_depth
             )
-            if interpreted is not None:
+            if interpreted is not None and interpreted[2] != _ADVISORY_ROUTE:
                 return interpreted
             # review 6 minor-2: an interpreter one-liner's own
             # shell-exec call can hide a protected mention the ordinary
@@ -2418,7 +2412,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 command, patterns, deadline=deadline, cwd=cwd, words=shared_words
             )
             if one_liner_mention is None:
-                return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+                reached = self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+                if reached is not None and reached[2] != _ADVISORY_ROUTE:
+                    return reached
+                return interpreted or reached
             return (*one_liner_mention, "bash")
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
@@ -2488,13 +2485,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return (*mention, "bash")
         if "<" not in without_bodies:
             return None
+        warned: tuple[str, str, str] | None = None
         for redirect in stdin_file_redirects(without_bodies):
             if not stdin_is_judged(redirect.argv, redirect.wrapped):
                 continue
             found = self._stdin_file_finding(redirect, patterns, cwd, cwds, stdin_depth=stdin_depth)
-            if found is not None:
+            if found is not None and found[2] != _ADVISORY_ROUTE:
                 return found
-        return None
+            warned = warned or found
+        return warned
 
     def _stdin_file_finding(
         self,
@@ -2505,11 +2504,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         *,
         stdin_depth: int,
     ) -> tuple[str, str, str] | None:
-        """The finding for one file fed to an interpreter's stdin: its text judged, else a deny."""
+        """The finding for one file fed to an interpreter's stdin: its text judged, else a warning."""
         path = redirect.path
-        unjudged = (_STDIN_NOT_JUDGED_PATTERN, path or "<expansion>", "bash")
-        if path is None or stdin_depth >= _STDIN_FILE_MAX_DEPTH:
-            return unjudged
+        if path is None:
+            return _unseen_stdin("<expansion>", "only the running shell knows which file it is")
+        if stdin_depth >= _STDIN_FILE_MAX_DEPTH:
+            return _unseen_stdin(path, "too many files are fed to one another")
         if path == _NULL_DEVICE:
             return None
         candidates = [path] if Path(path).is_absolute() else [str(Path(d) / path) for d in cwds]
@@ -2520,9 +2520,29 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return (protecting, path, "bash")
         content = self._read_stdin_file(candidates)
         if content is None:
-            return unjudged
-        found = self._judge_bash(content, patterns, cwd, stdin_depth + 1)
-        return None if found is None or found[2] == _ADVISORY_ROUTE else found
+            return _unseen_stdin(path, "it is missing, not a plain file, too large or unreadable")
+        text = marked_for_an_unknown_shell(content)
+        unfinished: tuple[str, str, str] | None = None
+        try:
+            return self._judge_bash(text, patterns, cwd, stdin_depth + 1)
+        except ResolutionFailedError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a word of a script fed to an interpreter could not be placed: warned on",
+                level=logging.INFO,
+            )
+            unfinished = _unseen_stdin(path, _redacted_line(str(exc)))
+        except TimeoutError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a script fed to an interpreter took too long to judge: warned on",
+                level=logging.INFO,
+            )
+            unfinished = _unseen_stdin(path, "it took too long to judge")
+        named = self._spelled_out_mention(text)
+        return unfinished if named is None else (*named, "bash")
 
     @staticmethod
     def _read_stdin_file(candidates: list[str]) -> str | None:
@@ -2539,7 +2559,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     logger,
                     exc,
                     reason="a stdin file candidate could not be read, so the next candidate is "
-                    "tried and none read leaves the stdin unjudged (denied)",
+                    "tried and none read leaves the stdin unjudged (warned on)",
                     level=logging.INFO,
                 )
                 continue
@@ -2574,25 +2594,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         said, so a command with no search in it still gets the advisory.
         """
         started = time.monotonic()
-        try:
-            reads = recursive_search.search_reads(command, cwd)
-        except recursive_search.BudgetStoppedSearchError as budget_stop:
-            # GitHub #958 review: the stopped scan leaves a relative root unplaced, not an
-            # absolute one. A read that still reaches a protected file denies; else warn.
-            budget_hit = self._budget_stopped_reach(budget_stop.reads, patterns)
-            if budget_hit is not None:
-                return budget_hit
-            raise
+        unplaced: list[tuple[str, str]] = []
+        reads = recursive_search.search_reads(command, cwd, unplaced_reads=unplaced)
         searched = time.monotonic() - started
         if not reads:
             if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
                 # "No reads" found only after the deadline is not trusted: the
                 # deadline route (RR-10a), never an unplaceable root. Reads that
                 # WERE found are still judged below, so a late one can deny (F2).
-                raise TimeoutError(_TOO_SLOW_TOKEN)
-            return (
-                (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE) if glob_unjudged else None
-            )
+                raise TimeoutError(_TOO_SLOW_DETAIL)
+            if glob_unjudged:
+                return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
+            return _unplaced_read_advisory(unplaced)
         index = self._index(patterns)
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
@@ -2606,7 +2619,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # a clean verdict reached only after it passed is not trusted.
             elapsed = searched + time.monotonic() - judging
             if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
-                raise TimeoutError(_TOO_SLOW_TOKEN)
+                raise TimeoutError(_TOO_SLOW_DETAIL)
             if stopped:
                 # The guard warns, never fails closed, on what it could not judge (#952).
                 return (
@@ -2614,30 +2627,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     _STOPPED_WALK_REASON.format(why=stopped[0]),
                     _ADVISORY_ROUTE,
                 )
-            return None
-        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
-        return (reached.pattern, reached.root, route)
-
-    def _budget_stopped_reach(
-        self, reads: list[recursive_search.Read], patterns: tuple[str, ...]
-    ) -> tuple[str, str, str] | None:
-        """The protected file one of ``reads`` reaches although a link scan stopped, or None.
-
-        None also when there is nothing to judge them against: the caller then
-        gives the budget stop's advisory, which already says what went unjudged.
-        """
-        index = self._index(patterns) if reads else None
-        if index is None:
-            return None
-        # A link walk that stops here is part of the same advisory, not a deny (#952).
-        walk_stops: list[str] = []
-        reached = recursive_search.protected_reach(
-            reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
-        )
-        if reached is None:
-            return None
-        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
-        return (reached.pattern, reached.root, route)
+            return _unplaced_read_advisory(unplaced)
+        return _reach_finding(reached)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""
@@ -2750,13 +2741,62 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
             else "content"
         )
-        if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
-            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
-            # directory. A whole file only: an Edit's fragment may land in a nested body.
-            content = place_own_directory(content, path)
-        if is_ci_yaml:
-            content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
-        return self._authored_text_mention(path, content, context, patterns, cwd, index_unavailable)
+        whole = bool(tool_input.get(_FIELD_CONTENT))
+
+        def judge(text: str, *, is_whole: bool) -> tuple[str, str] | None:
+            if context == "bash" and not is_ci_yaml and is_whole:
+                # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
+                # directory. A whole file only: an Edit's fragment may land in a nested body.
+                text = place_own_directory(text, path)
+            if context == "bash" and not path.endswith(_BASH_EXTENSION):
+                text = marked_for_an_unknown_shell(text)
+            if context == "bash" and not is_whole:
+                text = marked_as_a_part(text)
+            if is_shell_extension or is_shebang_shell:
+                # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
+                text = text_blanked(text)
+            if is_ci_yaml:
+                text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
+            return self._authored_text_mention(
+                path, text, context, patterns, cwd, index_unavailable
+            )
+
+        found = judge(content, is_whole=whole)
+        if whole or context != "bash":
+            return found
+        around = self._file_around_edit(path, tool_input)
+        if around is None:
+            return found
+        before, edited = around
+        if found is None:
+            # A value let pass as printed text is judged again once it is not only printed.
+            values = values_put_to_use(before, edited)
+            return judge(values + content, is_whole=False) if values else None
+        # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
+        # value only printed elsewhere), so the file as it will be may clear what it alone did not.
+        try:
+            return found if judge(edited, is_whole=True) is not None else None
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the file as it will be after the edit could not be judged, so the "
+                "finding in the edited text stands (denied)",
+                level=logging.INFO,
+            )
+            return found
+
+    def _file_around_edit(self, path: str, tool_input: dict[str, Any]) -> tuple[str, str] | None:
+        """The text of the file at ``path`` before and after the Edit, or None if not known."""
+        old, new = tool_input.get(_FIELD_OLD_STRING), tool_input.get(_FIELD_NEW_STRING)
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            return None
+        text = self._read_stdin_file([path])
+        if text is None or old not in text:
+            return None
+        if text.count(old) > 1 and not tool_input.get(_FIELD_REPLACE_ALL):
+            return None
+        return text, text.replace(old, new)
 
     def _repl_script_mention(
         self,
@@ -2848,7 +2888,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return whole_file_mention
         if context != "content":
             return None
-        for literal in _shell_exec_call_literals(path, content):
+        for argument in _shell_exec_call_literals(path, content):
+            literal = marked_for_an_unknown_shell(argument)
             mention = sfm.find_protected_mention_detail(
                 literal, patterns, deadline=deadline, cwd=cwd, context="bash"
             ) or self._indexed_glob_mention(literal, patterns, deadline, cwd)
@@ -2897,6 +2938,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.ALLOW)
         pattern, token, route = matched
         if route == _ADVISORY_ROUTE:
+            logger.info("secret_file_guard: not judged: %s", token)
             return GatingResult(
                 decision=Decision.ALLOW,
                 context=[f"{_ADVISORY_HEADLINE} Not judged: {token}."],
@@ -2907,7 +2949,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except Exception:
             logger.exception("secret_file_guard: could not build the explanation of a real match")
             rule = _rules_by_route()["read" if route in _READ_RULE_ROUTES else route]
-            explained = _UNPLACED_CAUSES.get(pattern) or _class_line(pattern, self._patterns())
+            explained = _class_line(pattern, self._patterns())
             return GatingResult(
                 decision=Decision.DENY,
                 reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\n{explained}",
@@ -2924,13 +2966,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         message = self._disclosed(hook_input, rule)
         if route == _REPL_ROUTE:
             message += f"\n\n{_REPL_CAUSE}"
-        if token in _CAUSE_BY_TOKEN:
-            return GatingResult(
-                decision=Decision.DENY,
-                reason=f"{message}\n\n{_CAUSE_BY_TOKEN[token]}",
-                rule=rule.rule_id,
-            )
-        cause = _UNPLACED_CAUSES.get(pattern) or self._link_cause(hook_input, token)
+        cause = self._link_cause(hook_input, token)
         if cause is not None:
             # N759: a link, or a word not resolvable through one, denied it, not
             # a protected name, so no class is claimed for the word.
@@ -2961,9 +2997,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 or ""
             )
             line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
-            message += "\n" + line.format(
-                where=_token_position(haystack, token), token=_quoted(token)
+            path = str(tool_input.get(_FIELD_FILE_PATH) or "")
+            where = _token_position(
+                haystack, token, any_shell=bool(path) and not path.endswith(_BASH_EXTENSION)
             )
+            message += "\n" + line.format(where=where, token=_quoted(token))
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 
@@ -2986,8 +3024,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """Why a deny that no protected NAME caused was given: a link out of the project.
 
         Past the directory cap a relative word is resolved through the links it
-        may pass, so a deny there is a real match and names its class; one that
-        cannot be resolved carries :data:`_UNRESOLVED_LINK_PATTERN` (GitHub #394).
+        may pass, so a deny there is a real match and names its class.
 
         Review F4, message only: the decision was already taken. A token that
         spells a protected path needs no other cause. The link is found by the

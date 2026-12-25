@@ -55,12 +55,10 @@ def _roots(command: str, cwd: Path) -> set[str]:
         ("grep -R foo $(pwd)/x", "$(pwd)/x"),
         (f"grep -R foo $({_CD} a/dl && pwd -P)/..", f"$({_CD}"),
         ("grep -R foo `pwd -P | cat`/..", "`pwd"),
-        (f'{_CD} x; grep -R foo "$PWD"', "$PWD"),
         ("grep -R foo a/dl/.[[:punct:]]", "a/dl/.[[:punct:]]"),
         ("grep -R foo a/dl/.[[=.=]]", "a/dl/.[[=.=]]"),
         ("find a -name dl -exec grep -R foo {}/.. \\;", "{}/.."),
         ("find a -execdir grep -R foo dl/.. \\;", "dl/.."),
-        ("git -C a/dl/.. grep foo", "a/dl/.."),
         ("git grep foo -- $D", "$D"),
         ("bash -c '$0' 'grep -R foo x'", "bash -c"),
         ('alias g="$G"; g x', "g"),
@@ -110,6 +108,14 @@ def test_a_read_inside_another_command_is_found(tree: Path, command: str) -> Non
 )
 def test_a_shell_fed_by_a_file_or_another_command_reads_nothing(tree: Path, command: str) -> None:
     assert rs.search_reads(command, str(tree / "c")) == []
+
+
+def test_pwd_after_a_followed_move_is_where_it_lands(tree: Path) -> None:
+    assert str(tree / "x") in _roots(f'{_CD} x; grep -R foo "$PWD"', tree)
+
+
+def test_a_git_move_through_a_link_lands_beside_its_target(tree: Path) -> None:
+    assert str(tree / "x") in _roots("git -C a/dl/.. grep foo", tree)
 
 
 def test_a_find_action_reads_from_its_root(tree: Path) -> None:

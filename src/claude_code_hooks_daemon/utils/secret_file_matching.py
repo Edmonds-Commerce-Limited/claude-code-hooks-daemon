@@ -52,18 +52,22 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_transparent_reserved_words,
 )
+from claude_code_hooks_daemon.utils.compared_text import unrunnable_text_spans
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     check_evaluation_deadline,
     deadline_within,
     evaluation_deadline,
 )
+from claude_code_hooks_daemon.utils.expanded_variable_values import expanded_glob_words
 from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
     grammar_for,
     parse_arguments,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
@@ -71,13 +75,16 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
+from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
+from claude_code_hooks_daemon.utils.python_text_globs import literal_glob_offsets
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     UnscannedWordError,
     fails_closed,
     refuse_process_view,
@@ -99,6 +106,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
     default_glob_semantics,
     dot_names_hidden,
 )
+from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -143,6 +151,24 @@ def process_view_mode(mode: ProcessViewMode) -> Iterator[None]:
         yield
     finally:
         _PROCESS_VIEW_MODE.reset(token)
+
+
+_CLOSED_FOLDERS_AS_WRITTEN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "secret_file_matching_closed_folders_as_written", default=False
+)
+
+
+@contextlib.contextmanager
+def closed_folders_as_written() -> Iterator[None]:
+    """Judge a word in a folder this process may not look into by its spelling, for the block.
+
+    Where a link in there leads stays unknown, so the caller must say so if nothing is found.
+    """
+    token = _CLOSED_FOLDERS_AS_WRITTEN.set(True)
+    try:
+        yield
+    finally:
+        _CLOSED_FOLDERS_AS_WRITTEN.reset(token)
 
 
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
@@ -1685,6 +1711,10 @@ def _globs_can_intersect_read(a: str, b: str) -> bool:
     return prev[len_b]
 
 
+#: A backslash and its character (``\\n``): text of a program, never a letter of a file name.
+_ESCAPED_LETTER: Final = re.compile(r"\\.")
+
+
 def _glob_intersection_mention(
     expansions: list[str], stem_pairs: list[tuple[str, str]]
 ) -> str | None:
@@ -1759,6 +1789,20 @@ def _glob_intersection_mention(
     return None
 
 
+def _names_text_around_its_star(token_basename: str) -> bool:
+    """Whether a token with a ``*`` inside has a piece of more than one character beside it.
+
+    ``.*\\n`` meets ``.name*`` on its dot alone: the pattern's open end takes the rest,
+    whatever it says (GitHub #842). A bare ``.*`` is below the same floor, and ``.*rest`` is
+    not, since it names the end of a file. A protected file that ``.*\\n`` does reach is found
+    by the index of files, not by comparing spellings.
+    """
+    if "*" not in token_basename or "?" in token_basename or "[" in token_basename:
+        return True
+    pieces = _ESCAPED_LETTER.sub("", token_basename).split("*")
+    return any(len(piece) >= _MIN_GLOB_OVERLAP_CHARS for piece in pieces)
+
+
 def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
     """False when a DP call for this pair is a DEGENERATE always-true case
     rather than a genuine constraint (M2a follow-up, own live finding: not
@@ -1814,7 +1858,7 @@ def _dp_intersection_is_meaningful(token_basename: str, pattern: str) -> bool:
     token_leading = _has_leading_wildcard(token_basename)
     token_trailing = _has_trailing_wildcard(token_basename)
     if not (token_leading or token_trailing):
-        return True  # a fully literal token is never degenerate.
+        return _names_text_around_its_star(token_basename)
     if token_leading and token_trailing:
         return False  # both-edges token vs any edge-open pattern: always intersects.
     return token_leading == pattern_leading
@@ -1976,7 +2020,8 @@ def find_protected_mention_detail(
 #: how the text is used. An ALLOWLIST: a missing head costs a false positive, a
 #: wrong one costs the guard. Deliberately absent, because each globs or runs
 #: text of its own: ``find``, ``ls``, ``python``, ``bash``/``sh -c``, ``xargs``.
-_ECHO_HEADS: Final[frozenset[str]] = frozenset({"echo", "printf"})
+_PRINTF_HEAD: Final[str] = "printf"
+_ECHO_HEADS: Final[frozenset[str]] = frozenset({"echo", _PRINTF_HEAD})
 _GREP_HEADS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep"})
 _RG_HEAD: Final[str] = "rg"
 _AWK_HEADS: Final[frozenset[str]] = frozenset({"awk", "gawk", "mawk"})
@@ -1995,7 +2040,11 @@ _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
 )
 #: An awk program containing one of these can hand its text to a shell or read
 #: a file it names, so it is not merely a pattern.
-_AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline", "|")
+_AWK_RUNNING_MARKERS: Final[tuple[str, ...]] = ("system", "getline")
+#: An awk program given by file, or one that includes or loads a file, is not shown.
+_AWK_HIDDEN_PROGRAM: Final = re.compile(
+    r"@[ \t]*[A-Za-z_]|(?:^|\s)(?:-[fiElD]|--(?:file|include|exec|load|debug))"
+)
 #: Heads whose pattern operand is a regular expression, never a path.
 _REGEX_PATTERN_HEADS: Final[frozenset[str]] = _GREP_HEADS | frozenset({_RG_HEAD})
 _GIT_HEAD: Final[str] = "git"
@@ -2020,6 +2069,18 @@ _SEGMENT_SEPARATORS: Final[tuple[str, ...]] = ("&&", "||", ";", "|", "&", "\n")
 #: Unquoted, any of these makes bash compute the word: a glob, a variable or
 #: substitution, a brace list, a tilde.
 _WORD_EXPANDING_CHARACTERS: Final[frozenset[str]] = frozenset("*?[$`{~")
+
+
+def _awk_runs_or_reads(text: str) -> bool:
+    """Whether an ``awk`` program in ``text`` may run a command or read a file it names.
+
+    A ``|`` pipes only what a ``print`` before it gives, or into ``getline``; one before the
+    first ``print`` separates the alternatives of a regular expression (GitHub #842).
+    """
+    prints = text.find("print")
+    return any(marker in text for marker in _AWK_RUNNING_MARKERS) or (
+        prints >= 0 and text.find("|", prints) >= 0
+    )
 
 
 def _is_literal_quoted_word(word: str) -> bool:
@@ -2060,7 +2121,7 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     if head == _RG_HEAD:
         return not (previous.startswith("-") and previous.endswith("g"))
     if head in _AWK_HEADS:
-        return not any(marker in word for marker in _AWK_RUNNING_MARKERS)
+        return not _awk_runs_or_reads(word)
     return head in _GREP_HEADS
 
 
@@ -2069,7 +2130,8 @@ def _without_text_operands(command: str) -> str:
     by a placeholder: a ``grep``/``rg``/``awk`` pattern, ``echo``/``printf``
     arguments, a ``gh`` body or title, a ``-m`` message and the body of a
     quoted-delimiter heredoc fed to a data sink. Bash hands each of those on
-    literally, so a glob character in one is not a glob.
+    literally, so a glob character in one is not a glob. So is quoted text that no
+    shell could run (:func:`unrunnable_text_spans`), whatever it is given to.
 
     What is left is what bash or a program can still expand. Unquoted words,
     tool glob options, and any quoted text given to a program that globs or
@@ -2087,7 +2149,9 @@ def _without_text_operands(command: str) -> str:
     if "'" not in command and '"' not in command and "<<" not in command:
         return command
     text = strip_inert_spans(command)
-    operands = _text_operand_spans(text, 0, 0)
+    operands = _text_operand_spans(text, 0, 0).union(
+        unrunnable_text_spans(text, _quoted_spans(text))
+    )
     pieces: list[str] = []
     copied_to = 0
     for operand_start, operand_end in sorted(operands):
@@ -2100,15 +2164,51 @@ def _without_text_operands(command: str) -> str:
     return "".join(pieces)
 
 
-def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, int]]:
+def _awk_hands_text_on(command: str) -> bool:
+    """Whether an ``awk`` command may run or write its text, or has a program that is not shown.
+
+    Read over every word: the text may be in one (``-v s=TEXT``), what writes it in another.
+    A ``>`` anywhere after the first ``print`` may name a file; one before it only compares.
+    """
+    command = command.translate(_QUOTE_REMOVAL)
+    prints = command.find("print")
+    return (
+        (prints >= 0 and command.find(">", prints) >= 0)
+        or _awk_runs_or_reads(command)
+        or _AWK_HIDDEN_PROGRAM.search(command) is not None
+    )
+
+
+def _text_operand_spans(
+    text: str,
+    offset: int,
+    depth: int,
+    *,
+    never_reread: bool = False,
+    handed_on: bool = False,
+) -> set[tuple[int, int]]:
     """Absolute ``(start, end)`` of every text operand in ``text``, which begins
     at ``offset`` in the whole command.
+
+    With ``never_reread`` only an operand whose text cannot come back as a word
+    counts. ``echo`` and ``awk`` print theirs, so they count only at the top level,
+    in no group and with no compound command piped on; ``printf`` never does
+    (``-v`` assigns); and an operand of an outer command never reaches into a
+    substitution, whose own commands are read on their own.
+
+    ``echo`` and ``printf`` operands never count where the text comes back as a word: what
+    their group, loop or function prints is handed on (:class:`PrintedOutput`, GitHub #1129),
+    or the whole program's output is (``handed_on``). Nor does any operand where ``$_`` may
+    hold it.
 
     Covers the top level, each substitution (only :data:`_SEARCH_HEADS` operands
     there) and, up to :data:`_MAX_SHELL_PROGRAM_DEPTH` levels deep, the program
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
+    if names_earlier_text(mask_quoted(text, keep_double=True)):
+        return set()
+    placed = True
     try:
         inner_regions = substitution_inner_spans(text)
     except UnplaceableSubstitutionError as exc:
@@ -2120,8 +2220,11 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
             level=logging.DEBUG,
         )
         inner_regions = []
+        placed = False
     operands: dict[tuple[int, int], str] = {}
-    programs: list[tuple[int, int]] = []
+    programs: list[tuple[int, int, bool]] = []
+    rereads = OperandRereads(text, inner_regions)
+    output: PrintedOutput | None = None
     for region_start, region_end in [(0, len(text)), *inner_regions]:
         region = text[region_start:region_end]
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
@@ -2132,17 +2235,42 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
             # written to a script (`echo 'cat d/*' | bash`) they may still be run.
-            if head in _ECHO_HEADS and (
+            prints = never_reread and (head in _ECHO_HEADS or head in _AWK_HEADS)
+            spans = [
+                span
+                for span in spans
+                if not (never_reread and head == _PRINTF_HEAD)
+                and rereads.never_reread(
+                    span[0] - offset, (region_start, region_end), prints=prints
+                )
+            ]
+            if never_reread and head in _AWK_HEADS and _awk_hands_text_on(segment):
+                spans = []
+            if (head in _ECHO_HEADS or (never_reread and head in _AWK_HEADS)) and (
                 _redirects_to_a_file(region)
                 or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
-            operands.update(dict.fromkeys(spans, head))
             program = _shell_dash_c_program_span(segment, head)
-            if program is not None:
-                programs.append(
-                    (region_start + start + program[0], region_start + start + program[1])
+            if (spans and head in _ECHO_HEADS) or program is not None:
+                output = output or PrintedOutput(
+                    text, inner_regions if placed else None, _SENT_TEXT_FILTERS
                 )
+                # A segment begins before the `{` or `(` that opens its group.
+                at = region_start + start + program[0] if program else spans[0][0] - offset
+                goes_on = (
+                    handed_on
+                    or region_start > 0
+                    or output.is_reused(at)
+                    or _redirects_to_a_file(region)
+                    or not _only_sent_text_filters_follow(region, segments, position)
+                )
+                if goes_on and head in _ECHO_HEADS:
+                    spans = []
+                if program is not None:
+                    first, last = (region_start + start + edge for edge in program)
+                    programs.append((first, last, goes_on))
+            operands.update(dict.fromkeys(spans, head))
     found: set[tuple[int, int]] = set()
     for (operand_start, operand_end), head in operands.items():
         # By start offset: an outer-pass word can run on past the closing delimiter.
@@ -2153,9 +2281,13 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
             continue
         found.add((operand_start, operand_end))
     if depth < _MAX_SHELL_PROGRAM_DEPTH:
-        for program_start, program_end in programs:
+        for program_start, program_end, program_handed_on in programs:
             found |= _text_operand_spans(
-                text[program_start:program_end], offset + program_start, depth + 1
+                text[program_start:program_end],
+                offset + program_start,
+                depth + 1,
+                never_reread=never_reread,
+                handed_on=program_handed_on,
             )
     return found
 
@@ -2228,7 +2360,7 @@ def _only_text_consumers_follow(
         head = segment_command_word(stage)
         if head not in _PIPE_TEXT_CONSUMERS:
             return False
-        if head in _AWK_HEADS and any(marker in stage for marker in _AWK_RUNNING_MARKERS):
+        if head in _AWK_HEADS and _awk_runs_or_reads(stage):
             return False
     return True
 
@@ -2327,6 +2459,12 @@ _REDIRECTION_CHARS: Final[str] = "<>"
 _SENT_TEXT_FILTERS: Final[frozenset[str]] = _GREP_HEADS | frozenset(
     {"head", "tail", "cut", "tr", "wc"}
 )
+#: ``sort`` or ``uniq`` with only unquoted short options that write no file and run no
+#: program (never ``-o``, ``-T`` or a long option) and with no file operand.
+_PLAIN_SORT_STAGE: Final[re.Pattern[str]] = re.compile(
+    r"sort(?:[ ]+-(?:[bdfghiMnRrsuVz]+|[bdfghiMnRrsuVz]*k[ ]?[0-9][0-9.,bdfghiMnRrV]*|t[,:;.]))*"
+    r"|uniq(?:[ ]+-[cdiuz]+)*"
+)
 _SENT_TEXT_PLACEHOLDER: Final[str] = "SENT_TEXT"
 
 
@@ -2395,13 +2533,18 @@ def _redirects_to_a_file(text: str) -> bool:
 def _only_sent_text_filters_follow(
     region: str, segments: Sequence[tuple[int, int]], position: int
 ) -> bool:
-    """Whether every pipe stage after ``segments[position]`` is a :data:`_SENT_TEXT_FILTERS` head."""
+    """Whether every pipe stage after ``segments[position]`` only passes text on.
+
+    Such a stage is a :data:`_SENT_TEXT_FILTERS` head or a :data:`_PLAIN_SORT_STAGE`.
+    """
     for later in range(position + 1, len(segments)):
         separator = region[segments[later - 1][1] : segments[later][0]]
         if "|" not in separator or "||" in separator:
             return True
-        if segment_command_word(region[segments[later][0] : segments[later][1]]) not in (
-            _SENT_TEXT_FILTERS
+        stage = region[segments[later][0] : segments[later][1]]
+        if (
+            segment_command_word(stage) not in _SENT_TEXT_FILTERS
+            and _PLAIN_SORT_STAGE.fullmatch(stage.strip()) is None
         ):
             return False
     return True
@@ -2467,12 +2610,19 @@ class _GlobExpansionGate:
     other command is re-tokenised once with its text operands blanked
     (:func:`_without_text_operands`); a token is then expandable only if it
     still occurs there, so text that also appears unquoted elsewhere stays
-    judged.
+    judged. ``expanded_words`` are the words a variable hands to an unquoted
+    use: they are expanded there, however they are spelled in the command.
     """
 
-    def __init__(self, command: str, tokenise: Callable[[str], Iterable[str]]) -> None:
+    def __init__(
+        self,
+        command: str,
+        tokenise: Callable[[str], Iterable[str]],
+        expanded_words: frozenset[str] = frozenset(),
+    ) -> None:
         self._command = command
         self._tokenise = tokenise
+        self._expanded_words = expanded_words
         self._expandable: set[str] | None = None
         self._resolved = False
         self._unsent: set[str] | None = None
@@ -2489,6 +2639,8 @@ class _GlobExpansionGate:
         Such text is not opened, expanded or run, so a glob's own spelling there
         names no file. A token also present outside that text stays judged.
         """
+        if token in self._expanded_words:
+            return False
         if not self._sent_resolved:
             view = _without_sent_text(self._command)
             if view != self._command:
@@ -2498,6 +2650,8 @@ class _GlobExpansionGate:
 
     def expands(self, token: str) -> bool:
         """False only when ``token`` occurs solely inside text operands."""
+        if token in self._expanded_words:
+            return True
         if not self._resolved:
             view = _without_text_operands(self._command)
             if view != self._command:
@@ -2512,6 +2666,8 @@ class _GlobExpansionGate:
         character inside quotes in part of a word (``--format='%G?'``), an escaped
         one, and the ``?`` of a special parameter (``$?``): GitHub #938.
         """
+        if token in self._expanded_words:
+            return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
                 self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
@@ -2565,6 +2721,12 @@ def unexpanded_globs_masked(command: str) -> str:
     a program that hands text to a second shell to read again (``watch``,
     ``eval``, ``ssh``, ``sh -c``, ``| sh``: :data:`_SECOND_SHELL`), that shell
     expands it, so only the special parameters are masked (guard-branch review).
+
+    A ``case`` item and the words inside ``[[ ]]`` are matched against a string by
+    whichever shell reads them (GitHub #842), so they are masked in either case.
+    A quoted value the command only prints or compares (:func:`printed_value_spans`)
+    is text while no second shell is named, and so is what only Python reads in a
+    Python program (:func:`literal_glob_offsets`).
     """
     out = list(command)
     if not _names_a_second_shell(command):
@@ -2582,10 +2744,20 @@ def unexpanded_globs_masked(command: str) -> str:
                 and _is_escaped(command, position)
             ):
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for start, end in printed_value_spans(command):
+            for position in range(start, end):
+                if command[position] in _GLOB_CHARACTERS:
+                    out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for position in literal_glob_offsets(command):
+            out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):
             out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    for start, end in string_pattern_spans(command):
+        for position in range(start, end):
+            if command[position] in _GLOB_CHARACTERS:
+                out[position] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
 
 
@@ -3907,6 +4079,23 @@ def iter_protected_mentions(
         source_code=context == "content",
         normalised_words=normalised_words,
     )
+    # GitHub #842: a glob quoted into a variable is expanded where the variable is unquoted.
+    expanded_values = ""
+    if context == "bash":
+        nested = _names_a_second_shell(command)
+        expanded_values = " ".join(expanded_glob_words(command, second_shell=nested))
+    expanded_words: frozenset[str] = frozenset()
+    if expanded_values:
+        expanded_words = frozenset(
+            _mention_token_stream(
+                expanded_values,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=False,
+                normalised_words=None,
+            )
+        )
+        tokens = itertools.chain(tokens, sorted(expanded_words))
     glob_gate = _GlobExpansionGate(
         command,
         lambda view: _mention_token_stream(
@@ -3916,6 +4105,7 @@ def iter_protected_mentions(
             source_code=False,
             normalised_words=None,
         ),
+        expanded_words,
     )
     # Own live finding (team-lead's 1 MB timing follow-up to review 3): real
     # content is full of REPEATED short tokens (log lines, minified code,
@@ -4055,7 +4245,10 @@ def iter_protected_mentions(
         # Ledger 00474 N720 item 4: judged BEFORE the token streams, whose brace
         # stream can stop at a size limit first; a `b?n` word in the ordinary
         # stream is judged before that limit, and an extglob word is too.
-        for word in _extglob_words(command):
+        extglob_words = _extglob_words(command)
+        if extglob_words:
+            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
+        for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
             try:
@@ -4080,7 +4273,7 @@ def iter_protected_mentions(
                 source_code=context == "content",
                 normalised_words=None,
             )
-        )
+        ).union(expanded_words)
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -4121,11 +4314,11 @@ def _graver_unresolved(
 ) -> LinkUnresolvedError:
     """The unresolved word to raise once the scan ends: the first, unless only a warning.
 
-    GitHub #958: an :class:`UnscannedOnBudgetError` is allowed with an advisory,
+    GitHub #958: an :class:`UnscannedWithCauseError` is allowed with an advisory,
     so a later word the guard denies takes its place rather than being lost.
     """
     if held is None or (
-        isinstance(held, UnscannedOnBudgetError) and not isinstance(new, UnscannedOnBudgetError)
+        isinstance(held, UnscannedWithCauseError) and not isinstance(new, UnscannedWithCauseError)
     ):
         return new
     return held
@@ -4137,6 +4330,31 @@ _WORD_BREAKS: Final[frozenset[str]] = frozenset(" \t\n;&|<>()")
 _EXTGLOB_OPERATORS: Final[frozenset[str]] = frozenset("?*+@!")
 #: Backslash escapes bash removes inside double quotes.
 _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
+
+
+def _without_quoted_extglob_text(command: str) -> str:
+    """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
+
+    ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
+    extended globs, but a quoted operand reaches awk, grep or echo as written.
+    Nothing is blanked where something may pick the text up again: a second shell,
+    a here-string (``awk`` and ``grep`` print it), or ``$_``. A heredoc body is left
+    as it is, so a script written by one stays judged, and it is hidden while
+    operands are looked for: an apostrophe in it opens no quote.
+    """
+    if "<<<" in command or names_earlier_text(command) or _names_a_second_shell(command):
+        return command
+    scan = scan_heredocs(command)
+    if scan.stopped_at is not None:
+        return command
+    shown = list(command)
+    for heredoc in scan.heredocs:
+        start, end = heredoc.body_start, heredoc.closer_end
+        shown[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    out = list(command)
+    for start, end in _text_operand_spans("".join(shown), 0, 0, never_reread=True):
+        out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    return "".join(out)
 
 
 def _extglob_words(command: str) -> list[str]:
@@ -5096,6 +5314,19 @@ def find_protected_mention_strict(
     :class:`TimeoutError` is raised, never an answer from a check that did not
     finish.
     """
+    found = find_protected_mention_strict_detail(command, patterns, cwd, index, deadline=deadline)
+    return None if found is None else found[0]
+
+
+def find_protected_mention_strict_detail(
+    command: str,
+    patterns: tuple[str, ...],
+    cwd: str | None = None,
+    index: "ProtectedFileIndex | None" = None,
+    *,
+    deadline: float | None = None,
+) -> tuple[str, str] | None:
+    """:func:`find_protected_mention_strict`, with the word of ``command`` that matched."""
     if not command or not patterns:
         return None
     if deadline is None:
@@ -5109,7 +5340,7 @@ def _find_protected_mention_strict(
     patterns: tuple[str, ...],
     cwd: str | None,
     index: "ProtectedFileIndex | None",
-) -> str | None:
+) -> tuple[str, str] | None:
     """:func:`find_protected_mention_strict` within whatever deadline is bound."""
     check_evaluation_deadline()
     project_root = resolve_project_root()
@@ -5121,7 +5352,7 @@ def _find_protected_mention_strict(
         for form in _normalised_token_forms(token):
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
-                return matched
+                return matched, token
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():
         return _strict_link_mention(command, tokens, patterns, project_root, cwd, index)
@@ -5134,7 +5365,7 @@ def _strict_link_mention(
     project_root: str | None,
     cwd: str | None,
     index: "ProtectedFileIndex | None",
-) -> str | None:
+) -> tuple[str, str] | None:
     """:func:`find_protected_mention_strict` past the spellings: what each word reaches."""
     unquoted = mask_quoted(command, keep_double=False)
     expandable = unexpanded_globs_masked(command)
@@ -5152,7 +5383,7 @@ def _strict_link_mention(
             if index is not None and has_glob_character and _is_glob_shaped(form):
                 match = index.glob_matches(form, bases, default_expansion=default_globs())
                 if match is not None:
-                    return match
+                    return match, token
         matched = _link_mention(token, bases, patterns, project_root)
         if matched is None and globbed:
             # Ledger 00474 N710: a glob in any part reaches what each match reaches.
@@ -5160,7 +5391,7 @@ def _strict_link_mention(
                 token, bases, patterns, project_root, default_semantics=default_globs()
             )
         if matched is not None:
-            return matched
+            return matched, token
     return None
 
 
@@ -6433,19 +6664,26 @@ def _shell_glob_regex(pattern: str) -> str:
 
     A backslash may be an escape or, in a word already dequoted, a literal
     character: it becomes an optional literal backslash and the next character
-    keeps its glob meaning, which covers both readings. A bracket beside a
-    backslash, or holding a POSIX class, equivalence class or collating symbol,
-    makes the whole component anything; any other bracket is read exactly by
-    :func:`_bracket_regex`, and one that does not close is a literal ``[``.
+    keeps its glob meaning, which covers both readings. The two readings of a
+    bracket with a backslash in it or right before it can close in different
+    places, so from there to the last ``]`` anything matches; what follows holds
+    no bracket and is read as usual (GitHub #842). A bracket holding a POSIX
+    class, equivalence class or collating symbol makes the whole component
+    anything; any other bracket is read exactly by :func:`_bracket_regex`, and
+    one that does not close is a literal ``[``.
     """
-    if "\\" in pattern and "[" in pattern:
-        return _ANY_NAME_REGEX
     parts: list[str] = []
+    last_close = pattern.rfind("]")
     index = 0
     while index < len(pattern):
         char = pattern[index]
-        if char == "[":
+        if char == "[" and index < last_close:
             bracket = _bracket_regex(pattern, index)
+            end = len(pattern) if bracket is None else bracket[1]
+            if "\\" in pattern[max(index - 1, 0) : end]:
+                parts.append(_ANY_NAME_REGEX)
+                index = last_close + 1
+                continue
             if bracket is not None:
                 regex, index = bracket
                 if regex == _ANY_NAME_REGEX:
@@ -6567,7 +6805,7 @@ def expand_word_glob(
             reason="a globbed word whose expansion cannot finish is judged as reaching a link (fail closed)",
             level=logging.DEBUG,
         )
-        return stopped([], str(stop))
+        return stopped([], f"{stop} (`{pattern}`)")
     return finished([reached.path for reached in current if reached.via_link])
 
 
@@ -6626,11 +6864,13 @@ _SCAN_UNLISTED: Final[str] = "the project link scan met a directory it cannot li
 #: Why a walk marked itself unscanned without a scan stopping.
 _MOVES_PAST_CAP: Final[str] = "the directories a move could land in passed their cap"
 _CDPATH_UNEXPANDED: Final[str] = "a CDPATH entry is only known to the shell"
-#: The unscanned causes that are only time or size (GitHub #958): the guard warns on them.
-BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
+#: The unscanned causes that are only time or size (GitHub #958).
+_BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
     _SCAN_PAST_CAP,
     _MOVES_PAST_CAP,
 }
+#: Why a word past the directory cap cannot be placed when a directory refuses its listing.
+_DIRECTORY_UNLISTED: Final[str] = "the directory `{directory}` cannot be listed"
 
 
 def scan_project_links(root: str) -> Bounded[LinkScan]:
@@ -6743,7 +6983,7 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
     queue = [os.path.normpath(root)]
     visited = 0
     unclassified = False
-    unlisted = False
+    unlisted: str | None = None
     while queue and visited < LINK_SCAN_DIRECTORY_CAP:
         directory = queue.pop(0)
         visited += 1
@@ -6779,7 +7019,7 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
             has_link = True
             # What lies under it is unknown too: bash can move through a directory
             # it cannot list, so the scan did not reach everything (Plan 00623 review).
-            unlisted = True
+            unlisted = unlisted or directory
         if has_link:
             holding.append(directory)
     kept_links = tuple(directory_links[:LINK_SCAN_DIRECTORY_CAP])
@@ -6789,8 +7029,8 @@ def _walk_project_links(root: str) -> Bounded[LinkScan]:
     )
     if queue or len(directory_links) > LINK_SCAN_DIRECTORY_CAP:
         return stopped(found, _SCAN_PAST_CAP)
-    if unlisted:
-        return stopped(found, _SCAN_UNLISTED)
+    if unlisted is not None:
+        return stopped(found, f"{_SCAN_UNLISTED}: `{unlisted}`")
     if unclassified:
         return stopped(found, _SCAN_UNCLASSIFIED)
     return finished(found)
@@ -6863,9 +7103,9 @@ class CwdSet(tuple[str, ...]):
     link_dirs: tuple[str, ...]
     overflowed: bool
     unscanned: bool
-    #: When every cause of ``unscanned`` is only time or size, the first of them (GitHub
-    #: #958): the guard then warns instead of denying. None otherwise.
-    budget_stop: str | None
+    #: A cause of ``unscanned``, one that is not only time or size if there is any: the guard
+    #: warns, naming it (GitHub #958, #965).
+    scan_stop: str | None
     named: LinkNames | None
     #: Words every occurrence of which is a command's name or a ``cd`` operand
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
@@ -6901,10 +7141,8 @@ class CwdSet(tuple[str, ...]):
         instance.named = named
         # A computed move's link scan did not finish (review D2).
         instance.unscanned = unscanned
-        budget_only = bool(unscanned_causes) and all(
-            cause in BUDGET_SCAN_STOPS for cause in unscanned_causes
-        )
-        instance.budget_stop = unscanned_causes[0] if unscanned and budget_only else None
+        causes = sorted(unscanned_causes if unscanned else (), key=_BUDGET_SCAN_STOPS.__contains__)
+        instance.scan_stop = causes[0] if causes else None
         instance._by_name = {}
         for directory in scanned:
             instance._by_name.setdefault(Path(directory).name, []).append(directory)
@@ -7016,8 +7254,8 @@ class CwdSet(tuple[str, ...]):
         component that is ``..``, a link, or a glob matching a link counts; so does
         a deeper path whose real location differs from its spelling, a glob in a
         later part being expanded (:func:`expand_word_glob`). A directory
-        that cannot be listed counts for every word. Past the scan cap, a word
-        that :meth:`LinkNames.reaches` a link counts too.
+        that cannot be listed is passed over (:attr:`unlisted` names it). Past the
+        scan cap, a word that :meth:`LinkNames.reaches` a link counts too.
         """
         if not _may_be_relative_path(token):
             return False
@@ -7033,7 +7271,7 @@ class CwdSet(tuple[str, ...]):
         for directory in self._existing:
             listing = self._listing(directory)
             if listing is None:
-                return True
+                continue
             if globbed:
                 hits = [kind for name, kind in listing.items() if _component_spells(first, name)]
             else:
@@ -7052,6 +7290,11 @@ class CwdSet(tuple[str, ...]):
                         return True
         return False
 
+    @property
+    def unlisted(self) -> str | None:
+        """The first existing directory that cannot be listed: what a word meets there is unknown."""
+        return next((path for path in self._existing if self._listing(path) is None), None)
+
     def link_bases(self, token: str) -> tuple[str, ...] | None:
         """Every existing directory a relative ``token`` can be resolved from; None: cannot tell.
 
@@ -7060,10 +7303,11 @@ class CwdSet(tuple[str, ...]):
         spells, so the verdict is the one a smaller project gets rather than
         "could be a link". In a project judged by name only (GitHub #394), each
         directory an indexed link hangs from that the word reaches
-        (:meth:`LinkNames.bases`) is a base too. A ``..``, a directory that
-        cannot be listed, or a parameter expansion (a ``${X:-creds}`` default is
-        never substituted, so expanding its text literally would match nothing,
-        :func:`_resolvable_by_name`) is None, and the caller fails closed.
+        (:meth:`LinkNames.bases`) is a base too. A directory that cannot be
+        listed is none (:attr:`unlisted` names it). A ``..`` or a parameter
+        expansion (a ``${X:-creds}`` default is never substituted, so expanding its
+        text literally would match nothing, :func:`_resolvable_by_name`) is None,
+        and the caller fails closed.
         """
         if not _may_be_relative_path(token) or not _resolvable_by_name(token):
             return None
@@ -7076,7 +7320,7 @@ class CwdSet(tuple[str, ...]):
         for directory in self._existing:
             listing = self._listing(directory)
             if listing is None:
-                return None
+                continue
             if globbed:
                 held = any(_component_spells(first, name) for name in listing)
             else:
@@ -7516,7 +7760,7 @@ def _output_may_be_run(segments: list[str], separators: list[str], position: int
         head = segment_command_word(stage)
         if head not in _PIPE_TEXT_CONSUMERS:
             return True
-        if head in _AWK_HEADS and any(marker in stage for marker in _AWK_RUNNING_MARKERS):
+        if head in _AWK_HEADS and _awk_runs_or_reads(stage):
             return True
     return False
 
@@ -8622,7 +8866,8 @@ def _realpath_if_resolvable(token: str, word: str | None = None) -> str | None:
     that fails for any reason other than "no such path" is unresolvable when
     the shell could still open ``word`` itself (it fits PATH_MAX and NAME_MAX
     relative to the shell's own cwd), so it raises
-    :class:`ResolutionFailedError`. A word the kernel could not resolve either
+    :class:`ResolutionFailedError`, but for a closed folder inside
+    :func:`closed_folders_as_written`. A word the kernel could not resolve either
     (over-long prose, a NUL) is no path, and costs one call.
     """
     if not token or not _could_name_a_path(token):
@@ -8632,6 +8877,7 @@ def _realpath_if_resolvable(token: str, word: str | None = None) -> str | None:
     except OSError as exc:
         if (
             exc.errno in _NO_SUCH_PATH_ERRNOS
+            or (exc.errno == errno.EACCES and _CLOSED_FOLDERS_AS_WRITTEN.get())
             or not _kernel_could_resolve(word or token)
             # A base whose own name is past NAME_MAX cannot be one the shell is in.
             or not components_fit_name_max(token)
@@ -8768,10 +9014,11 @@ def _overflow_mention(
     directory holding its first component (:meth:`CwdSet.link_bases`) and is a
     finding only when it reaches a protected path, as in a smaller project; a
     glob is expanded from each of them (:func:`_overflow_glob_mention`). A
-    plain word that cannot be resolved that way (``..``, a directory that
-    cannot be listed, a link that does not resolve) raises
-    :class:`LinkUnresolvedError`, which the guard denies with its own reason
-    (GitHub #394): no protected pattern matched it, so none is claimed.
+    plain word that cannot be resolved that way (``..``, a link that does not
+    resolve) raises :class:`LinkUnresolvedError`, which the guard denies with its
+    own reason (GitHub #394): no protected pattern matched it, so none is claimed.
+    GitHub #965: when one of the directories cannot be listed, a word the others
+    clear raises :class:`UnscannedWithCauseError` naming that directory.
 
     Review D2: after a computed move whose link scan did not finish, a
     relative word that could name a path reaching a protected file
@@ -8793,11 +9040,34 @@ def _overflow_mention(
         and _unscanned_word_may_reach(token, cwds, patterns)
     ):
         detail = "a computed directory change's link scan stopped before it finished"
-        if cwds.budget_stop is not None:
-            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
-            raise UnscannedOnBudgetError(token, detail, cwds.budget_stop)
+        if cwds.scan_stop is not None:
+            # GitHub #958, #965: a stopped scan is the guard unable to judge, so it warns.
+            raise UnscannedWithCauseError(token, detail, cwds.scan_stop)
         raise UnscannedWordError(token, detail)
-    if not cwds.overflowed or not cwds.could_be_link(token):
+    if not cwds.overflowed:
+        return None
+    found = _listed_overflow_mention(token, cwds, patterns, project_root)
+    if (
+        found is None
+        and token not in cwds.not_read
+        and token not in cwds.moved_only
+        and _may_be_relative_path(token)
+        and (unlisted := cwds.unlisted) is not None
+        and _unscanned_word_may_reach(token, cwds, patterns)
+    ):
+        raise UnscannedWithCauseError(
+            token,
+            "a word may pass through a link in a directory that cannot be listed",
+            _DIRECTORY_UNLISTED.format(directory=unlisted),
+        )
+    return found
+
+
+def _listed_overflow_mention(
+    token: str, cwds: CwdSet, patterns: tuple[str, ...], project_root: str | None
+) -> str | None:
+    """:func:`_overflow_mention` over the directories past the cap that can be listed."""
+    if not cwds.could_be_link(token):
         return None
     if token in cwds.moved_only:
         # GitHub #464: the operand of a `cd` (such as the `..` of a walk-up loop) is a move,
@@ -8807,7 +9077,7 @@ def _overflow_mention(
     if bases is None:
         raise LinkUnresolvedError(
             token,
-            "a word that may pass through a link holds a `..` or meets an unlistable directory",
+            "a word that may pass through a link holds a `..` or an expansion",
         )
     if any(_component_is_pattern(part) for part in _glob_components(token)):
         return _overflow_glob_mention(token, bases, patterns, project_root)
@@ -9020,15 +9290,27 @@ def _link_mention(
     project_root: str | None,
     reals: tuple[str, ...] | None = None,
 ) -> str | None:
-    """The protected glob ``token`` reaches through a link from one of ``cwds``, else None."""
-    overflow = _overflow_mention(token, cwds, patterns, project_root)
-    if overflow is not None:
-        return overflow
-    for real in _link_targets(token, cwds) if reals is None else reals:
-        matched = first_matching_glob(real, patterns, project_root=project_root)
-        if matched is not None:
-            return matched
-    return None
+    """The protected glob ``token`` reaches through a link from one of ``cwds``, else None.
+
+    GitHub #965: a link known although the scan met something unknown in the tree is judged
+    before that doubt is raised. A scan that ran out of time or size warns at once (#958).
+    """
+
+    def through_known_links() -> str | None:
+        for real in _link_targets(token, cwds) if reals is None else reals:
+            matched = first_matching_glob(real, patterns, project_root=project_root)
+            if matched is not None:
+                return matched
+        return None
+
+    try:
+        overflow = _overflow_mention(token, cwds, patterns, project_root)
+    except UnscannedWithCauseError as doubt:
+        known = None if doubt.why in _BUDGET_SCAN_STOPS else through_known_links()
+        if known is None:
+            raise
+        return known
+    return overflow if overflow is not None else through_known_links()
 
 
 _CD_EXECUTABLE: Final[str] = "cd"
@@ -9865,6 +10147,10 @@ def is_grep_pattern_only_mention(
     if _may_rebind_test(normalised):
         # GitHub #464: each statement below is judged alone, so one statement's file test
         # would be exempted without the alias or function that rebinds `test` in another.
+        return False
+    if expanded_glob_words(normalised, second_shell=_names_a_second_shell(normalised)):
+        # GitHub #1130: each statement below is judged alone, and a glob one statement puts in
+        # a variable is expanded in another (`export x='*'; bash -c 'cat $x'`).
         return False
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))

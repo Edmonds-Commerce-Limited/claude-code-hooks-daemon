@@ -128,7 +128,7 @@ def test_a_redirect_target_is_never_read_even_beside_an_artefact(
     "command",
     [
         'bash scan.sh "$D" x',
-        f'D={_PLAN}; bash scan.sh "$D" x',
+        'D=$(tool); bash scan.sh "$D" x',
         'bash scan.sh "$D" > "$S/out.txt"',
         'for f in untracked/scratch/qfx/t-*.sh; do bash "$f"; done',
     ],
@@ -149,6 +149,7 @@ def test_an_unplaced_operand_beside_an_artefact_is_a_doubt_not_a_deny(
     "command",
     [
         f"bash scan.sh {_PLAN} > out.txt",
+        f'D={_PLAN}; bash scan.sh "$D" x',
         f'bash scan.sh "$D" {_PLAN}',
         f'bash scan.sh {_PLAN} "$D"',
         './scan.sh "$D" CLAUDE/Plan > "$S/out.txt"',

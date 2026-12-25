@@ -34,6 +34,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -73,6 +74,9 @@ _NEWLINE = "\n"
 # listed separately because the same character opens and closes them.
 _SUBSTITUTION_OPENERS: tuple[str, ...] = ("$(", "<(", ">(")
 _BACKTICK = "`"
+#: What a backslash makes plain text of inside double quotes, among the characters that open
+#: a substitution; an escaped backslash is taken first, so it escapes nothing itself.
+_ESCAPED_OPENER: Final[re.Pattern[str]] = re.compile(r"\\[\\`$]")
 
 # ``"$(cat <<'EOF' ... EOF)"`` -- the canonical multi-line message idiom.
 #
@@ -282,6 +286,31 @@ _WRAPPER_GRAMMARS: dict[str, _WrapperGrammar] = {
     "command": _WrapperGrammar(flags=frozenset("p")),
     "exec": _WrapperGrammar(flags=frozenset("cl"), value_flags=frozenset("a")),
     "builtin": _WrapperGrammar(),
+    # Scheduling and output-buffering wrappers: each execs the command it is given with
+    # the same stdin and adds no execution of its own.
+    "stdbuf": _WrapperGrammar(
+        value_flags=frozenset("ioe"), long_value_flags=frozenset({"input", "output", "error"})
+    ),
+    "ionice": _WrapperGrammar(
+        flags=frozenset("t"),
+        value_flags=frozenset("cnpPu"),
+        long_flags=frozenset({"ignore"}),
+        long_value_flags=frozenset({"class", "classdata", "pid", "pgid", "uid"}),
+    ),
+    "time": _WrapperGrammar(flags=frozenset("pva"), value_flags=frozenset("fo")),
+    "chronic": _WrapperGrammar(flags=frozenset("ev")),
+    "doas": _WrapperGrammar(flags=frozenset("nsS"), value_flags=frozenset("uC")),
+    # `flock FILE CMD`: the lock file is the one operand before the command. `-c CODE` is
+    # not modelled here (the code is read by `nested_command_strings`), so it names no command.
+    "flock": _WrapperGrammar(
+        flags=frozenset("sxunoF"),
+        value_flags=frozenset("wE"),
+        long_flags=frozenset(
+            {"shared", "exclusive", "unlock", "nonblock", "nb", "close", "no-fork"}
+        ),
+        long_value_flags=frozenset({"timeout", "wait", "conflict-exit-code"}),
+        operand=re.compile(r".+"),
+    ),
 }
 
 #: An `env` operand that sets a variable rather than naming the command.
@@ -1345,6 +1374,9 @@ def value_can_substitute(value: str) -> bool:
       ``"$(pytest ...)"`` runs pytest, and treating it as prose hides it.
     * SINGLE quotes stop substitution entirely, so a ``$(`` between them is
       literal text however executable it reads.
+    * A backslash inside double quotes makes a backtick or a ``$`` plain text (#735). Only a
+      value that is double-quoted as a whole is read so: an opening quote that is itself
+      escaped belongs to a nested shell, which sees the backtick without its backslash.
 
     What separates the cases is whether a substitution is present at all, which
     is why a rule phrased on quote class was tried and rejected: it re-breaks
@@ -1362,6 +1394,8 @@ def value_can_substitute(value: str) -> bool:
         return False
     if _is_message_heredoc_idiom(value):
         return False
+    if value.startswith(_DOUBLE_QUOTE) and value.endswith(_DOUBLE_QUOTE):
+        value = _ESCAPED_OPENER.sub("", value)
     return _BACKTICK in value or any(opener in value for opener in _SUBSTITUTION_OPENERS)
 
 
@@ -2359,7 +2393,7 @@ def _git_reads_stdin_as_message(arguments: list[_Word]) -> bool:
     return any(
         option in _GIT_STDIN_MESSAGE_WORDS
         or (option in _GIT_MESSAGE_FILE_FLAGS and following == "-")
-        for option, following in zip(options, [*options[1:], None], strict=True)
+        for option, following in zip_longest(options, options[1:], fillvalue="")
     )
 
 

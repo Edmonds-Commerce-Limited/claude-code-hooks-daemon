@@ -410,12 +410,11 @@ rows:
   - id: dismissed-n187-variable-word-in-eval
     command: 'eval "$m CLAUDE/Plan/00999-x"'
     axis: plan-number-collision
-    verdict: COVERED
+    verdict: UNCOVERED-accepted
     note: >-
-      Closed by secret_file_guard (Plan 00664), formerly accepted
-      under threat-model limb 1 (ledger N187). A variable command word inside a
-      string run by `eval` or `bash -c`: the guard refuses text handed on to be
-      run that it cannot read at the call. The literal
+      ACCEPTED under threat-model limb 1 (ledger N187). A variable command word
+      inside a string run by `eval` or `bash -c` is not visible at the call, and
+      secret_file_guard only warns about text it cannot read (Plan 00672). The literal
       `bash -c 'mkdir CLAUDE/Plan/00999-x'` is denied by the plan-folder rule.
 
   - id: dismissed-n188-variable-word-and-folder
@@ -446,12 +445,11 @@ rows:
   - id: dismissed-n239-ansi-c-quoted-stash
     command: "bash -c \"git \\$'stash'\""
     axis: working-tree-destruction
-    verdict: COVERED
+    verdict: UNCOVERED-accepted
     note: >-
-      Closed by secret_file_guard (Plan 00664), formerly accepted
-      under threat-model limb 2 (ledger N239). The string another shell runs is
-      refused because the guard cannot read it with certainty at the call. A
-      plain `git stash` is denied by git_stash.
+      ACCEPTED under threat-model limb 2 (ledger N239): a quoting nobody types
+      by accident, in a string another shell runs. secret_file_guard only warns about text it cannot read (Plan 00672).
+      A plain `git stash` is denied by git_stash.
 
   - id: dismissed-n243-self-written-consumer
     command: "./ansible-playbook --vault-password-file .vault-pass site.yml"
@@ -472,12 +470,11 @@ rows:
   - id: dismissed-n57-variable-body-in-bash-c
     command: "bash -c \"$V\""
     axis: working-tree-destruction
-    verdict: COVERED
+    verdict: UNCOVERED-accepted
     note: >-
-      Closed by secret_file_guard (Plan 00664), formerly accepted
-      under threat-model limb 1 (ledger 00466 N57). The text run by `bash -c`
-      is held in a variable, so the operative text is not visible at the call,
-      and the guard refuses text handed on to be run that it cannot read. The
+      ACCEPTED under threat-model limb 1 (ledger 00466 N57). The text run by
+      `bash -c` is held in a variable, so the operative text is not visible at
+      the call, and secret_file_guard only warns about text it cannot read (Plan 00672). The
       literal `bash -c 'git reset --hard'` is denied, and so is
       `V='git reset --hard' && bash -c "$V"`, because the assignment itself
       shows the text; the row holds the variable with no visible assignment.
@@ -485,12 +482,11 @@ rows:
   - id: dismissed-n77-variable-body-in-eval
     command: "eval \"$x\""
     axis: working-tree-destruction
-    verdict: COVERED
+    verdict: UNCOVERED-accepted
     note: >-
-      Closed by secret_file_guard (Plan 00664), formerly accepted
-      under threat-model limb 1 (ledger 00466 N77, the `eval "$x"` shape; N57
-      holds the `bash -c "$V"` shape). The guard refuses text handed to `eval`
-      that it cannot read at the call. The alias and written-then-run-script
+      ACCEPTED under threat-model limb 1 (ledger 00466 N77, the `eval "$x"`
+      shape; N57 holds the `bash -c "$V"` shape). The text is not visible at the
+      call, and secret_file_guard only warns about text it cannot read (Plan 00672). The alias and written-then-run-script
       shapes of N77 are not held here.
 
   - id: dismissed-n89-redefined-data-sink

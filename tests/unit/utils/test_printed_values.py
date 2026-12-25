@@ -1,0 +1,186 @@
+"""Which quoted values are only printed or compared, wherever the text uses them (GitHub #842)."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    EvaluationDeadlineError,
+    evaluation_deadline,
+)
+from claude_code_hooks_daemon.utils.printed_values import printed_value_spans, values_put_to_use
+from tests.load_scaling import scaled_seconds
+
+#: Every use prints the value to the terminal or compares it as a string.
+CLEARED = {
+    "echo": "x='a *'; echo \"$x\"",
+    "echo with an option": "x='a *'; echo -n \"$x\"",
+    "braces": "x='a *'; echo \"${x}\"",
+    "beside other text": "x='a *'; echo \"it is $x, $1\" done",
+    "printf": 'x="a *"; printf \'%s\\r\\n\' "$x"',
+    "printf in double quotes": 'x="a *"; printf "%s\\n" "$x"',
+    "printf without quotes": 'x="a *"; printf %s "$x"',
+    "after a list": "y=(a b)\nx='a *'\necho \"$x\"",
+    "to stderr": "x='a *'; echo \"$x\" >&2",
+    "own lines": "x='a *'\necho \"$x\"\n",
+    "indented": "if a; then\n  x='a *'\n  echo \"$x\"\nfi\n",
+    "equal": 'x=\'a *\'; [[ "$1" == "$x" ]] && a',
+    "not equal": "x='a *'; [ \"$x\" != b ] || a",
+    "not empty": "x='a *'; if [[ -n \"$x\" ]]; then a; fi",
+    "assigned twice": "x='a *'; x='b *'; echo \"$x\"",
+    "after a condition": "x='a *'; a && echo \"$x\"",
+    "after the usual options": "set -euo pipefail\nx='a *'\necho \"$x\"",
+    "beside another file": "x='a *'; echo \"$x\"; a > f",
+    "beside a longer name": "x='a *'; xy=1; echo \"$x\"",
+}
+
+#: A use hands the value on, is not to be seen, or is not one the reader knows.
+KEPT = {
+    "no use": "x='a *'",
+    "unquoted": "x='a *'; echo $x",
+    "one use unquoted": "x='a *'; echo \"$x\"; b $x",
+    "another command": "x='a *'; b \"$x\"",
+    "copied": 'x=\'a *\'; y="$x"; echo "$x"',
+    "exported": "export x='a *'; echo \"$x\"",
+    "exported later": "x='a *'; echo \"$x\"; export x",
+    "local": "f() { local x='a *'; echo \"$x\"; }",
+    "everything exported": "set -a; x='a *'; echo \"$x\"",
+    "everything exported among other options": "set -e -a; x='a *'; echo \"$x\"",
+    "everything exported on a branch": "if b; then set -ea; fi; x='a *'; echo \"$x\"",
+    "everything exported by a quoted option": "set '-a'; x='a *'; echo \"$x\"",
+    "everything exported by name": "set -o allexport; x='a *'; echo \"$x\"",
+    "everything exported by the interpreter line": "#!/bin/bash -a\nx='a *'; echo \"$x\"",
+    "for one command": "x='a *' b; echo \"$x\"",
+    "appended": "x='a *'; x+=b; echo \"$x\"",
+    "own substitution": 'x="a $(b) *"; echo "$x"',
+    "piped": "x='a *'; echo \"$x\" | b",
+    "piped on the next line": "x='a *'; echo \"$x\" |\nb",
+    "piped with errors": "x='a *'; echo \"$x\" |& b",
+    "written": "x='a *'; echo \"$x\" > f",
+    "written after stderr": "x='a *'; echo \"$x\" >&2 > f",
+    "written by a loop": "x='a *'; for a in b; do echo \"$x\"; done > f",
+    "written by an if": "x='a *'; if a; then echo \"$x\"; fi 2>&1 >> f",
+    "written by a subshell": "x='a *'; (echo \"$x\"; a) > f",
+    "piped from a loop": "x='a *'; for a in b; do echo \"$x\"; done | c",
+    "all output": "x='a *'; exec > f; echo \"$x\"",
+    "in a group": "x='a *'; { echo \"$x\"; } | b",
+    "in a function": "x='a *'; f() { echo \"$x\"; }; $(f)",
+    "in a substitution": "x='a *'; $(echo \"$x\")",
+    "in a quoted substitution": 'x=\'a *\'; a "$(echo "$x")"',
+    "in backticks": "x='a *'; `echo \"$x\"`",
+    "in a process substitution": "x='a *'; . <(echo \"$x\")",
+    "printf into a variable": "x='a *'; printf -v y \"$x\"",
+    "printf into a variable by a quoted option": "x='a *'; printf '-v' y \"$x\"",
+    "printf with an option in a variable": 'x=\'a *\'\ny=-vz\nprintf "$y" "$x"\n$z',
+    "printf with an option in pieces": "x='a *'; printf ''-vz \"$x\"",
+    "argument on a continued line": "x='b *'\nf \\\nx='a *'\necho \"$x\"",
+    "only an argument on a continued line": "f \\\nx='a *'\necho \"$x\"",
+    "item of a list": "y=(\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item of a list with a comment": "y=( # )\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item of a list after a substitution": "y=( $(b)\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "item appended to a list": "y+=(\nx='a *'\n)\n${y[0]}\necho \"$x\"",
+    "alias without the word": "BASH_ALIASES[echo]='printf -vz %s'\nx='a *'\necho \"$x\"\n$z",
+    "aliases switched on": "shopt -s expand_aliases\nx='a *'\necho \"$x\"",
+    "indirect": "x='a *'; echo \"$x\"; ${!n}",
+    "a name reference": "x='a *'; echo \"$x\"; declare -n n=x; $n",
+    "listed": "x='a *'; echo \"$x\"; declare -p",
+    "last argument": "x='a *'; echo \"$x\"; $_",
+    "a match": "x='a *'; [[ \"$x\" =~ b ]]",
+    "a number": "x='a *'; [[ \"$x\" -eq 1 ]]",
+    "a pattern": "x='a *'; [[ a == $x ]]",
+    "sourced file": "x='a *'; echo \"$x\"; . ./f",
+    "sourced file by name": "x='a *'; echo \"$x\"; source f",
+    "echo is a function": "echo() { $1; }; x='a *'; echo \"$x\"",
+    "echo is a named function": "function echo { $1; }; x='a *'; echo \"$x\"",
+    "echo is an alias": "alias echo=b; x='a *'; echo \"$x\"",
+    "in single quotes": "x='a *'; echo \"$x\"; trap '$x' EXIT",
+    "in a heredoc": "x='a *'; echo \"$x\"; b <<E\n$x\nE",
+    "an environment name": "PATH='a *'; echo \"$PATH\"",
+    "an operator": "x='a *'; echo \"${x%b}\"",
+    "read again": "x='a *'; read x; echo \"$x\"",
+    "assignment in quotes": 'a \'b; x="a *"; c\'; echo "$x"',
+    "assignment in a heredoc": "a <<'E'\nx='a *'\nE\necho \"$x\"",
+}
+
+
+def _cleared(text: str) -> list[str]:
+    return [text[start:end] for start, end in printed_value_spans(text)]
+
+
+class TestAValueOnlyPrinted:
+    @pytest.mark.parametrize("text", CLEARED.values(), ids=CLEARED.keys())
+    def test_its_text_is_reported(self, text: str) -> None:
+        assert all(value in ("a *", "b *") for value in _cleared(text))
+        assert len(_cleared(text)) == text.count(" *'") + text.count(' *"')
+
+
+class TestAValueUsedAnotherWay:
+    @pytest.mark.parametrize("text", KEPT.values(), ids=KEPT.keys())
+    def test_nothing_is_reported(self, text: str) -> None:
+        assert _cleared(text) == []
+
+
+class TestEachVariableOnItsOwn:
+    def test_a_harmful_one_does_not_keep_the_other(self) -> None:
+        assert _cleared("x='a *'; y='b *'; echo \"$x\"; $y") == ["a *"]
+
+
+class TestAnEditThatPutsAValueToUse:
+    BEFORE = "x='a *'\ny='b *'\necho \"$x\" \"$y\"\n"
+
+    @pytest.mark.parametrize("added", ["cat $x\n", "export x\n", './run "${x}"\n'])
+    def test_the_value_is_given_with_its_name(self, added: str) -> None:
+        after = self.BEFORE + added
+        assert values_put_to_use(self.BEFORE, after) == "x='a *'\n"
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("echo", "eval"),
+            ("echo", "bash -c"),
+            ('"$y"', '"$y" | while read z; do cat $z; done'),
+            ("echo", "set -a; echo"),
+            ("echo", ". ./f; echo"),
+        ],
+    )
+    def test_an_edit_beside_the_name_gives_it_too(self, old: str, new: str) -> None:
+        after = self.BEFORE.replace(old, new)
+        assert values_put_to_use(self.BEFORE, after) == "x='a *'\ny='b *'\n"
+
+    @pytest.mark.parametrize("added", ['echo "$x"\n', "cat f\n", "cat $z\n"])
+    def test_an_edit_that_uses_none_gives_nothing(self, added: str) -> None:
+        assert values_put_to_use(self.BEFORE, self.BEFORE + added) == ""
+
+    def test_a_value_the_edit_takes_away_is_not_given(self) -> None:
+        after = "x=a\ny='b *'\necho \"$y\"\ncat $x\n"
+        assert values_put_to_use(self.BEFORE, after) == ""
+
+    def test_a_value_that_was_judged_before_is_not_given(self) -> None:
+        before = "x='a *'\ncat $x\n"
+        assert values_put_to_use(before, before + "b $x\n") == ""
+
+
+class TestCost:
+    def test_the_evaluation_deadline_ends_the_reading(self) -> None:
+        with evaluation_deadline(time.monotonic() - 1.0), pytest.raises(EvaluationDeadlineError):
+            printed_value_spans("x='a *'; echo \"$x\"")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "".join(f"x{n}='a *'; echo \"$x{n}\"\n" for n in range(5_000)),
+            "x='a *'\n" + 'echo "$x"\n' * 20_000,
+            "x='a *'; echo " + '"$x" ' * 20_000,
+            "x='a *'; echo " + "a" * 100_000 + "$",
+            "x='a *'; echo \"$x\"; " + "( " * 50_000,
+            "x='" + "a * " * 40_000,
+            "x='a *'; echo \"$x\"\n" + "set " * 40_000,
+        ],
+        ids=["variables", "uses", "one command", "no end", "subshells", "open quote", "set"],
+    )
+    def test_a_long_text_is_read_quickly(self, text: str) -> None:
+        started = time.monotonic()
+        printed_value_spans(text)
+        assert time.monotonic() - started < scaled_seconds(2.0)

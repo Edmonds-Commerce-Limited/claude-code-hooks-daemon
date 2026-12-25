@@ -1,4 +1,4 @@
-"""A recursive read whose root the guard cannot place with certainty is denied.
+"""A recursive read whose root the guard cannot place with certainty warns (GitHub #1075).
 
 Three ways a read root's spelling hides where it reads:
 
@@ -11,8 +11,9 @@ Three ways a read root's spelling hides where it reads:
 * an extended glob (``+(sub)``, ``@(a|b)``, ``!(y)``): the shell expands it to
   directories the plain glob reader does not list.
 
-Physical moves the guard parses in full are modelled; everything else is denied
-with a message that says how to rephrase.
+Quoting and physical moves the guard parses in full are modelled and judged;
+everything else is allowed with a warning that names the word and why. A protected
+path the same command names, or a tree it is seen to read, is still denied.
 
 Tree: ``a/dl`` links to ``x/y``; ``x/sub`` holds a protected entry (a link to a
 dummy outside the project, or a dummy file); ``c`` holds nothing protected.
@@ -30,6 +31,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -41,7 +43,6 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
 _CD = "c" + "d"
-_REPHRASE = "Rephrase with a plain path"
 
 
 def _build(base: Path, shape: str) -> Path:
@@ -99,6 +100,13 @@ def _judge(command: str, cwd: Path) -> tuple[Decision, str]:
     return result.decision, result.reason or ""
 
 
+def _warning(command: str, cwd: Path) -> str:
+    return warning_for(
+        SecretFileGuardHandler(),
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)},
+    )
+
+
 #: A nested shell whose own options start its body with physical moves.
 SHELL_STARTUP_PHYSICAL = [
     f"bash -P -c '{_CD} a/dl/.. && grep -R foo .'",
@@ -114,7 +122,7 @@ SHELL_STARTUP_PHYSICAL = [
     f"bash -o physical -c '{_CD} a/dl/.. && grep -R foo .'",
 ]
 
-#: A nested shell that may read startup files before its body: the body's reads are denied.
+#: A nested shell that may read startup files before its body: the body's reads are a doubt.
 SHELL_STARTUP_FILES = [
     f"BASH_ENV=e.sh bash -c '{_CD} a/dl/..; grep -R foo .'",
     "BASH_ENV=e.sh bash -c 'grep -R foo c'",
@@ -129,14 +137,17 @@ SHELL_STARTUP_FILES = [
     "zsh -c 'grep -R foo c'",
 ]
 
-#: ANSI-C or locale quoting, or an expansion, beside a glob or a ``..``.
-QUOTED_OR_EXPANDED_ROOTS = [
+#: ANSI-C or locale quoting beside a glob or a ``..``: decoded, so it is judged.
+DECODED_ROOTS = [
     "grep -R foo a/dl/$'..'/*/",
     "grep -R foo a/dl/..$'/'*/",
     "grep -R foo x/$'s'*/",
-    "grep -R foo a/dl/$'s'*/../",
     'grep -R foo a/dl/$"..""/"*/',
     "grep -R foo a/dl/$'\\x2e\\x2e'/sub/",
+]
+
+#: An expansion beside a glob or a ``..``.
+EXPANDED_ROOTS = [
     "grep -R foo $OLDPWD/x/*/",
     "grep -R foo $OLDPWD/a/dl/../*/",
     "grep -R foo ${OLDPWD}/a/dl/../sub",
@@ -162,10 +173,9 @@ DOT_GLOB_ROOTS = [
     "grep -R foo a/dl/.[!a]/",
 ]
 
-#: ``$PWD`` after a possible move: still not placed.
-PWD_AFTER_A_MOVE = [
-    f"{_CD} a/dl && grep -R foo $PWD/..",
-    f"{_CD} a && grep -R foo $PWD/../x/*/",
+#: ``$PWD`` the outer shell expands before ``env`` moves: not placed. A ``$PWD`` after a
+#: ``cd`` is followed, see ``test_secret_file_guard_moved_pwd_1075``.
+PWD_BESIDE_AN_ENV_MOVE = [
     "env -C a grep -R foo $PWD/../x/*/",
 ]
 
@@ -224,28 +234,34 @@ def test_a_shell_started_physical_places_its_body_where_it_really_is(
 
 
 @pytest.mark.parametrize("command", SHELL_STARTUP_FILES)
-def test_a_shell_that_may_read_startup_files_has_its_reads_denied(
-    project: Path, command: str
-) -> None:
-    decision, reason = _judge(command, project)
-    assert decision == Decision.DENY
-    assert _REPHRASE in reason
+def test_a_shell_that_may_read_startup_files_warns(project: Path, command: str) -> None:
+    assert "a shell that may run a startup file reads a tree" in _warning(command, project)
 
 
-@pytest.mark.parametrize("command", QUOTED_OR_EXPANDED_ROOTS)
-def test_a_quoted_or_expanded_root_beside_a_glob_or_parent_is_denied(
-    project: Path, command: str
-) -> None:
+@pytest.mark.parametrize("shell", ["bash -i", "bash -l", "zsh", "BASH_ENV=e.sh bash"])
+def test_a_tree_the_body_is_seen_to_read_is_denied(project: Path, shell: str) -> None:
+    assert _judge(f"{shell} -c 'grep -R foo x'", project)[0] == Decision.DENY
+
+
+@pytest.mark.parametrize("command", DECODED_ROOTS)
+def test_a_quoted_root_is_judged_as_the_word_it_spells(project: Path, command: str) -> None:
     decision, reason = _judge(command, project)
     assert decision == Decision.DENY
-    assert _REPHRASE in reason
+    assert "Root that reached it" in reason
+
+
+def test_a_quoted_wildcard_before_a_parent_warns(project: Path) -> None:
+    assert "a `..` after a wildcard" in _warning("grep -R foo a/dl/$'s'*/../", project)
+
+
+@pytest.mark.parametrize("command", EXPANDED_ROOTS)
+def test_an_expanded_root_beside_a_glob_or_parent_warns(project: Path, command: str) -> None:
+    assert "a quoted or expanded root beside a glob" in _warning(command, project)
 
 
 @pytest.mark.parametrize("command", EXTGLOB_ROOTS)
-def test_an_extended_glob_root_is_denied(project: Path, command: str) -> None:
-    decision, reason = _judge(command, project)
-    assert decision == Decision.DENY
-    assert _REPHRASE in reason
+def test_an_extended_glob_root_warns(project: Path, command: str) -> None:
+    assert "an extended glob root" in _warning(command, project)
 
 
 @pytest.mark.parametrize("command", STILL_ALLOWED)
@@ -254,14 +270,44 @@ def test_reads_placed_with_certainty_stay_allowed(project: Path, command: str) -
 
 
 @pytest.mark.parametrize(
-    "command", [*SPACED_SUBSTITUTION_ROOTS, *DOT_GLOB_ROOTS, *PWD_AFTER_A_MOVE]
+    "command", [*SPACED_SUBSTITUTION_ROOTS, *DOT_GLOB_ROOTS, *PWD_BESIDE_AN_ENV_MOVE]
 )
-def test_a_root_hidden_by_a_group_dot_glob_or_moved_pwd_is_denied(
-    project: Path, command: str
-) -> None:
-    decision, reason = _judge(command, project)
-    assert decision == Decision.DENY
-    assert _REPHRASE in reason
+def test_a_root_hidden_by_a_group_dot_glob_or_moved_pwd_warns(project: Path, command: str) -> None:
+    _warning(command, project)
+
+
+#: One command for each reason a read is not placed.
+ONE_PER_CAUSE = [
+    "bash -i -c 'grep -R foo c'",
+    "grep -R foo $OLDPWD/x/*/",
+    "grep -R foo x/+(sub)/",
+    "grep -R foo a/dl/.*/",
+    "grep -R foo $UNSET_D",
+    "grep -R foo $(tool)/x",
+    f'eval "{_CD} $UNSET_D"; grep -R foo .',
+    'eval "$UNSET_D"',
+    'bash -c "$UNSET_D"',
+    "alias g='grep -R foo $UNSET_D'; g x",
+]
+
+
+@pytest.mark.parametrize("command", ONE_PER_CAUSE)
+class TestWhatIsKnownBesideADoubt:
+    def test_a_protected_name_is_denied_in_either_order(self, project: Path, command: str) -> None:
+        named = f"cat x/sub/{_PROTECTED}"
+        for text in (f"{command}; {named}", f"{named}; {command}"):
+            decision, reason = _judge(text, project)
+            assert decision == Decision.DENY, reason
+            assert _PROTECTED in reason, reason
+
+    def test_a_tree_read_by_its_plain_path_is_denied_in_either_order(
+        self, project: Path, command: str
+    ) -> None:
+        read = f"grep -R foo {project}/x"
+        for text in (f"{command}; {read}", f"{read}; {command}"):
+            decision, reason = _judge(text, project)
+            assert decision == Decision.DENY, reason
+            assert "Root that reached it" in reason, reason
 
 
 @pytest.mark.parametrize("command", PWD_PLACED_ALLOWED)

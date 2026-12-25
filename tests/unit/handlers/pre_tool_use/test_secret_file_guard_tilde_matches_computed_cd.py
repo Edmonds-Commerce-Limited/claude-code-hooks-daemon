@@ -5,11 +5,9 @@ to warning. remember the threat model - this is not about containing a malicous
 model, its about heping models not to do stupid stuff accidently or misguidedly".
 
 ``~-`` (OLDPWD) is a directory the hook cannot place, as ``$(printf w0)`` is. A
-real match on a protected file still DENIES; a budget stop (a directory-link cap
-or a cold index) WARNS. Measured against main for the same fixtures, the two
-commands got the same decision in every case: within the caps, ALLOW with no link
-reaching a protected file and DENY with one; past the caps, ALLOW with an
-advisory where main denied. These tests pin that the two never diverge.
+search of ``.`` there reads a tree only the running shell knows, so both WARN,
+with or without a link reaching a protected file, within the caps and past them.
+These tests pin that the two never diverge.
 
 Synthetic fixtures only: the protected file is a dummy outside the project, its
 name assembled so this file never spells one.
@@ -107,30 +105,13 @@ def _judge(root: Path, command: str) -> tuple[Decision, str]:
     return result.decision, " ".join(result.context or [])
 
 
-@pytest.mark.parametrize("which", COMMANDS)
-def test_within_the_caps_a_project_with_no_link_to_a_protected_file_is_allowed(
-    make_project: Callable[..., Path], which: str
-) -> None:
-    decision, text = _judge(make_project("within", False), COMMANDS[which])
-    assert decision is Decision.ALLOW
-    assert "could NOT fully judge" not in text
-
-
-@pytest.mark.parametrize("which", COMMANDS)
-def test_within_the_caps_a_link_to_a_protected_file_is_denied(
-    make_project: Callable[..., Path], which: str
-) -> None:
-    decision, _ = _judge(make_project("within", True), COMMANDS[which])
-    assert decision is Decision.DENY
-
-
 @pytest.mark.parametrize("link", [False, True], ids=["no-link", "link"])
-@pytest.mark.parametrize("state", ["past", "cold"])
+@pytest.mark.parametrize("state", ["within", "past", "cold"])
 @pytest.mark.parametrize("which", COMMANDS)
-def test_past_the_caps_or_with_a_cold_index_the_stop_warns(
+def test_a_search_of_the_unknown_folder_warns(
     make_project: Callable[..., Path], which: str, state: str, link: bool
 ) -> None:
-    """A budget stop is a warning, for ``~-`` as for a computed cd (GitHub #958)."""
+    """The folder is known to the running shell only (GitHub #958, #1075)."""
     decision, text = _judge(make_project(state, link), COMMANDS[which])
     assert decision is Decision.ALLOW, text
     assert "could NOT fully judge" in text, text

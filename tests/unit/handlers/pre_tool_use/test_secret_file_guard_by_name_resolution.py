@@ -26,6 +26,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -237,7 +238,6 @@ class TestALinkThatReachesAProtectedFile:
             'cd "$D" && cat ${X:=creds}',
             'cd "$D" && cat ${X:+creds}',
             'cd "$D" && cat ${X:-common/creds}',
-            'cd "$D" && cat ${X:-cr}eds',
             'cd "$D" && cat ./${X:-creds}',
             'K="${X:-creds}"; cd "$D" && cat "$K"',
         ],
@@ -247,6 +247,11 @@ class TestALinkThatReachesAProtectedFile:
         (project.root / "roles" / "common" / "creds").symlink_to(project.outside / _PROTECTED)
         _built(project)
         assert _decision(_bash(project, command)) is Decision.DENY
+
+    def test_a_default_that_is_part_of_a_word_warns(self, project: Project) -> None:
+        (project.root / "roles" / "common" / "creds").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        warning_for(SecretFileGuardHandler(), _bash(project, 'cd "$D" && cat ${X:-cr}eds'))
 
     def test_a_word_that_matches_a_link_only_deeper_denies(self, project: Project) -> None:
         """``common/creds`` reaches the link from ``roles``, not from ``roles/common``."""
@@ -267,10 +272,8 @@ class TestABracedVariableBeforeAPath:
             's="$(cd "$D" && pwd)"; cat "${s}/zork"',
             _CD_DIR + 'cat "${script_dir}/zork"',
             'cd "$D" && cat "${PWD}/zork"',
-            'cd "$D" && cat "${PWD}"/zork',
             'cd "$D" && cat ${PWD}/zork',
             'cd "$D" && cat "${PWD}/./zork"',
-            'cd "$D" && cat "${A}/${B}/zork"',
         ],
     )
     def test_a_link_to_a_protected_file_denies(self, project: Project, command: str) -> None:
@@ -313,22 +316,37 @@ class TestABracedVariableBeforeAPath:
             "z$(echo o)rk",
             "zo$'r'k",
             "${B}/\\zork",
-            "zork",
         ],
     )
     @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
-    def test_a_decoded_word_after_a_variable_lead_denies(
+    def test_a_decoded_word_after_a_variable_lead_warns(
         self, project: Project, prefix: str, lead: str, rest: str
     ) -> None:
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)
-        assert _decision(_bash(project, f"{prefix}{lead}/{rest}")) is Decision.DENY
+        warning_for(SecretFileGuardHandler(), _bash(project, f"{prefix}{lead}/{rest}"))
 
-    @pytest.mark.parametrize("word", ["${A}x/zork", "${A}ommon/zork", "$Ax/zork"])
-    def test_a_variable_glued_to_text_fails_closed(self, project: Project, word: str) -> None:
+    @pytest.mark.parametrize("lead", ["${A}", "${s}", "${PWD}"])
+    @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
+    def test_a_plain_word_after_a_variable_lead_denies(
+        self, project: Project, prefix: str, lead: str
+    ) -> None:
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)
-        assert _decision(_bash(project, f'cd "$D" && cat {word}')) is Decision.DENY
+        assert _decision(_bash(project, f"{prefix}{lead}/zork")) is Decision.DENY
+
+    def test_a_variable_that_is_the_whole_lead_denies(self, project: Project) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, 'cd "$D" && cat $Ax/zork')) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "word", ["${A}x/zork", "${A}ommon/zork", '"${PWD}"/zork', '"${A}/${B}/zork"']
+    )
+    def test_a_variable_glued_to_text_warns(self, project: Project, word: str) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        warning_for(SecretFileGuardHandler(), _bash(project, f'cd "$D" && cat {word}'))
 
     @pytest.mark.parametrize(
         "word",
@@ -350,13 +368,13 @@ class TestABracedVariableBeforeAPath:
         ],
     )
     @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
-    def test_a_word_outside_the_allow_list_takes_the_original_path_and_denies(
+    def test_a_word_outside_the_allow_list_takes_the_original_path_and_warns(
         self, project: Project, prefix: str, word: str
     ) -> None:
-        """Only ``${NAME}/plain/rest`` is judged by its rest; every other spelling denies as before."""
+        """Only ``${NAME}/plain/rest`` is judged by its rest; every other spelling is a doubt."""
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)
-        assert _decision(_bash(project, f"{prefix}{word}")) is Decision.DENY
+        warning_for(SecretFileGuardHandler(), _bash(project, f"{prefix}{word}"))
 
     def test_an_unbraced_variable_lead_with_a_harmless_word_is_allowed(
         self, project: Project
@@ -391,29 +409,24 @@ class TestABracedVariableBeforeAPath:
     ) -> None:
         assert sfm._without_parameter_lead_text(text) == expected
 
-    def test_a_braced_variable_mid_path_fails_closed(self, project: Project) -> None:
+    def test_a_braced_variable_mid_path_warns(self, project: Project) -> None:
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)
-        assert _decision(_bash(project, 'cd "$D" && cat "x/${A}/zork"')) is Decision.DENY
+        hook_input = _bash(project, 'cd "$D" && cat "x/${A}/zork"')
+        warning_for(SecretFileGuardHandler(), hook_input)
 
 
 class TestAWordThatCannotBeResolved:
-    """A ``..`` is not followed by name: still denied, with its own reason."""
+    """A ``..`` is not followed by name: a doubt, warned on with its own reason."""
 
-    def test_a_parent_step_denies_saying_the_link_could_not_be_resolved(
-        self, project: Project
-    ) -> None:
+    def test_a_parent_step_warns_and_names_the_word(self, project: Project) -> None:
         _built(project)
-        hook_input = _bash(project, f'cd "$D" && cat playbooks/../{_PLAY}')
-        handler = SecretFileGuardHandler()
-        assert handler.matches(hook_input)
-        result = handler.handle(hook_input)
-        assert result.decision is Decision.DENY
-        reason = result.reason or ""
-        assert "could not be resolved through a link" in reason
-        assert "Matched protected-path class" not in reason
-        assert "moves into more than" not in reason
-        assert f"`playbooks/../{_PLAY}`" in reason
+        said = warning_for(
+            SecretFileGuardHandler(), _bash(project, f'cd "$D" && cat playbooks/../{_PLAY}')
+        )
+        assert "Matched protected-path class" not in said
+        assert "moves into more than" not in said
+        assert f"`playbooks/../{_PLAY}`" in said
 
     def test_a_real_match_past_the_cap_names_its_class(self, project: Project) -> None:
         """A deny resolved through a link is a real match: its class is named, not the cap."""

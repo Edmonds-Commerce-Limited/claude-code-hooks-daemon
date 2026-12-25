@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -66,12 +67,16 @@ def repo(tmp_path: Path) -> Iterator[Path]:
     yield from _project(tmp_path, git=True)
 
 
+def _bash(cwd: Path, command: str) -> dict[str, Any]:
+    return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+
+def _warned(root: Path, command: str) -> None:
+    warning_for(SecretFileGuardHandler(), _bash(root, command))
+
+
 def _verdict(root: Path, command: str, cwd: Path | None = None) -> Decision:
-    hook_input: dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "cwd": str(cwd or root),
-    }
+    hook_input = _bash(cwd or root, command)
     handler = SecretFileGuardHandler()
     if not handler.matches(hook_input):
         return Decision.ALLOW
@@ -93,8 +98,6 @@ _DENIED_RELOCATIONS = [
     "git --work-tree=deep grep --untracked -e .",
     "git --git-dir=.git grep --untracked -e .",
     "git --attr-source HEAD grep --no-index -e .",
-    "git -C $D grep --no-index -e .",
-    'cd sub && git -C "$X" grep --no-index -e .',
     "GIT_WORK_TREE=deep git grep --untracked -e .",
 ]
 
@@ -200,22 +203,28 @@ class TestAPathAnchoredProtectedPath:
         assert self._decide(handler, root, "git -C other show HEAD:creds.json") is Decision.ALLOW
 
 
-# The S-1 review's listed test gaps: every one of these git moves fails closed.
+# The S-1 review's listed test gaps: each of these moves is written out, so it is judged.
 _WORK_TREE_MOVES = [
     "git -c core.worktree=deep grep -e x",
     "git -C sub -c core.worktree=.. grep -e x",
     "git -c core.worktree=.. -C sub grep -e x",
-    "git --config-env=core.worktree=WT grep -e x",
-    "git --config-env core.worktree=WT -C sub grep -e x",
     "GIT_DIR=.git git grep -e x",
     "GIT_WORK_TREE=deep git grep -e x",
     "env GIT_WORK_TREE=deep git grep -e x",
-    "env GIT_DIR=.git git -C sub grep -e x",
 ]
 
-_UNPLACEABLE_DASH_C_VALUES = [
+_GLOB_DASH_C_VALUES = [
     "git -C de* grep --no-index -e .",
     "git -C dee? grep --no-index -e .",
+]
+
+# GitHub #1075: only the running shell, or a configuration file, says what these search.
+_PLACED_BY_THE_SHELL = [
+    "git -C $D grep --no-index -e .",
+    'cd sub && git -C "$X" grep --no-index -e .',
+    "git --config-env=core.worktree=WT grep -e x",
+    "git --config-env core.worktree=WT -C sub grep -e x",
+    "env GIT_DIR=.git git -C sub grep -e x",
     "git -C {deep,sub} grep --no-index -e .",
     "git -C sub -C $X grep -e hello",
     "git -C $(pwd)/deep grep --no-index -e .",
@@ -246,9 +255,17 @@ _DELIBERATE_DENIALS = [
 
 
 class TestTheReviewedGapsFailClosed:
-    @pytest.mark.parametrize("command", [*_WORK_TREE_MOVES, *_UNPLACEABLE_DASH_C_VALUES, *_WRAPPED])
+    @pytest.mark.parametrize("command", [*_WORK_TREE_MOVES, *_GLOB_DASH_C_VALUES, *_WRAPPED])
     def test_denied_in_a_repository(self, repo: Path, command: str) -> None:
         assert _verdict(repo, command) is Decision.DENY, command
+
+    @pytest.mark.parametrize("command", _PLACED_BY_THE_SHELL)
+    def test_a_move_only_the_shell_can_place_warns(self, repo: Path, command: str) -> None:
+        _warned(repo, command)
+
+    def test_a_glob_that_names_one_clean_folder_is_allowed_in_silence(self, repo: Path) -> None:
+        hook_input = _bash(repo, "git -C su? grep --no-index -e .")
+        assert not SecretFileGuardHandler().matches(hook_input)
 
     @pytest.mark.parametrize("command", _DELIBERATE_DENIALS)
     def test_a_moved_tree_is_denied_even_when_it_is_clean(self, repo: Path, command: str) -> None:
@@ -289,22 +306,28 @@ class TestATildeDashCValue:
 
 # Plan 00618 S-1 second review F5: bash expands `~+` to $PWD, and `~-`/`~N`/`~+N`/`~-N` to
 # directories this hook cannot see ($OLDPWD, the directory stack). `~+` is placed at the
-# shell's directory; the others fail closed. None of them may crash into an advisory allow.
-_DIRECTORY_STACK_TILDE_READS = [
+# shell's directory; a read of one of the others gives a warning (GitHub #1075).
+_SHELL_DIRECTORY_READS = [
     "git -C ~+/deep grep --no-index -e .",
     "git -C ~+ grep --no-index -e .",
     "git -C ~+/ grep --untracked -e .",
     "git -C sub -C ~+/deep grep --no-index -e .",
+    "cd sub && git -C ~+/../deep grep --no-index -e .",
+    "cd deep && git -C ~+ grep --no-index -e .",
+    "git grep --no-index -e . ~+/deep",
+    "grep -r . ~+/deep",
+    "grep -r . ~+",
+    "rg -uu . ~+",
+]
+
+_DIRECTORY_STACK_READS = [
     "git -C ~- grep --no-index -e .",
     "git -C ~-/deep grep --no-index -e .",
     "git -C ~+1 grep --no-index -e .",
     "git -C ~-1 grep --no-index -e .",
     "git -C ~2 grep --no-index -e .",
     "git --work-tree=~- grep -e .",
-    "cd sub && git -C ~+/../deep grep --no-index -e .",
-    "grep -r . ~+/deep",
-    "grep -r . ~+",
-    "rg -uu . ~+",
+    "git grep --no-index -e . -- ~-/deep",
     "grep -r . ~-",
     "grep -r . ~-/deep",
     "rg . ~+2",
@@ -312,34 +335,42 @@ _DIRECTORY_STACK_TILDE_READS = [
 
 
 class TestDirectoryStackTildes:
-    @pytest.mark.parametrize("command", _DIRECTORY_STACK_TILDE_READS)
+    @pytest.mark.parametrize("command", _SHELL_DIRECTORY_READS)
     def test_denied_outside_a_repository(self, project: Path, command: str) -> None:
         assert _verdict(project, command) is Decision.DENY, command
 
-    @pytest.mark.parametrize("command", _DIRECTORY_STACK_TILDE_READS)
+    @pytest.mark.parametrize("command", _SHELL_DIRECTORY_READS)
     def test_denied_in_a_repository(self, repo: Path, command: str) -> None:
         assert _verdict(repo, command) is Decision.DENY, command
+
+    @pytest.mark.parametrize("command", _DIRECTORY_STACK_READS)
+    def test_a_read_of_the_directory_stack_warns(self, repo: Path, command: str) -> None:
+        _warned(repo, command)
 
     @pytest.mark.parametrize(
         "command",
         [
-            # `~+` is not placed even where it would be harmless: it fails closed.
             "git -C ~+/sub grep -e hello",
             "git -C ~+/sub grep --no-index -e hello",
             "grep -r hello ~+/sub",
             "cd sub && git -C ~+ grep --no-index -e hello",
-            "cd deep && git -C ~+ grep --no-index -e .",
-            # A tilde reached through a `cd`, a pathspec or an unknown user fails closed too.
-            "cd ~- && grep -r . deep",
-            "pushd ~-/deep && git grep --no-index -e .",
-            "git grep --no-index -e . -- ~-/deep",
-            "git grep --no-index -e . ~+/deep",
+            # Bash leaves the tilde of an unknown user as written: a name in this folder.
             "git -C ~nosuchuser0618 grep --no-index -e .",
             "grep -r . ~nosuchuser0618",
         ],
     )
-    def test_every_shell_state_tilde_fails_closed(self, repo: Path, command: str) -> None:
-        assert _verdict(repo, command) is Decision.DENY, command
+    def test_a_tilde_that_names_a_clean_place_is_allowed_in_silence(
+        self, repo: Path, command: str
+    ) -> None:
+        assert not SecretFileGuardHandler().matches(_bash(repo, command))
+
+    @pytest.mark.parametrize(
+        "command", ["cd ~- && grep -r . deep", "pushd ~-/deep && git grep --no-index -e ."]
+    )
+    def test_a_search_after_a_move_to_the_previous_folder_warns(
+        self, repo: Path, command: str
+    ) -> None:
+        _warned(repo, command)
 
     def test_a_cd_tilde_does_not_deny_a_command_that_reads_nothing(self, repo: Path) -> None:
         assert _verdict(repo, "cd ~- && echo hi") is Decision.ALLOW

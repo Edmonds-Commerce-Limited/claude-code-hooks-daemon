@@ -4,10 +4,9 @@ Owner rule 41: budget and unknown cases warn, a real protected link denies. Thes
 the shapes refused on a working seat whose project held more directory links than the
 link scan's cap, with no protected path anywhere in them: ``git -C`` at a literal
 directory, a literal ``cd`` followed by a variable-built path, and a ``cd`` to a
-variable. A scan stopped on its cap (the ``built`` and ``cold`` projects) is a doubt,
-so each is allowed; one stopped on a directory it cannot list (``unlisted``) is not a
-budget stop and may still deny. A literal protected name after the move is denied
-whatever stopped the scan.
+variable. A stopped scan is a doubt, so each is allowed, whether its cap (the ``built``
+and ``cold`` projects) or a directory it cannot list (``unlisted``, GitHub #965) stopped
+it. A literal protected name after the move is denied whatever stopped the scan.
 """
 
 from __future__ import annotations
@@ -55,8 +54,6 @@ def _shapes(project: Project) -> list[str]:
 def test_a_reported_move_with_no_protected_path_is_not_denied_on_a_budget_stop(
     project: Project, which: int
 ) -> None:
-    if project.unlisted:
-        pytest.skip("an unlistable directory is not a budget stop")
     command = _shapes(project)[which]
     assert not _bash_denied(project, command), command
 

@@ -69,9 +69,10 @@ class TestGlobAfterLinkParent:
         assert _physical_roots("grep -R foo x/y/../*/", tree) == []
         assert _physical_roots("grep -R foo a/*/", tree) == []
 
-    def test_a_parent_after_a_wildcard_is_read_as_everything(self, tree: Path) -> None:
-        assert "/" in _roots("grep -R foo a/d*/../", tree)
-        assert "/" in _roots("grep -R foo a/*/../s*/", tree)
+    @pytest.mark.parametrize("root", ["a/d*/../", "a/*/../s*/"])
+    def test_a_parent_after_a_wildcard_is_a_doubt(self, tree: Path, root: str) -> None:
+        with pytest.raises(rs.UncertainReadRootError, match="after a wildcard"):
+            _roots(f"grep -R foo {root}", tree)
 
 
 class TestPhysicalDirectoryChange:

@@ -5,8 +5,8 @@ guard could not finish (RR-10a the deadline, RR-10b a cap, RR-10c an internal
 error) is allowed with an advisory that says what was not checked. The literal
 re-check still runs on that path and a literal protected path it finds is
 still denied, so padding a command to make it slow does not let a named
-protected file through. Unplaceable roots (RR-04 to RR-09) still deny until
-phase 2b. Synthetic fixtures only (see ``test_secret_file_guard_certain_roots``).
+protected file through. Synthetic fixtures only (see
+``test_secret_file_guard_certain_roots``).
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def test_rr_10c_a_literal_recheck_that_times_out_warns(
 ) -> None:
     # An internal error gives up the scan; its literal re-check then runs out of time.
     monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(RuntimeError))
-    monkeypatch.setattr(sfm, "find_protected_mention_strict", _raise(TimeoutError))
+    monkeypatch.setattr(sfm, "find_protected_mention_strict_detail", _raise(TimeoutError))
     decision, _said = judge_with_context("echo hello", project)
     assert decision == Decision.ALLOW
 
@@ -149,14 +149,14 @@ def test_the_literal_recheck_is_given_a_deadline(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[object] = []
-    real = sfm.find_protected_mention_strict
+    real = sfm.find_protected_mention_strict_detail
 
     def recording(*args: Any, **kwargs: Any) -> Any:
         seen.append(kwargs.get("deadline"))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(RuntimeError))
-    monkeypatch.setattr(sfm, "find_protected_mention_strict", recording)
+    monkeypatch.setattr(sfm, "find_protected_mention_strict_detail", recording)
     judge_with_context("echo hello", project)
     assert seen
     assert all(isinstance(deadline, float) for deadline in seen)

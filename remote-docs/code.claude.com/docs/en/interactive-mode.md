@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/interactive-mode.md
-fetched_at: '2026-12-24T11:18:30.366788+00:00'
+fetched_at: '2026-12-25T02:21:01.535294+00:00'
 fidelity: converted
 source_sha256: 0c41097cc1b52bc911b0a4cee8b764276c72b6675966a36a157cffaea8e6803f
 licence: unreviewed
-stale_after: '2027-03-24'
+stale_after: '2027-03-25'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

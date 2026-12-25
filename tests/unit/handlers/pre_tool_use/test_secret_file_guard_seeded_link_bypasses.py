@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -202,7 +203,6 @@ class TestALinkMadeEarlierInTheCommand:
             "ln -s @ROOT/conf conf2 && bash -c 'cat conf2/vault.txt'",
             "cp -rs @ROOT/conf conf2 && cat conf2/vault.txt",
             "hooks-daemon seed-worktree @WT && grep -R x @WT",
-            "bin/hooks-daemon seed-worktree wt && grep -R x wt",
             ".claude/hooks-daemon/bin/hooks-daemon seed-worktree wt && cat wt/conf/vault.txt",
         ],
     )
@@ -251,6 +251,19 @@ _READERS = [
     "< {P}* cat",
     'echo "$(<{P}*)"',
 ]
+
+
+def test_a_search_of_a_worktree_seeded_in_the_same_command_warns(layout: _Layout) -> None:
+    """What a seed links is the project's configuration, which the guard does not read."""
+    handler = SecretFileGuardHandler()
+    handler._protected_paths = _GLOBS
+    command = "bin/hooks-daemon seed-worktree wt && grep -R x wt"
+    hook_input = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(layout.tree),
+    }
+    assert "makes a link" in warning_for(handler, hook_input)
 
 
 class TestEveryReaderThroughAMadeLink:

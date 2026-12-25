@@ -413,15 +413,6 @@ class TestItem4ExtglobBesideASizeLimit:
         decision, said = _said("Bash", {"command": command}, project.root)
         assert decision is Decision.DENY, said
 
-    @pytest.mark.parametrize("word", ["kit/@(bin)/late", "!(x)", "+(a|b)", "*(a)", "?(a)"])
-    def test_an_extglob_group_counts_as_a_glob(self, word: str) -> None:
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {"command": f"echo {word}"},
-            "cwd": "/",
-        }
-        assert guard_module._holds_search_or_glob(hook_input)
-
 
 class TestLowReversedRange:
     def test_a_reversed_range_logs_one_line_not_a_traceback(

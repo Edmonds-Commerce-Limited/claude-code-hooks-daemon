@@ -1,0 +1,123 @@
+"""An awk negation or a grep group in quotes is not a bash extended glob (GitHub #1125).
+
+``!(a)`` in an awk program and ``.*(error|fail)`` in a grep pattern are spelled like extended
+globs. Bash hands a quoted argument on as written, and awk, grep and echo expand nothing, so
+with a link to a protected file in the project none of them reaches it. The same text where a
+shell reads it (an operand, a ``bash -c`` body, text piped to a shell) is still refused.
+Synthetic fixtures only: protected names are assembled at run time.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    _bash,
+    _write,
+)
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    project as project,
+)
+
+from claude_code_hooks_daemon.core import Decision
+
+_AWK = "awk 'END { exit !(a) }'"
+
+#: The text is handed to a program that expands nothing.
+NOT_EXPANDED = {
+    "awk-negation": f"{_AWK} f.txt\n",
+    "awk-negation-of-a-test": "awk '{ n++ } END { exit !(n == 1 && m == 1) }' f.txt\n",
+    "awk-comparison": "awk '$3 > 5 { n++ } END { print n; exit !(n) }' f.txt\n",
+    "awk-first-time-seen": "awk '{if(!(t in first)) first[t]=1}' f.txt\n",
+    "awk-negated-field": "awk '{if(!($1 in seen)) seen[$1]=1}' f.txt\n",
+    "awk-file-in-a-variable-piped-on": "f=f.txt; awk '{if(!(t in first)) first[t]=1}' \"$f\" | sort\n",
+    "echo-text": "echo '!(a)'\n",
+    "grep-group": "grep -E 'sd[ab].*(error|fail)' f.txt\n",
+    "grep-group-in-double-quotes": 'grep -E "x+(error|fail)" f.txt\n',
+    "after-another-command": f"cd scripts && {_AWK} x.bash\n",
+    "in-a-pipe": f"cat f.txt | {_AWK}\n",
+    "awk-as-a-condition": f"if {_AWK} f.txt; then echo a; fi\n",
+    "awk-beside-a-loop": f"for a in b; do echo a; done\n{_AWK} f.txt\n",
+    "awk-beside-a-variable-piped-on": f"cat ${{x}} | wc -l; {_AWK} f.txt\n",
+    "grep-in-a-loop-piped-on": "for a in b; do grep -E 'x+(b|c)' f.txt; done | sort\n",
+    "grep-in-a-substitution": "n=$(grep -cE 'x.*(error|fail)' f.txt)\n",
+}
+
+#: A shell reads the text, or bash expands a glob beside it.
+EXPANDED = {
+    "operand": "cat !(x)\n",
+    "operand-beside-an-awk-program": f"{_AWK} !(x)\n",
+    "plain-wildcard-beside-an-awk-program": f"{_AWK} *\n",
+    "same-text-as-an-operand": "awk '!(a)' !(a)\n",
+    "shell-body": "bash -c 'cat !(x)'\n",
+    "eval-body": "eval 'cat !(x)'\n",
+    "ssh-body": "ssh h 'cat !(x)'\n",
+    "echo-piped-to-a-shell": "echo 'cat !(x)' | bash\n",
+    "echo-written-to-a-script": "echo 'cat !(x)' > s.bash\n",
+    "echo-output-run": "$(echo 'cat !(x)')\n",
+    "heredoc-written-then-sourced": "cat > s <<'EOF'\ncat !(x)\nEOF\n. ./s\n",
+    "echo-in-a-heredoc-that-runs-it": "cat > s <<'EOF'\necho 'cat !(x)' | . /dev/stdin\nEOF\n",
+    "apostrophe-in-a-heredoc": "cat <<'EOF'\nit's\nEOF\ngrep 'a' !(x) 'b'\n",
+    "apostrophe-in-a-comment": "# it's\ngrep 'a' !(x) 'b'\n",
+    "apostrophe-after-a-command": "ls # it's\necho 'a' !(x) 'b'\n",
+    "echo-is-a-function-that-runs-it": "echo() { eval \"$1\"; }; echo 'cat !(x)'\n",
+    "echo-to-a-process-substitution": "echo 'cat !(x)' > >(bash)\n",
+    "echo-in-a-group-piped-to-a-shell": "{ echo 'cat !(x)'; } | bash\n",
+    "echo-in-a-group-written-to-a-script": "{ echo 'cat !(x)'; } > s; . ./s\n",
+    "echo-output-sourced": ". <(echo 'cat !(x)')\n",
+    "awk-prints-a-script": "awk 'BEGIN { print \"cat !(x)\" }' > s; . ./s\n",
+    "awk-prints-its-argument": "awk 'BEGIN { print ARGV[1] }' 'cat !(x)' > s; . ./s\n",
+    "awk-prints-a-variable": "awk -v 's=cat !(x)' 'BEGIN { print s }' > s; . ./s\n",
+    "awk-writes-the-file": 'awk \'BEGIN { print "cat !(x)" > "s" }\'; . ./s\n',
+    "awk-appends-to-the-file": 'awk \'BEGIN { printf("cat !(x)") >> "s" }\'; . ./s\n',
+    "awk-writes-over-lines": 'awk \'BEGIN { print "cat !(x)",\n"a;b" > "s" }\'; . ./s\n',
+    "awk-writes-a-variable": "awk -v 's=cat !(x)' 'BEGIN { print s > \"s\" }'; . ./s\n",
+    "awk-writes-by-a-program-file": "awk -v 's=cat !(x)' -f p.awk; . ./s\n",
+    "awk-runs-a-variable": "awk -v 's=cat !(x)' 'BEGIN { system(s) }'\n",
+    "awk-piped-into-a-file": "awk 'BEGIN { print \"cat !(x)\" }' | tee s; . ./s\n",
+    "awk-output-sourced": ". <(awk 'BEGIN { print \"cat !(x)\" }')\n",
+    "grep-prints-a-here-string": "grep cat <<< 'cat !(x)' > s; . ./s\n",
+    # What is printed comes back as a word: behind a compound command's own pipe, as the last
+    # argument, in a variable, or through a substitution inside another.
+    "echo-in-a-group-piped-on": "{ echo '!(x)'; } | while read x; do cat $x; done\n",
+    "echo-in-a-group-piped-on-later": "{ echo '!(x)'; } 2>&1 | while read x; do cat $x; done\n",
+    "echo-in-a-group-piped-on-next-line": "{ echo '!(x)'; } \\\n| while read x; do cat $x; done\n",
+    "echo-in-a-while-piped-on": "while a; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-an-until-piped-on": "until a; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-a-for-piped-on": "for a in b; do echo '!(x)'; done | while read x; do cat $x; done\n",
+    "echo-in-an-if-piped-on": "if a; then echo '!(x)'; fi | while read x; do cat $x; done\n",
+    "echo-in-a-case-piped-on": "case a in a) echo '!(x)';; esac | while read x; do cat $x; done\n",
+    "echo-first-in-a-subshell-piped-on": "( echo '!(x)'; a ) | while read x; do cat $x; done\n",
+    "echo-in-a-function-piped-on": "f() { echo '!(x)'; }; f | while read x; do cat $x; done\n",
+    "echo-in-a-function-substituted": "f() { echo '!(x)'; }; cat $(f)\n",
+    "echo-in-a-coprocess": "coproc { echo '!(x)'; }; read x <&${COPROC[0]}; cat $x\n",
+    "awk-in-a-group-piped-on": "{ awk 'BEGIN { print \"!(x)\" }'; } | while read x; do cat $x; done\n",
+    "last-argument-of-echo": "echo '!(x)'; cat $_\n",
+    "last-argument-of-grep": "grep -r '!(x)'; cat ${_}\n",
+    "last-argument-of-printf": "printf '!(x)'; cat $_\n",
+    "printf-into-a-variable": "printf -v x '%s' '!(x)'; cat $x\n",
+    "echo-in-a-process-substitution-in-a-substitution": "cat $(grep . <(echo '!(x)'))\n",
+    "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
+    "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
+}
+
+
+class TestQuotedTextNoShellReads:
+    @pytest.mark.parametrize("text", NOT_EXPANDED.values(), ids=NOT_EXPANDED.keys())
+    def test_in_a_command_it_is_allowed(self, project: Path, text: str) -> None:
+        assert _bash(project, text) == Decision.ALLOW
+
+    @pytest.mark.parametrize("text", NOT_EXPANDED.values(), ids=NOT_EXPANDED.keys())
+    def test_in_a_written_script_it_is_allowed(self, project: Path, text: str) -> None:
+        assert _write(project, text) == Decision.ALLOW
+
+
+class TestAnExtendedGlobAShellReads:
+    @pytest.mark.parametrize("text", EXPANDED.values(), ids=EXPANDED.keys())
+    def test_in_a_command_it_is_refused(self, project: Path, text: str) -> None:
+        assert _bash(project, text) == Decision.DENY
+
+    @pytest.mark.parametrize("text", EXPANDED.values(), ids=EXPANDED.keys())
+    def test_in_a_written_script_it_is_refused(self, project: Path, text: str) -> None:
+        assert _write(project, text) == Decision.DENY

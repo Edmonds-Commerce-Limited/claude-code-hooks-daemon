@@ -28,6 +28,7 @@ import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -122,6 +123,14 @@ def _result(tree: Tree, command: str) -> tuple[Decision, str]:
 
 def _decision(tree: Tree, command: str) -> Decision:
     return _result(tree, command)[0]
+
+
+def _warning(tree: Tree, command: str) -> str:
+    """The warning on ``command`` run from the worktree; any other verdict fails."""
+    return warning_for(
+        SecretFileGuardHandler(),
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tree.worktree)},
+    )
 
 
 def _judge_from(cwd: Path, command: str) -> tuple[Decision, str]:
@@ -232,40 +241,37 @@ class TestUnreadableDirectoryChange:
         assert _decision(tree, command) is Decision.DENY
 
 
-class TestAResolutionFailureIsAFinding:
-    """A raise while placing a command's words denies; it never reaches the advisory."""
+class TestAResolutionFailureWarns:
+    """A raise while placing a command's words is a doubt: warned on, never silent."""
 
-    def test_a_raise_in_the_directory_walk_denies(
+    def test_a_raise_in_the_directory_walk_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def boom(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("synthetic walk failure")
 
         monkeypatch.setattr(sfm._DirectoryWalk, "change", boom)
-        decision, text = _result(tree, "cd clean && cat plain.txt")
-        assert decision is Decision.DENY
-        assert "could NOT fully judge" not in text
-        assert "could not be worked out" in text
+        _warning(tree, "cd clean && cat plain.txt")
 
-    def test_a_raise_in_link_resolution_denies(
+    def test_a_raise_in_link_resolution_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def boom(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("synthetic link failure")
 
         monkeypatch.setattr(sfm, "_realpath_if_resolvable", boom)
-        assert _decision(tree, "cat clean/plain.txt") is Decision.DENY
+        _warning(tree, "cat clean/plain.txt")
 
-    def test_a_raise_in_glob_resolution_denies(
+    def test_a_raise_in_glob_resolution_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def boom(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("synthetic glob failure")
 
         monkeypatch.setattr(protected_file_index.ProtectedFileIndex, "_wildcard_links", boom)
-        assert _decision(tree, "cat cl*/*") is Decision.DENY
+        _warning(tree, "cat cl*/*")
 
-    def test_a_raise_in_the_search_cwd_tracker_denies(
+    def test_a_raise_in_the_search_cwd_tracker_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from claude_code_hooks_daemon.utils import recursive_search
@@ -274,7 +280,7 @@ class TestAResolutionFailureIsAFinding:
             raise RuntimeError("synthetic search placement failure")
 
         monkeypatch.setattr(recursive_search, "_place", boom)
-        assert _decision(tree, "cd clean && grep -r hello .") is Decision.DENY
+        _warning(tree, "cd clean && grep -r hello .")
 
     def test_the_literal_fallback_judges_names_before_any_filesystem_call(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
@@ -417,12 +423,15 @@ class TestComputedDirectoryChange:
             "cd `echo inner` && cat ilink",
             'cd "$UNSET_DIRECTORY_614" && cat ilink',
             "cd de?p && grep -r x idlink",
-            'cd "$(echo deep)" && grep -r x idlink',
             'cd "$(echo deep)" && cat idlink/*',
         ],
     )
     def test_read_after_a_computed_cd_denied(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.DENY
+
+    def test_a_search_after_a_computed_cd_warns(self, tree: Tree) -> None:
+        """Only the shell knows the folder, so a search of a relative one is a doubt (#1075)."""
+        _warning(tree, 'cd "$(echo deep)" && grep -r x idlink')
 
     @pytest.mark.parametrize(
         "command",
@@ -569,9 +578,12 @@ class TestAWideGlobbedDirectoryChange:
 
         # A cap the whole tree fits under, so the computed move's scan completes.
         monkeypatch.setattr(sfm, "LINK_SCAN_DIRECTORY_CAP", 20_000)
-        reads = recursive_search.search_reads("cd t/*/*/*; grep -r x .", str(wide.worktree))
-        assert len(reads) <= 2 * sfm.LINK_DIRECTORY_CAP
-        assert not any("/t/" in read.root for read in reads)
+        doubts: list[tuple[str, str]] = []
+        reads = recursive_search.search_reads(
+            "cd t/*/*/*; grep -r x .", str(wide.worktree), unplaced_reads=doubts
+        )
+        assert reads == []
+        assert [word for word, _why in doubts] == ["t/*/*/*"]
 
     def test_a_wide_cd_costs_a_bounded_walk(self, wide: Tree) -> None:
         """The work is counted, not timed: listings and cwds stay within the caps."""
@@ -589,10 +601,12 @@ class TestAWideGlobbedDirectoryChange:
         assert not sfm.expand_directory_glob(str(tree.worktree), "t/*").complete
         from claude_code_hooks_daemon.utils import recursive_search
 
-        reads = recursive_search.search_reads("cd t/*; grep -r x .", str(tree.worktree))
-        assert not any("/t/" in read.root for read in reads)
-        # Bash refuses the cd, so the search runs where the command already was.
-        assert str(tree.worktree) in {read.root for read in reads}
+        doubts: list[tuple[str, str]] = []
+        reads = recursive_search.search_reads(
+            "cd t/*; grep -r x .", str(tree.worktree), unplaced_reads=doubts
+        )
+        assert reads == []
+        assert [word for word, _why in doubts] == ["t/*"]
 
     def test_a_narrow_globbed_cd_is_still_followed(self, tree: Tree) -> None:
         _grow(tree.worktree / "t", 3, 1)
@@ -743,11 +757,13 @@ class TestComputedDirectoryChangeIntoALink:
             "for d in plink; do cd $d; cat .e*; done",
             "cd $(echo dlink) && cat *",
             "cd $(echo deep/idlink) && cat i*",
-            "cd $(echo plink) && grep -r DUMMY .",
         ],
     )
     def test_other_computed_moves_into_a_link_denied(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.DENY
+
+    def test_a_search_after_a_computed_move_into_a_link_warns(self, tree: Tree) -> None:
+        _warning(tree, "cd $(echo plink) && grep -r DUMMY .")
 
     @pytest.mark.parametrize("command", ["cd plink && cat .e*", "X=plink; cd ${X} && cat .e*"])
     def test_the_literal_forms_stay_denied(self, tree: Tree, command: str) -> None:
@@ -1039,49 +1055,11 @@ class TestManyFailedDirectoryChangesBesideASearch:
 
     _CDS = 18
 
-    def test_the_search_is_judged_quickly_and_denied(self, tree: Tree) -> None:
+    def test_the_search_is_judged_quickly_and_warned_about(self, tree: Tree) -> None:
         moves = " && ".join(f"cd r{number}" for number in range(self._CDS))
         start = time.monotonic()
-        decision = _decision(tree, f"{moves} && grep -r DUMMY own")
+        _warning(tree, f"{moves} && grep -r DUMMY own")
         assert time.monotonic() - start < scaled_seconds(3.0)
-        assert decision is Decision.DENY
-
-    def test_a_search_past_the_cap_still_sees_a_link_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Past the cap every indexed file is read, and so is every link a move could reach.
-
-        The project holds no protected file, so only the links out can make the deny.
-        """
-        base = tmp_path.resolve()
-        outside = base / "outside"
-        outside.mkdir()
-        (outside / _PROTECTED).write_bytes(_DUMMY)
-        project = base / "project"
-        project.mkdir()
-        _git("init", "-q", "-b", "main", cwd=project)
-        for number in range(300):
-            holder = project / f"h{number:03d}"
-            holder.mkdir()
-            (holder / "out").symlink_to(os.path.relpath(outside, holder))
-        monkeypatch.chdir("/")
-        protected_file_index.reset_index_cache()
-        root = str(project)
-        hook_input: dict[str, Any] = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "cd $(echo x) && grep -r DUMMY ."},
-            "cwd": root,
-        }
-        with (
-            patch.object(guard_module, "resolve_project_root", return_value=root),
-            patch.object(sfm, "resolve_project_root", return_value=root),
-            patch.object(path_exclusion, "resolve_project_root", return_value=root),
-        ):
-            index_project(project, SecretFileGuardHandler()._patterns())
-            handler = SecretFileGuardHandler()
-            assert handler.matches(hook_input)
-            assert handler.handle(hook_input).decision is Decision.DENY
-        protected_file_index.reset_index_cache()
 
     def test_many_moves_beside_no_reader_stay_allowed(self, tree: Tree) -> None:
         moves = " && ".join(f"cd r{number}" for number in range(self._CDS))
@@ -1112,12 +1090,16 @@ class TestOtherWaysBashChangesDirectory:
             "cd deep && cd @(idlink) && cat *",
             "eval cd plink && cat .e*",
             'f() { cd "$1"; }; f plink && cat .e*',
-            "CDPATH=deep cd idlink && grep -r DUMMY .",
-            "shopt -s extglob\ncd @(plink) && grep -r DUMMY .",
         ],
     )
     def test_denied(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.DENY
+
+    def test_a_search_after_a_cd_to_an_extended_glob_warns(self, tree: Tree) -> None:
+        _warning(tree, "shopt -s extglob\ncd @(plink) && grep -r DUMMY .")
+
+    def test_a_search_after_a_cd_under_cdpath_warns(self, tree: Tree) -> None:
+        _warning(tree, "CDPATH=deep cd idlink && grep -r DUMMY .")
 
     @pytest.mark.parametrize("command", ["CDPATH=deep cd clean && ls", "cd @(clean) && ls"])
     def test_a_harmless_move_stays_allowed(self, tree: Tree, command: str) -> None:
@@ -1172,10 +1154,13 @@ _ODD_NAMES = [
     f"x\ud800/{_LONG}",
 ]
 
+#: After `cd ~-` only the shell knows the folder this searches: the one doubt among the rows.
+_SEARCH_AFTER_THE_MOVE = "cd {name} 2>/dev/null; grep -r DUMMY own"
+
 #: Command shapes that move, or glob through, an odd name before a protected read.
 _SHAPES = [
     "cd {name}; cat own/" + _PROTECTED,
-    "cd {name} 2>/dev/null; grep -r DUMMY own",
+    _SEARCH_AFTER_THE_MOVE,
     "pushd {name}; head own/" + _PROTECTED,
     "git -C {name} status; cat own/" + _PROTECTED,
     "env -C {name} cat own/" + _PROTECTED,
@@ -1192,6 +1177,9 @@ def test_no_odd_name_turns_a_protected_read_into_an_allow(
     tree: Tree, shape: str, name: str
 ) -> None:
     """Property: whatever the name, the read beside it is judged and denied."""
+    if name == "~-" and shape == _SEARCH_AFTER_THE_MOVE:
+        _warning(tree, shape.format(name=name))
+        return
     decision, text = _result(tree, shape.format(name=name))
     assert decision is Decision.DENY, text
 
@@ -1254,12 +1242,14 @@ class TestALinkLoopDoesNotEndTheComputedMoveScan:
         "command",
         [
             "cd $(printf zlate); cat late",
-            "cd $(printf zlate); grep -r DUMMY latedir",
             "cd $(printf zlate) && head -n1 late",
         ],
     )
     def test_a_read_after_a_computed_cd_is_denied(self, looped: Tree, command: str) -> None:
         assert _decision(looped, command) is Decision.DENY
+
+    def test_a_search_after_a_computed_cd_warns(self, looped: Tree) -> None:
+        _warning(looped, "cd $(printf zlate); grep -r DUMMY latedir")
 
     def test_a_plain_read_after_a_computed_cd_stays_allowed(self, looped: Tree) -> None:
         assert _decision(looped, "cd $(printf clean); cat plain.txt") is Decision.ALLOW
@@ -1352,7 +1342,6 @@ class TestALinkScanPastItsCapFailsClosed:
         "command",
         [
             "cd $(printf w/w11); cat wl",
-            "cd $(printf w/w11); grep -r DUMMY wdl",
             "cd $(printf w/w11); cat wdl/*",
             "cd w/w1? && cat wl",
         ],
@@ -1360,6 +1349,9 @@ class TestALinkScanPastItsCapFailsClosed:
     def test_a_read_after_a_computed_cd_is_denied(self, wide_indexed: Tree, command: str) -> None:
         decision, text = _result(wide_indexed, command)
         assert decision is Decision.DENY, text
+
+    def test_a_search_after_a_computed_cd_warns(self, wide_indexed: Tree) -> None:
+        _warning(wide_indexed, "cd $(printf w/w11); grep -r DUMMY wdl")
 
     @pytest.mark.parametrize(
         "command",
@@ -1510,12 +1502,18 @@ class TestADeeperRelativeWordAfterAComputedMove:
             "cd $(printf q); cd sub; cat a/late",
             "cd $(printf q); cat sub/a/late",
             f"cd $(printf q/sub); cat a/dl/{_PROTECTED}",
-            "cd $(printf q); grep -r DUMMY sub/a/dl",
-            "cd $(printf q/sub) && grep -r DUMMY a",
         ],
     )
     def test_denied(self, nested: Tree, command: str) -> None:
         assert _decision(nested, command) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        ["cd $(printf q); grep -r DUMMY sub/a/dl", "cd $(printf q/sub) && grep -r DUMMY a"],
+    )
+    def test_a_search_warns(self, nested: Tree, command: str) -> None:
+        """Only the shell knows the folder, so a search of a relative one is a doubt (#1075)."""
+        _warning(nested, command)
 
     def test_a_plain_deeper_word_stays_allowed(self, nested: Tree) -> None:
         assert _decision(nested, "cd $(printf q/sub); cat a/plain.txt") is Decision.ALLOW

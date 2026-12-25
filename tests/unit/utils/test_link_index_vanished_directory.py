@@ -95,7 +95,7 @@ class TestTheLinkIndex:
         _refusing(monkeypatch, tree / "plain", _refused)
         result = index.verify()
         assert not result.complete
-        assert result.reason == link_index._UNLISTED
+        assert result.reason == f"{link_index._UNLISTED}: `{tree / 'plain'}`"
 
 
 class TestThePerCallWalk:
@@ -113,4 +113,4 @@ class TestThePerCallWalk:
         _refusing(monkeypatch, tree / "plain", _refused)
         result = sfm._walk_project_links(str(tree))
         assert not result.complete
-        assert result.reason == sfm._SCAN_UNLISTED
+        assert result.reason == f"{sfm._SCAN_UNLISTED}: `{tree / 'plain'}`"

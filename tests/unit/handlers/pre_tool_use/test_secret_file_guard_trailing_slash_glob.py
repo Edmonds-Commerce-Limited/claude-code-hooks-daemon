@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
+from tests.not_judged import warning_for
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -303,13 +304,21 @@ class TestCommandLevel:
     def test_an_absolute_trailing_slash_glob_is_denied_too(self, nested: Path) -> None:
         assert _verdict(nested, f"grep -r x {nested}/*/") == Decision.DENY
 
-    def test_a_dot_directory_is_reached_only_by_a_dot_glob(self, tmp_path: Path) -> None:
+    def test_a_dot_directory_is_not_reached_by_a_plain_glob(self, tmp_path: Path) -> None:
         root = _make_project(tmp_path, f".hidden/key.{_SUFFIX}")
         protected_file_index.reset_index_cache()
         with patch.object(guard_module, "resolve_project_root", return_value=str(root)):
             index_project(root, SecretFileGuardHandler()._patterns())
             assert _verdict(root, "grep -r x */") == Decision.ALLOW
-            assert _verdict(root, "grep -r x .*/") == Decision.DENY
+            # `.*/` also matches `../` in some shells: a tree the guard does not place.
+            warning_for(
+                SecretFileGuardHandler(),
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "grep -r x .*/"},
+                    "cwd": str(root),
+                },
+            )
         protected_file_index.reset_index_cache()
 
     @pytest.mark.parametrize("command", ["grep -r x [^d]*/", "grep -r x [!d]*/", "grep -r x x*/"])

@@ -14,19 +14,23 @@ This handler enforces the boundary by PATTERN, not trust:
 - ``Read``/``Edit``/``Grep``/``NotebookEdit`` on a path matching a configured
   quarantined-artefact glob (default seed: ``*-opus-security-DETAIL*``) are
   DENIED.
-- Any Bash command whose SHAPE reveals file content (``cat``, ``head``,
-  ``tail``, ``less``, ``more``, ``grep``/``egrep``/``fgrep``/``rg``,
-  ``strings``, ``xxd``/``hexdump``/``od``, ``awk``, or an interpreter
-  one-liner) mentioning such a path is DENIED.
+- A Bash command is judged by the FILE IT NAMES, not by its verb: a word in any
+  simple command (top level, a shell ``-c`` body, a substitution) that resolves
+  to such a path, literally or by a glob the index expands, is DENIED whatever
+  the verb. The exceptions are (E1) a verb that only names a file
+  (:data:`~claude_code_hooks_daemon.utils.named_file_reads.NO_CONTENT_VERBS`,
+  ``git add``/``git rm``) while its stdout goes nowhere a shell could run or
+  read, (E2) the target of an output redirect, and (E3) here-string and heredoc
+  text, which is data unless the receiver executes it. An input redirect
+  (``< FILE``) is always a read, and ``git add -p``/``-i``/``-e`` is denied.
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so ``Write`` is never checked, and a Bash command that AUTHORS the path
 (``cat > file <<EOF`` with a redirect) is not treated as a reveal. The
-subagent also owns the entire git cycle for its own artefacts (handover
-§2.4), so `git add`/`git commit`/`git push` mentioning the path are not
-revealing shapes either — that channel is `flaggable_content_channel_guard`'s
-narrower job (``git diff``/``show``/``log -p``/``add -p``), configured
-against its own path list.
+subagent also owns the git cycle for its own artefacts (handover §2.4), so
+`git add`/`git rm` naming the path are allowed; the content-revealing git
+commands (``git diff``/``show``/``log -p``) name it and are denied here too,
+and `flaggable_content_channel_guard` judges them against its own path list.
 
 Ships DISABLED but PRE-SEEDED: unlike ``flaggable_work_advisor``, the marker
 tokens are a project-independent convention, so enabling this handler works
@@ -54,30 +58,39 @@ from claude_code_hooks_daemon.utils import (
     link_index,
     protected_file_index,
     recursive_search,
+    secret_redaction,
     shell_expansion,
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
-from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
+from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
+from claude_code_hooks_daemon.utils.named_file_reads import SegmentReading, read_segment
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
-    IncompleteScanOnBudgetError,
+    IncompleteScanWithCauseError,
     ReadRootDeadlineError,
     ResolutionFailedError,
-    UnscannedOnBudgetError,
+    UnscannedWithCauseError,
     fail_closed_finding,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     VariableStates,
     expand_known_variables,
     mask_quoted,
-    split_unquoted,
+    split_unquoted_spans,
     variable_states,
+)
+from claude_code_hooks_daemon.utils.simple_commands import (
+    SHELL_INTERPRETERS,
+    nested_command_strings,
+    simple_commands,
+    substitution_bodies,
+    unquote,
 )
 
 logger = logging.getLogger(__name__)
@@ -162,51 +175,24 @@ _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
     ToolName.GREP: _FIELD_PATH,
 }
 
-# Bash verbs whose fundamental purpose is PRINTING file content. `tee` is
-# deliberately absent -- its whole purpose is writing/echoing to a file, so
-# treating it as revealing would deny the subagent's own authoring route.
-_REVEALING_BASH_VERBS: Final[tuple[str, ...]] = (
-    "cat",
-    "head",
-    "tail",
-    "less",
-    "more",
-    "grep",
-    "egrep",
-    "fgrep",
-    "rg",
-    "strings",
-    "xxd",
-    "hexdump",
-    "od",
-    "awk",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "node",
-)
-
-# Precompiled once at import time: `compile_command_name_pattern` (shared with
-# every other command-anchored handler in this codebase, e.g. destructive_git,
-# sudo_pip) tolerates the same respellings this project already defends
-# against elsewhere -- a path-qualified binary (`/usr/bin/cat`) and an `env`/
-# `VAR=value` prefix -- so a wrapper spelling cannot walk past this deny the
-# way `git -C` once walked past destructive_git.
-_REVEALING_VERB_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
-    (verb, compile_command_name_pattern(verb)) for verb in _REVEALING_BASH_VERBS
-)
-
-# `cat` is the one verb that is ALSO a common authoring idiom
-# (`cat > file <<EOF`). When a redirect marker is present anywhere in the
-# segment, treat the whole segment as authoring rather than revealing.
 #: A glob under a directory a variable names: ``$P/*``, ``"$P"/*``, ``${P}/*.md``.
 _VARIABLE_DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(
     r"""\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)["']?[^\s;&|<>]*[*?\[]"""
 )
 _GLOB_CHARACTERS: Final[str] = "*?["
-_AMBIGUOUS_WRITE_VERB: Final[str] = "cat"
-_REDIRECT_MARKER: Final[str] = ">"
+#: Deepest chain of shells handing code to shells whose bodies are read as commands.
+_MAX_NESTED_SHELLS: Final[int] = 8
+#: A pipe after a group, loop or subshell: its stdout reaches a pipe from any command inside.
+_GROUP_PIPE: Final[re.Pattern[str]] = re.compile(r"(?:[})]|\bdone|\bfi|\besac)\s*\|(?!\|)")
+_CLOBBER_REDIRECT: Final[str] = ">|"
+_OUTPUT_REDIRECT: Final[str] = ">"
+#: Why a Bash reach is denied: the file is named, whatever the verb.
+_NAMED_CAUSE: Final[str] = (
+    "Cause: a quarantined file is named in this command (or an interactive `git add` could "
+    "show one). The guard judges a command by the file it names, not by its verb; the file "
+    "is quarantined, so its content is never read into this context. Its summary is the "
+    "paired `*-opus-security-SUMMARY*` artefact."
+)
 
 
 class _UnplacedOperandsError(Exception):
@@ -222,6 +208,21 @@ class _UnplacedOperandsError(Exception):
         self.reason = (
             f"a script or program was handed {named}, which only the running shell can "
             "place, so whether it reaches a quarantined artefact is not known"
+        )
+
+
+class _UnplacedReadError(Exception):
+    """A recursive read whose tree only the running shell can place (GitHub #1075).
+
+    Raised once every placed read is judged and none reaches an artefact; never a
+    :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, word: str, why: str) -> None:
+        super().__init__(word)
+        self.reason = (
+            f"what `{word}` reads, because {why}, so whether it reaches a quarantined "
+            "artefact is not known"
         )
 
 
@@ -245,8 +246,8 @@ class _UnknownDirectoryError(Exception):
 #: a doubt about what the command reaches, so they warn rather than deny.
 _BUDGET_STOPS: Final[tuple[type[ResolutionFailedError], ...]] = (
     ReadRootDeadlineError,
-    IncompleteScanOnBudgetError,
-    UnscannedOnBudgetError,
+    IncompleteScanWithCauseError,
+    UnscannedWithCauseError,
 )
 _BUDGET_STOP_REASON: Final[str] = (
     "the scan stopped on its time or size limit before every path in the command was placed "
@@ -256,17 +257,9 @@ _BUDGET_STOP_REASON: Final[str] = (
 
 def _stop_why(stop: ResolutionFailedError) -> str:
     """Why a budget stop stopped, as its raiser said."""
-    if isinstance(stop, (IncompleteScanOnBudgetError, UnscannedOnBudgetError)):
+    if isinstance(stop, (IncompleteScanWithCauseError, UnscannedWithCauseError)):
         return stop.why
     return str(stop)
-
-
-def _ignore_stop(_why: str) -> None:
-    """A second stop while re-judging the placed reads, deliberately ignored.
-
-    The call is already on the advisory route, whose reason names the first stop; a
-    second adds nothing to it, and a reach found despite it still denies.
-    """
 
 
 class _LinkWalkFailedClosedError(Exception):
@@ -372,7 +365,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
-        except (_UnplacedOperandsError, _ScanStoppedError, _UnknownDirectoryError) as doubt:
+        except (
+            _UnplacedOperandsError,
+            _UnplacedReadError,
+            _ScanStoppedError,
+            _UnknownDirectoryError,
+        ) as doubt:
             return _Matched(_NOT_JUDGED_PATTERN, doubt.reason)
         except _LinkWalkFailedClosedError as closed:
             return _give_up(self._effective_globs(), closed.reason, closed.cause)
@@ -384,9 +382,6 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 stop,
                 reason="the placement stopped on its time or size limit; judged on what it did place and on literal paths",
             )
-            placed = self._budget_stopped_reach(stop)
-            if placed is not None:
-                return placed
             return self._literal_finding_or_advisory(
                 hook_input, _BUDGET_STOP_REASON.format(why=_stop_why(stop))
             )
@@ -394,7 +389,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             # Plan 00614 round 6: a placement or scan that could not finish is a
             # finding, as in the secret guard; it never reaches the advisory route.
             logger.exception("quarantine_artefact_read_guard: placing the command's words failed")
-            return _give_up(
+            # A literal artefact path is judged on its own, whatever else in the command
+            # could not be placed, so its own deny wins in either order.
+            return self._literal_finding(hook_input) or _give_up(
                 self._effective_globs(), _UNPLACED_DETAIL, DenyCause.WORD_PLACEMENT_UNRESOLVED
             )
         except shell_expansion.SpanNestingTooDeepError:
@@ -424,6 +421,11 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
 
     def _literal_finding_or_advisory(self, hook_input: dict[str, Any], reason: str) -> _Matched:
         """The literal artefact path in a Bash command whose full scan gave up, else an advisory."""
+        return self._literal_finding(hook_input) or _Matched(_NOT_JUDGED_PATTERN, reason)
+
+    def _literal_finding(self, hook_input: dict[str, Any]) -> _Matched | None:
+        """What a Bash command's literal artefact paths reach, judged apart from any word that
+        could not be placed, else None."""
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
@@ -451,7 +453,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             reached = self._indexed_reach(command, hook_input)
             if reached is not None:
                 return _Matched(reached, reached)
-        return _Matched(_NOT_JUDGED_PATTERN, reason)
+        return None
 
     def _indexed_reach(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """An artefact the index places under an operand, with no walk (GitHub #994 review).
@@ -475,30 +477,6 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 level=logging.ERROR,
             )
             return None
-
-    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> _Matched | None:
-        """The match when a read the stop left placed reaches an artefact, else None.
-
-        A placed read whose own link walk failed closed is a give-up deny that says why
-        (GitHub #998), never a bare glob.
-        """
-        if not isinstance(stop, recursive_search.BudgetStoppedSearchError) or not stop.reads:
-            return None
-        index = self._index(self._effective_globs())
-        if index is None:
-            return None
-        failed: list[str] = []
-        reached = recursive_search.protected_reached(
-            stop.reads, index, on_stopped=_ignore_stop, on_fail_closed=failed.append
-        )
-        if reached is None:
-            return None
-        if failed:
-            closed = _LinkWalkFailedClosedError(failed[0])
-            finding = _give_up(self._effective_globs(), closed.reason, closed.cause)
-            if finding is not None:
-                return finding
-        return _Matched(reached[0], reached[0])
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
@@ -608,56 +586,72 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         patterns: tuple[str, ...],
         cwd: str | None = None,
     ) -> str | None:
-        """First quarantine glob mentioned by a content-REVEALING segment, or None."""
+        """First quarantine glob a segment names as a file it reads, or None.
+
+        A command is judged by the file it names, not by its verb (see the module
+        docstring): what a segment reads by name is :func:`read_segment`'s answer.
+        """
         if not command:
             return None
         glob_unjudged = False
         unknown_directories: list[str] = []
         states = variable_states(command)
         for segment in _segments(command):
-            for verb, verb_pattern in _REVEALING_VERB_PATTERNS:
-                if not verb_pattern.search(segment):
-                    continue
-                if verb == _AMBIGUOUS_WRITE_VERB and _REDIRECT_MARKER in segment:
-                    # `cat > file <<EOF ...` AUTHORS the file; not a reveal.
-                    continue
-                # `find_protected_mention_strict`, not the plain heuristic
-                # variant: an ordinary glob like `docs/*.md` must not deny a
-                # ordinary Bash command just because it COULD glob-expand to
-                # a quarantine artefact name -- only when it actually does,
-                # on disk (canary-php-qa-ci-upgrade-26-08-30.md, Finding 6).
-                # `secret_file_guard` keeps the heuristic-only variant
-                # deliberately, since a false positive there is far cheaper
-                # than the false negative it guards against.
-                index = self._index(patterns)
-                # A variable the command sets is read as its value, in each
-                # state of the command, and any form that matches denies.
-                for form in _segment_forms(segment, states):
+            if segment.reading.interactive_add:
+                # `git add -p` shows hunks of any changed file, so it can print an artefact.
+                return patterns[0]
+            judged = segment.reading.judged
+            if not judged:
+                continue
+            # `find_protected_mention_strict`, not the plain heuristic
+            # variant: an ordinary glob like `docs/*.md` must not deny a
+            # ordinary Bash command just because it COULD glob-expand to
+            # a quarantine artefact name -- only when it actually does,
+            # on disk (canary-php-qa-ci-upgrade-26-08-30.md, Finding 6).
+            # `secret_file_guard` keeps the heuristic-only variant
+            # deliberately, since a false positive there is far cheaper
+            # than the false negative it guards against.
+            index = self._index(patterns)
+            # A variable the command sets is read as its value, in each
+            # state of the command, and any form that matches denies; the words
+            # as the shell spells them (quotes and backslashes removed) are judged too.
+            for text in dict.fromkeys((judged, segment.reading.spelled)):
+                for form in _segment_forms(text, states):
                     mention = sfm.find_protected_mention_strict(
                         form, patterns, cwd=cwd, index=index
                     )
                     if mention is not None:
                         return mention
-                # Where such a glob lands is not known, so it cannot be judged: it is
-                # allowed with an advisory once nothing else denies the command.
-                for known in (states.succeeded, states.failed):
-                    unknown_directories.extend(
-                        _unknown_directory_globs(expand_known_variables(segment, known))
-                    )
-                # With no index the glob was never expanded: say so.
-                glob_unjudged = glob_unjudged or (
-                    index is None and sfm.has_name_agnostic_glob(segment)
+            # Where such a glob lands is not known, so it cannot be judged: it is
+            # allowed with an advisory once nothing else denies the command.
+            for known in (states.succeeded, states.failed):
+                unknown_directories.extend(
+                    _unknown_directory_globs(expand_known_variables(judged, known))
                 )
+            # With no index the glob was never expanded: say so.
+            glob_unjudged = glob_unjudged or (index is None and sfm.has_name_agnostic_glob(judged))
         # A recursive search reads every artefact under its roots without
         # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
         # script or program run counts too (GitHub #911): its text is never read.
         unplaced: list[str] = []
-        reads = recursive_search.search_reads(
-            command, cwd, program_operands=True, unplaced=unplaced
-        )
+        unplaced_reads: list[tuple[str, str]] = []
+        # Where the command shows every value of its variables, it is read with each.
+        reads = [
+            read
+            for view in literal_value_views(command) or [command]
+            for read in recursive_search.search_reads(
+                view,
+                cwd,
+                program_operands=True,
+                unplaced=unplaced,
+                unplaced_reads=unplaced_reads,
+            )
+        ]
         if not reads:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
+            if unplaced_reads:
+                raise _UnplacedReadError(*unplaced_reads[0])
             if unknown_directories:
                 raise _UnknownDirectoryError(unknown_directories)
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
@@ -680,6 +674,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if unplaced:
             # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
             raise _UnplacedOperandsError(unplaced)
+        if unplaced_reads:
+            raise _UnplacedReadError(*unplaced_reads[0])
         if unknown_directories:
             raise _UnknownDirectoryError(unknown_directories)
         return None
@@ -706,6 +702,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return GatingResult(decision=Decision.ALLOW)
         pattern, detail, cause = matched
         if pattern == _NOT_JUDGED_PATTERN:
+            # It quotes the caller's word, so a secret-list term is taken out first.
+            detail = str(secret_redaction.redact_structure_active(detail))
+            logger.info("quarantine_artefact_read_guard: not judged: %s", detail)
             return GatingResult(
                 decision=Decision.ALLOW,
                 context=[f"{_ADVISORY_HEADLINE} Not judged: {detail}."],
@@ -730,6 +729,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         message += f"\n\nMatched glob: `{pattern}`"
         if detail != pattern:
             message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
+        elif hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+            message += "\n\n" + _NAMED_CAUSE
 
         if cause is None and detail != pattern:
             # A give-up route that set no cause (a newer one) still never logs null (#1037).
@@ -746,10 +747,14 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             "once enabled). Denies `Read`/`Edit`/`Grep`/`NotebookEdit` on "
             "any path matching a configured `quarantine_artefact_globs` "
             "entry (default seed: `*-opus-security-DETAIL*`), and any Bash "
-            "command whose shape reveals file content (`cat`, `head`, "
-            "`tail`, `less`, `more`, `grep`/`egrep`/`fgrep`/`rg`, "
-            "`strings`, `xxd`/`hexdump`/`od`, `awk`, or an interpreter "
-            "one-liner) mentioning such a path.\n\n"
+            "command that NAMES such a file, whatever its verb: the guard "
+            "judges by the file named (in any command, shell `-c` body or "
+            "substitution), not by a list of reading verbs. Exceptions: "
+            "`ls`/`stat`/`test`/`rm`/`touch`/`mkdir`/`echo`/`printf`/`cd`/"
+            "`git add`/`git rm` while their stdout reaches no pipe or "
+            "substitution, the target of an output redirect, and "
+            "here-string/heredoc text. An input redirect (`< FILE`) is "
+            "always a read, and `git add -p`/`-i`/`-e` is denied.\n\n"
             "**Why**: the two-file artefact contract has a quarantine "
             "subagent report back through a mandatory `*-opus-security-"
             "SUMMARY*` (always safe to read) and an optional "
@@ -762,10 +767,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             "subagent authors it, so `Write` is never checked, and a Bash "
             "command that AUTHORS the path (`cat > file <<EOF` with a "
             "redirect) is not treated as a reveal. The subagent also owns "
-            "the entire git cycle for its own artefacts, so `git add`/"
-            "`git commit`/`git push` mentioning the path are unaffected — "
-            "content-revealing git commands (`git diff`/`show`/`log -p`/"
-            "`add -p`) are `flaggable_content_channel_guard`'s job.\n\n"
+            "the git cycle for its own artefacts, so `git add`/`git rm` "
+            "naming the path are unaffected; `git diff`/`show`/`log -p` "
+            "name it and are denied like any other reader.\n\n"
             "**Code Mode: a REPL script's own file reads are judged by the "
             "script's text only.** The REPL's file API reads with no `Read` "
             "event, so the script (`PreToolUse:REPL`) is judged before it runs: "
@@ -874,14 +878,55 @@ def _unknown_directory_globs(form: str) -> list[str]:
     ]
 
 
-def _segments(command: str) -> list[str]:
-    """Top-level command segments: statements, then pipe/&&/|| spans within each.
+class _Segment(NamedTuple):
+    """One command of the call and what it reads by name."""
+
+    text: str
+    reading: SegmentReading
+
+
+def _segments(command: str, depth: int = 0, output_escapes: bool = False) -> list[_Segment]:
+    """The commands of ``command`` with what each reads: statements, then pipe/&&/|| spans
+    within each, then the same of every body run as code (a shell ``-c`` body, an ``eval``,
+    a substitution, a here-string handed to a receiver that may run it).
 
     Mirrors ``flaggable_content_channel_guard``'s decomposition (itself
     matching ``verification_result_gate``) so every Plan 00278 command-shape
     guard agrees on what one "command" is.
+
+    ``output_escapes`` is whether the stdout of ``command`` reaches a pipe or a
+    substitution: a body inherits it, and so does every segment before a pipe or in a
+    group that is piped.
     """
-    segments: list[str] = []
-    for statement in split_statements(command, heredoc_bodies_executable=True):
-        segments.extend(split_unquoted(statement, SPAN_SEPARATORS))
-    return [segment.strip() for segment in segments if segment.strip()]
+    escapes = output_escapes or _GROUP_PIPE.search(command) is not None
+    texts: list[tuple[str, bool]] = []
+    for raw_statement in split_statements(command, heredoc_bodies_executable=True):
+        # `>|` is one output redirect (noclobber override), not a pipe after `>`.
+        statement = raw_statement.replace(_CLOBBER_REDIRECT, _OUTPUT_REDIRECT)
+        for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
+            text = statement[start:end].strip()
+            if text:
+                piped = statement.startswith("|", end) and not statement.startswith("||", end)
+                texts.append((text, escapes or piped))
+    found = [_Segment(text, read_segment(text, output_escapes=piped)) for text, piped in texts]
+    if depth >= _MAX_NESTED_SHELLS:
+        return found
+    for (_text, piped), segment in zip(texts, list(found), strict=True):
+        found.extend(_run_as_code(segment, piped, depth))
+    return found
+
+
+def _run_as_code(segment: _Segment, output_escapes: bool, depth: int) -> list[_Segment]:
+    """The segments of every body ``segment`` hands to a shell to run."""
+    bodies = [
+        (body, output_escapes)
+        for simple in simple_commands(segment.text, known_verbs=SHELL_INTERPRETERS)
+        for body in nested_command_strings(simple)
+    ]
+    bodies.extend((body, True) for body in substitution_bodies(segment.text))
+    bodies.extend((unquote(word), output_escapes) for word in segment.reading.stdin_code)
+    return [
+        found
+        for body, escapes in bodies
+        for found in _segments(body, depth + 1, output_escapes=escapes)
+    ]
