@@ -654,10 +654,15 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`nice` and the like. `$HOME`, `$PWD` and `~` are expanded; a symlink is judged as the "
     "worktree behind it only with a trailing slash (`rm -rf link/`), otherwise only the "
     "link goes. A clean worktree is allowed with a reminder to run `git worktree prune`. A "
-    "target the guard cannot read (another `$VAR`, `$( )`, a brace expansion) is refused as "
+    "target the guard cannot read behind a written-out folder (`trees/w$N`, `$( )`, a brace "
+    "expansion) is refused as "
     "unverifiable when the directory it starts from holds a worktree, as is any `rm -r` "
     "while `git worktree list` fails; a plain `rm` and an `rm -r` that reaches no "
-    "worktree are not judged."
+    "worktree are not judged. A target that BEGINS with another `$VAR` is judged when the same "
+    "command gives the variable a literal value. Otherwise it is allowed: a value set elsewhere "
+    "is not known here, and refusing it would refuse every clean-up of a `mktemp -d` folder. "
+    "The answer then only names the worktrees below the current directory, so write a "
+    "worktree's path out."
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.

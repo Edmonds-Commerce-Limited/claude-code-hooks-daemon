@@ -240,6 +240,19 @@ class TestRmThatLosesNothing:
     ) -> None:
         assert handler.matches(_input("rm -rf $TMPDIR_FOR_BUILD", repo)) is False
 
+    def test_a_variable_holding_the_path_of_a_dirty_worktree_elsewhere_is_a_known_gap(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GitHub #959: only the running shell knows the value, and refusing every variable
+        refused the ordinary clean-up of a `mktemp -d` folder. The rule's text says so."""
+        _dirty(wt)
+        monkeypatch.setenv("X", str(wt))
+        assert handler.matches(_input('rm -rf "$X"', repo)) is False
+        rule = next(
+            rule for rule in handler.get_rules() if rule.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        )
+        assert "a value set elsewhere is not known here" in rule.verbose
+
     @pytest.fixture
     def dot_wt(self, repo: Path) -> Path:
         """A dirty worktree under the hidden `.claude/` directory of the repository root."""
