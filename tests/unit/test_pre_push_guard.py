@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon import pre_push_guard
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import removed_branch_push
 from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
     AncestryPreservingMergeHandler,
 )
@@ -77,6 +79,23 @@ def _merge_topic(root: Path) -> None:
     _commit(root, "src/feature.py", "feature")
     _git(root, "checkout", "--quiet", "main")
     _git(root, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
+
+
+def test_a_branch_a_vote_removed_is_warned_about_and_pushed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[Path] = []
+
+    def notes(_lines: object, ledger: Path) -> tuple[str, ...]:
+        seen.append(ledger)
+        return ("it was removed",)
+
+    monkeypatch.setattr(removed_branch_push, "returned_branch_notes", notes)
+    tip = _remote_main(project)
+    code = pre_push_guard.run_pre_push_guard(project, [_line(tip, "refs/heads/old", "0" * 40)])
+    assert code == 0
+    assert "WARNING: it was removed" in capsys.readouterr().err
+    assert seen == [project / BranchesConfig().reject.ledger_path]
 
 
 class TestPublishStampedPlansOrdering:

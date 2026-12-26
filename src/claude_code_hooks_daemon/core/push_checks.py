@@ -55,15 +55,24 @@ class PushCheckResult:
     notes: tuple[str, ...] = ()
 
 
-def _pushed_branches(lines: Sequence[str]) -> list[tuple[str, str]]:
-    """``(pushed commit, commit the remote has)`` of each branch pushed, not deleted."""
-    found: list[tuple[str, str]] = []
+@dataclass(frozen=True)
+class PushedBranch:
+    """A branch as the push names it on the remote; ``remote_tip`` is all zeros for a new one."""
+
+    name: str
+    tip: str
+    remote_tip: str
+
+
+def pushed_branches(lines: Sequence[str]) -> list[PushedBranch]:
+    """Each branch the push writes, from git's pre-push lines; a deleted one is left out."""
+    found: list[PushedBranch] = []
     for line in lines:
         words = line.split()
         if len(words) != _LINE_WORDS or not words[2].startswith(HEADS_PREFIX):
             continue
         if set(words[1]) != {"0"}:
-            found.append((words[1], words[3]))
+            found.append(PushedBranch(words[2].removeprefix(HEADS_PREFIX), words[1], words[3]))
     return found
 
 
@@ -193,15 +202,16 @@ def run_push_checks(
     repo: Path, lines: Sequence[str], checks: Sequence[BranchPushCheckConfig]
 ) -> PushCheckResult:
     """Run each check whose paths the push touches, once; the first red one refuses."""
-    pushed = _pushed_branches(lines) if checks else []
+    pushed = pushed_branches(lines) if checks else []
     if not pushed:
         return PushCheckResult()
     head = run_git(repo, "rev-parse", "HEAD", timeout=Timeout.GIT_CONTEXT).stdout.strip()
     touched: list[str] = []
     elsewhere: list[str] = []
     notes: list[str] = []
-    for tip, remote_tip in pushed:
-        paths = _touched_paths(repo, tip, remote_tip)
+    for branch in pushed:
+        tip = branch.tip
+        paths = _touched_paths(repo, tip, branch.remote_tip)
         if paths is None:
             notes.append(f"the paths of {tip[:12]} could not be listed; no push check judged it")
             continue

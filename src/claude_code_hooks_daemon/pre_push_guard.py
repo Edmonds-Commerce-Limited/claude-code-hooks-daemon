@@ -298,6 +298,7 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     from claude_code_hooks_daemon.config.models import Config, HandlerConfig, handler_options
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
     from claude_code_hooks_daemon.core.push_checks import run_push_checks
+    from claude_code_hooks_daemon.core.removed_branch_push import returned_branch_notes
     from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
         AncestryPreservingMergeHandler,
     )
@@ -320,6 +321,8 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
         if report is not None:
             print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
             return PRE_PUSH_REFUSED_EXIT
+    for note in returned_branch_notes(lines, project_root / config.branches.reject.ledger_path):
+        print(f"hooks-daemon pre-push: WARNING: {note}", file=sys.stderr)
     checked = run_push_checks(project_root, lines, config.branches.push_checks)
     for note in checked.notes:
         print(f"hooks-daemon pre-push: WARNING: {note}", file=sys.stderr)
