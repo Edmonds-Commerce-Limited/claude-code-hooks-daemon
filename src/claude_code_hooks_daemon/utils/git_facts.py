@@ -145,7 +145,7 @@ class GitFactsBase:
                 00474 N246), so the index read is the one the commit records.
         """
         self._repo_root = repo_root
-        within = repo_root.relative_to(enclosing_checkout(repo_root)).as_posix()
+        within = path_relative_to(repo_root, enclosing_checkout(repo_root)).as_posix()
         #: What git puts before a path of this project: empty at the repository's top.
         self._prefix = "" if within == "." else f"{within}/"
         self._diff_paths = f"--relative={self._prefix}" if self._prefix else NO_RELATIVE

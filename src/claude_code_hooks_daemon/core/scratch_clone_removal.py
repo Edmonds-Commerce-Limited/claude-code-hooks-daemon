@@ -210,7 +210,7 @@ def _put_back(moved: list[tuple[Path, Path]], records: dict[Path, tuple[Path, by
 
     def here(path: Path) -> Path:
         for old, new in stayed.items():
-            if old in path.parents:
+            if path_is_relative_to(path, old):
                 return new / path_relative_to(path, old)
         return path
 
@@ -245,7 +245,7 @@ def _scratch(main: Path) -> Path:
 def _entry_of(clone: Path, main: Path) -> Path | None:
     """The scratch entry ``clone`` is or lies in; None when it lies elsewhere in the project."""
     scratch = _scratch(main)
-    if ".." in clone.parts or main not in clone.parents:
+    if ".." in clone.parts or clone == main or not path_is_relative_to(clone, main):
         raise NotAClonePathError(f"{clone} is not in the project {main}")
     if not path_is_relative_to(clone, scratch):
         if not _NOT_JUDGED.isdisjoint(path_relative_to(clone, main).parts):

@@ -95,7 +95,7 @@ def ahead_lines(report: PinReport) -> list[str]:
         "release does not start with:",
         listed(report.fatal),
         "Take these keys out of .claude/hooks-daemon.yaml, or upgrade the project's daemon "
-        "(`/hooks-daemon upgrade`), which moves expected_version.",
+        "(the hooks-daemon skill, args `upgrade`), which moves expected_version.",
     ]
 
 

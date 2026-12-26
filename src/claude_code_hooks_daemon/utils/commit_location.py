@@ -16,6 +16,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     enclosing_checkout,
     is_worktree_of_repo,
 )
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 _LOG = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def commit_checkout(
     roots = _checkouts(reading, cwd, home)
     if home in roots:
         return project_root
-    within = project_root.relative_to(home)
+    within = path_relative_to(project_root, home)
     return next((root / within for root in roots if is_worktree_of_repo(root, home)), None)
 
 

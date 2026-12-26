@@ -10006,7 +10006,7 @@ def cmd_issue_validity(args: argparse.Namespace) -> int:
         workable_cache = state / WORKABLE_ISSUES_FILENAME
         root = project_root.resolve()
         # A linked worktree is the same runner as its main checkout (GitHub #1183).
-        runner = runner_name(main_checkout_of(root) / state.resolve().relative_to(root))
+        runner = runner_name(main_checkout_of(root) / path_relative_to(state.resolve(), root))
     except (RuntimeError, OSError, ValueError) as exc:
         print(
             "warning: the workable-issues cache or this runner's name is not available, so a "

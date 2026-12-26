@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 
 _GITDIR: Final[str] = "gitdir"
 _POINTER: Final[str] = "gitdir: "
@@ -33,7 +33,8 @@ class LinkedTree:
         if not pointer.is_file() or not self._points_back(pointer):
             return "is not at its place any more: see `git worktree prune` and `repair` there"
         real = Path(os.path.realpath(self.place))
-        if real != self.place or Path(os.path.realpath(project)) not in real.parents:
+        inside = path_is_relative_to(real, os.path.realpath(project))
+        if real != self.place or not inside:
             return "lies outside the project or behind a link"
         return None
 
@@ -41,7 +42,9 @@ class LinkedTree:
         """The same worktree once its clone was renamed from ``clone`` to ``moved``."""
 
         def new(path: Path) -> Path:
-            return moved / path_relative_to(path, clone) if clone in path.parents else path
+            return (
+                moved / path_relative_to(path, clone) if path_is_relative_to(path, clone) else path
+            )
 
         return LinkedTree(place=new(self.place), admin=new(self.admin))
 
