@@ -332,7 +332,9 @@ evaluated cheapest-first:
 A sub-agent's branch that is `remote-held` and has a remote copy is deleted only
 when a declared integration line (`branches.integration_lines`) on the remote
 contains its tip. Held by any other branch it needs the no-value vote, because the
-remote copy would stay behind with no record of who made it.
+remote copy would stay behind with no record of who made it. For the same reason a
+sub-agent's merged branch stays while its remote copy holds other work that is not
+merged.
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
 predicate** from the `merged` proof: *merged into its upstream if it has one*,

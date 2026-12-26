@@ -135,6 +135,61 @@ def test_an_agent_branch_merged_into_a_declared_line_is_deleted(
     assert remote.allowed
 
 
+def _move_the_copy(repo: Path, base: str) -> str:
+    """Put one more commit on ``base`` on the remote as the copy of AGENT; its id."""
+    _git(repo, "checkout", "-q", "--detach", base)
+    _commit(repo, "elsewhere")
+    copy = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "push", "--quiet", "origin", f"+{copy}:refs/heads/{AGENT}")
+    _git(repo, "checkout", "-q", "main")
+    return copy
+
+
+@pytest.mark.parametrize("base", [AGENT, "main~0"])
+@pytest.mark.parametrize("into", ["line/one", "main"])
+def test_a_copy_that_holds_other_work_keeps_the_merged_local_branch(
+    repo: Path, into: str, base: str
+) -> None:
+    """The local branch carries the record of who made the work on the remote."""
+    _pushed_branch(repo, AGENT)
+    if into == "main":
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", AGENT)
+        _git(repo, "push", "--quiet", "origin", "main")
+    else:
+        _line_holding(repo, into, AGENT)
+    copy = _move_the_copy(repo, base)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert not deleted
+    assert _exists(repo, AGENT)
+    assert copy[:12] in blockers
+
+
+@pytest.mark.parametrize("into", ["line/one", "main"])
+def test_a_copy_behind_the_merged_local_branch_does_not_keep_it(repo: Path, into: str) -> None:
+    _pushed_branch(repo, AGENT)
+    _git(repo, "checkout", "-q", AGENT)
+    _commit(repo, "later")
+    _git(repo, "checkout", "-q", "main")
+    if into == "main":
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", AGENT)
+        _git(repo, "push", "--quiet", "origin", "main")
+    else:
+        _line_holding(repo, into, AGENT)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert blockers == ""
+    assert deleted
+
+
+def test_a_moved_copy_that_is_merged_too_does_not_keep_the_branch(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    _line_holding(repo, "line/one", AGENT)
+    copy = _move_the_copy(repo, AGENT)
+    _line_holding(repo, "line/two", copy)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert blockers == ""
+    assert deleted
+
+
 def test_an_agent_branch_merged_into_an_ordinary_branch_still_needs_the_vote(repo: Path) -> None:
     _pushed_branch(repo, AGENT)
     _line_holding(repo, "feature-y", AGENT)
