@@ -202,6 +202,12 @@ _NAMES_ONLY_FLAGS: Final[frozenset[str]] = frozenset(
 _NAMES_ONLY_FLAGS_NOT_RG: Final[frozenset[str]] = _NAMES_ONLY_FLAGS | {"-L"}
 #: A pathspec that is more than a plain path: magic, or a wildcard that crosses directories.
 _GIT_MATCHED_PATHSPEC: Final[re.Pattern[str]] = re.compile(r"\A:|[*?\[]")
+_GIT_LS_FILES: Final[str] = "ls-files"
+#: ``git ls-files`` options that choose which files below the folders are listed.
+_GIT_LS_FILES_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-z", "-c", "-d", "-m", "-o", "--cached", "--deleted", "--modified", "--others"}
+    | {"--exclude-standard", "--deduplicate"}
+)
 _XARGS_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
     {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J"}
 )
@@ -3885,7 +3891,7 @@ def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
     """
     found = search_command(words) if _is_search(words) else None
     if found is None:
-        return None
+        return _git_listed_roots(words)
     tool, start, relocated = found
     arguments, command = words[start:], words[start - 1]
     config = _rg_config_named.get()
@@ -3898,6 +3904,29 @@ def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
     roots = scan_options(arguments, tool=tool, command=command, rg_config=config).operands
     if tool == TOOL_GIT and any(_GIT_MATCHED_PATHSPEC.search(root) for root in roots):
         return None
+    return tuple(roots) or None
+
+
+def _git_listed_roots(words: list[str]) -> tuple[str, ...] | None:
+    """The folders ``git ls-files`` lists the files of (``git ls-files src``), else None.
+
+    None for a moved ``git``, an option not known to keep the list below its folders, a
+    pathspec matched by git's own rules, or no folder at all.
+    """
+    if words[:2] != [TOOL_GIT, _GIT_LS_FILES]:
+        return None
+    roots: list[str] = []
+    options_over = False
+    for word in words[2:]:
+        if not options_over and word == _END_OF_OPTIONS:
+            options_over = True
+        elif not options_over and word.startswith("-"):
+            if word not in _GIT_LS_FILES_OPTIONS:
+                return None
+        elif _GIT_MATCHED_PATHSPEC.search(word):
+            return None
+        else:
+            roots.append(word)
     return tuple(roots) or None
 
 
