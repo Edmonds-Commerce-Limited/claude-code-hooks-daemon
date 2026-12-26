@@ -208,6 +208,12 @@ def _walk_bottom_up(
     return found
 
 
+def session_of(name: str) -> str | None:
+    """The id of the session whose own directory an entry named ``name`` is, or None."""
+    match = _DAY_SESSION_DIR.fullmatch(name)
+    return match.group(1) if match is not None else None
+
+
 class _Sweep:
     """One run: the clock, the budget and the seams, and what it has done so far."""
 
@@ -246,8 +252,7 @@ class _Sweep:
 
     def _is_live_session_dir(self, entry: Path) -> bool:
         """A ``<unix>-s-<YYYYMMDD>-<sid>`` directory whose session is in the sightings record."""
-        match = _DAY_SESSION_DIR.fullmatch(entry.name)
-        return match is not None and match.group(1) in self.live_session_ids
+        return session_of(entry.name) in self.live_session_ids
 
     def age_of(self, entry: Path) -> float:
         stamp = stamp_of(entry.name, now=self.now)

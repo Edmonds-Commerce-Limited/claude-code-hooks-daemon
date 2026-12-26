@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     holds_repository_here,
     stamp_of,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ def _directories(directory: Path) -> Iterator[Path]:
 def _holds_repository(entry: Path) -> bool:
     """Whether ``entry`` or a directory in it is a clone or a bare repository."""
     return any(
-        os.path.isdir(place / ".git") or holds_repository_here(place)
+        holds_repository_here(place) or any(d.name == ".git" for d in _directories(place))
         for place in (entry, *_directories(entry))
     )
 
@@ -78,8 +79,7 @@ def kept_clones_line(root: Path, *, now: float) -> str | None:
     more = f" and {len(found) - MAX_NAMED} more" if len(found) > MAX_NAMED else ""
     return (
         f"At least {len(found)} scratch {entries} past the time limit but kept, the oldest {age}: "
-        f"each holds a git repository, which the cleanup never deletes ({named}{more}). Remove "
-        "your own once nothing exists only there: after `git -C <clone> fetch --prune`, "
-        "`git -C <clone> status --ignored`, `git -C <clone> stash list` and "
-        "`git -C <clone> log HEAD --branches --tags --not --remotes` all show nothing."
+        f"each holds a git repository, which the cleanup never deletes ({named}{more}). "
+        f"`{daemon_cli_command_for_docs('scratch', 'remove-clone')} <clone>` deletes one of your "
+        "own when nothing exists only there, and otherwise says what does."
     )

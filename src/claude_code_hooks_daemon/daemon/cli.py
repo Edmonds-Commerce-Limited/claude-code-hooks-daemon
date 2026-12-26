@@ -7429,6 +7429,51 @@ def cmd_scratch_new(
     return 0
 
 
+def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
+    """``scratch remove-clone <path> [--dry-run]``: one expired clone, when nothing is only there.
+
+    Returns:
+        0 when the clone was deleted (or would be), 1 when it was refused or could not be
+        deleted, 2 when the path names no clone in an expired scratch entry.
+    """
+    from claude_code_hooks_daemon.core.scratch_clone_removal import (
+        CloneSeams,
+        NotAClonePathError,
+        judge_clone,
+        remove_clone,
+    )
+    from claude_code_hooks_daemon.core.scratch_liveness import (
+        checkout_owner_uids,
+        read_process_cwds,
+    )
+    from claude_code_hooks_daemon.core.scratch_ttl import scratch_root_for
+    from claude_code_hooks_daemon.core.scratch_ttl_runner import SIGHTINGS_NAME, live_sessions
+
+    root, _reason = scratch_root_for(get_project_path(getattr(args, "project_root", None)))
+    main = root.parent.parent
+    seams = CloneSeams(
+        processes_fn=lambda: read_process_cwds(checkout_owners=checkout_owner_uids(main, root)),
+        live_sessions_fn=lambda: live_sessions(root.parent / SIGHTINGS_NAME, now=time.time()),
+    )
+    act = judge_clone if args.dry_run else remove_clone
+    try:
+        verdict = act(Path(args.path), main=main, seams=seams)
+    except NotAClonePathError as exc:
+        print(f"ERROR: scratch remove-clone: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"ERROR: scratch remove-clone: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if not verdict.removable:
+        print(f"Kept {verdict.clone}:", file=sys.stderr)
+        for reason in verdict.reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        return 1
+    done = "Would delete" if args.dry_run else "Deleted"
+    print(f"{done} {verdict.clone}: every commit is held by {', '.join(verdict.holders)}")
+    return 0
+
+
 def cmd_branch_preflight(args: argparse.Namespace) -> int:
     """``branch-preflight [name]``: every reason creating a branch is refused, with its fix.
 
@@ -16217,6 +16262,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="The plan it belongs to (accepted, not recorded)",
     )
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
+    parser_scratch_remove_clone = scratch_verbs.add_parser(
+        "remove-clone",
+        help="Delete one git clone in an expired scratch entry, only when every commit is held "
+        "by a live remote or the main checkout, no file would be lost and nothing uses it",
+    )
+    parser_scratch_remove_clone.add_argument("path", help="The clone's directory")
+    parser_scratch_remove_clone.add_argument(
+        "--dry-run", action="store_true", help="Print the same verdict and delete nothing"
+    )
+    parser_scratch_remove_clone.set_defaults(func=cmd_scratch_remove_clone)
 
     # branch-preflight command (Plan 00594 Task 4.1)
     parser_branch_preflight = subparsers.add_parser(

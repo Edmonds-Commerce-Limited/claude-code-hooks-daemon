@@ -89,7 +89,7 @@ def test_the_line_says_how_many_how_old_and_what_to_do(tmp_path: Path) -> None:
     assert "the oldest 5 days old" in line
     assert str(old) in line
     assert "git repository" in line
-    assert line.index("fetch --prune") < line.index("--ignored") < line.index("--not --remotes")
+    assert "scratch remove-clone" in line
 
 
 def test_one_young_entry_reads_well(tmp_path: Path) -> None:
