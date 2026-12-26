@@ -117,6 +117,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanWithCauseError,
     LinkUnresolvedError,
+    PlacementRaisedError,
     ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
@@ -352,6 +353,11 @@ _UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
     "where this read reaches through links, because it follows a move the guard could "
     "not place and {why}"
 )
+#: The causes a written script's warning names (GitHub #1189); any other limit names itself.
+_SCRIPT_SCAN_STOPPED_REASON: Final[str] = (
+    "a read in it follows a move the guard could not place and {why}"
+)
+_PLACING_RAISED_REASON: Final[str] = "placing its words raised an error"
 #: Advisory texts for a word, a read or a whole command nobody could place (GitHub #1075):
 #: each names what was not judged and the one cause that fired.
 _UNPLACED_WORD_REASON: Final[str] = "where `{word}` leads, because {why}"
@@ -1887,24 +1893,27 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._found_or_warned(hook_input, _UNPLACED_READ_REASON, exc, word=exc.token)
         except IncompleteScanWithCauseError as exc:
             logger.info("secret_file_guard: a read follows a move whose link scan ran out")
+            why = _redacted_line(exc.why)
             if _is_authored_write(hook_input):
                 return self._gave_up_finding_or_advisory(
-                    hook_input, "placing its words raised an error"
+                    hook_input, _SCRIPT_SCAN_STOPPED_REASON.format(why=why)
                 )
             # GitHub #958, #965, owner's rule: as for a word, a stopped scan warns.
             searched = self._budget_stopped_search_finding(hook_input)
             if searched is not None:
                 return searched
             return self._gave_up_finding_or_advisory(
-                hook_input,
-                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=_redacted_line(exc.why)),
+                hook_input, _UNSCANNED_READ_ON_BUDGET_REASON.format(why=why)
             )
-        except ResolutionFailedError as exc:
+        except PlacementRaisedError as exc:
             logger.exception("secret_file_guard: placing the command's words raised")
             if _is_authored_write(hook_input):
-                return self._gave_up_finding_or_advisory(
-                    hook_input, "placing its words raised an error"
-                )
+                return self._gave_up_finding_or_advisory(hook_input, _PLACING_RAISED_REASON)
+            return self._found_or_warned(hook_input, _UNPLACED_COMMAND_REASON, exc)
+        except ResolutionFailedError as exc:
+            logger.info("secret_file_guard: the command's words could not be placed (%s)", exc)
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(hook_input, _redacted_line(str(exc)))
             return self._found_or_warned(hook_input, _UNPLACED_COMMAND_REASON, exc)
         except shell_expansion.SpanNestingTooDeepError:
             # Before TooManyToEnumerateError, its base. The literal re-check reads every

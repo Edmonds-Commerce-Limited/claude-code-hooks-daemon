@@ -49,9 +49,9 @@ _REPO = '"$repo"'
 #: A pattern list no file in the fixture matches.
 _NOTHING_MATCHES = ["*.nomatch-zz-" + "fixture*"]
 
-#: What a Write's warning names when a path could not be followed, or its words could not be placed.
+#: What a Write's warning names when a path could not be followed, or a glob was too wide.
 _LINK_REASON = "a path could not be followed through a link"
-_RAISED_REASON = "placing its words raised an error"
+_TOO_WIDE_REASON = "a globbed word matches more than the guard follows"
 
 #: Two folders hold links (the control), or more than the walkers resolve one by one.
 FOLDER_COUNTS = [2, sfm.LINK_DIRECTORY_CAP + 4]
@@ -713,7 +713,7 @@ def test_a_glob_past_the_match_limit_warns_on_both_routes(project: Project) -> N
     """An expansion that cannot finish is a doubt."""
     _add_suite(project)
     with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 0):
-        _both_warned(f"{_CD} {_REPO} && cat tests/*", project.root, _RAISED_REASON)
+        _both_warned(f"{_CD} {_REPO} && cat tests/*", project.root, _TOO_WIDE_REASON)
 
 
 @pytest.mark.parametrize("word", ["../*", "t*", "t2/*"])
