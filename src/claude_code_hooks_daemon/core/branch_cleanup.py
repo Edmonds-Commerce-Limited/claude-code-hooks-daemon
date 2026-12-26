@@ -161,24 +161,27 @@ BULK_BATCH_SIZE: Final = 50
 BULK_SWEEP_BUDGET_MS: Final = 600_000
 
 
-def sweep_clean_command(*, remote: bool = False, apply: bool = True) -> str:
+def sweep_clean_command(
+    *, remote: bool = False, apply: bool = True, on_remote: Sequence[str] = ()
+) -> str:
     """The ``branch-sweep --clean`` invocation, spelled for this install's wrapper.
 
     ``remote`` adds ``--remote``: name it wherever a listed merged branch has a
     remote copy, so the one command clears that copy too. ``apply`` (the default)
-    adds ``--apply``, without which ``--clean`` only previews.
+    adds ``--apply``, without which ``--clean`` only previews. ``on_remote`` is the
+    settings' ``on_remote_args``.
     """
     flags: tuple[str, ...] = ("--clean", "--remote") if remote else ("--clean",)
     if apply:
         flags = (*flags, "--apply")
-    return daemon_cli_command_for_docs("branch-sweep", *flags)
+    return daemon_cli_command_for_docs("branch-sweep", *flags, *on_remote)
 
 
-def sweep_clean_line(*, remote: bool) -> str:
+def sweep_clean_line(*, remote: bool, on_remote: Sequence[str] = ()) -> str:
     """The one-step fix line every merged-branch listing carries (Plan 00571 Task 2.3)."""
     return (
         f"Delete every provably merged branch in one step: "
-        f"`{sweep_clean_command(remote=remote)}`"
+        f"`{sweep_clean_command(remote=remote, on_remote=on_remote)}`"
     )
 
 
@@ -801,7 +804,8 @@ def remote_delete_advice(
         return None
     problem = named_ref_problem(remote, name, default, config)
     if problem is None and not prove:
-        problem = f"run `{sweep_clean_command(remote=True)}` to prove and delete it"
+        command = sweep_clean_command(remote=True, on_remote=config.on_remote_args)
+        problem = f"run `{command}` to prove and delete it"
     elif problem is None:
         proof = prove_remote_merged(repo, remote, [name], default, config)
         problem = proof.problems.get(name)
@@ -810,11 +814,13 @@ def remote_delete_advice(
             needed = held_for_open_prs(repo, remote, default, {name: line}).get(name)
             if needed is not None:
                 return f"{remote}/{name} stays: {needed}"
-            return daemon_cli_command_for_docs("delete-branch", "--remote-only", shlex.quote(name))
+            return daemon_cli_command_for_docs(
+                "delete-branch", "--remote-only", *config.on_remote_args, shlex.quote(name)
+            )
         problem = problem or "the proof did not accept it"
     return (
         f"remote delete of {remote}/{name} is not proven: {problem}; "
-        f"`{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(name), '--remote-only', REASONS_ARGUMENT)}` "
+        f"`{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(name), '--remote-only', *config.on_remote_args, REASONS_ARGUMENT)}` "
         "sends it for an independent reviewer's verdict"
     )
 
@@ -1573,6 +1579,8 @@ def clean_sweep(
 
     With ``remote`` (``--clean --remote``) every merged branch the remote holds is
     deleted there too, by the remote-delete guard's proof. That path contacts the remote (``ls-remote``, ``push``).
+    A run on another remote than the project's own (``--on-remote``) cleans that remote alone:
+    a bulk run takes no local branch away on the word of a remote the project does not land on.
 
     Each candidate is classified on its own first, because ``delete_branches`` is
     all-or-nothing: only the proven ones are batched. A linked worktree is removed
@@ -1634,7 +1642,8 @@ def clean_sweep(
     candidates = sorted(
         name
         for name, record in inventory.records.items()
-        if record.state in CLEAN_STATES
+        if not config.on_remote_args
+        and record.state in CLEAN_STATES
         and record.local_tip is not None
         and policy_refusal(name, config, default) is None
     )
@@ -1752,7 +1761,7 @@ def clean_sweep(
     orphans = find_orphans(repo, remote=config.remote, default=default) if remote else None
     if orphans is not None:
         skipped += list(orphans.kept)
-    apply_command = sweep_clean_command(remote=remote)
+    apply_command = sweep_clean_command(remote=remote, on_remote=config.on_remote_args)
     if dry_run:
         if orphans is not None:
             commands += [_orphan_preview(o, f"{config.remote}/{default}") for o in orphans.proven]

@@ -2841,6 +2841,8 @@ class BranchesConfig(BaseModel):
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+    #: Set on a copy whose ``remote`` one command run was told to judge (``--on-remote``).
+    _on_remote: bool = PrivateAttr(default=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -2915,6 +2917,28 @@ class BranchesConfig(BaseModel):
                 "CLAUDE.md (Plan 00660). Remove it from .claude/hooks-daemon.yaml."
             )
         return self
+
+    def for_remote(self, remote: str, *, own_default: str | None) -> "BranchesConfig":
+        """A copy that judges ``remote`` for one run, against that remote's own default.
+
+        ``default`` names the configured remote's branch, so the copy reads the other
+        remote's; the project's own default stays protected.
+        """
+        keep = [own_default] if own_default and own_default not in self.protected_names else []
+        copy = self.model_copy(
+            update={
+                "remote": remote,
+                "default": BRANCH_DEFAULT_AUTO,
+                "protected_names": [*self.protected_names, *keep],
+            }
+        )
+        copy._on_remote = True
+        return copy
+
+    @property
+    def on_remote_args(self) -> tuple[str, ...]:
+        """The words a printed command needs to judge the same remote as this run."""
+        return ("--on-remote", shlex.quote(self.remote)) if self._on_remote else ()
 
     @property
     def single_branch(self) -> bool:

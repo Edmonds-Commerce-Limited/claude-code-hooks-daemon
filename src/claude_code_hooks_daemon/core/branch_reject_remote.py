@@ -509,7 +509,8 @@ def check_subject(
     if name in proof.tips:
         raise RejectRefusedError(
             f"`{remote}/{name}` is proven ({proof.evidence.get(name, 'merged')}); nothing needs "
-            f"a review. Run: hooks-daemon delete-branch --remote-only {name}"
+            "a review. Run: "
+            + " ".join(("hooks-daemon delete-branch --remote-only", *branches.on_remote_args, name))
         )
     live = live_refs_problem(top, remote, {name: tip, default: default_sha})
     if live is not None:

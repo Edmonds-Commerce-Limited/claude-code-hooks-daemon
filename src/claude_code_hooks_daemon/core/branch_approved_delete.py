@@ -66,6 +66,8 @@ FULL_SHA: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}")
 _HEX_TOKEN: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{40}")
 _REF_TOKEN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._+@-]+/[A-Za-z0-9._/+@-]+")
 _TOKEN_EDGE: Final[str] = ".,;:!?()[]'\"`"
+#: Marks around a whole reply that say nothing about it (#860). Never ``?``: that one doubts.
+_REPLY_EDGE: Final[str] = " \t\r\n.,!'\"`"
 #: Replies that agree to the act a thread headline names (#937). A closed list, compared
 #: whole after trimming and case-folding: any other wording, qualified or not, is refused.
 AGREEMENT_REPLIES: Final[tuple[str, ...]] = ("yes", "approve", "approved", "go ahead")
@@ -220,10 +222,13 @@ def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
             f"the thread headline names `{headline_remote}/{headline_name}`, "
             f"not `{remote}/{name}`"
         )
-    if answer.reply_digest == reply_digest_of(f"delete {name}"):
+    if answer.reply_digest != reply_digest_of(answer.text):
+        raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
+    reply = answer.text.strip(_REPLY_EDGE).casefold()
+    if reply == f"delete {name}".casefold():
         return tip
     accepted = (*AGREEMENT_REPLIES, f"delete {name}")
-    if answer.reply_digest not in {reply_digest_of(reply) for reply in accepted}:
+    if reply not in AGREEMENT_REPLIES:
         allowed = ", ".join(f"`{reply}`" for reply in accepted)
         raise ApprovalRefusedError(f"the reply must be exactly one of {allowed}")
     # A bare agreement carries no verb of its own, so the headline must be the delete
@@ -235,6 +240,21 @@ def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
             f"{answer.headline!r}. Reply `delete {name}`, or ask a new question in that form"
         )
     return tip
+
+
+def approval_question(repo: Path, config: BranchesConfig, default: str, name: str) -> str | None:
+    """How to ask a human for this delete so that the first answer counts.
+
+    None for a branch no approval deletes, and for one with no tip here.
+    """
+    remote = config.remote
+    tip = _tracking_tip(repo, remote, name)
+    if tip is None or named_ref_problem(remote, name, default, config) is not None:
+        return None
+    return (
+        f"To ask a human instead, head a question `Delete {remote}/{name} at {tip}?` and end it "
+        f"with the line `Answer with exactly: yes, or delete {name}`"
+    )
 
 
 def _tracking_tip(repo: Path, remote: str, name: str) -> str | None:

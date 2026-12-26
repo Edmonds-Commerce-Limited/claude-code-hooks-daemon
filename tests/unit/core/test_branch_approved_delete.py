@@ -308,7 +308,21 @@ def test_a_given_tip_that_differs_from_the_headline_is_refused(clone: Path, tip:
 # --- the reply, strictly ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("reply", ["yes", "Yes", " approved ", "approve", "Go ahead", "delete pub"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "yes",
+        "Yes",
+        " approved ",
+        "approve",
+        "Go ahead",
+        "delete pub",
+        "Yes.",
+        "yes!",
+        "`delete pub`",
+        '"yes"',
+    ],
+)
 def test_a_closed_list_agreement_reply_deletes_at_the_headline_tip(
     clone: Path, tip: str, reply: str
 ) -> None:
@@ -327,6 +341,9 @@ def test_a_closed_list_agreement_reply_deletes_at_the_headline_tip(
         "delete  pub",
         "yes but not yet",
         "yes?",
+        "yes, but wait until Friday",
+        "yes. not this one",
+        "delete pub?",
         "go ahead with the other one",
         "y",
         "ok",
@@ -342,6 +359,18 @@ def test_a_reply_outside_the_closed_list_is_refused_and_named(
     assert "the reply" in str(refused.value)
     assert "`yes`" in str(refused.value) and "`delete pub`" in str(refused.value)
     assert "refs/heads/pub" in _heads(clone)
+
+
+def test_the_printed_question_is_one_whose_answers_count(clone: Path, tip: str) -> None:
+    """#860: the accepted words reach the human before the answer, not after it."""
+    question = approved.approval_question(clone, BranchesConfig(), "main", "pub")
+    assert question is not None
+    headline = question.split("`")[1]
+    assert "Answer with exactly: yes, or delete pub" in question
+    _run(clone, _thread_line(headline, reply="yes"))
+    assert "refs/heads/pub" not in _heads(clone)
+    for name in ("nowhere", "main"):
+        assert approved.approval_question(clone, BranchesConfig(), "main", name) is None
 
 
 def test_a_yes_in_a_thread_whose_headline_names_no_branch_says_what_to_ask(clone: Path) -> None:

@@ -7196,6 +7196,33 @@ def _branches_config(repo: Path) -> BranchesConfig:
     return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
+def _judged_branches(repo: Path, args: argparse.Namespace) -> BranchesConfig:
+    """The branch settings for this run, ``--on-remote`` applied; an unknown remote is a usage error."""
+    from claude_code_hooks_daemon.core.other_remotes import UnknownRemoteError, judge_on_remote
+
+    branches = _branches_config(repo)
+    named = getattr(args, "on_remote", None)
+    if named is None:
+        return branches
+    try:
+        return judge_on_remote(repo, branches, named)
+    except UnknownRemoteError as exc:
+        print(f"ERROR: --on-remote: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
+def _add_on_remote(parser: argparse.ArgumentParser) -> None:
+    """``--on-remote NAME``, shared by every command that judges branches on a remote."""
+    parser.add_argument(
+        "--on-remote",
+        dest="on_remote",
+        default=None,
+        metavar="NAME",
+        help="Judge this remote instead of branches.remote, for this run only: against its own "
+        "default branch and the integration lines. Votes and removal counts are kept per remote",
+    )
+
+
 _CommandParams = ParamSpec("_CommandParams")
 
 
@@ -7238,7 +7265,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 
     repo = get_project_path(getattr(args, "project_root", None))
     config = Config.load_or_default(Config.project_config_path(repo))
-    branches = config.branches
+    branches = _judged_branches(repo, args)
     budget_ms = getattr(args, "budget_ms", None)
     if budget_ms is not None:
         # This run only: the configured value and the SessionStart handler are untouched.
@@ -7264,7 +7291,8 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         print(f"ERROR: no branch inventory for {repo}: {e}", file=sys.stderr)
         return 1
     cap = branch_sweep.effective_wip_cap(branches, legacy)
-    if not args.json:
+    # The records belong to the project's own remote: a run on another one ends none.
+    if not args.json and not branches.on_remote_args:
         # A park that ended (new work, a vanished branch) is said once, then its record goes.
         for line in announce_ended_parks(
             repo,
@@ -7740,7 +7768,7 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     """
     from claude_code_hooks_daemon.core import branch_cleanup, branch_inventory
 
-    remote = bool(getattr(args, "remote", False))
+    remote = bool(getattr(args, "remote", False)) or bool(branches.on_remote_args)
     apply = bool(getattr(args, "apply", False))
     if not args.clean:
         print("ERROR: --dry-run, --apply and --remote only apply to --clean", file=sys.stderr)
@@ -7871,7 +7899,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, delete_branches
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = _branches_config(repo)
+    branches = _judged_branches(repo, args)
     name: str = args.branch
     seat_refusal = _requester_refusal(repo, name)
     if seat_refusal is not None:
@@ -7985,7 +8013,8 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
         return
     notice = (
         f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
-        f"with: hooks-daemon branch-reject request {name} --remote-only"
+        f"with: hooks-daemon branch-reject request {name} "
+        + " ".join(("--remote-only", *branches.on_remote_args))
     )
     try:
         configured_repository(repo, branches.remote)
@@ -8085,7 +8114,10 @@ def _branch_reject_request_remote(
         else:
             print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
         _print_review_prompts(issued)
-        print(f"Then run: hooks-daemon delete-branch --remote-only {name}")
+        print(
+            "Then run: "
+            + " ".join(("hooks-daemon delete-branch --remote-only", *branches.on_remote_args, name))
+        )
     _print_local_copy_first(repo, name, subject.tip)
     return 0
 
@@ -8248,7 +8280,7 @@ def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.utils import git_sync
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = _branches_config(repo)
+    branches = _judged_branches(repo, args)
     remote = branches.remote if args.remote_only else ""
     try:
         cited = branch_reject.cite_kept_branch(
@@ -8281,7 +8313,7 @@ def cmd_branch_reject_extend(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.core.branch_keep import completion_due
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = _branches_config(repo)
+    branches = _judged_branches(repo, args)
     remote = branches.remote if args.remote_only else ""
     days = branch_reject.completion_days(branches)
     try:
@@ -8361,7 +8393,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = _branches_config(repo)
+    branches = _judged_branches(repo, args)
     # The default is resolved independently of `--protected-ref`: an integration
     # line is proved against the default alone, whatever ref the caller names.
     resolved_default = git_sync.resolve_default_branch(branches, repo)
@@ -8444,6 +8476,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         )
         return 2
 
+    if branches.on_remote_args:
+        report = _holders_named_with_remote(report, branches.remote)
     for warning in report.warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
 
@@ -8563,6 +8597,7 @@ def _delete_remote_branches(
         return 1 if refused_lines else 0
     from dataclasses import replace
 
+    from claude_code_hooks_daemon.core.branch_approved_delete import approval_question
     from claude_code_hooks_daemon.core.branch_delete_exec import PushRefusal
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
 
@@ -8618,6 +8653,12 @@ def _delete_remote_branches(
             "Otherwise finish the work (merge it) or park it with a reason.",
             file=sys.stderr,
         )
+        for name in dict.fromkeys(branch_name(n) for n in args.branches):
+            if name in removed or f"{branches.remote}/{name}" in deleted:
+                continue
+            question = approval_question(repo, branches, default, name)
+            if question is not None:
+                print(question, file=sys.stderr)
     if report.skipped or refused:
         return 1
     return 0
@@ -8811,6 +8852,22 @@ def _unproven_content_lines(c: "BranchClassification") -> list[str]:
     if remaining > 0:
         lines.append(f"      ... and {remaining} more file(s) with unique content")
     return lines
+
+
+def _holders_named_with_remote(report: "DeletionReport", remote: str) -> "DeletionReport":
+    """``report`` with each proving line named as ``remote``'s: the project looks elsewhere."""
+    from dataclasses import replace
+
+    heads = "refs/heads/"
+    named = tuple(
+        (
+            replace(c, proven_against=f"refs/remotes/{remote}/{c.proven_against[len(heads):]}")
+            if c.proven_against.startswith(heads)
+            else c
+        )
+        for c in report.classifications
+    )
+    return replace(report, classifications=named)
 
 
 def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:
@@ -15926,6 +15983,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="The full 40-hex tip; optional, because the approval names it, and when given "
         "it must match",
     )
+    _add_on_remote(parser_delete_branch)
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 
     # branch-reject command family (Plan 00620)
@@ -15966,6 +16024,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format: text (default) or json",
     )
+    _add_on_remote(parser_reject_request)
     parser_reject_request.set_defaults(func=cmd_branch_reject_request)
     parser_reject_digest = reject_sub.add_parser(
         "digest",
@@ -16033,6 +16092,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="The keep is of the remote copy (branches.remote)",
     )
+    _add_on_remote(parser_reject_cite)
     parser_reject_cite.set_defaults(func=cmd_branch_reject_cite)
     parser_reject_extend = reject_sub.add_parser(
         "extend",
@@ -16049,6 +16109,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="The keep is of the remote copy (branches.remote)",
     )
+    _add_on_remote(parser_reject_extend)
     parser_reject_extend.set_defaults(func=cmd_branch_reject_extend)
 
     # branch-sweep command (Plan 00558 Task 2.2)
@@ -16117,6 +16178,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Time budget in milliseconds for this run only, overriding branches.sweep.budget_ms "
         "(a positive integer); branches not measured in time stay unclassified",
     )
+    _add_on_remote(parser_branch_sweep)
     parser_branch_sweep.set_defaults(func=cmd_branch_sweep)
 
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.

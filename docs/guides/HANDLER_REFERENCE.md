@@ -374,6 +374,7 @@ would always refuse regardless.
 hooks-daemon delete-branch --dry-run <name>   # classify only
 hooks-daemon delete-branch <name>             # deletes only if provably safe
 hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
+hooks-daemon delete-branch --on-remote <remote> <name>  # judge another remote than branches.remote
 ```
 
 **To retire a local tag that holds a commit, run `hooks-daemon retire-tag <tag>...`.** It
@@ -2335,6 +2336,11 @@ in it must be encrypted. Commands that could decrypt it (`ansible*`, `git diff|l
 Decrypted in place, the file is fully protected again. YAML with only
 inline `!vault` values and SOPS files stay protected. The full rules are in
 the handler's guidance (`bin/hooks-daemon explain-handler secret_file_guard`).
+
+**A new script is read when it runs.** A command that runs a shell script
+(`bash f`, `source f`, `./f`) which git does not track, of at most 64 KiB, brings
+a warning when the script's text names a protected path. It is never denied for
+that. A tracked script is not read, and one that could not be judged says nothing.
 
 **No agent escape hatch** (same doctrine as `artifact_publish_blocker`): a
 human edits this config block to lift protection. Honest limits: this is
