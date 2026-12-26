@@ -411,7 +411,8 @@ def _parameter_end(
 
     Bash reads quotes, escapes and braces inside a parameter expansion by
     rules that depend on its operator (``${x:-'}'}``). A body holding any
-    of them, other than a nested substitution or plain ``$name``, cannot be
+    of them, other than a nested substitution, plain ``$name`` or ``$'…'``
+    (one quoted text in double quotes too, GitHub #1190), cannot be
     read with certainty, and neither can an unterminated one. The exception
     is the word of a ``-``, ``=``, ``+`` or ``?`` operator after a plain
     name (:data:`DEFAULT_WORD_OPENER_RE`), read by :func:`_default_word_end`;
@@ -432,6 +433,9 @@ def _parameter_end(
         plain = _PLAIN_DOLLAR_RE.match(text, j)
         if plain is not None:
             j = plain.end()
+            continue
+        if text.startswith("$'", j):
+            j = _quoted_span_end(text, j, substitutions, depth=depth + 1) or j + 1
             continue
         if ch in "{'\"\\`":
             raise UnresolvableBraceQuotingError(
