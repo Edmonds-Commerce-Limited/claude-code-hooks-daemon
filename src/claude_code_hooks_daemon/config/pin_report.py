@@ -62,11 +62,9 @@ def report_on(text: str) -> PinReport:
     config = _parsed(text)
     if config is None:
         return PinReport(PinState.UNREADABLE)
-    daemon = config.get(_DAEMON_KEY)
-    value = daemon.get(_PIN_KEY) if isinstance(daemon, Mapping) else None
-    if value is None:
+    pin = pin_of(config)
+    if pin is None:
         return PinReport(PinState.NO_PIN)
-    pin = str(value)
     checked = _checked(config, pin)
     if not checked.judgeable:
         return PinReport(PinState.UNJUDGED, pin)
@@ -77,6 +75,13 @@ def report_on(text: str) -> PinReport:
         degraded=checked.degraded,
         ignored=checked.ignored,
     )
+
+
+def pin_of(config: Mapping[str, Any]) -> str | None:
+    """The release ``daemon.expected_version`` names in a parsed config, else None."""
+    daemon = config.get(_DAEMON_KEY)
+    value = daemon.get(_PIN_KEY) if isinstance(daemon, Mapping) else None
+    return None if value is None else str(value)
 
 
 def ahead_lines(report: PinReport) -> list[str]:

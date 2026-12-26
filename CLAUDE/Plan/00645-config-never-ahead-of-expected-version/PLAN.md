@@ -137,10 +137,13 @@ code.
 
 ### Phase 3: Writers
 
-- [ ] ⬜ **Task 3.1**: Pin-aware advisories. `claude_md_injector` and
+- [x] ✅ **Task 3.1**: Pin-aware advisories. `claude_md_injector` and
   `branch_sweep` (the `branches.home` advice), `check-config-migrations` and
   the post-upgrade autorun check each key they suggest against the pin. They
-  say "upgrade to vX.Y.Z first" where the pin does not know it.
+  say "upgrade to vX.Y.Z first" where the pin does not know it. Shipped:
+  `config/pin_advice.py` `upgrade_first(pin, key, since=)`, used by the
+  migration advice (both texts and the JSON form, which the post-upgrade
+  report reads) and by the injector's notice, which `branch_sweep` carries.
 - [ ] ⬜ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
   when the merged config is ahead of the pin left on disk
   (`upgrade_version.sh:1251`, `:1862`) and likewise in `install_version.sh:651`

@@ -10,4 +10,6 @@ When it fires, take the named keys out, or upgrade the project's daemon and comm
 
 To look at any time, run `hooks-daemon config-pin-check`: it names each key the pinned daemon does not start with and changes nothing. A new session, `hooks-daemon check` and a start refused for such a key say the same.
 
+The daemon's own advice respects the pin too: `check-config-migrations` and the notice about `branches.home` say "Upgrade the project's daemon first" for a key the pinned release does not know.
+
 A project without `daemon.expected_version` is not judged. A pin this daemon knows nothing about is allowed with a note.

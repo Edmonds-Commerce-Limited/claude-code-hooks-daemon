@@ -494,6 +494,7 @@ from claude_code_hooks_daemon.install.config_cli import (
     list_known_versions,
     run_check_config_migrations,
 )
+from claude_code_hooks_daemon.install.install_stamp import is_branch_install
 
 config_path = Path(sys.argv[1])
 installed_version = sys.argv[2]
@@ -509,6 +510,8 @@ result = run_check_config_migrations(
     to_version=installed_version,
     user_config_path=config_path,
     output_format="text",
+    # This install records its own version as the pin below; a branch install does not.
+    pin_is_replaced=not is_branch_install(),
 )
 if not (result["has_warnings"] or result["has_suggestions"]):
     sys.exit(0)

@@ -321,24 +321,18 @@ def block_not_refreshed_reason(
     return reason
 
 
-def _newer_expected_version(project_root: Path, config: "Config | None" = None) -> str | None:
-    """``daemon.expected_version`` when it is newer than this daemon, else ``None``.
+def _expected_version(project_root: Path, config: "Config | None" = None) -> str | None:
+    """``daemon.expected_version``, or ``None`` when the config names none or cannot be read.
 
-    The tracked block then belongs to that newer version, and this daemon's own text
-    would take it back (GitHub #864). Only NEWER counts: an upgrade restarts the new
-    daemon before it records the version, and that restart must write the block.
     ``config`` is that file as the start has just parsed it; without it the file is read.
     """
+    if config is not None:
+        return config.daemon.expected_version
     from claude_code_hooks_daemon.install.expected_version import read_expected_version
-    from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
 
     expected: str | None = None
     try:
-        expected = (
-            read_expected_version(project_root / ".claude" / "hooks-daemon.yaml")
-            if config is None
-            else config.daemon.expected_version
-        )
+        expected = read_expected_version(project_root / ".claude" / "hooks-daemon.yaml")
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -348,6 +342,19 @@ def _newer_expected_version(project_root: Path, config: "Config | None" = None) 
                 "reports it, and the CLAUDE.md block is written as without the key"
             ),
         )
+    return expected
+
+
+def _newer_expected_version(project_root: Path, config: "Config | None" = None) -> str | None:
+    """``daemon.expected_version`` when it is newer than this daemon, else ``None``.
+
+    The tracked block then belongs to that newer version, and this daemon's own text
+    would take it back (GitHub #864). Only NEWER counts: an upgrade restarts the new
+    daemon before it records the version, and that restart must write the block.
+    """
+    from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
+
+    expected = _expected_version(project_root, config)
     if expected is None or parse_version_tuple(expected) <= parse_version_tuple(__version__):
         return None
     return expected
@@ -1121,10 +1128,16 @@ class ClaudeMdInjector:
             for name in home
         ):
             return []
+        from claude_code_hooks_daemon.config.pin_advice import upgrade_first
+
+        first = upgrade_first(
+            _expected_version(self._workspace_root), "branches.home", since=__version__
+        )
         return [
             "CLAUDE.md hooks-daemon block not written: the default branch could not be "
             "resolved to a local branch. Set `branches.home` (exact branch names this checkout "
             "lives on) in .claude/hooks-daemon.yaml, then restart the daemon."
+            + (f" {first}" if first else "")
         ]
 
     def _unmatched_home_notices(self, config: "BranchesConfig") -> list[str]:
