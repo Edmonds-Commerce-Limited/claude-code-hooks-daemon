@@ -7494,11 +7494,14 @@ def cmd_scratch_new(
 
 
 def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
-    """``scratch remove-clone <path> [--dry-run]``: one expired clone, when nothing is only there.
+    """``scratch remove-clone <path> [--dry-run]``: one finished clone, when nothing is only there.
+
+    Its linked worktrees go with it. It lies in an expired scratch entry, or anywhere else in
+    the project once nothing was written to it for the quiet time.
 
     Returns:
         0 when the clone was deleted (or would be), 1 when it was refused or could not be
-        deleted, 2 when the path names no clone in an expired scratch entry.
+        deleted, 2 when the path names no clone that is past its time.
     """
     from claude_code_hooks_daemon.core.scratch_clone_removal import (
         CloneSeams,
@@ -7532,8 +7535,13 @@ def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
         print(f"Kept {verdict.clone}:", file=sys.stderr)
         for reason in verdict.reasons:
             print(f"  - {reason}", file=sys.stderr)
+        for tree in () if args.dry_run else verdict.worktrees:
+            if not tree.exists():
+                print(f"  Its worktree {tree} held nothing and was removed", file=sys.stderr)
         return 1
     done = "Would delete" if args.dry_run else "Deleted"
+    for tree in verdict.worktrees:
+        print(f"{done} its worktree {tree}")
     print(f"{done} {verdict.clone}: every commit is held by {', '.join(verdict.holders)}")
     return 0
 
@@ -16426,8 +16434,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
     parser_scratch_remove_clone = scratch_verbs.add_parser(
         "remove-clone",
-        help="Delete one git clone in an expired scratch entry, only when every commit is held "
-        "by a live remote or the main checkout, no file would be lost and nothing uses it",
+        help="Delete one finished git clone with its linked worktrees, in an expired scratch "
+        "entry or elsewhere in the project, only when every commit is held by a live remote or "
+        "the main checkout, no file would be lost and nothing uses it",
     )
     parser_scratch_remove_clone.add_argument("path", help="The clone's directory")
     parser_scratch_remove_clone.add_argument(

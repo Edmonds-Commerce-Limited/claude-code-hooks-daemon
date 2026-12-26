@@ -1,0 +1,241 @@
+"""A finished clone anywhere in the project goes together with its linked worktrees (GitHub #1135)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.scratch_clone_removal import (
+    CloneSeams,
+    NotAClonePathError,
+    judge_clone,
+    remove_clone,
+)
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
+from tests.support.git_fixtures import commit_content, run_git
+from tests.unit.core.test_scratch_clone_removal import (
+    _age,
+    _entry,
+    _identity,
+    _out,
+    clone,
+    project,
+    seams,
+)
+
+__all__ = ["clone", "project", "seams"]
+
+Change = Callable[[Path], object]
+
+
+@pytest.fixture
+def place(project: Path) -> Path:
+    """A clean clone in the project, outside scratch, three days old."""
+    place = project / "vendor" / "tool"
+    place.parent.mkdir()
+    run_git(project, "clone", "-q", str(project), str(place))
+    _identity(place)
+    _age(place, 3)
+    return place
+
+
+@pytest.fixture
+def today(seams: CloneSeams) -> CloneSeams:
+    return replace(seams, now_fn=time.time)
+
+
+@pytest.fixture
+def trees(place: Path) -> tuple[Path, Path]:
+    """Two finished worktrees of the clone: one beside it, one in an ignored folder of it."""
+    beside, within = place.parent / "wt-a", place / "untracked" / "worktrees" / "wt-b"
+    run_git(place, "worktree", "add", "-q", "-b", "a", str(beside))
+    run_git(place, "worktree", "add", "-q", "--detach", str(within))
+    for old in (beside, place):
+        _age(old, 3)
+    return beside, within
+
+
+def _kept(place: Path, project: Path, seams: CloneSeams) -> str:
+    """The reasons of a removal that must leave everything where it is."""
+    before = sorted(place.parent.rglob("*"))
+    verdict = remove_clone(place, main=project, seams=seams)
+    assert not verdict.removable
+    assert sorted(place.parent.rglob("*")) == before
+    return "; ".join(verdict.reasons)
+
+
+class TestAClonePlacedElsewhereInTheProject:
+    def test_it_goes_once_quiet_and_held(
+        self, project: Path, place: Path, today: CloneSeams
+    ) -> None:
+        assert remove_clone(place, main=project, seams=today).reasons == ()
+        assert list(place.parent.iterdir()) == []
+
+    def test_a_file_written_lately_keeps_it(
+        self, project: Path, place: Path, today: CloneSeams
+    ) -> None:
+        (place / "new.log").write_text("x", encoding="utf-8")
+        with pytest.raises(NotAClonePathError, match="written to in the last"):
+            remove_clone(place, main=project, seams=today)
+
+    def test_an_unpushed_commit_keeps_it(
+        self, project: Path, place: Path, today: CloneSeams
+    ) -> None:
+        commit_content(place, "work")
+        _age(place, 3)
+        assert "1 commit" in _kept(place, project, today)
+
+    @pytest.mark.parametrize("where", [".claude/hooks-daemon", ".git/inner"])
+    def test_the_installed_daemon_and_the_git_folder_are_out_of_reach(
+        self, project: Path, today: CloneSeams, where: str
+    ) -> None:
+        inner = project / where
+        inner.parent.mkdir(exist_ok=True)
+        run_git(project, "clone", "-q", str(project), str(inner))
+        _age(inner, 3)
+        with pytest.raises(NotAClonePathError, match="is not judged"):
+            judge_clone(inner, main=project, seams=today)
+
+    def test_a_folder_the_project_tracks_is_out_of_reach(
+        self, project: Path, place: Path, today: CloneSeams
+    ) -> None:
+        run_git(project, "add", "vendor/tool")
+        with pytest.raises(NotAClonePathError, match="tracked by"):
+            judge_clone(place, main=project, seams=today)
+
+
+class TestItsWorktrees:
+    def test_a_clean_clone_with_two_worktrees_goes_whole(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        verdict = judge_clone(place, main=project, seams=today)
+        assert verdict.reasons == ()
+        assert set(verdict.worktrees) == set(trees)
+
+        removed = remove_clone(place, main=project, seams=today)
+        assert removed.reasons == ()
+        assert set(removed.worktrees) == set(trees)
+        assert list(place.parent.iterdir()) == []
+
+    def test_in_scratch_it_is_the_same(self, project: Path, clone: Path, seams: CloneSeams) -> None:
+        beside = clone.parent / "w"
+        run_git(clone, "worktree", "add", "-q", "--detach", str(beside))
+        assert remove_clone(clone, main=project, seams=seams).reasons == ()
+        assert list(clone.parent.iterdir()) == []
+
+    def test_a_worktree_of_the_project_beside_it_is_left_alone(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        outer = place.parent / "outer"
+        run_git(project, "worktree", "add", "-q", "--detach", str(outer))
+        assert remove_clone(place, main=project, seams=today).removable
+        assert [path.name for path in place.parent.iterdir()] == ["outer"]
+        assert _out(outer, "status", "--porcelain") == ""
+
+    @pytest.mark.parametrize("which", [0, 1])
+    @pytest.mark.parametrize(
+        ("change", "named"),
+        [
+            (lambda tree: commit_content(tree, "work"), "1 commit"),
+            (lambda tree: (tree / "new.txt").write_text("x", encoding="utf-8"), "new.txt"),
+            (lambda tree: (tree / "kept.log").write_text("x", encoding="utf-8"), "kept.log"),
+            (lambda tree: (tree / ".gitignore").write_text("", encoding="utf-8"), ".gitignore"),
+            (lambda tree: run_git(tree, "worktree", "lock", str(tree)), "locked"),
+        ],
+    )
+    def test_anything_of_value_in_one_keeps_everything(
+        self,
+        project: Path,
+        place: Path,
+        trees: tuple[Path, Path],
+        today: CloneSeams,
+        which: int,
+        change: Change,
+        named: str,
+    ) -> None:
+        change(trees[which])
+        _age(trees[0], 3)
+        _age(place, 3)
+        said = _kept(place, project, today)
+        assert named in said
+
+    def test_a_stash_keeps_everything(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        (trees[0] / ".gitignore").write_text("untracked/\n", encoding="utf-8")
+        run_git(trees[0], "stash", "push", "-q")
+        _age(trees[0], 3)
+        _age(place, 3)
+        assert "commit(s)" in _kept(place, project, today)
+
+    def test_a_commit_only_the_history_of_a_worktree_knows_keeps_everything(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        commit_content(trees[1], "left behind")
+        run_git(trees[1], "checkout", "-q", "--detach", "main")
+        _age(place, 3)
+        assert "1 commit" in _kept(place, project, today)
+
+    def test_a_process_in_one_keeps_everything(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        busy = replace(today, processes_fn=lambda: ProcessCwdReading({7: trees[0]}, ()))
+        assert "process 7" in _kept(place, project, busy)
+
+    def test_a_worktree_written_to_lately_keeps_everything(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        trees[0].touch()
+        assert "hours" in _kept(place, project, today)
+
+    def test_one_outside_the_project_keeps_everything(
+        self, project: Path, place: Path, today: CloneSeams, tmp_path: Path
+    ) -> None:
+        run_git(place, "worktree", "add", "-q", "--detach", str(tmp_path / "far"))
+        _age(tmp_path / "far", 3)
+        _age(place, 3)
+        assert "outside the project" in _kept(place, project, today)
+
+    def test_one_whose_folder_is_gone_keeps_everything(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        trees[0].rename(place.parent / "moved")
+        assert "worktree prune" in _kept(place, project, today)
+
+    def test_work_that_arrives_after_the_verdict_keeps_the_worktree_and_the_clone(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        def write(tree: Path) -> None:
+            (tree / "late.txt").write_text("x", encoding="utf-8")
+
+        late = replace(today, before_worktree_fn=write)
+        verdict = remove_clone(place, main=project, seams=late)
+        assert "late.txt" in "; ".join(verdict.reasons)
+        assert verdict.worktrees == ()
+        assert all(tree.is_dir() for tree in (place, *trees))
+
+    def test_a_clone_kept_after_its_worktrees_went_says_so(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        def write(aside: Path) -> None:
+            (aside / "late.txt").write_text("x", encoding="utf-8")
+
+        late = replace(today, before_recheck_fn=write)
+        verdict = remove_clone(place, main=project, seams=late)
+        assert "late.txt" in "; ".join(verdict.reasons)
+        assert set(verdict.worktrees) == set(trees)
+        assert place.is_dir()
+
+
+def test_an_entry_of_its_own_in_scratch_can_be_the_worktree(
+    project: Path, clone: Path, seams: CloneSeams
+) -> None:
+    session = "11111111-1111-1111-1111-111111111111"
+    tree = _entry(project, f"s-20260101-{session}") / "w"
+    run_git(clone, "worktree", "add", "-q", "--detach", str(tree))
+    live = replace(seams, live_sessions_fn=lambda: frozenset({session}))
+    assert "session" in _kept(clone, project, live)
