@@ -103,6 +103,7 @@ from claude_code_hooks_daemon.utils.path_containment import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     known_variables,
+    peel_command_wrappers,
     substitute_known_variables,
 )
 from claude_code_hooks_daemon.utils.simple_commands import (
@@ -247,7 +248,9 @@ def _runs_other_code(simple: SimpleCommand) -> bool:
     In a command that names the helper anywhere, its name may reach such a command by
     a file or a pipe (``echo ... | tee f && bash f``), so that counts as a run.
     """
-    if simple.verb in _INPUT_RUNNERS or _COMPUTED_VERB.match(simple.verb):
+    wrapped = simple.words[peel_command_wrappers(simple.words)[1] :][:1]
+    named = (simple.verb, *(word.strip("\"'").rsplit("/", 1)[-1] for word in wrapped))
+    if simple.verb in _INPUT_RUNNERS or any(_COMPUTED_VERB.match(name) for name in named):
         return True
     if simple.verb not in SHELL_INTERPRETERS or nested_command_strings(simple):
         return False
