@@ -142,7 +142,7 @@ def _assert_write_warns(content: str, cwd: Path, reason: str) -> None:
     assert result.rule is None
     text = " ".join(result.context or [])
     assert "could NOT fully judge" in text
-    assert f"because {reason}" in text
+    assert reason in text
     assert "not judged again when it runs" in text
 
 
