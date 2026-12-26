@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.84.1] - 2026-12-26
+
+_Patch release: a message that quotes a refused git command may stand beside other commands (#830), a note that Python writes is refused less often (#1107), and a recursive copy in a large project is judged quickly (#1067)._
+
+### Changed
+
+- A call refused as "not judged in time" names up to three finished handlers that took half a second or more, slowest first (#1067).
+
+### Fixed
+
+- `destructive_git` allows a teamchat message that quotes a refused git command also when other commands stand beside it, such as a `cd` before it or a pipe that shortens the answer (#830).
+
+- The words of a `gh` title or body held in a variable are judged when a shell receives what `gh` prints (#830).
+
+- The secret guard allows a Python program that writes a star into a note when the note's name stands in a variable, or when a command that runs no file stands beside the program (#1107).
+
+- The secret guard no longer reads the `?` of `$?` as a file pattern after a `cd` that only the running shell can place, in a project with more than 16 folders that hold links.
+
+- A recursive copy of several folders is judged in a fraction of a second in a large project: the list of links is checked once for each command (#1067).
+
+- The guards that read which files a command writes see a write behind a `#` that belongs to a word, as in `echo $(date)#b > notes.md` (#842).
+
 ## [3.84.0] - 2026-12-25
 
 _Minor release: some commit checks now reach a commit in a linked worktree, a plumbing commit, or the whole of an amended one (#1088, #1087, #1089). The guards refuse much less ordinary work, and many refusals now name the way on. Upgrades and the installer say what failed (#1175). An agreed branch removal no longer waits for a window (#1045)._
