@@ -1,7 +1,10 @@
 """``branches.push_checks``: a project's own cheap checks at push time (GitHub #1015)."""
 
 import os
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -141,7 +144,15 @@ def test_uncommitted_changes_are_named(repo: Path) -> None:
 
 @pytest.mark.parametrize(
     ("command", "timeout", "said"),
-    [("sleep 20", 1, "did not finish"), ("./no-such-program", 60, "could not be started")],
+    [
+        ("sleep 20", 1, "did not finish"),
+        ("./no-such-program", 60, "could not be started"),
+        ("env no-such-program", 60, "could not be started"),
+        ("sh -c no-such-program", 60, "could not be started"),
+        ("env ./check.sh", 60, "could not be started"),
+        ("sh -c 'kill -9 $$'", 60, "stopped by a signal"),
+        ("sh -c 'sh -c \"kill -9 \\$\\$\"; exit $?'", 60, "stopped by a signal"),
+    ],
 )
 def test_a_check_that_gives_no_verdict_never_blocks(
     repo: Path, command: str, timeout: int, said: str
@@ -151,6 +162,59 @@ def test_a_check_that_gives_no_verdict_never_blocks(
     result = run_push_checks(repo, [_line(tip, base)], [_check(command, timeout=timeout)])
     assert result.refusal is None
     assert said in " ".join(result.notes)
+
+
+_LEAVES_A_CHILD = "sh -c '(sleep 3; echo late > ../late) & echo $$ > ../pid; wait'"
+
+
+def _gone_with_its_children(repo: Path) -> None:
+    group = int((repo.parent / "pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        for _ in range(100):
+            os.killpg(group, 0)
+            time.sleep(0.02)
+    assert not (repo.parent / "late").exists()
+
+
+def test_out_of_time_stops_what_the_check_started_too(repo: Path) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    tip = _commit(repo, "notes/a.md")
+    result = run_push_checks(repo, [_line(tip, base)], [_check(_LEAVES_A_CHILD, timeout=1)])
+    assert "did not finish" in " ".join(result.notes)
+    _gone_with_its_children(repo)
+
+
+@pytest.mark.parametrize(
+    ("number", "raised"),
+    [
+        (signal.SIGINT, KeyboardInterrupt),
+        (signal.SIGTERM, SystemExit),
+        (signal.SIGHUP, SystemExit),
+    ],
+)
+def test_ending_the_push_ends_the_check(
+    repo: Path, number: signal.Signals, raised: type[BaseException]
+) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    tip = _commit(repo, "notes/a.md")
+    before = signal.getsignal(number)
+    timer = threading.Timer(0.7, signal.raise_signal, [number])
+    timer.start()
+    with pytest.raises(raised):
+        run_push_checks(repo, [_line(tip, base)], [_check(_LEAVES_A_CHILD)])
+    timer.join()
+    assert signal.getsignal(number) is before
+    _gone_with_its_children(repo)
+
+
+def test_only_the_end_of_a_long_output_is_shown(repo: Path) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    tip = _commit(repo, "notes/a.md")
+    loud = _check("sh -c 'echo first; seq 1 9000; echo last; exit 3'")
+    refusal = run_push_checks(repo, [_line(tip, base)], [loud]).refusal or ""
+    assert "failed with exit 3" in refusal
+    assert refusal.endswith("last")
+    assert "\nfirst\n" not in refusal
 
 
 def test_a_check_runs_once_for_several_refs(repo: Path) -> None:

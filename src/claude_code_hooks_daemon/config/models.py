@@ -2609,7 +2609,7 @@ class BranchPushCheckConfig(BaseModel):
     )
     command: str = Field(description="The command and its arguments, split as a shell would")
     timeout_seconds: int = Field(
-        default=120, ge=1, description="Past this the push goes ahead with a warning"
+        default=60, ge=1, description="Past this the push goes ahead with a warning"
     )
 
     @field_validator("paths")

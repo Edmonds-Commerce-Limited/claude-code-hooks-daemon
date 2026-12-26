@@ -527,12 +527,13 @@ branches:
     - name: release notes
       paths: ["docs/notes/**"]
       command: "python3 -m pytest -q tests/test_notes.py"
-      timeout_seconds: 120
+      timeout_seconds: 60
 ```
 
 - The command runs from the checkout's root, without a shell. A failing exit refuses the push, names the check and shows the end of its output.
 - It judges the files in the work tree. When the pushed commit is not the one checked out, the check is not run; a warning says so. Uncommitted changes are named too.
-- A command that cannot start, or runs past `timeout_seconds`, gives a warning and lets the push through.
+- A command that cannot start, is killed, or runs past `timeout_seconds` (default 60) gives a warning and lets the push through. At the limit it is stopped with everything it started.
+- The limits of all checks of one push add up. Keep the sum below the time limit of whatever runs `git push`, or the push ends before the warning.
 - `paths` uses the glob dialect of `exclude_paths`.
 
 ## Rule tiers in the CLAUDE.md block (`claude_md.rules_format`, `claude_md.hot_rules`)
