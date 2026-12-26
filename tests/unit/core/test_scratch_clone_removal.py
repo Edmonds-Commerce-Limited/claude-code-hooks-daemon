@@ -180,6 +180,30 @@ class TestWhatIsHeld:
 
         assert _reasons(clone, project, seams) == ""
 
+    def test_the_copy_of_a_remote_it_no_longer_has_counts(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        """Nothing can say any more that somebody else holds that work."""
+        commit_content(clone, "work")
+        sha = _out(clone, "rev-parse", "HEAD")
+        run_git(clone, "update-ref", "refs/remotes/former/x", "HEAD")
+        run_git(clone, "reset", "-q", "--hard", "HEAD~1")
+        shutil.rmtree(clone / ".git" / "logs")
+
+        assert sha[:12] in _reasons(clone, project, seams)
+
+    def test_the_copy_of_a_remote_that_was_not_read_counts(
+        self, project: Path, clone: Path, seams: CloneSeams, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        run_git(project, "clone", "-q", str(project), str(other))
+        _identity(other)
+        commit_content(other, "elsewhere")
+        run_git(clone, "remote", "add", "other", str(other))
+        run_git(clone, "fetch", "-q", "other")
+
+        assert _out(other, "rev-parse", "HEAD")[:12] in _reasons(clone, project, seams)
+
     def test_work_pushed_to_the_main_checkout_is_held(
         self, project: Path, clone: Path, seams: CloneSeams
     ) -> None:
@@ -279,6 +303,7 @@ class TestWhatElseRefuses:
             (_write(".git/worktrees/w/HEAD"), "linked worktree"),
             (_write(".git/modules/m/HEAD"), "submodule"),
             (_write(".git/lfs/objects/aa/bb"), "large file"),
+            (_write(".git/hooks/pre-commit"), "pre-commit"),
             (_git("update-index", "--assume-unchanged", ".gitignore"), "hidden"),
             (_git("update-index", "--skip-worktree", ".gitignore"), "hidden"),
             (_git("config", "core.fsmonitor", "./run"), "core.fsmonitor"),
@@ -298,6 +323,48 @@ class TestWhatElseRefuses:
         change(clone)
 
         assert said in _reasons(clone, project, seams)
+
+    def test_a_sample_hook_is_no_reason(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        _write(".git/hooks/pre-push.sample")(clone)
+
+        assert _reasons(clone, project, seams) == ""
+
+    def test_a_repository_recorded_inside_it_refuses(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        """Its outer commit is pushed and git's status is clean; its own commits are only there."""
+        inner = clone / "inner"
+        run_git(clone, "init", "-q", str(inner))
+        _identity(inner)
+        commit_content(inner, "only here")
+        run_git(clone, "add", "inner")
+        run_git(clone, "commit", "-qm", "record it")
+        run_git(clone, "push", "-q", "origin", "HEAD:refs/heads/w")
+        assert _out(clone, "status", "--porcelain") == ""
+
+        assert "inner" in _reasons(clone, project, seams)
+
+    def test_a_submodule_that_was_never_filled_is_no_reason(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        link = f"160000,{_out(clone, 'rev-parse', 'HEAD')},inner"
+        run_git(clone, "update-index", "--add", "--cacheinfo", link)
+        run_git(clone, "commit", "-qm", "record it")
+        run_git(clone, "push", "-q", "origin", "HEAD:refs/heads/w")
+        (clone / "inner").mkdir()
+
+        assert _reasons(clone, project, seams) == ""
+
+    def test_a_bare_repository_is_said_to_be_not_judged(
+        self, project: Path, seams: CloneSeams
+    ) -> None:
+        place = _entry(project, "bare") / "r.git"
+        run_git(project, "clone", "-q", "--bare", str(project), str(place))
+
+        with pytest.raises(NotAClonePathError, match="bare repository, which is not judged"):
+            judge_clone(place, main=project, seams=seams)
 
     def test_no_program_the_clone_names_is_run(
         self, project: Path, clone: Path, seams: CloneSeams

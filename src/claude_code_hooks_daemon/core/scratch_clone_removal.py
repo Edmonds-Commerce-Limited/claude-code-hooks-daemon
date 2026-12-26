@@ -188,6 +188,8 @@ def _expired_entry(given: Path, main: Path, now: float) -> Path:
             raise NotAClonePathError(f"{place} is a link")
     if (clone / ".git").is_file():
         raise NotAClonePathError(f"{clone} is a linked worktree: `worktree-reap` removes it")
+    if (clone / "HEAD").is_file() and (clone / "objects").is_dir():
+        raise NotAClonePathError(f"{clone} is a bare repository, which is not judged")
     if not (clone / ".git").is_dir() or (clone / ".git").is_symlink():
         raise NotAClonePathError(f"{clone} is not a clone with a `.git` directory of its own")
     stamp = stamp_of(entry.name, now=now)
@@ -211,10 +213,11 @@ def _judge(
         return CloneVerdict(clone, (*reasons, *untrusted))
     try:
         reasons += _files(clone)
-        tips, holders, unread = _live_tips(clone, main, seams)
-        reasons += unread
+        live = _live_remotes(clone, main, seams)
+        holders = live.holders
+        reasons += live.unread
         if holders:
-            reasons += _unheld(clone, main, tips)
+            reasons += _unheld(clone, main, live)
     except _UnreadableError as exc:
         reasons.append(str(exc))
     return CloneVerdict(clone, tuple(reasons), holders)
@@ -317,6 +320,13 @@ def _own_state(git_dir: Path) -> list[str]:
         store = git_dir / name
         if store.is_dir() and any(store.iterdir()):
             reasons.append(reason)
+    hooks = git_dir / "hooks"
+    if hooks.is_dir():
+        reasons += [
+            f"it has a hook of its own, {hook.name}, which no commit holds"
+            for hook in sorted(hooks.iterdir())
+            if hook.suffix != ".sample"
+        ]
     return reasons
 
 
@@ -339,6 +349,12 @@ def _files(clone: Path) -> list[str]:
     reasons = []
     if marked:
         reasons.append(f"{len(marked)} file(s) carry an index mark that has changes hidden")
+    for line in _git(clone, "ls-files", "--stage", "-z").split("\0"):
+        entry, _tab, name = line.partition("\t")
+        inner = clone / name
+        # Status is silent on it while its HEAD is the recorded commit, held or not.
+        if entry.startswith(_REPOSITORY_MODE) and inner.is_dir() and any(inner.iterdir()):
+            reasons.append(f"it holds the repository {name}, which is not judged")
     lost = removal_blockers(clone)
     if lost:
         more = f" and {len(lost) - _LISTED} more" if len(lost) > _LISTED else ""
@@ -347,15 +363,30 @@ def _files(clone: Path) -> list[str]:
 
 
 _LOWER: Final[str] = "abcdefghijklmnopqrstuvwxyz"
+#: The index mode of a commit of another repository.
+_REPOSITORY_MODE: Final[str] = "160000 "
 
 
 # ---- the commits ------------------------------------------------------------------------------
 
 
-def _live_tips(
-    clone: Path, main: Path, seams: CloneSeams
-) -> tuple[frozenset[str], tuple[str, ...], list[str]]:
-    """``(tips, who holds them, why a remote was not read)`` of the remotes that count."""
+@dataclass(frozen=True)
+class _LiveRemotes:
+    """The remotes that count and were read just now."""
+
+    names: tuple[str, ...]
+    tips: frozenset[str]
+    holders: tuple[str, ...]
+    #: Why none was read; empty when one was.
+    unread: tuple[str, ...]
+
+    def tracks(self, ref: str) -> bool:
+        """True for the clone's copy of a ref of one of them."""
+        return any(ref.startswith(f"refs/remotes/{name}/") for name in self.names)
+
+
+def _live_remotes(clone: Path, main: Path, seams: CloneSeams) -> _LiveRemotes:
+    names: list[str] = []
     tips: set[str] = set()
     holders: list[str] = []
     unread: list[str] = []
@@ -365,6 +396,7 @@ def _live_tips(
             listing = seams.listing_fn(main, url)
             if listing.failure is None:
                 tips |= {sha for _ref, sha in listing.refs}
+                names.append(name)
                 holders.append(f"the remote {name}")
             else:
                 # An address can carry a credential, and git repeats it.
@@ -376,13 +408,16 @@ def _live_tips(
                     main, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags"
                 ).split()
             )
+            names.append(name)
             holders.append(f"the main checkout {main}")
     if not holders and not unread:
         unread.append(
             "it has no remote on another host and none that is the main checkout, so nothing can "
             "be proven: whoever made it removes it"
         )
-    return frozenset(tips), tuple(holders), [] if holders else unread
+    return _LiveRemotes(
+        tuple(names), frozenset(tips), tuple(holders), () if holders else tuple(unread)
+    )
 
 
 def _is_main(clone: Path, url: str, main: Path) -> bool:
@@ -391,16 +426,17 @@ def _is_main(clone: Path, url: str, main: Path) -> bool:
     return real in (top, top / ".git")
 
 
-def _unheld(clone: Path, main: Path, tips: frozenset[str]) -> list[str]:
+def _unheld(clone: Path, main: Path, live: _LiveRemotes) -> list[str]:
     """The commits and tags of the clone that no live ref holds."""
     reasons: list[str] = []
-    starts = {_git(clone, "rev-parse", "HEAD").strip(), *_reflog_shas(clone / ".git" / "logs")}
+    tips = live.tips
+    starts = {_git(clone, "rev-parse", "HEAD").strip(), *_reflog_shas(clone / ".git/logs", live)}
     listed = _git(
         clone, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(*objecttype)"
     )
     for line in listed.splitlines():
         ref, sha, kind, *peeled = line.split()
-        if ref.startswith("refs/remotes/"):
+        if live.tracks(ref):
             continue
         if kind == "tag" and sha not in tips:
             reasons.append(f"the tag {ref.removeprefix('refs/tags/')} is only there")
@@ -420,15 +456,15 @@ def _unheld(clone: Path, main: Path, tips: frozenset[str]) -> list[str]:
     return reasons
 
 
-def _reflog_shas(logs: Path) -> set[str]:
-    """Every commit the reflogs name, but for those of remote-tracking refs."""
+def _reflog_shas(logs: Path, live: _LiveRemotes) -> set[str]:
+    """Every commit the reflogs name, but for those of the copies of a live remote's refs."""
     found: set[str] = set()
-    for directory, below, names in os.walk(logs):
-        here = Path(directory)
-        if here == logs / "refs" and "remotes" in below:
-            below.remove("remotes")
+    for directory, _below, names in os.walk(logs):
         for name in names:
-            text = (here / name).read_text(encoding="utf-8", errors="replace")
+            log = Path(directory) / name
+            if live.tracks(log.relative_to(logs).as_posix()):
+                continue
+            text = log.read_text(encoding="utf-8", errors="replace")
             for line in text.splitlines():
                 found.update(
                     sha for sha in line.split()[:2] if _SHA.fullmatch(sha) and int(sha, 16)
