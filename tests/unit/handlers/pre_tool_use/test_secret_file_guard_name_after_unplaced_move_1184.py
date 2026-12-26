@@ -92,6 +92,24 @@ class TestAMoveNobodyCanPlaceIsNamed:
         assert _NAME in "\n".join(result.context)
 
 
+class TestTheNoteOnANewScriptComesFirst:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f'cd "$(echo OUT)" && pr {_NAME}; bash rd.sh',
+            f'bash rd.sh; cd "$(echo OUT)" && pr {_NAME}',
+            f'cd "$(echo OUT)" && pr {_NAME} && ./rd.sh',
+            f"source go.sh; pr {_NAME}; source rd.sh",
+        ],
+    )
+    def test_it_is_the_one_shown(self, project: Path, command: str) -> None:
+        (project / "rd.sh").write_text(f"#!/bin/sh\ncat conf/key.{_SUFFIX}\n", encoding="utf-8")
+        result = _judge(project, command)
+        assert result is not None
+        assert result.decision == Decision.ALLOW
+        assert "whether `rd.sh` should run" in "\n".join(result.context).replace("./rd", "rd")
+
+
 class TestOrdinaryCommandsGetNoNote:
     @pytest.mark.parametrize(
         "command",

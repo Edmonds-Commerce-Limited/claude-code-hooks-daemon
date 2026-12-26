@@ -2535,7 +2535,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return (
                     interpreted
                     or reached
-                    or self._name_after_move_warning(command, names_no_file, cwd)
+                    or self._name_after_move_warning(command, names_no_file, patterns, cwd)
                 )
             return (*one_liner_mention, "bash")
         # GitHub #842: quotes of the remote text hide from the local reading which words
@@ -2602,18 +2602,19 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return (mention[0], mention[1], "bash")
 
     def _name_after_move_warning(
-        self, command: str, names: list[str], cwd: str | None
+        self, command: str, names: list[str], patterns: tuple[str, ...], cwd: str | None
     ) -> tuple[str, str, str] | None:
         """A warning for a bare protected name read where the guard cannot tell the folder.
 
         GitHub #1184. Never a deny: the same spelling is often a setting key, and a
-        move nobody can place is common.
+        move nobody can place is common. One note is shown, and what is known of a
+        script the command runs says more than that a word was not judged.
         """
         if not names:
             return None
         # The text of a note is full of such words, and no command opens them.
         without_bodies = split_heredocs(command)[0] if "<<" in command else command
-        name = sfm.name_read_after_a_move(without_bodies, names)
+        name = sfm.name_read_after_a_move(without_bodies, list(dict.fromkeys(names)))
         if name is None:
             return None
         cwds = sfm.effective_cwds(command, cwd)
@@ -2626,7 +2627,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if why is None:
             return None
         reason = _NAME_AFTER_MOVE_REASON.format(word=_quoted(name), why=why)
-        return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+        return self._run_script_warning(command, patterns, cwd) or (
+            _NOT_JUDGED_PATTERN,
+            reason,
+            _ADVISORY_ROUTE,
+        )
 
     def _script_moves(self, path: str, cwds: tuple[str, ...]) -> bool:
         """Whether the small script at ``path`` holds a directory change of its own."""
