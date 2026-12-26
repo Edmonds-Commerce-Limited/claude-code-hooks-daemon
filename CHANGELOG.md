@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.86.0] - 2026-12-26
+
+_Minor release: a commit is judged wherever it runs, a config ahead of its pinned release is not committed, a finished clone can be removed with its worktrees (#1135), and kept work that was finished elsewhere can go back to the vote (#1137)._
+
+### Added
+
+- `expected_version_commit_gate` (R-CONFIG-AHEAD-OF-PIN) denies a commit that brings a config key the release in `daemon.expected_version` does not start with; `hooks-daemon config-pin-check` names such keys at any time.
+
+- `hooks-daemon branch-reject completed <branch> --commit <owner>/<repo>@<commit>` names the commit that finished kept work elsewhere and opens the next vote (#1137).
+
+- `hooks-daemon scratch remove-clone` takes a clone anywhere in the project, together with its linked worktrees (#1135), and one that lies directly in `untracked/scratch` (#1113).
+
+- `issue-validity N --claim` names the runner in a comment, and `--take-over` replaces another runner's claim (#1183).
+
+- The session start names linked worktrees in scratch that are past their time limit.
+
+### Changed
+
+- The commit gates judge a `git commit` in a string or text another shell runs, and follow `git stage` as they do `git add`.
+
+- The commit gates judge a project that is a folder of a larger repository.
+
+- An install or upgrade that cannot record the new version, and would leave the config ahead of the old one, stops.
+
+- The secret guard notes a bare protected name it could not place after a change of directory (#1184), and its warning on a written script names the cause (#1189).
+
+- The warning about a filling pool of branches knows open pull requests (#845).
+
+- A git command of the daemon that may write and runs out of time is asked to end before it is stopped.
+
+### Fixed
+
+- What a read-only `gh` command searches for is read as text (#1185).
+
+- A message joined from single-quoted parts and apostrophes is one text.
+
+- Python programs that write a note are allowed with `-I` and similar options, and with a plain reading command on the opening line (#1107).
+
+- Names piped into a plain text filter are judged like the listing alone (#1186).
+
+- A command handed over as one quoted text is judged apart from what follows it (#1164).
+
+- A pattern in a quoted `[[ ]]`, `case` item or `(( ))` is no file pattern (#1188), nor is a test name pattern of `go test` or an escaped `\$*` in a script (#1190).
+
+- A write target behind a pipe, or behind `cd sub || exit 1;`, is placed where the change of directory leads.
+
+- `git worktree remove` with a variable the same command sets is judged on its path.
+
+- Many dotted names, and many `eval` words (#1077), no longer make a command slow to judge.
+
 ## [3.85.0] - 2026-12-26
 
 _Minor release: an old clone in scratch (#1113) and a tag that holds nothing (#957) can be removed when it is proven that nothing is lost, a project can run its own cheap checks at push time (#1015), and the branch commands can judge a second remote (#955)._
