@@ -120,14 +120,20 @@ def test_no_scratch_at_all(tmp_path: Path) -> None:
     assert kept_clones(tmp_path / "none", now=_NOW) == ()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every directory")
-def test_an_unreadable_entry_is_passed_over(tmp_path: Path) -> None:
-    entry = _entry(tmp_path, "ttl-24h", 5 * _DAY, "closed")
-    entry.chmod(0)
-    try:
-        assert kept_clones(tmp_path, now=_NOW) == ()
-    finally:
-        entry.chmod(0o755)
+def test_an_unreadable_entry_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = _entry(tmp_path, "ttl-24h", 5 * _DAY, "closed", "c/.git")
+    readable = _entry(tmp_path, "ttl-24h", 4 * _DAY, "open", "c/.git")
+    scandir = os.scandir
+
+    def refusing(directory: Path) -> object:
+        if Path(directory) == closed:
+            raise PermissionError(13, "Permission denied", str(directory))
+        return scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", refusing)
+    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [readable]
 
 
 def test_the_line_says_how_many_how_old_and_what_to_do(tmp_path: Path) -> None:

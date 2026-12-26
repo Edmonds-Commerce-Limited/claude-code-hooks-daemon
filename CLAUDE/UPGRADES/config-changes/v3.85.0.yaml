@@ -1,6 +1,6 @@
 # GitHub #1015: a project's own cheap checks in the git pre-push hook.
 version: "3.85.0"
-date: "UNRELEASED"
+date: "2026-12-26"
 
 breaking: false
 

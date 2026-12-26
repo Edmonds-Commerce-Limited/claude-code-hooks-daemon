@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/loading
-fetched_at: '2026-12-26T00:04:41.551283+00:00'
+fetched_at: '2026-12-26T04:37:25.102069+00:00'
 fidelity: converted
-source_sha256: fd26613050d2061aea0e946169e2c718e39173e48589a41803dd104fc6f54095
+source_sha256: cb768bc08710a36d717b9a207f484661e00c21b07a74523f8e82b39ceddda8d1
 licence: unreviewed
 stale_after: '2027-03-26'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -106,7 +106,7 @@ For how to write `--plugin-dir` and skills-directory plugins, see [Create plugin
 If a plugin in your repository's `.claude/skills/` doesn't load, check for these causes:
 
 * **In a subdirectory**: a plugin at the repository root doesn't load. Claude Code reads the `.claude/skills/` of the session's [primary working directory](https://code.claude.com/docs/en/permissions.md#working-directories) and, unlike plain skills and commands, doesn't [search parent directories](https://code.claude.com/docs/en/skills.md#discovery-from-parent-and-nested-directories) for plugins. Launch from the repository root instead, or [move the session there with `/cd`](https://code.claude.com/docs/en/permissions#move-the-session-to-another-directory) on v2.1.246 or later
-* **From the desktop app, in a worktree**: the plugin loads from the main checkout's `.claude/skills/` rather than the worktree's. See [What worktrees share with the main checkout](https://code.claude.com/docs/en/worktrees.md#what-worktrees-share-with-the-main-checkout)
+* **From the desktop app, in a worktree**: the plugin may load from the main checkout's `.claude/skills/` rather than the worktree's. See [Worktree sessions from the desktop app](https://code.claude.com/docs/en/worktrees.md#worktree-sessions-from-the-desktop-app)
 * **In a folder you haven't trusted**: the plugin loads only after you accept the [workspace trust dialog](https://code.claude.com/docs/en/permissions.md#what-runs-before-you-trust-a-folder) for that folder
 * **In an organization that manages Claude Code**: see [Skills-directory plugins blocked by managed settings](#skills-directory-plugins-blocked-by-managed-settings)
 
