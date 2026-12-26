@@ -32,6 +32,12 @@ _ONLY_TEXT = [
     "ansible h -m ansible.legacy.command -a 'grep -o \"<[a-z]*>\" notes.txt'",
     "ansible h -bm shell -a 'x | grep -o \"<[a-z]*>\"'",
     "sub/ans h -m shell -a 'x | grep -o \"<[a-z]*>\"'",
+    "./run.bash h -m shell -a \"grep -o 'mbps_wr=<[a-z]*>' o.log\" 2>&1",
+    "./run.bash h -m shell -a \"grep -o 'mbps_wr=<[a-z]*>' o.log\" | cat",
+    "./run.bash h -m shell -a \"grep -o 'mbps_wr=<[a-z]*>' o.log\" -b",
+    "./run.bash h -m shell -a \"grep -o '<[a-z]*>' o.log\" > out.txt 2>&1; python3 read.py out.txt",
+    "cd sub && ansible h -m shell -a 'grep \"<[a-z]*>\" o.log' 2>&1 | sort | head -n 3",
+    "ssh one 'grep \"<[a-z]*>\" o.log' 2>&1; ssh two 'grep \"<[a-z]*>\" o.log' 2>&1",
 ]
 
 _REACHES_A_PROTECTED_FILE = [
@@ -49,6 +55,12 @@ _REACHES_A_PROTECTED_FILE = [
     f"ansible -i {_NAME} h -m shell -a 'grep \"<[a-z]*>\"'",
     "ansible h -m ansible.builtin.shell -a 'x | cat dem*'",
     "sub/ans h -m shell -a 'x | grep -o \"<[a-z]*>\" [a-z]*'",
+    "bash run.sh 'grep \"<[a-z]*>\"' 2>&1; cat dem*",
+    "bash run.sh 'grep \"<[a-z]*>\"' | cat dem*",
+    "bash run.sh 'grep \"<[a-z]*>\" [a-z]*' 2>&1 | cat",
+    f"bash run.sh 'grep \"<[a-z]*>\"' 2>&1 | cat - {_NAME}",
+    f"ansible h -m shell -a 'grep \"<[a-z]*>\"' -i {_NAME}",
+    "ssh one 'grep \"<[a-z]*>\" o.log' 2>&1; ssh two 'cat dem*' 2>&1",
 ]
 
 

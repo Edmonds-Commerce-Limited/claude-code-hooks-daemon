@@ -112,7 +112,7 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 )
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
-from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
+from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanWithCauseError,
@@ -2541,7 +2541,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # GitHub #842: quotes of the remote text hide from the local reading which words
         # are text. Each side must be free of any mention before it is judged as its own
         # command: an exemption that looks at a local file says nothing about the host's.
-        sides = split_remote_command(as_written)
+        sides = split_remote_commands(as_written)
         if sides is not None and all(
             sfm.find_protected_mention_detail(
                 without_search_exclusions(side),
