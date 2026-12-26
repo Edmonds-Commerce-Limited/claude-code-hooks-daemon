@@ -31,6 +31,15 @@ HARMLESS = [
     "(cd sub && wc -l *)",
     "mkdir out && cd out && wc -l *",
     "mkdir -p out/a && cd out/a && touch x && wc -l *",
+    "cd sub && wc -l * && cd ..",
+    "cd sub && wc -l * && cd -",
+    "cd sub; wc -l *; cd ..",
+    "cd sub\nwc -l *\ncd - >/dev/null\n",
+    "pushd sub && wc -l *",
+    "pushd sub && wc -l * && popd",
+    "pushd sub >/dev/null && wc -l * && popd >/dev/null",
+    "pushd sub > /dev/null; wc -l *; popd > /dev/null",
+    "pushd sub && cd . && wc -l * && cd .. && popd",
 ]
 
 REACHING = [
@@ -58,6 +67,20 @@ REACHING = [
     "mkdir a/b && cd a/b && wc -l x || cat *",
     "mkdir a/b && cd sub; cat *",
     "mkdir -p out && cd out && ls & cat *",
+    "cd sub && cd .. && wc -l * && cd sub",
+    "cd sub && wc -l ../* && cd ..",
+    "cd sub && cd - && wc -l * && cd -",
+    "pushd real && wc -l * && popd",
+    "pushd sub && popd && wc -l *",
+    "pushd sub && popd && wc -l * && popd",
+    "pushd sub && pushd +1 && wc -l *",
+    "pushd sub && pushd && wc -l *",
+    "pushd nowhere; wc -l *",
+    "pushd -n sub && wc -l *",
+    "pushd +1 && wc -l *",
+    "cd sub && trap 'wc -l *' EXIT; cd ..",
+    "cd sub && while ls; do wc -l *; cd ..; done",
+    "pushd sub & wc -l *",
 ]
 
 
