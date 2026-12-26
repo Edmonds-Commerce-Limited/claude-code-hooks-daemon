@@ -21,7 +21,7 @@ from pathlib import Path
 import claude_code_hooks_daemon
 
 #: The one-line remedy, spelled the way `CLAUDE/Worktree.md` mandates it.
-SETUP_WORKTREE_REMEDY = "./scripts/setup_worktree.sh"
+SETUP_WORKTREE_REMEDY = "./scripts/setup_worktree.sh --here"
 
 _SRC_DIR = "src"
 _PACKAGE_NAME = "claude_code_hooks_daemon"

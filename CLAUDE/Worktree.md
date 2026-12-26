@@ -326,7 +326,8 @@ worktree's tests silently exercise main's code and a correct fix fails its
 own tests. `tests/conftest.py` refuses to start such a session, naming the
 imported path, the expected path and this remedy (Plan 00358). A harness
 worktree (`Agent(isolation: "worktree")`) arrives with no venv at all; run
-`./scripts/setup_worktree.sh` there rather than linking one.
+`./scripts/setup_worktree.sh --here` in it rather than linking one: that builds
+the venv of the worktree it is run in and creates no branch and no worktree.
 
 ## See Also (This Repo's Own Docs)
 

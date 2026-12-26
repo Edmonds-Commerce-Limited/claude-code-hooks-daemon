@@ -71,7 +71,7 @@ validate_worktree() {
     fi
 
     if ! venv_python_usable "${wt_venv_python}"; then
-        echo -e "${RED}ERROR${NC}: Venv not usable. Run: ./scripts/setup_worktree.sh ${wt_name}"
+        echo -e "${RED}ERROR${NC}: Venv not usable. Run: cd ${wt_dir} && ./scripts/setup_worktree.sh --here"
         FAILED_WTS+=("${wt_name} (NO VENV)")
         return 1
     fi
