@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
     session_of,
     stamp_of,
 )
+from claude_code_hooks_daemon.pre_push_guard import is_daemon_hook
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -325,9 +326,14 @@ def _own_state(git_dir: Path) -> list[str]:
         reasons += [
             f"it has a hook of its own, {hook.name}, which no commit holds"
             for hook in sorted(hooks.iterdir())
-            if hook.suffix != ".sample"
+            if hook.suffix != ".sample" and not _is_our_hook(hook)
         ]
     return reasons
+
+
+def _is_our_hook(hook: Path) -> bool:
+    """True for the hook the daemon writes into every clone it runs in, and rewrites itself."""
+    return hook.is_file() and is_daemon_hook(hook.read_text(encoding="utf-8", errors="replace"))
 
 
 def _own_settings(clone: Path) -> list[str]:

@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.scratch_clone_removal import (
 )
 from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 from claude_code_hooks_daemon.daemon.cli import build_parser
+from claude_code_hooks_daemon.pre_push_guard import install_pre_push_hook
 from claude_code_hooks_daemon.utils.remote_refs import RemoteRefs
 from tests.support.git_fixtures import commit_content, git_setup_timeout, run_git
 
@@ -323,6 +324,13 @@ class TestWhatElseRefuses:
         change(clone)
 
         assert said in _reasons(clone, project, seams)
+
+    def test_the_hook_the_daemon_writes_itself_is_no_reason(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        assert install_pre_push_hook(clone) == "installed"
+
+        assert _reasons(clone, project, seams) == ""
 
     def test_a_sample_hook_is_no_reason(
         self, project: Path, clone: Path, seams: CloneSeams

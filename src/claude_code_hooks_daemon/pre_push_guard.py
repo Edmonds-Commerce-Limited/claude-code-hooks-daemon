@@ -162,7 +162,7 @@ def install_pre_push_hook(project_root: Path) -> str:
     if hook.exists():
         current = hook.read_text(errors="replace")
         if _HOOK_MARKER in current:
-            if _is_daemon_hook(current) and _hook_needs_refresh(current):
+            if is_daemon_hook(current) and _hook_needs_refresh(current):
                 _write_hook(hook)
                 return "installed"
             return "present"
@@ -255,7 +255,7 @@ def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:
         print(f"hooks-daemon pre-push: {note}", file=sys.stderr)
 
 
-def _is_daemon_hook(text: str) -> bool:
+def is_daemon_hook(text: str) -> bool:
     """True when the hook's first two lines are exactly the ones the daemon writes."""
     return text.splitlines()[:2] == [_HOOK_SHEBANG, _HOOK_HEADER_LINE]
 
