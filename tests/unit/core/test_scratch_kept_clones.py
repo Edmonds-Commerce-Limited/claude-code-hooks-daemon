@@ -9,6 +9,8 @@ from claude_code_hooks_daemon.core.scratch_kept_clones import (
     MAX_NAMED,
     kept_clones,
     kept_clones_line,
+    kept_worktrees,
+    kept_worktrees_line,
 )
 from claude_code_hooks_daemon.handlers.session_start.scratch_sweep import ScratchSweepHandler
 
@@ -38,10 +40,37 @@ def test_a_bare_repository_is_found(tmp_path: Path) -> None:
     assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [entry]
 
 
-def test_a_linked_worktree_is_left_out(tmp_path: Path) -> None:
-    entry = _entry(tmp_path, "ttl-24h", 2 * _DAY, "tree", None)
-    (entry / ".git").write_text("gitdir: gone\n")
+def _worktree(place: Path, gitdir: str = "/main/.git/worktrees/tree") -> Path:
+    place.mkdir(parents=True, exist_ok=True)
+    (place / ".git").write_text(f"gitdir: {gitdir}\n")
+    return place
+
+
+def test_a_linked_worktree_is_no_clone_and_is_named_by_itself(tmp_path: Path) -> None:
+    whole = _worktree(_entry(tmp_path, "ttl-24h", 2 * _DAY, "tree", None))
+    below = _worktree(_entry(tmp_path, "ttl-24h", 3 * _DAY, "holder", None) / "wt")
     assert kept_clones(tmp_path, now=_NOW) == ()
+    assert kept_clones_line(tmp_path, now=_NOW) is None
+    assert kept_worktrees(tmp_path, now=_NOW) == ((below, 3.0 * _DAY), (whole, 2.0 * _DAY))
+
+
+def test_what_is_no_kept_worktree(tmp_path: Path) -> None:
+    _worktree(_entry(tmp_path, "ttl-24h", _DAY - 5, "within", None))
+    _worktree(_entry(tmp_path, "ttl-24h", 9 * _DAY, "module", None), "/main/.git/modules/m")
+    _entry(tmp_path, "ttl-24h", 9 * _DAY, "clone")
+    assert kept_worktrees(tmp_path, now=_NOW) == ()
+    assert kept_worktrees_line(tmp_path, now=_NOW) is None
+
+
+def test_the_worktree_line_says_how_one_goes(tmp_path: Path) -> None:
+    place = _worktree(_entry(tmp_path, "ttl-24h", 2 * _DAY, "tree", None))
+    line = kept_worktrees_line(tmp_path, now=_NOW) or ""
+    assert "At least 1 linked worktree is in scratch past" in line
+    assert "the oldest 2 days old" in line
+    assert str(place) in line
+    assert "merge its branch" in line
+    assert "branch-reject request" in line
+    assert "git worktree remove" in line
 
 
 def test_what_the_sweep_has_not_come_to_yet_is_not_kept(tmp_path: Path) -> None:
@@ -114,4 +143,7 @@ def test_the_session_start_names_them(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "git repository" not in "\n".join(handler.handle(start).context)
     clone = tmp_path / "untracked" / "scratch" / "ttl-24h" / "1750000000-clone"
     (clone / ".git").mkdir(parents=True)
-    assert str(clone) in "\n".join(handler.handle(start).context)
+    tree = _worktree(clone.parent / "1750000001-tree")
+    shown = handler.handle(start).context
+    assert [line for line in shown if str(clone) in line and "git repository" in line]
+    assert [line for line in shown if str(tree) in line and "linked worktree" in line]
