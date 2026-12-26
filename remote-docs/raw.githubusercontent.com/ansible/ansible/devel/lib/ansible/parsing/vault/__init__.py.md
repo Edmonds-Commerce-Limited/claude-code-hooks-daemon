@@ -1,6 +1,6 @@
 ---
 source_url: https://raw.githubusercontent.com/ansible/ansible/devel/lib/ansible/parsing/vault/__init__.py
-fetched_at: '2026-12-26T04:37:36.369548+00:00'
+fetched_at: '2026-12-26T12:45:18.356894+00:00'
 fidelity: converted
 source_sha256: 22f1f7597eaa617b250c8717f679734b801b29ef25033f4225620f32797bf849
 licence: unreviewed
