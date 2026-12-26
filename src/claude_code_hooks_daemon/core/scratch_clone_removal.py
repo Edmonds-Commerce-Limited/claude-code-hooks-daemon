@@ -342,9 +342,16 @@ def _own_settings(clone: Path) -> list[str]:
     if listed.returncode != 0:
         return ["its git config could not be read"]
     named = sorted({key for key in listed.stdout.split("\0") if _UNTRUSTED_SETTING.fullmatch(key)})
-    return [
+    reasons = [
         f"its own git config sets {key}, so git's answers there are not trusted" for key in named
     ]
+    folder = run_git(clone, "config", "--local", "--type=path", "--get", "core.hooksPath")
+    if folder.returncode == 0:
+        git_dir = Path(os.path.realpath(clone / ".git"))
+        hooks = Path(os.path.realpath(clone / folder.stdout.rstrip("\n")))
+        if hooks != git_dir / "hooks" and path_is_relative_to(hooks, git_dir):
+            reasons.append("core.hooksPath names a folder in .git, which no commit holds")
+    return reasons
 
 
 def _files(clone: Path) -> list[str]:

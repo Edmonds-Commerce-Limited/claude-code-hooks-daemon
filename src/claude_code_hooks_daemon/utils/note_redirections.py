@@ -22,7 +22,8 @@ _TARGET: Final = re.compile(
 #: The one text file that is a program: ``cmake`` runs it.
 _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
-_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
+#: ``>&1a.sh`` names a file.
+_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?=[\s;&|)]|\Z)")
 #: Commands that run no file, whatever their words are.
 _HARMLESS: Final = frozenset(
     {
@@ -77,6 +78,11 @@ _REDIRECTION: Final = ">"
 _OTHER_SIGN: Final = re.compile(r"[|&(){}<#]")
 _COMPUTED: Final = re.compile(r"[$`]")
 _PIPE: Final = re.compile(r"(?<![|>])\|(?!\|)")
+
+
+def may_write_a_file(text: str) -> bool:
+    """Whether ``text`` holds a ``>`` that is more than one output joined to the other."""
+    return _REDIRECTION in _DESCRIPTOR_COPY.sub("", text)
 
 
 def is_note(name: str) -> bool:

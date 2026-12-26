@@ -68,6 +68,7 @@ def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
         "echo 'a' > a.txt; make",
         "echo 'a' > a.txt; cat a.txt | sh",
         "echo 'a' > a.txt; cat a.txt |& sh",
+        "echo 'a' > a.txt; cat a.txt 1>&1a.sh | head",
         "echo 'a' > a.txt; cat a.txt | head | bash",
         "echo 'a' > a.txt; cat a.txt | xargs echo",
         "echo 'a' > a.txt; cat a.txt | tee run.sh",

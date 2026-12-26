@@ -332,6 +332,22 @@ class TestWhatElseRefuses:
 
         assert _reasons(clone, project, seams) == ""
 
+    def test_a_hook_folder_named_inside_the_git_folder_refuses(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        _write(".git/husky/pre-commit")(clone)
+        run_git(clone, "config", "core.hooksPath", ".git/husky")
+
+        assert "core.hooksPath" in _reasons(clone, project, seams)
+
+    @pytest.mark.parametrize("folder", [".git/hooks", "tracked-hooks"])
+    def test_another_hook_folder_is_judged_by_what_it_holds(
+        self, project: Path, clone: Path, seams: CloneSeams, folder: str
+    ) -> None:
+        run_git(clone, "config", "core.hooksPath", folder)
+
+        assert _reasons(clone, project, seams) == ""
+
     def test_a_sample_hook_is_no_reason(
         self, project: Path, clone: Path, seams: CloneSeams
     ) -> None:

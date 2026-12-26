@@ -1,8 +1,7 @@
 """The skill's ``install.sh`` stops when a download does not succeed.
 
 Drives the REAL script with a fake ``curl`` that answers one address with an error
-status, as the real one does: ``-f`` makes it exit 22 and write nothing, and without
-that flag it saves the reply's body.
+status.
 """
 
 from __future__ import annotations
