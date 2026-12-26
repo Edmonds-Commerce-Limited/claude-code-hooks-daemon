@@ -1186,6 +1186,14 @@ class HandlerID:
         display_name="guard-config-drift",
     )
 
+    # Plan 00645: refuses a commit whose config sets a key the release in its own
+    # `daemon.expected_version` does not start with.
+    EXPECTED_VERSION_COMMIT_GATE = HandlerIDMeta(
+        class_name="ExpectedVersionCommitGateHandler",
+        config_key="expected_version_commit_gate",
+        display_name="expected-version-commit-gate",
+    )
+
     # Guard config commit gate (PreToolUse handler) — Plan 00412 class 2(a):
     # name a guard weakening at the moment it enters history, where the drift
     # report's sibling names one already in the working tree. Reports, never

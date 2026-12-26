@@ -3668,6 +3668,29 @@ handlers:
 
 ---
 
+#### expected_version_commit_gate
+
+| Property       | Value                          |
+| -------------- | ------------------------------ |
+| **Config key** | `expected_version_commit_gate` |
+| **Priority**   | 48                             |
+| **Type**       | Blocking                       |
+| **Event**      | PreToolUse                     |
+
+Denies a `git commit` that brings a key into `.claude/hooks-daemon.yaml` which the release in its own `daemon.expected_version` refuses (`R-CONFIG-AHEAD-OF-PIN`). Every other checkout installs that release, and its daemon does not start with such a key. The pin and the keys are read from the text the commit records, so a commit that carries an upgraded pin and the new key together passes.
+
+Allowed with a note: a key the config had ahead of its pin already, a handler the pinned release does not know (its daemon starts in degraded mode), a key it accepts without effect, a pin this daemon cannot judge, and a config that is not readable YAML. A project without `daemon.expected_version` is not judged.
+
+```yaml
+handlers:
+  pre_tool_use:
+    expected_version_commit_gate:
+      enabled: true
+      priority: 48
+```
+
+---
+
 #### remote_docs_routing
 
 | Property       | Value                 |

@@ -122,12 +122,18 @@ code.
   Value types are not judged (pydantic's lax mode accepts `"7"` for an int);
   a union takes the option that fits the value's container kind with fewest
   findings. A malformed pin raises `ValueError`.
-- [ ] ⬜ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
+- [x] ✅ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
   `git commit`). It reuses `recorded_config_source`
   (`guard_config_commit_gate.py:83`) and takes the pin and the fields from the
   same staged blob. FATAL denies. IGNORED and UNJUDGEABLE allow with an
   advisory. It is inert with no pin. It stands down on unreadable YAML. Add a
   rule ID, `explain-rule` text, acceptance tests and a config-changes entry.
+  Shipped: `R-CONFIG-AHEAD-OF-PIN`. It reads what the commit records through
+  `commit_facts` and `simulated_staging` (as `remote_docs_commit_gate` does)
+  instead of `recorded_config_source`, which does not see a `git add` in the
+  same command. DEGRADED allows with an advisory. A FATAL key the config had
+  before the commit is mentioned, not denied, so that a config already ahead
+  can be corrected in steps.
 
 ### Phase 3: Writers
 
@@ -143,10 +149,13 @@ code.
 
 ### Phase 4: Configs already ahead, and release
 
-- [ ] ⬜ **Task 4.1**: Add the read-only `hooks-daemon config-pin-check`, a
+- [x] ✅ **Task 4.1**: Add the read-only `hooks-daemon config-pin-check`, a
   `version_check` session-start line, and a `diagnose` line for a working-tree
   config ahead of its pin. When `start` fails on an unknown field that the pin
-  does not know, its error names that cause and the recovery.
+  does not know, its error names that cause and the recovery. Shipped, with
+  the line in `hooks-daemon check` instead of `diagnose`: `diagnose` runs
+  without a venv, in shell, and cannot read a config surface. The wording is
+  `config/pin_report.py`, shared with the commit gate.
 - [ ] ⬜ **Task 4.2**: Pending-release holding area: a release note in
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the gate, the recovery for
   configs already ahead) and the `config-changes` entry for the new handler.

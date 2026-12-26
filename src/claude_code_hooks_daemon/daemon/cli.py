@@ -19,6 +19,7 @@ Provides:
 - config-diff: Compare user config against default
 - config-merge: Merge user customizations onto new default
 - config-validate (alias validate-config): Validate config against Pydantic schema
+- config-pin-check: Say whether the pinned release starts with the config
 - init-project-handlers: Scaffold project-handlers directory structure
 - validate-project-handlers: Validate project handler files
 - test-project-handlers: Run project handler tests
@@ -527,7 +528,7 @@ def _validate_installation(
             # Format Pydantic errors with user-friendly messages
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
-            friendly_msg = format_validation_error(e, config_dict)
+            friendly_msg = format_validation_error(e, config_dict) + _ahead_of_pin_note(config_file)
             _report_config_failure(
                 f"Invalid configuration in {config_file}:\n\n{friendly_msg}",
                 _FIX_THE_CONFIG,
@@ -596,6 +597,14 @@ def _warn_on_refused_release_call(project_root: Path, config_dict: dict[str, Any
             f"WARNING: {problem}\nThe coordinator release route stays off until this is fixed.",
             file=sys.stderr,
         )
+
+
+def _ahead_of_pin_note(config_file: Path) -> str:
+    """What to add to a refused config that is ahead of the release it pins (Plan 00645)."""
+    from claude_code_hooks_daemon.config.pin_report import ahead_lines, report_on
+
+    lines = ahead_lines(report_on(config_file.read_text(encoding="utf-8")))
+    return "\n\n" + "\n".join(lines) if lines else ""
 
 
 def _report_config_failure(problem: str, remedy: str, *, require_valid_config: bool) -> None:
@@ -2460,6 +2469,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"  {len(warnings)} issue(s):")
         for warning in warnings:
             print(f"  ⚠️  {warning}")
+
+    # The release every checkout installs may refuse what this one runs with.
+    print("\nConfig and the pinned release:")
+    for line in _pin_status_lines(project_path):
+        print(f"  {line}")
 
     # 5. Project-handler protection (Plan 00143): are any project handlers
     # silently skipped by the running daemon?
@@ -5556,6 +5570,56 @@ def cmd_config_validate(args: argparse.Namespace) -> int:
     except (FileNotFoundError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
+
+#: ``config-pin-check``: the pinned daemon starts, it does not, or nothing could be read.
+_PIN_CHECK_OK: Final[int] = 0
+_PIN_CHECK_AHEAD: Final[int] = 1
+_PIN_CHECK_UNREADABLE: Final[int] = 2
+
+
+def cmd_config_pin_check(args: argparse.Namespace) -> int:
+    """Say whether the daemon of ``daemon.expected_version`` starts with the config.
+
+    Read-only. The config is not loaded through the running daemon's models: one
+    that is ahead of its pin may be refused by them too.
+
+    Returns:
+        0 when nothing in it stops the pinned daemon, 1 when something does, 2 when
+        the config cannot be read.
+    """
+    from claude_code_hooks_daemon.config.pin_report import PinState, report_on, status_lines
+
+    if args.config_path is not None:
+        config_path = Path(args.config_path)
+    else:
+        project_path = _find_project_tree_root(getattr(args, "project_root", None))
+        if project_path is None:
+            print("ERROR: no project root found; name the config file", file=sys.stderr)
+            return _PIN_CHECK_UNREADABLE
+        config_path = project_path / ".claude" / "hooks-daemon.yaml"
+    try:
+        report = report_on(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"ERROR: cannot read {config_path}: {exc}", file=sys.stderr)
+        return _PIN_CHECK_UNREADABLE
+    text = "\n".join(status_lines(report))
+    if report.state is PinState.UNREADABLE:
+        print(f"ERROR: {config_path}: {text}", file=sys.stderr)
+        return _PIN_CHECK_UNREADABLE
+    print(text)
+    return _PIN_CHECK_AHEAD if report.fatal else _PIN_CHECK_OK
+
+
+def _pin_status_lines(project_path: Path) -> list[str]:
+    """``check``'s lines on the project's config and the release it pins."""
+    from claude_code_hooks_daemon.config.pin_report import report_on, status_lines
+
+    config_path = project_path / ".claude" / "hooks-daemon.yaml"
+    try:
+        return status_lines(report_on(config_path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"The config cannot be read: {exc}"]
 
 
 _REPORT_OFFLOAD_TRUTH_SUBDIR = Path("untracked") / "truth-changes"
@@ -14652,6 +14716,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to config YAML to validate (default: the project's .claude/hooks-daemon.yaml)",
     )
     parser_config_validate.set_defaults(func=cmd_config_validate)
+
+    parser_config_pin_check = subparsers.add_parser(
+        "config-pin-check",
+        help="Say whether the pinned release starts with the config (read-only)",
+    )
+    parser_config_pin_check.add_argument(
+        "config_path",
+        type=str,
+        nargs="?",
+        default=None,
+        help="Path to the config YAML (default: the project's .claude/hooks-daemon.yaml)",
+    )
+    parser_config_pin_check.set_defaults(func=cmd_config_pin_check)
 
     # optimise-checklist (Plan 00330) — the registry-derived checklist the
     # optimise skill step reads instead of a hardcoded handler list

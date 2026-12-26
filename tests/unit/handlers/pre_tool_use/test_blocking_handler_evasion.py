@@ -739,6 +739,10 @@ _COMMAND_ANCHORED_NOT_UNIT_TESTABLE: dict[str, str] = {
     "PlanQaCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "DocsQaCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "RemoteDocsCommitGateHandler": "inspects the staged git tree; needs a real repository",
+    "ExpectedVersionCommitGateHandler": (
+        "reads the config a commit records, so it needs a real repository; its commit forms "
+        "are covered in tests/unit/handlers/pre_tool_use/test_expected_version_commit_gate.py"
+    ),
     "NpmCommandHandler": "needs ProjectContext wiring",
     "DetachedHeadCommitGuardHandler": (
         "locates `git commit` through simple_commands and GitInvocation (global options, "
