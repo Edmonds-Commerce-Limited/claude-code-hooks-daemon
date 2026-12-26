@@ -342,7 +342,7 @@ def _first_to_close(pressure: PoolPressure, prs: Mapping[str, HandedPr]) -> Work
 def _command(pressure: PoolPressure, work: WorkGroup, prs: Mapping[str, HandedPr]) -> str:
     in_review = _pr_of(work, prs)
     if in_review is not None:
-        return f"merge pull request #{in_review.number}, which frees its place in the pool"
+        return f"merge pull request #{in_review.number} (into {in_review.base})"
     park = daemon_cli_command_for_docs("branch-park")
     if pressure.pool == Pool.MERGED:
         return sweep_clean_command(remote=any(w.on_remote for w in pressure.work))
@@ -379,12 +379,15 @@ def _in_review_line(pressure: PoolPressure, prs: Mapping[str, HandedPr]) -> str 
     waiting = [(work.name, pr) for work in pressure.work if (pr := _pr_of(work, prs)) is not None]
     if not waiting:
         return None
-    named = ", ".join(f"{name} (#{pr.number})" for name, pr in waiting[:_MOST_IN_REVIEW])
+    named = ", ".join(
+        f"{name} (#{pr.number} into {pr.base})" for name, pr in waiting[:_MOST_IN_REVIEW]
+    )
     more = len(waiting) - _MOST_IN_REVIEW
     rest = f" and {more} more" if more > 0 else ""
     return (
-        f"  In review: {named}{rest}. Such a branch counts until then and leaves the pool "
-        "when its pull request is merged."
+        f"  In review: {named}{rest}. The place of such a branch is free once its work is in "
+        "the default branch or a declared integration line; a merge into another branch does "
+        "not free it."
     )
 
 

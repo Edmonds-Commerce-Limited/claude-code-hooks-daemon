@@ -26,8 +26,8 @@ from claude_code_hooks_daemon.core.branch_open_pr_record import (
 _NOW = 2_000_000_000.0
 
 
-def _pr(number: int) -> HandedPr:
-    return HandedPr(number, "main", "a" * 40)
+def _pr(number: int, base: str = "main") -> HandedPr:
+    return HandedPr(number, base, "a" * 40)
 
 
 def _pressure(*names: str, pool: Pool = Pool.OPEN, stale: tuple[str, ...] = ()) -> PoolPressure:
@@ -49,8 +49,15 @@ def test_the_warning_says_how_the_others_leave() -> None:
     text = "\n".join(
         pressure_lines(_pressure("in-review", "at-work"), now=_NOW, prs={"in-review": _pr(7)})
     )
-    assert "in-review (#7)" in text
-    assert "leaves the pool when its pull request is merged" in text
+    assert "in-review (#7 into main)" in text
+    assert "free once its work is in the default branch or a declared integration line" in text
+
+
+def test_a_pull_request_into_another_branch_names_it() -> None:
+    """A merge into a branch of a stack leaves the work outside the default branch."""
+    lines = pressure_lines(_pressure("top"), now=_NOW, prs={"top": _pr(7, "feat-x")})
+    assert "merge pull request #7 (into feat-x)" in lines[1]
+    assert "a merge into another branch does not free it" in "\n".join(lines)
 
 
 def test_when_all_are_in_review_the_route_is_the_merge() -> None:
@@ -97,7 +104,7 @@ def test_the_notice_reads_the_record(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         tmp_path, BranchesConfig(), session_id=None, throttle=None, now=now
     )
     assert "at-work" in lines[1]
-    assert "in-review (#7)" in "\n".join(lines)
+    assert "in-review (#7 into main)" in "\n".join(lines)
 
 
 def test_no_project_means_no_record(monkeypatch: pytest.MonkeyPatch) -> None:
