@@ -1,7 +1,7 @@
 # Plan 00645 design: config never ahead of expected version
 
 The investigation behind [PLAN.md](PLAN.md), for niggle N798 in
-[the Plan 00474 ledger](../00474-niggles-ledger-seventeen/NIGGLES.md). Line
+[the Plan 00474 ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md). Line
 numbers are from `main` at `3066b6aae` (package version 3.76.0).
 
 ## The failure
@@ -243,12 +243,12 @@ listed keys, or upgrade so the pin moves to a release that knows them.
 
 ## Related plans
 
-- [Plan 00559](../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
+- [Plan 00559](../../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
   the same defect from the opposite side (a clone BEHIND the pin). Cross-linked,
   not merged.
-- [Plan 00065](../Completed/00065-version-aware-config-migration/PLAN.md):
+- [Plan 00065](../00065-version-aware-config-migration/PLAN.md):
   manifests and `check-config-migrations`, prior art for the cross-check.
-- [Plan 00477](../Completed/00477-provision-a-fresh-clone/PLAN.md): the
+- [Plan 00477](../00477-provision-a-fresh-clone/PLAN.md): the
   `.claude/HOOKS-DAEMON.md` header pin record and `expected_version`
   provisioning.
 - PR 318 / release note 134 (`stop` and `status` tolerate a newer config).
