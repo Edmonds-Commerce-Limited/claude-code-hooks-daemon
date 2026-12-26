@@ -903,7 +903,9 @@ class HandlerChain:
         # module docstring. Created unconditionally (even on the
         # never-cancelled direct-call paths below) so `_execute_handlers`
         # has one uniform binding story regardless of which path called it.
-        cancellation = DispatchCancellation()
+        cancellation = DispatchCancellation(
+            None if deadline_seconds is None else deadline_clock_start + deadline_seconds
+        )
         progress = _ChainProgress()
 
         if deadline_seconds is None:

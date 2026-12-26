@@ -3287,9 +3287,12 @@ commit itself.
 
 **Staged workflows** (Plan 00621): a file directly in `.github/workflows/` has
 no syntax tier; it is run through the optional `actions-qa check --file` linter
-on the working-tree copy (15s budget). Only its findings exit (1) is a failure;
-any other exit, a missing linter or a timeout never affects the commit and is
-only logged.
+on the working-tree copy. Only its findings exit (1) is a failure; any other
+exit, a missing linter or a timeout never affects the commit.
+
+**Time limit:** all files of one commit share 5 seconds, or less when the rest of
+the chain has used up the time. A file the time ran out on is named as not
+checked and never blocks.
 
 **Fires when:** a Bash command's command string contains a `git commit`
 invocation in any segment (evasion-resistant via `GIT_INVOCATION`/`ENV_PREFIX`
