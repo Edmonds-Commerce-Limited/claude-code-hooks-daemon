@@ -18,6 +18,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.conceded_removals import (
+    CommittedLedger,
     ConcededRemoval,
     conceded_removal,
     conceded_removal_fn,
@@ -298,3 +299,23 @@ class TestOneRun:
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text("not json\n", encoding="utf-8")
         assert conceded_removal_fn(repo, config, one_run=True)(b, None) is None
+
+
+def test_a_committed_ledger_in_a_folder_is_read_from_that_folder(
+    chain: tuple[Path, str, str, str],
+) -> None:
+    repo, _first, judged, _beyond = chain
+    project = repo / "project"
+    _write_ledger(project / "removals.jsonl", _line("side", judged))
+    _git(repo, "add", "project")
+    _git(repo, "commit", "-qm", "ledger")
+
+    found = conceded_removal(
+        project,
+        judged,
+        "side",
+        ledger_paths=(),
+        committed=(CommittedLedger(project, "removals.jsonl"),),
+    )
+
+    assert found == ConcededRemoval(branch="side", tip=judged)

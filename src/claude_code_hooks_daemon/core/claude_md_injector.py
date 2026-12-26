@@ -1056,7 +1056,7 @@ class ClaudeMdInjector:
             return False
         if not listed.stdout.strip():
             return True
-        shown = run_git(self._workspace_root, "show", "HEAD:CLAUDE.md")
+        shown = run_git(self._workspace_root, "show", "HEAD:./CLAUDE.md")
         if shown.returncode != 0:
             logger.debug("ClaudeMdInjector: cannot show HEAD:CLAUDE.md, no uncommitted notice")
             return False

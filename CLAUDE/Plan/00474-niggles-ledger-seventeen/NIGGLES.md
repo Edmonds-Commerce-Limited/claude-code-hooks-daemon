@@ -11481,4 +11481,4 @@ Found while fixing N998, 2026-12-26. `git show HEAD:<path>` reads the path from 
 
 **Severity**: LOW. The notice is missing or compares another CLAUDE.md, and a new worktree gets fewer links than it could; nothing is lost.
 
-**Status**: ⬜ Open. Wanted, test first per read: `HEAD:./<path>`, which git reads from where it runs.
+**Status**: ✅ Fixed. The three reads name `HEAD:./<path>`, which git reads from where it runs; a test for each.
