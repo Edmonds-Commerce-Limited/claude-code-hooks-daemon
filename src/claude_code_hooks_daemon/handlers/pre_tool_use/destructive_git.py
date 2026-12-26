@@ -1713,6 +1713,17 @@ def _checkout_note(
         return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
             _unverified("a command or process substitution can name a path this reading misses")
         )
+    for step in simple_commands(command):
+        run = step.git
+        if run is None or run.subcommand != _CHECKOUT or not _only_detaches(run):
+            continue
+        operation = _operation_a_detach_ends(run, cwd)
+        if operation is not None:
+            return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
+                f"Not detached: a {operation} is in progress there, and `git checkout` can end "
+                f"it without a word, so that the next commit no longer records it. Commit the "
+                f"{operation} first, or give it up with `git {operation} --abort`."
+            )
     loss = _checkout_command_loss(command, cwd, generated)
     if loss is None:
         return None
@@ -1847,13 +1858,14 @@ _SIDE_OPTIONS: Final[frozenset[str]] = frozenset({"--ours", "--theirs"})
 
 
 # Files in the git directory that exist only while an operation stopped on a conflict.
-_OPERATION_STATE_NAMES: Final[tuple[str, ...]] = (
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "rebase-merge",
-    "rebase-apply",
-)
+# Each maps to the git subcommand that started it.
+_OPERATION_NAMES: Final[dict[str, str]] = {
+    "MERGE_HEAD": "merge",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+    "rebase-merge": "rebase",
+    "rebase-apply": "rebase",
+}
 # Attributes and settings that can change the bytes a checkout writes for a path. One set
 # to any but a harmless value means the conflict text cannot be reproduced from the index
 # stages alone.
@@ -1944,7 +1956,7 @@ def _operations_in_progress(directory: Path) -> list[str]:
     `rebase-apply` is reported as itself so the label derivation can refuse it.
     """
     found: list[str] = []
-    for name in _OPERATION_STATE_NAMES:
+    for name in _OPERATION_NAMES:
         located = run_git(directory, "rev-parse", "--git-path", name, timeout=Timeout.GIT_CONTEXT)
         if located.returncode != 0 or not located.stdout.strip():
             raise _CheckoutUnproven("git could not say whether an operation is in progress")
@@ -2475,14 +2487,40 @@ def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
 def _only_detaches(run: GitInvocation) -> bool:
     """Whether ``run`` is a ``git checkout --detach`` with no option that forces it (#1074).
 
-    Such a run takes no path, and git refuses it where it would write over a changed file,
-    so it discards nothing, whatever its operand names and in whatever state the tree is.
+    Such a run takes no path, and git refuses it where it would write over a changed or
+    untracked file that is not ignored, whatever its operand names. The one thing it can
+    lose is an operation in progress (:func:`_operation_a_detach_ends`).
     """
     options = iter(run.global_options)
     if any(option != _DASH_C or next(options, None) is None for option in options):
         return False
     given = {word for word in run.arguments if word.startswith("-")}
     return _DETACH in given and given <= _NAMELESS_CHECKOUT_WORDS
+
+
+def _operation_a_detach_ends(run: GitInvocation, cwd: Path | None) -> str | None:
+    """The operation in progress that the detaching ``run`` may end, or None.
+
+    ``git checkout`` drops a merge, cherry-pick or revert that is resolved and not
+    committed, where ``git switch`` refuses: the next commit no longer records it. A folder
+    only the running shell knows, or one git cannot read, gives None.
+    """
+    if cwd is None or placement_problem(run, cwd) is not None:
+        return None
+    directory = invocation_directory(run, cwd)
+    if not path_is_dir(directory, unreadable_means=False):
+        return None
+    try:
+        found = _operations_in_progress(directory)
+    except _CheckoutUnproven as unproven:
+        log_and_continue(
+            logger,
+            unproven,
+            reason="the detach is allowed: no operation in progress is known, and git keeps "
+            "every changed file",
+        )
+        return None
+    return _OPERATION_NAMES[found[0]] if found else None
 
 
 def _names_nothing(run: GitInvocation) -> bool:
@@ -4140,6 +4178,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                         found.add(rule)
                     continue
                 if not refused and _only_detaches(run):
+                    if _operation_a_detach_ends(run, cwd) is not None:
+                        found.add(rule)
                     continue
                 if not refused and is_stale and not _names_nothing(run):
                     refused = unsettled.get(id(step), unsettled[_ANY_STATEMENT])

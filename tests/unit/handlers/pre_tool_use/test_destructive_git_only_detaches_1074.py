@@ -6,6 +6,7 @@ That git loses nothing by it is proven in ``test_destructive_git_detach_loses_no
 from pathlib import Path
 
 import pytest
+from tests.unit.handlers.pre_tool_use import test_destructive_git_detach_loses_nothing as proof
 from tests.unit.handlers.pre_tool_use.test_destructive_git_checkout_detach import (
     _git,
     _verdict,
@@ -18,6 +19,8 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 __all__ = ["handler", "worktree"]
+
+repo = proof.repo
 
 
 @pytest.fixture(params=["clean", "changed", "staged"])
@@ -76,3 +79,32 @@ def test_any_other_checkout_is_judged_as_before(
     decision, rule = _verdict(handler, command, worktree)
     assert decision == Decision.DENY
     assert rule in {RuleID.GIT_CHECKOUT_DISCARD, RuleID.GIT_CHECKOUT_FORCE}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout --detach",
+        "git checkout --detach HEAD",
+        "git checkout -q --detach old",
+        "git -C {repo} checkout --detach HEAD",
+        "git status --short; git checkout --detach HEAD && make",
+    ],
+)
+@pytest.mark.parametrize("operation", ["merge", "cherry-pick", "revert", "rebase"])
+def test_a_detach_during_an_operation_is_refused(
+    handler: DestructiveGitHandler, repo: Path, operation: str, command: str
+) -> None:
+    proof.stopped_operation(repo, operation)
+    command = command.format(repo=repo)
+    assert _verdict(handler, command, repo) == (Decision.DENY, RuleID.GIT_CHECKOUT_DISCARD)
+    event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
+    assert f"a {operation} is in progress" in (handler.handle(event).reason or "")
+
+
+def test_a_detach_in_a_folder_only_the_shell_knows_is_allowed(
+    handler: DestructiveGitHandler, repo: Path
+) -> None:
+    proof.stopped_operation(repo, "merge")
+    command = 'git -C "$d" checkout --detach main'
+    assert _verdict(handler, command, repo) == (Decision.ALLOW, "")
