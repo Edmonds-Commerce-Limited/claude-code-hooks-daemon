@@ -53,6 +53,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     ProofSession,
     Scope,
     decide_deletions,
+    declared_line_holder,
     detach_worktree_at,
     has_no_remote,
     judge_worktree_holder,
@@ -1180,6 +1181,25 @@ def _default_name(protected_ref: str, remote: str) -> str:
     return bare.removeprefix(f"{remote}/")
 
 
+def _merged_into_a_line(
+    repo: Path, tip: str, listing: RemoteRefs | None, line_names: Sequence[str]
+) -> bool:
+    """Whether a declared integration line on the remote, as it is now, contains ``tip``."""
+    if listing is None or not line_names:
+        return False
+    config = BranchesConfig(remote=listing.remote, integration_lines=list(line_names))
+    return declared_line_holder(repo, config, tip, _live_heads(listing)) is not None
+
+
+def _live_heads(listing: RemoteRefs) -> dict[str, str]:
+    """Each branch of the remote with the commit it is at."""
+    return {
+        ref.removeprefix(HEADS_PREFIX): sha
+        for ref, sha in listing.refs
+        if ref.startswith(HEADS_PREFIX)
+    }
+
+
 def _local_decision(
     repo: Path,
     name: str,
@@ -1214,11 +1234,7 @@ def _local_decision(
                 refusal=f"the remote could not be read ({listing.failure})",
             )
         remote = listing.remote
-        heads = {
-            ref.removeprefix(HEADS_PREFIX): sha
-            for ref, sha in listing.refs
-            if ref.startswith(HEADS_PREFIX)
-        }
+        heads = _live_heads(listing)
     config = BranchesConfig(
         default=_default_name(protected_ref, remote),
         remote=remote,
@@ -1716,8 +1732,12 @@ def delete_branches(
         elif c.tier not in MERGED_TIERS:
             # A proven-but-unmerged tier (content-equal, park, ...) of an agent branch
             # whose remote copy would be orphaned by a local-only delete (Plan 00665 A3).
+            # A copy merged into a declared line is no orphan: it goes as any merged
+            # remote branch does (GitHub #1200).
             orphaning = branch_records.agent_remote_copy_refusal(repo, c.name)
-            if orphaning is not None:
+            if orphaning is not None and not _merged_into_a_line(
+                repo, c.tip, listing.resolved if listing is not None else None, line_names
+            ):
                 refuse(c.name, orphaning)
     if blocker_list and not skip_refused:
         return DeletionReport(

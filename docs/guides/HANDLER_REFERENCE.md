@@ -329,6 +329,11 @@ evaluated cheapest-first:
 | `remote-held`     | Another live remote branch holds the tip, or the branch's OWN remote copy is at EXACTLY the local tip in the live `ls-remote` listing (never a tracking ref) |
 | `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else                                                                               |
 
+A sub-agent's branch that is `remote-held` and has a remote copy is deleted only
+when a declared integration line (`branches.integration_lines`) on the remote
+contains its tip. Held by any other branch it needs the no-value vote, because the
+remote copy would stay behind with no record of who made it.
+
 `merged-unpushed` exists because `git branch -d` enforces a **different
 predicate** from the `merged` proof: *merged into its upstream if it has one*,
 falling back to `HEAD` only when it has none. So a branch fully contained in
