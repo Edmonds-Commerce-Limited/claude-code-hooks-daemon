@@ -144,11 +144,16 @@ code.
   `config/pin_advice.py` `upgrade_first(pin, key, since=)`, used by the
   migration advice (both texts and the JSON form, which the post-upgrade
   report reads) and by the injector's notice, which `branch_sweep` carries.
-- [ ] ⬜ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
+- [x] ✅ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
   when the merged config is ahead of the pin left on disk
   (`upgrade_version.sh:1251`, `:1862`) and likewise in `install_version.sh:651`
   (also a `print_warning` today). A branch install refuses to leave config
-  ahead of its unchanged pin, and says why.
+  ahead of its unchanged pin, and says why. Shipped:
+  `record_expected_version_or_refuse` in `scripts/install/expected_version.sh`,
+  on exit code 3 of `install/expected_version.py`. A branch install is TOLD,
+  not refused: the merge brings the branch's new default keys in, so a refusal
+  would stop every branch install once the branch models a new key. The commit
+  gate still keeps such a config out of the history.
 
 ### Phase 4: Configs already ahead, and release
 
@@ -159,7 +164,7 @@ code.
   the line in `hooks-daemon check` instead of `diagnose`: `diagnose` runs
   without a venv, in shell, and cannot read a config surface. The wording is
   `config/pin_report.py`, shared with the commit gate.
-- [ ] ⬜ **Task 4.2**: Pending-release holding area: a release note in
+- [x] ✅ **Task 4.2**: Pending-release holding area: a release note in
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the gate, the recovery for
   configs already ahead) and the `config-changes` entry for the new handler.
   Update `docs/guides/TROUBLESHOOTING.md`.
@@ -201,17 +206,17 @@ instruction; owner may overrule; see the journal).
 
 ## Success Criteria
 
-- [ ] The N798 shape (`branches.home` staged with a v3.73.x pin) is denied at
+- [x] The N798 shape (`branches.home` staged with a v3.73.x pin) is denied at
   commit, with a test reproducing it.
-- [ ] Raising the pin and adding the field in one commit passes.
-- [ ] No daemon advisory or upgrade path leaves config ahead of the pin, with a
-  test for each writer in Phase 3.
-- [ ] A config already ahead is named by session start, `diagnose` and
+- [x] Raising the pin and adding the field in one commit passes.
+- [x] No daemon advisory or upgrade path leaves config ahead of the pin, with a
+  test for each writer in Phase 3 (a branch install is told, see Task 3.2).
+- [x] A config already ahead is named by session start, `check` and
   `config-pin-check`.
-- [ ] Every release-bound consequence (release note, config-changes entry for
+- [x] Every release-bound consequence (release note, config-changes entry for
   `expected_version_commit_gate`, the `/release` surface step) is in the
   pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`.
-- [ ] N798's Status in the Plan 00474 ledger is updated to Fixed, with the
+- [x] N798's Status in the Plan 00474 ledger is updated to Fixed, with the
   delivering commits.
 
 ## Related plans

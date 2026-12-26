@@ -653,9 +653,7 @@ else
 fi
 
 # Plan 00477: the tracked config names the version a fresh clone provisions.
-if ! record_expected_version "$VENV_PYTHON" "$PROJECT_ROOT"; then
-    print_warning "Could not record daemon.expected_version in $TARGET_CONFIG (non-fatal; provision falls back to the HOOKS-DAEMON.md header)"
-fi
+record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1
 
 # ============================================================
 # Step 14: Plan workflow deployment (config-driven SSoT — Plan 00136)

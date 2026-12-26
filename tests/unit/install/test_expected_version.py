@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from claude_code_hooks_daemon.config.models import DaemonConfig
 from claude_code_hooks_daemon.install import expected_version as expected_version_module
 from claude_code_hooks_daemon.install.expected_version import (
+    EXIT_LEFT_AHEAD,
     EXPECTED_VERSION_KEY,
     main,
     record_expected_version,
@@ -229,6 +230,40 @@ class TestMain:
         monkeypatch.setattr(expected_version_module, "is_branch_install", lambda: True)
 
         assert main(["--project-root", str(tmp_path)]) == 0
+
+    def test_a_config_left_ahead_of_the_version_in_it_has_its_own_exit_code(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        text = 'daemon: {expected_version: "3.73.1"}\nbranches:\n  home: main\n'
+        path = _config(tmp_path, text)
+
+        assert main(["--project-root", str(tmp_path), "--version", "3.74.0"]) == EXIT_LEFT_AHEAD
+
+        assert path.read_text() == text
+        assert "branches.home" in capsys.readouterr().err
+
+    def test_a_config_that_cannot_be_written_exits_non_zero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _config(tmp_path, "daemon:\n  log_level: INFO\n")
+
+        def refuse(_path: Path, _version: str) -> bool:
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(expected_version_module, "record_expected_version", refuse)
+
+        assert main(["--project-root", str(tmp_path)]) == 1
+        assert "read-only" in capsys.readouterr().err
+
+    def test_a_branch_install_ahead_of_its_pin_is_told(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A branch is ahead of its last release by nature; the commit gate does the refusing."""
+        _config(tmp_path, 'daemon:\n  expected_version: "3.73.1"\nbranches:\n  home: main\n')
+        monkeypatch.setattr(expected_version_module, "is_branch_install", lambda: True)
+
+        assert main(["--project-root", str(tmp_path)]) == 0
+        assert "branches.home" in capsys.readouterr().err
 
     def test_a_missing_config_exits_non_zero(self, tmp_path: Path) -> None:
         assert main(["--project-root", str(tmp_path), "--version", "3.68.0"]) == 1

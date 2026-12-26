@@ -1401,9 +1401,8 @@ FASTPATH_CCY_PY
     warn_if_claude_md_block_not_refreshed "$VENV_PYTHON" "$PROJECT_ROOT"
 
     # Plan 00477: the tracked config names the version a fresh clone provisions.
-    if ! record_expected_version "$VENV_PYTHON" "$PROJECT_ROOT"; then
-        print_warning "Could not record daemon.expected_version (non-fatal; provision falls back to the HOOKS-DAEMON.md header)"
-    fi
+    # A refusal here ends in the EXIT trap, which rolls a started upgrade back.
+    record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1
 
     print_success "$(upgrade_transition_summary "$INSTALLED_VERSION" "$INSTALL_STAMP")"
     if [ "$BRANCH_INSTALL_STATE" = "armed" ]; then
@@ -1912,6 +1911,11 @@ if ! restart_daemon_verified "$VENV_PYTHON"; then
     exit 1
 fi
 
+# Plan 00477: the tracked config names the version a fresh clone provisions. A
+# refusal ends in the EXIT trap, which rolls back to the previous daemon, so it
+# comes before that daemon's venv is cleaned up below.
+record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1
+
 # The install has succeeded; only now does the tracking record change.
 _record_tracking
 
@@ -2019,11 +2023,6 @@ else
     print_warning "Failed to regenerate handler docs (non-fatal; run 'hooks-daemon regenerate-docs')"
 fi
 warn_if_claude_md_block_not_refreshed "$VENV_PYTHON" "$PROJECT_ROOT"
-
-# Plan 00477: the tracked config names the version a fresh clone provisions.
-if ! record_expected_version "$VENV_PYTHON" "$PROJECT_ROOT"; then
-    print_warning "Could not record daemon.expected_version (non-fatal; provision falls back to the HOOKS-DAEMON.md header)"
-fi
 
 # ============================================================
 # Step 17: Cleanup old snapshots

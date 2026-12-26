@@ -20,6 +20,8 @@ from claude_code_hooks_daemon.config.pin_check import (
     PinFinding,
     check_against_pin,
 )
+from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +143,14 @@ def listed(findings: Sequence[PinFinding]) -> str:
 def _parsed(text: str) -> Mapping[str, Any] | None:
     """The config as a mapping, or None when it is not one."""
     try:
-        config = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        logger.debug("the config is not readable YAML: %s", type(exc).__name__)
+        config = safe_load_yaml(text)
+    except (yaml.YAMLError, RecursionError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a config that is not readable YAML is reported as UNREADABLE",
+            level=logging.DEBUG,
+        )
         config = None
     return config if isinstance(config, Mapping) else None
 
@@ -153,5 +160,10 @@ def _checked(config: Mapping[str, Any], pin: str) -> PinCheckResult:
     try:
         return check_against_pin(config, pin)
     except ValueError as exc:
-        logger.debug("the pin is not a release number: %s", exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason="a pin that is not a release number is reported as UNJUDGED",
+            level=logging.DEBUG,
+        )
     return PinCheckResult(pin=pin, judgeable=False, findings=())

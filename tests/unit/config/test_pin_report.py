@@ -25,6 +25,7 @@ def _text(pin: str, rest: str = "") -> str:
     [
         ("a: [", PinState.UNREADABLE),
         ("just words\n", PinState.UNREADABLE),
+        ("a: " + "[" * 5000, PinState.UNREADABLE),
         ("", PinState.UNREADABLE),
         ("daemon: {}\n", PinState.NO_PIN),
         ("daemon: words\n", PinState.NO_PIN),
