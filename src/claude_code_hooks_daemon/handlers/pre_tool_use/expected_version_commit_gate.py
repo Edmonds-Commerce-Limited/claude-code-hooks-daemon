@@ -53,9 +53,8 @@ from claude_code_hooks_daemon.utils.commit_location import (
     commit_checkout,
 )
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
-    is_git_commit,
     read_commit_form,
-    tokenise_command,
+    runs_git_commit,
     with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
@@ -118,8 +117,7 @@ class ExpectedVersionCommitGateHandler(PreToolUseHandlerBase):
         """True for a git commit; what it records decides the verdict."""
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
-        command = with_plumbing_commit(get_bash_command(hook_input) or "")
-        return bool(command) and is_git_commit(tokenise_command(command))
+        return runs_git_commit(with_plumbing_commit(get_bash_command(hook_input) or ""))
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Judge the config the commit records against the pin in that same config."""

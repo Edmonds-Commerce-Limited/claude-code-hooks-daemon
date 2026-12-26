@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     CommitReading,
     commit_tree_runs,
     commits_working_tree,
+    git_invocations,
     read_commit_form,
     with_plumbing_commit,
 )
@@ -632,7 +633,15 @@ def _commit_options(command: str) -> list[str] | None:
         if subcommand_index is None or tokens[subcommand_index] != _GIT_COMMIT_SUBCOMMAND:
             continue
         return tokens[subcommand_index + 1 :]
-    return None
+    # A string another shell runs (`bash -c 'git commit …'`) is one token above.
+    return next(
+        (
+            list(run.arguments)
+            for run in git_invocations(command)
+            if run.subcommand == _GIT_COMMIT_SUBCOMMAND
+        ),
+        None,
+    )
 
 
 def _records_nothing(subcommand: str, arguments: list[str]) -> bool:
@@ -1901,7 +1910,12 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             if _records_nothing(subcommand, tokens[subcommand_index + 1 :]):
                 continue
             return True
-        return False
+        # A string another shell runs (`bash -c 'git tag …'`) is one token above.
+        return any(
+            run.subcommand in _GIT_METADATA_WRITE_SUBCOMMANDS
+            and not _records_nothing(run.subcommand, list(run.arguments))
+            for run in git_invocations(command)
+        )
 
     @classmethod
     def _metadata_commands(cls, command: str, cwd: str | None = None) -> list[str]:

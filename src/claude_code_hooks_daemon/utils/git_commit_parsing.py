@@ -1048,6 +1048,19 @@ def git_invocations(command: str) -> list[GitInvocation]:
     return [step.git for step in simple_commands(command) if step.git is not None]
 
 
+def runs_git_commit(command: str) -> bool:
+    """True when ``command`` runs a ``git commit``, for a gate to decide whether to look.
+
+    The words of the command line, or a run in a string another shell is given
+    (``bash -c 'git commit …'``), which is one word there.
+    """
+    if _COMMIT_TOKEN not in command:
+        return False
+    return is_git_commit(tokenise_command(command)) or any(
+        run.subcommand == _COMMIT_TOKEN for run in git_invocations(command)
+    )
+
+
 COMMIT_TREE: Final[str] = "commit-tree"
 _WRITE_TREE: Final[str] = "write-tree"
 

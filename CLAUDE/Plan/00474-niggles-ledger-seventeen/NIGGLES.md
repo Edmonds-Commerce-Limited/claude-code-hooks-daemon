@@ -11473,4 +11473,4 @@ Reported by a reviewer seat, 2026-12-26. `bash -c 'git commit -am x'` is not rea
 
 **Severity**: LOW. The shape is rare, and the pre-commit checks of the repository still run.
 
-**Status**: ⬜ Open. Wanted, test first, in the shared reading: the program of `bash -c` is read like the command line it is.
+**Status**: ✅ Fixed. `runs_git_commit` in `utils/git_commit_parsing.py` decides for every commit gate, and `sensitive_content` reads the nested run too.

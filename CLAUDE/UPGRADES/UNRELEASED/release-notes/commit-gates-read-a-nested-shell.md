@@ -1,0 +1,7 @@
+# Callout: The commit gates judge a commit given to another shell
+
+**Plan**: 00672
+
+**Audience**: everyone
+
+A `git commit` inside a string another shell runs (`bash -c 'git add a && git commit -m …'`, `sh -c`, `eval`) is now judged by every gate that judges the same commit typed directly: the staged content and message checks, the documentation and plan checks, the staged syntax check, the vendored documents check and the pinned release check. Nothing to do.
