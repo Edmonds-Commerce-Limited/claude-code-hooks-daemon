@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.87.0] - 2026-12-26
+
+_Minor release: lists of files are judged by the files they name, Python code beside shell is read as Python, and `files-in-git` says what of a folder git already holds (#1139)._
+
+### Added
+
+- `hooks-daemon files-in-git <folder>...` says for each file whether a remote branch, only local git, or nothing holds its content (#1139).
+
+- `scripts/setup_worktree.sh --here` sets up the worktree it stands in and creates no branch and no worktree; the messages that send people there name this form (#781).
+
+### Changed
+
+- All staged files of a commit share one time limit in `staged_lint_gate`, and a file it ran out on is named as not checked (#1067).
+
+- `transport on` and `transport off` say when they wrote the config line (#783).
+
+- Only configured remotes are asked for their branches (#803), and a removal refused because a remote could not be read says so (#795).
+
+- The branch guard counts open work by ancestry only, and its lookup of recorded merge proofs, which nothing ever filled, is gone (#1057). No count changes.
+
+- Four more files the daemon makes again by itself do not keep a finished checkout of its own repository.
+
+- `CLAUDE/core/Worktree.core.md` describes one daemon, the main checkout's (#1030).
+
+- A relative copy target that leads from a scratch folder or a worktree into the main checkout's code is refused; one inside a scratch copy is allowed.
+
+- What a Python here-document prints is judged when a second shell runs it, and a script with a quoted brace in a replacement is judged in full (#1190).
+
+### Fixed
+
+- A list of files is judged by what it names: tracked files, `git ls-files <folder>`, `find` with name tests, `grep --include` and `rg -g`, and names handed to a git command that opens no file.
+
+- A star between a move into a folder and the move back is judged by that folder.
+
+- A product (#1194) and a regular expression (#1195) in Python text are no file names, nor is a `case` in a program that a script writes (#1190).
+
+- A bracket with a reversed range or a named class is one character (#1192).
+
+- A comment added to a shell script is judged by itself (#1163).
+
+- More Python programs that write a note are allowed (#1107).
+
+- A message that quotes a git command can be told by any plain route.
+
+- The plan helper can be reviewed and staged while the open pool is full (#1058).
+
+- Python text nested past the parser's limit counts as unreadable.
+
 ## [3.86.0] - 2026-12-26
 
 _Minor release: a commit is judged wherever it runs, a config ahead of its pinned release is not committed, a finished clone can be removed with its worktrees (#1135), and kept work that was finished elsewhere can go back to the vote (#1137)._

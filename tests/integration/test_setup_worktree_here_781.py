@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from tests.source_tree_guard import SETUP_WORKTREE_REMEDY
 from tests.support.git_fixtures import run_git
 
@@ -38,7 +39,7 @@ def _run(linked: Path, *arguments: str) -> str:
         cwd=linked,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=Timeout.REQUEST_LONG,
         env={**os.environ, "HOOKS_DAEMON_PYTHON": "/no/such/python"},
     )
     assert done.returncode != 0
