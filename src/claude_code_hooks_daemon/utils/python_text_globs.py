@@ -16,6 +16,7 @@ import re
 import tokenize
 from collections import Counter
 from collections.abc import Iterator, Mapping
+from itertools import pairwise
 from typing import Final
 
 from claude_code_hooks_daemon.utils.note_redirections import is_note, may_write_a_file, runs_no_file
@@ -124,6 +125,71 @@ _PROGRAM_ENDS: Final = re.compile(
 )
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
+
+_QUOTES: Final = (re.compile("'"), re.compile(r'(?<!\\)"'))
+#: A here-document whatever reads it; its text is ``body``.
+_HERE_DOCUMENT: Final = re.compile(
+    r"""<<-?[ \t]*(['"]?)(?P<end>\w+)\1[^\n]*\n(?P<body>[\s\S]*?\n)[ \t]*(?P=end)(?=\s|\Z|[)"'])"""
+)
+#: A variable the shell puts into a text it expands, and a quote escaped in one.
+_PUT_IN_BY_SHELL: Final = re.compile(r'\$\w+|\$\{\w+\}|\\"')
+#: What a statement that is one expression is, when Python code has a use for it.
+_USED_EXPRESSIONS: Final = (ast.Call, ast.Constant, ast.Yield, ast.YieldFrom, ast.Await)
+
+
+def evident_code_offsets(command: str) -> Iterator[int]:
+    """The offset of each glob character that is an operator of evident Python code (#1194).
+
+    Asked of each text between two quotes and of each here-document, whatever receives it:
+    a shell given ``total = count * size`` runs no command that opens a file. A statement
+    that is a bare expression (``cat * x``) may be a shell's own, so it stays judged, as does
+    a text with a command substitution, which is no Python.
+    """
+    if _GLOB_CHARACTERS.isdisjoint(command):
+        return
+    texts: list[tuple[int, int]] = []
+    for quote in _QUOTES:
+        found = [match.start() for match in quote.finditer(command)]
+        texts.extend((start + 1, end) for start, end in pairwise(found))
+    texts.extend(match.span("body") for match in _HERE_DOCUMENT.finditer(command))
+    for start, end in texts:
+        source = command[start:end]
+        if _GLOB_CHARACTERS.isdisjoint(source):
+            continue
+        source = _PUT_IN_BY_SHELL.sub(_as_python, source)
+        offsets = _code_offsets(source)
+        if offsets is None:
+            continue
+        lines = [range(line, stop + 1) for line, stop in _bare_expressions(source)]
+        for offset in offsets:
+            if source[offset] in _GLOB_CHARACTERS and not any(
+                source.count("\n", 0, offset) + 1 in bare for bare in lines
+            ):
+                yield start + offset
+
+
+def _as_python(put_in: re.Match[str]) -> str:
+    """Python of the same length for what the shell puts into a text."""
+    return ' "' if put_in[0].endswith('"') else re.sub(r"\W", "_", put_in[0])
+
+
+def _bare_expressions(source: str) -> Iterator[tuple[int, int]]:
+    """The lines of each statement of ``source`` that only names or computes a value, or that
+    assigns or returns a starred one (``cat = * notes``, ``* text=auto``): neither is evident."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Expr):
+            bare = not isinstance(node.value, _USED_EXPRESSIONS)
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Return):
+            sides = [*(node.targets if isinstance(node, ast.Assign) else ()), node.value]
+            bare = any(
+                isinstance(item, ast.Starred)
+                for side in sides
+                for item in (side.elts if isinstance(side, ast.Tuple) else (side,))
+            )
+        else:
+            continue
+        if bare:
+            yield node.lineno, node.end_lineno or node.lineno
 
 
 def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterator[int]:

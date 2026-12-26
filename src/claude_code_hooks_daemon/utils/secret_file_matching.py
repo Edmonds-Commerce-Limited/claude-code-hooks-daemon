@@ -91,6 +91,7 @@ from claude_code_hooks_daemon.utils.process_search_pattern import (
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
+    evident_code_offsets,
     groups_are_code,
     literal_glob_offsets,
     literal_group_offsets,
@@ -3037,6 +3038,8 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
+    for position in evident_code_offsets(command):
+        out[position] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
 
 
