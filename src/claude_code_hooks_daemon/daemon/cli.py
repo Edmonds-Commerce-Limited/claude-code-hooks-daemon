@@ -16255,6 +16255,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_active_wip_command(subparsers)
 
+    # retire-tag command: the parser and handler live in daemon/retire_tag_cli.py
+    from claude_code_hooks_daemon.daemon.retire_tag_cli import register_retire_tag_command
+
+    register_retire_tag_command(subparsers)
+
     # release-notes command
     parser_release_notes = subparsers.add_parser(
         "release-notes",

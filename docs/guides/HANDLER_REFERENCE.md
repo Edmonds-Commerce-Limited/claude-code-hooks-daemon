@@ -376,6 +376,11 @@ hooks-daemon delete-branch <name>             # deletes only if provably safe
 hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
 ```
 
+**To retire a local tag that holds a commit, run `hooks-daemon retire-tag <tag>...`.** It
+removes the tag only when the default branch or a declared integration line has the commit,
+or when merging it into the default branch changes nothing, and prints the restore line. A
+tag that still holds work, or that is published, stays. `--dry-run` only reports.
+
 **Example trigger:**
 
 ```bash
