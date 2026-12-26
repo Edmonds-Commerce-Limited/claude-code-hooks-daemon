@@ -125,8 +125,8 @@ def test_piped_rg_without_a_root_reads_stdin(tree: Path) -> None:
 
 def test_xargs_after_a_non_find_producer_judges_the_cwd(tree: Path) -> None:
     """The producer's paths are unknown, so the tree xargs runs in is judged."""
-    assert _reach("echo a | xargs grep x", tree) == PROTECTED_GLOB
-    assert _reach("echo a | xargs grep x", tree / "clean", root=tree) is None
+    assert _reach("cut -f 1 a | xargs grep x", tree) == PROTECTED_GLOB
+    assert _reach("cut -f 1 a | xargs grep x", tree / "clean", root=tree) is None
 
 
 def _roots(command: str, cwd: Path) -> list[str]:
