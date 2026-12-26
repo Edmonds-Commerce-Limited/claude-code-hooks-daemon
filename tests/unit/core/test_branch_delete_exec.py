@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,47 @@ def test_a_branch_checked_out_in_a_worktree_is_kept(repo: Path, tmp_path: Path) 
 
 def test_a_missing_branch_is_reported(repo: Path) -> None:
     assert delete_local_branch(repo, "nope", "1" * 40) is not None
+
+
+def _leave_lock(repo: Path, ref: str, age: int) -> Path:
+    lock = repo / ".git" / f"{ref}.lock"
+    lock.touch()
+    then = time.time() - age
+    os.utime(lock, (then, then))
+    return lock
+
+
+def test_a_leftover_lock_is_named_with_its_age_and_kept(repo: Path) -> None:
+    tip = git(repo, "rev-parse", "topic")
+    lock = _leave_lock(repo, "refs/heads/topic", 3 * 3600)
+
+    refusal = exec_module.delete_local_branch(repo, "topic", tip) or ""
+
+    assert "topic was not deleted" in refusal
+    assert str(lock) in refusal
+    assert "3 hours old" in refusal
+    assert "still running" in refusal
+    assert lock.exists()
+    assert "topic" in _branches(repo)
+
+
+def test_a_leftover_lock_on_another_ref_is_named_too(repo: Path) -> None:
+    tip = git(repo, "rev-parse", "topic")
+    git(repo, "update-ref", "refs/remotes/gone/topic", tip)
+    lock = _leave_lock(repo, "refs/remotes/gone/topic", 90)
+
+    refusal = delete_proven_ref(repo, "refs/remotes/gone/topic", tip) or ""
+
+    assert str(lock) in refusal
+    assert "1 minute old" in refusal
+    assert lock.exists()
+
+
+def test_a_refusal_without_a_lock_names_none(repo: Path) -> None:
+    refusal = exec_module.delete_local_branch(repo, "topic", "1" * 40) or ""
+
+    assert "topic was not deleted" in refusal
+    assert "lock file" not in refusal
 
 
 class TestDeleteProvenRef:

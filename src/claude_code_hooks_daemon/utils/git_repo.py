@@ -102,8 +102,55 @@ GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
 _DIFF: Final[str] = "diff"
 _QUIET: Final[str] = "--quiet"
 _QUIET_DIFF_ARGS: Final[tuple[str, ...]] = ("-c", "diff.autoRefreshIndex=false")
+#: Commands that only read, so that no lock of theirs can be left behind. ``diff`` is judged by
+#: its arguments; every other command counts as one that may write.
+_READ_ONLY_COMMANDS: Final[frozenset[str]] = frozenset(
+    {
+        "blame",
+        "cat-file",
+        "check-attr",
+        "check-ignore",
+        "check-ref-format",
+        "cherry",
+        "count-objects",
+        "describe",
+        "diff-files",
+        "diff-index",
+        "diff-tree",
+        "for-each-ref",
+        "grep",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "ls-tree",
+        "merge-base",
+        "name-rev",
+        "patch-id",
+        "rev-list",
+        "rev-parse",
+        "show",
+        "show-ref",
+        "status",
+        "var",
+        "version",
+    }
+)
+#: Words that make a command which can also write one that only reads.
+_READING_WORDS: Final[Mapping[str, frozenset[str]]] = {
+    "branch": frozenset({"--list", "--show-current"}),
+    "config": frozenset({"--get", "--get-all", "--get-regexp", "--list"}),
+    "notes": frozenset({"list", "show"}),
+    "reflog": frozenset({"show"}),
+    "remote": frozenset({"get-url"}),
+    "stash": frozenset({"list"}),
+    "worktree": frozenset({"list"}),
+}
+#: Commands that read what one name holds, and write once they are given a value too or an
+#: option beyond :data:`_PLAIN_OPTIONS`.
+_READ_ONE_NAME: Final[frozenset[str]] = frozenset({"config", "remote", "symbolic-ref"})
+_PLAIN_OPTIONS: Final[frozenset[str]] = frozenset({"--local", "--quiet", "--short", "-q", "-z"})
 #: How long a git that ran out of time gets to remove its lock before it is killed.
-_LOCK_RELEASE_SECONDS: Final[float] = 0.5
+_LOCK_RELEASE_SECONDS: Final[float] = 2.0
 #: ``git fetch`` also takes the setting as a flag (git 2.29 and later).
 NO_AUTO_MAINTENANCE_FETCH_FLAG: Final[str] = "--no-auto-maintenance"
 _FETCH_FLAG_NAME: Final[str] = "no-auto-maintenance"
@@ -465,9 +512,32 @@ def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
     return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, *quiet, "-C", str(cwd), *args]
 
 
-def _may_hold_the_index_lock(args: Sequence[str]) -> bool:
-    """Whether these ``args`` are a ``git diff`` that refreshes the index (see :data:`_DIFF`)."""
-    return args[:1] == (_DIFF,) and not {_QUIET, "--cached", "--staged"}.intersection(args)
+def _may_hold_a_lock(args: Sequence[str]) -> bool:
+    """Whether git with these ``args`` may hold a lock: a command that may write, or a ``git
+    diff`` that refreshes the index (see :data:`_DIFF`)."""
+    start = 0
+    while start < len(args) and args[start].startswith("-"):
+        # An option of git itself; ``-c`` takes the next word.
+        start += 2 if args[start] == "-c" else 1
+    args = args[start:]
+    if args[:1] == (_DIFF,):
+        return not {_QUIET, "--cached", "--staged"}.intersection(args)
+    return not _only_reads(args)
+
+
+def _only_reads(args: Sequence[str]) -> bool:
+    """Whether git with these ``args`` is known to write nothing."""
+    command, words = (args[0] if args else ""), args[1:]
+    if command in _READ_ONLY_COMMANDS:
+        return True
+    if not _READING_WORDS.get(command, frozenset()).isdisjoint(words):
+        return True
+    named = [word for word in words if word not in _PLAIN_OPTIONS]
+    return (
+        command in _READ_ONE_NAME
+        and len(named) <= 1
+        and not any(word.startswith("-") for word in named)
+    )
 
 
 def _spawn_git(
@@ -478,7 +548,7 @@ def _spawn_git(
     child_env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
-    run = _spawn_ending_gently if _may_hold_the_index_lock(args) else _spawn
+    run = _spawn_ending_gently if _may_hold_a_lock(args) else _spawn
     return run(_git_argv(cwd, args), stdin_text, timeout, child_env)
 
 
@@ -530,7 +600,7 @@ def _spawn_ending_gently(
     timeout: float,
     child_env: Mapping[str, str] | None,
 ) -> subprocess.CompletedProcess[str]:
-    """:func:`_spawn` for a git that may hold the index lock: past ``timeout`` it is asked to
+    """:func:`_spawn` for a git that may hold a lock: past ``timeout`` it is asked to
     end (SIGTERM), on which git removes its lock, and killed only when it does not."""
     try:
         with subprocess.Popen(  # nosec B603 B607 — fixed argv, no shell, trusted binary

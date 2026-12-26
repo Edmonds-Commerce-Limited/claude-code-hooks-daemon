@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     read_live_remote,
     read_live_tags,
 )
+from claude_code_hooks_daemon.core.branch_delete_exec import delete_proven_ref
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 
 _DRIVER_KEYS: Final[str] = r"^merge\..*\.driver$"
@@ -215,22 +216,11 @@ def judge_tag(repo: Path, name: str, config: BranchesConfig) -> TagDecision:
 
 
 def retire_tag(repo: Path, decision: TagDecision) -> str | None:
-    """Remove the tag while it still names what was proven; git's words when it does not go.
+    """Remove the tag while it still names what was proven; why it stayed when it does not go.
 
     Raises:
         ValueError: When ``decision`` did not allow it.
     """
     if not decision.allowed:
         raise ValueError(f"the tag {decision.name} is not proven")
-    gone = run_git(
-        repo,
-        "update-ref",
-        "--no-deref",
-        "-d",
-        f"{TAGS_PREFIX}{decision.name}",
-        decision.object_id,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if gone.returncode == 0:
-        return None
-    return gone.stderr.strip() or f"git exited {gone.returncode}"
+    return delete_proven_ref(repo, f"{TAGS_PREFIX}{decision.name}", decision.object_id)
