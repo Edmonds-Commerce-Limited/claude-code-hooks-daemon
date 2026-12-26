@@ -107,6 +107,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 )
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
+    SUBSTITUTION_WORD,
     SimpleCommand,
     git_subcommand,
     nested_command_strings,
@@ -168,6 +169,8 @@ _GIT_MESSAGE_OPTIONS: frozenset[str] = frozenset({"-m", "--message", "-F", "--fi
 _GH_TEXT_OPTIONS: frozenset[str] = frozenset({"--body", "--title", "-b", "-t"})
 #: Commands that run what they read on standard input or are handed as operands.
 _INPUT_RUNNERS: frozenset[str] = frozenset({"xargs", "parallel"})
+#: A command named by a variable or a substitution (``$f p``): it may be the helper.
+_COMPUTED_VERB = re.compile(r"\$[\w{]|" + re.escape(SUBSTITUTION_WORD) + "$")
 #: Shell options whose value is the next word, so that word is not the script.
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
@@ -239,12 +242,12 @@ def _is_the_helper(word: str) -> bool:
 
 
 def _runs_other_code(simple: SimpleCommand) -> bool:
-    """A command whose code cannot be read here: a script or stdin shell, xargs, parallel.
+    """A command not known here: a script or stdin shell, xargs, parallel, a computed name.
 
     In a command that names the helper anywhere, its name may reach such a command by
     a file or a pipe (``echo ... | tee f && bash f``), so that counts as a run.
     """
-    if simple.verb in _INPUT_RUNNERS:
+    if simple.verb in _INPUT_RUNNERS or _COMPUTED_VERB.match(simple.verb):
         return True
     if simple.verb not in SHELL_INTERPRETERS or nested_command_strings(simple):
         return False

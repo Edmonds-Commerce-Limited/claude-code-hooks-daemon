@@ -424,7 +424,7 @@ def simple_commands(
 
 #: Stands for a closed command substitution once its body is lifted out: one
 #: opaque word that names nothing.
-_SUBSTITUTION_WORD: Final[str] = "__substitution__"
+SUBSTITUTION_WORD: Final[str] = "__substitution__"
 #: Bounds how many substitutions are lifted, so the work stays linear.
 _MAX_LIFTED_SUBSTITUTIONS: Final[int] = 256
 
@@ -494,7 +494,7 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
             end = substitution_end(text, index + 1)
             if end is None:
                 break
-            outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+            outer.extend((text[copied:index], SUBSTITUTION_WORD))
             bodies.append(text[index + 2 : end - 1])
             budget[0] -= 1
             index = copied = end
@@ -503,7 +503,7 @@ def _lift_one_level(text: str, budget: list[int]) -> tuple[str, list[str]]:
             end = _closing_backtick(text, index)
             if end is None:
                 break
-            outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+            outer.extend((text[copied:index], SUBSTITUTION_WORD))
             bodies.append(text[index + 1 : end])
             budget[0] -= 1
             index = copied = end + 1

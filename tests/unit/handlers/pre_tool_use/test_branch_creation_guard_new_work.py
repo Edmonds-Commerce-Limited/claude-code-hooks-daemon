@@ -329,6 +329,7 @@ class TestOnlyRunningTheHelperIsNewWork:
             "diff HELPER other.bash",
             "sha256sum HELPER",
             "[[ -x HELPER ]] && echo there",
+            'n=$(git diff --stat -- HELPER | wc -l) && echo "$n"',
         ],
     )
     def test_reading_reviewing_and_staging_the_helper_is_not_new_work(self, command: str) -> None:
@@ -354,6 +355,14 @@ class TestOnlyRunningTheHelperIsNewWork:
             "bash -n other.bash; bash HELPER p",
             "bash -n -c 'x' && HELPER p",
             "bash +n HELPER p",
+            "f=$(git ls-files '*mkplan.bash') && $f p",
+            'f=$(ls HELPER); "$f" p',
+            "f=`ls HELPER`; ${f} p",
+            "$(git ls-files '*mkplan.bash') p",
+            '"$(ls HELPER)" p',
+            "git ls-files '*mkplan.bash' | while read -r f; do $f p; done",
+            "for f in HELPER; do ./$f p; done",
+            "for f in $(git ls-files '*mkplan.bash'); do \"$f\" p; done",
         ],
     )
     def test_a_run_beside_or_through_a_reader_is_still_new_work(self, command: str) -> None:

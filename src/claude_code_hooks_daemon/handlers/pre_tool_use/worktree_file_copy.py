@@ -244,11 +244,27 @@ _CLOSERS = frozenset({")", "}"})
 #: Commands behind which the shell stands where it stood, and which run no other
 #: command from a folder of its own choice.
 _STAYS_PUT = _COPY_VERBS | frozenset(
-    {"black", "cat", "chmod", "cmp", "cut", "date", "diff", "du", "echo", "false", "file"}
+    {
+        "black",
+        "cat",
+        "chmod",
+        "cmake",
+        "cmp",
+        "ctest",
+        "cut",
+        "date",
+        "diff",
+        "du",
+        "echo",
+        "false",
+        "file",
+    }
     | {"find", "git", "grep", "head", "ls", "md5sum", "mkdir", "printf", "pwd", "pytest"}
     | {"python", "python3", "rm", "ruff", "sha256sum", "sleep", "sort", "stat", "tail"}
     | {"test", "[", "touch", "tree", "true", "uniq", "wc", "xargs"}
 )
+#: Wrappers that run their command where the shell stands.
+_HARMLESS_WRAPPERS = frozenset({"nice", "timeout"})
 #: Words that move the shell, or hand a command to something that may.
 _MAY_MOVE = frozenset(
     {"cd", "pushd", "popd", "env", "eval", "source", "builtin", "command", "exec", "sudo"}
@@ -475,8 +491,15 @@ def _stays_put(text: str) -> bool:
     if any(word.rsplit("/", 1)[-1] in _MAY_MOVE for word in words):
         return False
     for segment in command_position_segments(text):
-        head = next(iter(iter_shell_words(segment)), "")
-        if head is None or (head and head.rsplit("/", 1)[-1] not in _STAYS_PUT):
+        words = _words_before_unresolved(list(iter_shell_words(segment)))
+        wrappers, start = peel_command_wrappers(words)
+        if not {name.rsplit("/", 1)[-1] for name in wrappers} <= _HARMLESS_WRAPPERS:
+            return False
+        head = next(iter(words[start:]), "").rsplit("/", 1)[-1]
+        # `cmake -E chdir` runs a command elsewhere.
+        if head == "cmake" and "-E" in words:
+            return False
+        if segment.strip() and head not in _STAYS_PUT:
             return False
     return True
 
