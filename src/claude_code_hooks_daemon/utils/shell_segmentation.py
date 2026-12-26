@@ -840,6 +840,8 @@ _MESSAGE_BODY_PATTERN = re.compile(
     r"(?P<value>"
     r"\"\$\(cat\s+<<-?\s*(?P<dq>['\"]?)(?P<delim>[^\s'\"\\;&|<>()]+)(?P=dq)"
     r"\s*\n.*?\n[ \t]*(?P=delim)[ \t]*\n?\s*\)\""
+    # Single-quoted parts joined by apostrophes ('it'\''s') are one text nothing runs.
+    r"|'[^']*'(?:(?:\\'|\"'\")+'[^']*')+"
     rf"|{QUOTED_SPAN_REGEX}"
     r"|[^\s;&|<>()`]+"
     r")",
