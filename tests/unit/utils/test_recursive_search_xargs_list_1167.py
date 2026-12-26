@@ -75,6 +75,9 @@ def test_the_list_of_a_pipe_stays_below_its_folder(tree: Path, consumer: str) ->
         "(xargs cat) <list.txt",
         "if true; then xargs cat; fi <list.txt",
         "while true; do xargs cat; done <list.txt",
+        "X=$'\\'' Y=' ' <list.txt xargs cat 'src/a.py'",
+        "X=$'a\\\\' <list.txt xargs cat 'src/a.py'",
+        "X=$$'\\' <list.txt xargs cat 'src/a.py'",
     ],
 )
 def test_an_input_named_anywhere_takes_the_place_of_the_pipe(

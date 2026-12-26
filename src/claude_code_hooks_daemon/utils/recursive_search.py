@@ -2094,8 +2094,10 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
 
 #: One quoted text, escaped character, input redirect or parenthesis of a statement. A redirect
 #: of another descriptor (``3<f``) is found first, so that it is not taken for one of stdin.
+#: ``\'`` does not end a ``$'…'``; in ``$$'…'`` the quote is a plain one behind ``$$``.
 _SHELL_SIGNS: Final[re.Pattern[str]] = re.compile(
-    r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<!\S)0*[1-9]\d*<|(?P<input><(?!\())|(?P<paren>[()])",
+    r"\\.|\$\$|\$'(?:[^'\\]|\\.)*'|'[^']*'|"
+    r"\"(?:[^\"\\]|\\.)*\"|(?<!\S)0*[1-9]\d*<|(?P<input><(?!\())|(?P<paren>[()])",
     re.DOTALL,
 )
 _GROUP_HEAD: Final[re.Pattern[str]] = re.compile(
