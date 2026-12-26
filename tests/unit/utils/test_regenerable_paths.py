@@ -178,7 +178,7 @@ class TestLockRegeneratedDirs:
         assert "web/libs/" in dirs
 
     @pytest.mark.parametrize(
-        "text", ["not json", "[]", '{"config": {"bin-dir": "../x", "vendor-dir": 3}}']
+        "text", ["not json", "[]", '{"config": {"bin-dir": "", "vendor-dir": 3}}']
     )
     def test_odd_composer_config_falls_back_to_defaults(self, text: str) -> None:
         committed = ["composer.json", "composer.lock"]
@@ -213,14 +213,25 @@ class TestManagerSettingsAreRead:
             "not toml [",
             "build = 3\n",
             "[build]\ntarget-dir = 3\n",
-            '[build]\ntarget-dir = "/abs"\n',
-            '[build]\ntarget-dir = "../up"\n',
-            '[build]\ntarget-dir = "a/../../up"\n',
-            '[build]\ntarget-dir = "."\n',
+            '[build]\ntarget-dir = ""\n',
         ],
     )
-    def test_cargo_settings_that_name_no_place_inside_keep_the_default(self, text: str) -> None:
+    def test_cargo_settings_that_name_no_place_keep_the_default(self, text: str) -> None:
         assert self._cargo(text) == ("rs/target/",)
+
+    @pytest.mark.parametrize("named", ["/abs", "//abs", "../up", "a/../../up", "."])
+    def test_a_place_outside_leaves_no_output(self, named: str) -> None:
+        assert self._cargo(f'[build]\ntarget-dir = "{named}"\n') == ()
+        bundle = {".bundle/config": f'BUNDLE_PATH: "{named}"\n'}
+        assert lock_regenerated_dirs(self.RUBY, bundle.get) == ()
+        php = ["composer.json", "composer.lock"]
+        for settings, expected in (
+            (f'"vendor-dir": "{named}"', ()),
+            (f'"bin-dir": "{named}"', ("vendor/",)),
+            (f'"vendor-dir": "{named}", "bin-dir": "bin"', ("bin/",)),
+        ):
+            text = f'{{"config": {{{settings}}}}}'
+            assert lock_regenerated_dirs(php, {"composer.json": text}.get) == expected
 
     def test_settings_that_are_not_committed_are_not_read(self) -> None:
         def read(path: str) -> str | None:

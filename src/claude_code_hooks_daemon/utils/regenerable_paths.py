@@ -143,31 +143,43 @@ def _parsed(text: str | None, parse: Callable[[str], object], name: str) -> dict
     return document if isinstance(document, dict) else {}
 
 
-def _inside(value: object) -> str | None:
-    """A setting's path when it names a place below the manifest's directory, else None."""
-    if not isinstance(value, str) or not value.strip() or value.strip().startswith("/"):
-        return None
-    cleaned = posixpath.normpath(value.strip())
-    return None if cleaned == "." or cleaned.split("/")[0] == ".." else cleaned
+def _placed(value: object, default: str) -> str | None:
+    """Where a setting puts the output: ``default`` when unset, None when not below the manifest.
 
-
-def _composer_outputs(manifest_text: str | None) -> tuple[str, str]:
-    """Composer's install directories: ``config.vendor-dir`` and ``config.bin-dir``.
-
-    Read from the committed ``composer.json``; anything absent, malformed or
-    pointing outside the manifest's directory falls back to ``vendor`` and
-    ``vendor/bin``.
+    A manager that writes elsewhere does not write to its default place either, so a setting
+    that leaves the directory names no output at all.
     """
+    if not isinstance(value, str) or not value.strip():
+        return default
+    cleaned = posixpath.normpath(value.strip())
+    if cleaned == "." or cleaned.startswith("/") or cleaned.split("/")[0] == "..":
+        return None
+    return cleaned
+
+
+def _outputs(*places: str | None) -> tuple[str, ...]:
+    """The named places as directories (``a/b/``)."""
+    return tuple(f"{place}/" for place in places if place is not None)
+
+
+def _composer_places(manifest_text: str | None) -> tuple[str | None, str | None]:
+    """Composer's ``config.vendor-dir`` and ``config.bin-dir`` from ``composer.json``."""
     config = _parsed(manifest_text, json.loads, COMPOSER_MANIFEST).get("config")
     settings = config if isinstance(config, dict) else {}
-    vendor = _inside(settings.get("vendor-dir")) or "vendor"
-    return f"{vendor}/", f"{_inside(settings.get('bin-dir')) or f'{vendor}/bin'}/"
+    vendor = _placed(settings.get("vendor-dir"), "vendor")
+    named = settings.get("bin-dir")
+    if vendor is None and not named:
+        return None, None
+    return vendor, _placed(named, f"{vendor}/bin")
 
 
 def composer_directories(manifest_text: str | None) -> tuple[str, str]:
-    """The manifest-relative Composer ``(vendor-dir, bin-dir)``, no trailing slash."""
-    vendor, bin_dir = _composer_outputs(manifest_text)
-    return vendor.rstrip("/"), bin_dir.rstrip("/")
+    """The manifest-relative Composer ``(vendor-dir, bin-dir)``, no trailing slash.
+
+    A place outside the manifest's directory is answered with the default one.
+    """
+    vendor, bin_dir = _composer_places(manifest_text)
+    return vendor or "vendor", bin_dir or f"{vendor or 'vendor'}/bin"
 
 
 def composer_bin_dir(manifest_text: str | None) -> str:
@@ -197,15 +209,15 @@ def _cargo_outputs(place: ManifestPlace) -> tuple[str, ...]:
     """Cargo's ``build.target-dir`` from ``.cargo/config.toml``, default ``target``."""
     settings = ".cargo/config.toml"
     build = _parsed(place.text(settings), tomllib.loads, settings).get("build")
-    named = _inside(build.get("target-dir")) if isinstance(build, dict) else None
-    return (f"{named or 'target'}/",)
+    named = build.get("target-dir") if isinstance(build, dict) else None
+    return _outputs(_placed(named, "target"))
 
 
 def _bundler_outputs(place: ManifestPlace) -> tuple[str, ...]:
     """Bundler's ``BUNDLE_PATH`` from ``.bundle/config``, default ``vendor/bundle``."""
     settings = ".bundle/config"
     config = _parsed(place.text(settings), yaml.safe_load, settings)
-    return (f"{_inside(config.get('BUNDLE_PATH')) or 'vendor/bundle'}/",)
+    return _outputs(_placed(config.get("BUNDLE_PATH"), "vendor/bundle"))
 
 
 def _segments_match(parts: Sequence[str], pattern: Sequence[str]) -> bool:
@@ -283,7 +295,7 @@ LOCK_REGENERATED_RULES: tuple[LockRegeneratedRule, ...] = (
         COMPOSER_MANIFEST,
         ("composer.lock",),
         ("vendor/", "vendor/bin/"),
-        lambda place: _composer_outputs(place.text(COMPOSER_MANIFEST)),
+        lambda place: _outputs(*_composer_places(place.text(COMPOSER_MANIFEST))),
     ),
     LockRegeneratedRule(
         NPM_MANIFEST,
