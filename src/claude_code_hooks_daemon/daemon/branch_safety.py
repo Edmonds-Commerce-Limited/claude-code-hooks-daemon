@@ -1370,7 +1370,10 @@ def _worktree_holding(repo: Path, name: str) -> tuple[Path, bool] | None:
 
 
 def _explain_worktree_refusal(
-    repo: Path, refused: BranchClassification, proof: BranchClassification
+    repo: Path,
+    refused: BranchClassification,
+    proof: BranchClassification,
+    rerun_options: Sequence[str],
 ) -> BranchClassification:
     """``refused`` with its detail naming the proof found and the step that unblocks it.
 
@@ -1386,7 +1389,7 @@ def _explain_worktree_refusal(
     if not proof.is_safe:
         return refused
     holding = _worktree_holding(repo, refused.name)
-    rerun = daemon_cli_command_for_docs("delete-branch", shlex.quote(refused.name))
+    rerun = daemon_cli_command_for_docs("delete-branch", *rerun_options, shlex.quote(refused.name))
     proven = f"proven {proof.tier} ({proof.detail})"
     if holding is None:
         return replace(refused, detail=f"{refused.detail}; {proven}")
@@ -1498,6 +1501,7 @@ def delete_branches(
     reject_route: RejectRoute | None = None,
     skip_refused: bool = False,
     ignore_worktree: bool = False,
+    rerun_options: Sequence[str] = (),
     until_judged: bool = False,
     progress: Callable[[str], None] | None = None,
     slice_budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
@@ -1554,6 +1558,7 @@ def delete_branches(
             run that only admits a review (``branch-reject request``). Only a dry run
             may pass it (``ValueError`` otherwise); a voted delete finds its own
             holder (detach, delete, re-attach), so it never needs it.
+        rerun_options: The options a printed ``delete-branch`` needs to judge as this run does.
 
     Raises:
         ValueError: ``ignore_worktree`` without ``dry_run``.
@@ -1593,7 +1598,7 @@ def delete_branches(
                 verdict,
                 detail=f"{verdict.detail}; the proof with the worktree ignored failed ({exc})",
             )
-        return _explain_worktree_refusal(repo, verdict, proof)
+        return _explain_worktree_refusal(repo, verdict, proof, rerun_options)
 
     def classify_slice(live: bool) -> tuple[BranchClassification, ...]:
         nonlocal listing

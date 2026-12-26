@@ -10,8 +10,9 @@ import pytest
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_reject_remote import _worktree_problem
 from claude_code_hooks_daemon.core.other_remotes import UnknownRemoteError, judge_on_remote
-from claude_code_hooks_daemon.daemon.cli import build_parser
+from claude_code_hooks_daemon.daemon.cli import _print_local_copy_first, build_parser
 
 _REFUSED = 1
 _USAGE = 2
@@ -212,6 +213,90 @@ class TestDeleteBranch:
             _run(work, *argv, "--on-remote", "nowhere")
         assert stopped.value.code == _USAGE
         assert "nowhere" in capsys.readouterr().err
+
+
+def _advised(said: str) -> list[str]:
+    """Each delete or vote command the output tells the reader to run."""
+    verbs = ("delete-branch ", "branch-reject request ")
+    return [part for part in said.split("hooks-daemon ")[1:] if part.startswith(verbs)]
+
+
+class TestTheAdvisedCommandsJudgeTheSameRemote:
+    """A command printed without the option judges the project's remote, another question."""
+
+    @pytest.fixture
+    def landed_here(self, work: Path) -> Path:
+        """``here`` is merged into origin's ``main`` only, so ``priv`` lacks it."""
+        _branch(work, "here", "main")
+        run_git(work, "merge", "--no-ff", "-m", "land here", "here")
+        run_git(work, "push", "origin", "main")
+        return work
+
+    def test_a_refused_local_delete_names_the_vote_for_it(
+        self, landed_here: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _run(landed_here, "delete-branch", "--on-remote", "priv", "here") == _REFUSED
+
+        advised = _advised(capsys.readouterr().err)
+        assert advised
+        assert all("--on-remote priv" in command.split("`")[0] for command in advised)
+
+    def test_the_projects_own_remote_needs_no_option(
+        self, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _run(work, "delete-branch", "open") == _REFUSED
+
+        assert "--on-remote " not in "".join(_advised(capsys.readouterr().err))
+
+    def test_an_opened_vote_names_the_delete_for_it(
+        self, landed_here: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        argv = ("branch-reject", "request", "here", "--reasons", "why", "--on-remote", "priv")
+        assert _run(landed_here, *argv) == 0
+
+        last = capsys.readouterr().out.rstrip().splitlines()[-1]
+        assert last == "Then run: hooks-daemon delete-branch --on-remote priv here"
+
+    def test_a_vote_that_is_not_needed_names_the_delete_for_it(
+        self, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        argv = ("branch-reject", "request", "done", "--reasons", "why", "--on-remote", "priv")
+        assert _run(work, *argv) == _REFUSED
+
+        said = capsys.readouterr().err
+        assert "Run: hooks-daemon delete-branch --on-remote priv done\n" in said
+        assert len(_advised(said)) > 1
+        assert all("--on-remote priv" in command for command in _advised(said))
+
+    def test_a_branch_a_worktree_holds_names_the_delete_for_it(
+        self, work: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        run_git(work, "worktree", "add", "-q", str(tmp_path / "linked"), "done")
+
+        assert _run(work, "delete-branch", "--on-remote", "priv", "done") == _REFUSED
+
+        assert "delete-branch --on-remote priv done`" in capsys.readouterr().out
+
+    def test_a_remote_copy_a_worktree_holds_names_both_commands_for_it(self, work: Path) -> None:
+        run_git(work, "checkout", "-q", "open")
+
+        problem = _worktree_problem(work, "open", ("--on-remote", "priv"))
+
+        assert problem is not None
+        assert "branch-reject request --on-remote priv open --reasons" in problem
+        assert "delete-branch --on-remote priv open`" in problem
+
+    def test_the_local_copy_to_delete_first_is_judged_there(
+        self, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Only ``priv`` holds ``open``, so only judged there is its local copy proven."""
+        judged = judge_on_remote(work, BranchesConfig(), "priv")
+
+        _print_local_copy_first(work, judged, "open", _output(work, "rev-parse", "open").strip())
+
+        advised = _advised(capsys.readouterr().err)
+        assert advised == ["delete-branch --on-remote priv open\n"]
+        assert _run(work, *advised[0].split()) == 0
 
 
 class TestBranchSweep:
