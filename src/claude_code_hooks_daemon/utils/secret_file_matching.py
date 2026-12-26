@@ -130,6 +130,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import (
     arithmetic_spans,
+    quoted_program_spans,
     string_pattern_spans,
 )
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
@@ -3005,7 +3006,11 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         # In any quoting, a shell body included. Behind an escaped dollar it is a glob only for a
         # name that holds a dollar sign, or a parameter of the script written (GitHub #1190).
         out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
-    for start, end in (*string_pattern_spans(command), *arithmetic_spans(command)):
+    for start, end in (
+        *string_pattern_spans(command),
+        *arithmetic_spans(command),
+        *quoted_program_spans(command, _quoted_whole_programs(command)),
+    ):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
@@ -3014,6 +3019,11 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
 
 #: Characters whose presence in a quoted span means some shell may run it as commands.
 _RUNNABLE_TEXT_CHARACTERS: Final = frozenset(" \t\n;|&<>()`$")
+
+
+#: What may stand on either side of a word, the ends of the text included.
+_AROUND_A_WORD: Final = frozenset(("", " ", "\t", "\n", ";", "|", "&", "(", ")"))
+_BEFORE_A_VALUE: Final = _AROUND_A_WORD | {"="}
 
 
 def _quoted_spans(command: str) -> list[tuple[int, int]]:
@@ -3041,6 +3051,49 @@ def _quoted_spans(command: str) -> list[tuple[int, int]]:
             escapes = char == '"' or command.startswith("$'", index - 1)
         index += 1
     return spans
+
+
+#: What a quoted shell text must hold to be asked for the patterns in it.
+_STRING_PATTERN_OPENERS: Final = ("[[", "case", "((")
+#: ``bash -c`` reads its operand as one program, so no other word is joined to it.
+_BASH_PROGRAM_OPTION: Final = re.compile(
+    r"(?:^|(?<=[\s;|&(]))(?:/[^\s;|&()]*/)?bash(?:[ \t]+-\w+)*[ \t]+-\w*c(?=\s)"
+)
+#: A pipe at the end of a line, whose reader stands on the next one.
+_PIPE_AT_LINE_END: Final = re.compile(r"\|[ \t]*\n")
+
+
+def _quoted_whole_programs(command: str) -> list[tuple[int, int]]:
+    """The quotes in ``command`` whose content reaches any shell only as one whole text.
+
+    That is a word, or the value of an assignment, that is one quote and nothing else, on a
+    line where no second shell joins it with other words (``eval cat '…'``, ``ssh``). In
+    double quotes the text is the shell's own only without an escape or a backtick.
+    """
+    if not any(opener in command for opener in _STRING_PATTERN_OPENERS):
+        return []
+    lines = _PIPE_AT_LINE_END.sub(
+        lambda pipe: " " * len(pipe[0]), mask_quoted(command, keep_double=False)
+    )
+    joined: dict[int, bool] = {}
+    programs: list[tuple[int, int]] = []
+    for start, end in _quoted_spans(command):
+        text = command[start + 1 : end]
+        if (
+            not any(opener in text for opener in _STRING_PATTERN_OPENERS)
+            or (command[start] == '"' and (_BACKSLASH in text or "`" in text))
+            or command[end + 1 : end + 2] not in _AROUND_A_WORD
+            or command[max(0, start - 1) : start] not in _BEFORE_A_VALUE
+        ):
+            continue
+        line = lines.rfind("\n", 0, start) + 1
+        if line not in joined:
+            stop = lines.find("\n", line)
+            statement = lines[line : stop if stop >= 0 else len(lines)]
+            joined[line] = _names_a_second_shell(_BASH_PROGRAM_OPTION.sub("", statement))
+        if not joined[line]:
+            programs.append((start, end))
+    return programs
 
 
 def _is_escaped(command: str, position: int) -> bool:
