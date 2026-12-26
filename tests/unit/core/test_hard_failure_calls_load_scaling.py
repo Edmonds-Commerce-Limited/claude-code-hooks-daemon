@@ -130,7 +130,7 @@ class TestProtectedIndexBuild:
     def test_the_index_build_scales_to_the_ceiling(self, tmp_path: Path) -> None:
         captured: dict[str, float] = {}
 
-        def fake_scan(root: Path, *, timeout: float, pathspecs: Any) -> None:
+        def fake_scan(root: Path, *, timeout: float, pathspecs: Any, share: Any) -> None:
             captured["timeout"] = timeout
 
         with (
