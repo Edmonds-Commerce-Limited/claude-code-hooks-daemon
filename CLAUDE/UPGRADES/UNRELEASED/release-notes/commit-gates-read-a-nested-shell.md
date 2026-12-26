@@ -4,4 +4,4 @@
 
 **Audience**: everyone
 
-A `git commit` inside a string another shell runs (`bash -c 'git add a && git commit -m …'`, `sh -c`, `eval`) is now judged by every gate that judges the same commit typed directly: the staged content and message checks, the documentation and plan checks, the staged syntax check, the vendored documents check and the pinned release check. Nothing to do.
+A `git commit` inside a string another shell runs (`bash -c 'git add a && git commit -m …'`, `sh -c`, `eval`), or in the text a shell reads as its input (`bash <<'EOF'`), is now judged by every gate that judges the same commit typed directly: the staged content and message checks, the documentation and plan checks, the staged syntax check, the vendored documents check and the pinned release check. Nothing to do.

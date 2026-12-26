@@ -1,7 +1,8 @@
 """Every commit gate sees a commit whose command line is a string another shell runs.
 
 ``bash -c 'git commit -am x'`` records what ``git commit -am x`` records, so a gate
-that judges the second judges the first (ledger 00474 N999).
+that judges the second judges the first (ledger 00474 N999). So does the text a shell
+reads as its input (``bash <<'EOF'``).
 """
 
 from __future__ import annotations
@@ -35,11 +36,16 @@ _COMMITS = [
     'sh -c "cd sub && git commit -a -m x"',
     "bash -lc 'git add a.txt && git commit -a -m x'",
     "eval 'git commit -am x'",
+    "bash <<'EOF'\ngit add a.txt\ngit commit -am x\nEOF",
+    "bash -euo pipefail <<-EOF\n\tgit commit -am x\n\tEOF",
+    "timeout 60 bash -s -- one <<'EOF' && echo done\ngit commit -am x\nEOF",
+    "bash <<< 'git commit -am x'",
 ]
 _NO_COMMITS = [
     "echo 'git commit -am x'",
     "bash s.sh 'git commit -am x'",
     "bash -c 'git status'",
+    "bash <<'EOF'\ngit status\nEOF",
 ]
 
 

@@ -87,6 +87,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     evaluated_string,
     git_invocations,
     read_commit_form,
+    shell_input_texts,
     with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import (
@@ -1942,8 +1943,8 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         the file does not exist yet at PreToolUse time, so its text is only
         visible in the segment that creates it.
 
-        The string a command gives another shell (``bash -c '…'``) is split into its
-        own commands the same way, ``depth`` counting the shells.
+        The string a command gives another shell (``bash -c '…'``, ``bash <<'EOF'``) is
+        split into its own commands the same way, ``depth`` counting the shells.
         """
         whole = normalise_line_continuations(command)
         without_bodies, heredocs = split_heredocs(whole)
@@ -1953,6 +1954,11 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             if cls._is_metadata_command(piece)
             for found in cls._nested_metadata_commands(piece, cwd, depth) or [piece.strip()]
         ]
+        for text in shell_input_texts(whole) if depth < MAX_EVAL_NESTING else []:
+            found_there = cls._metadata_commands(text, cwd, depth + 1)
+            commands.extend(found_there)
+            if any("$" in found for found in found_there):
+                commands.append(whole)
         writers = message_file_writers(command, commands, cwd)
         for heredoc in heredocs:
             opener = heredoc.opener_line.strip()

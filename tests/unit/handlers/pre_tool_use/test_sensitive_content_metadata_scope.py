@@ -143,6 +143,7 @@ class TestOnlyTheMetadataCommandIsScanned:
             f"bash -c 'grep {_TERM} f; git switch -c fix'",
             f"bash -c 'cd /x/{_TERM} && git tag v1.0.0'",
             f"bash -lc 'cat {_TERM}; bash -c \"git commit -m clean\"'",
+            f"bash <<'EOF'\ngrep {_TERM} f\ngit commit -m clean\nEOF",
         ],
     )
     def test_the_commands_of_a_nested_shell_are_judged_one_by_one(
@@ -161,6 +162,8 @@ class TestOnlyTheMetadataCommandIsScanned:
             f"bash -c 'ls; gh issue comment 1 --body {_TERM}'",
             f"bash -c 'git commit -m \"$0\"' {_TERM}",
             f"MSG={_TERM} bash -c 'git commit -m \"$MSG\"'",
+            f"bash <<'EOF'\nls\ngit commit -m {_TERM}\nEOF",
+            f"MSG={_TERM} bash <<'EOF'\ngit commit -m \"$MSG\"\nEOF",
         ],
     )
     def test_term_in_the_metadata_value_of_a_nested_command_is_denied(

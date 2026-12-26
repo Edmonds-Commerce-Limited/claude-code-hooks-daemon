@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.utils import git_commit_parsing
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     MAX_EVAL_NESTING,
     CommitForm,
+    command_words,
     commits_working_tree,
     extract_commit_form,
     extract_commit_message,
@@ -986,3 +987,31 @@ class TestCompoundBodiesFollowACertainCd:
         command = "cd sub && for x in a; do cd ..; echo hi > y; done"
         steps = git_commit_parsing.simple_commands(command, bodies_follow_cd=True)
         assert [s.moves_certain for s in steps if s.redirects] == [False]
+
+
+class TestTheInputOfAShell:
+    """The text a shell reads as its input is read as commands, where the shell runs."""
+
+    def test_it_runs_where_the_shell_does(self) -> None:
+        runs = git_invocations("cd sub && bash <<'EOF'\ncd deep && git commit -m x\nEOF\ngit push")
+        assert [(run.subcommand, run.directory) for run in runs] == [
+            ("commit", ("sub", "deep")),
+            ("push", ("sub",)),
+        ]
+
+    def test_a_message_that_names_a_shell_is_a_message(self) -> None:
+        runs = git_invocations("git commit -m bash -F - <<'EOF'\ngit push\nEOF")
+        assert [run.subcommand for run in runs] == ["commit"]
+
+    @pytest.mark.parametrize(
+        "reader", ["cat", "bash s.sh", "bash -c cat", "grep bash", "ssh h bash"]
+    )
+    def test_the_input_of_another_program_runs_nothing(self, reader: str) -> None:
+        assert git_invocations(f"{reader} <<'EOF'\ngit commit -m x\nEOF") == []
+
+    def test_text_no_shell_can_split_keeps_the_line_as_it_was(self) -> None:
+        line = "bash <<'EOF' && echo it's\ngit commit -m x\nEOF"
+        assert git_commit_parsing._words_with_shell_input(line) == command_words(line)
+
+    def test_the_words_of_the_line_do_not_hold_it(self) -> None:
+        assert "git" not in command_words("bash <<'EOF'\ngit commit -m x\nEOF")

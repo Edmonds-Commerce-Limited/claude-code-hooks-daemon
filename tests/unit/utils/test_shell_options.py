@@ -10,7 +10,10 @@ import pytest
 
 from claude_code_hooks_daemon.utils.command_position import command_position_view
 from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
-from claude_code_hooks_daemon.utils.shell_options import shell_code_position
+from claude_code_hooks_daemon.utils.shell_options import (
+    shell_code_position,
+    shell_runs_its_input,
+)
 
 _CODE = "git switch -c x"
 
@@ -70,3 +73,24 @@ def test_the_readers_built_on_it_see_the_body(options: str) -> None:
     command = f"bash {options} '{_CODE}'"
     assert [run.subcommand for run in git_invocations(command)] == ["switch"]
     assert f"'{_CODE}'" not in command_position_view(command)
+
+
+@pytest.mark.parametrize(
+    ("words", "runs_input"),
+    [
+        ([], True),
+        (["-"], True),
+        (["-x", "-euo", "pipefail"], True),
+        (["--rcfile", "x"], True),
+        (["-s", "--", "one"], True),
+        (["-es", "one"], True),
+        (["/dev/stdin"], True),
+        (["s.sh"], False),
+        (["-", "s.sh"], False),
+        (["-o", "pipefail", "s.sh"], False),
+        (["-c", "cat"], False),
+        ([None], False),
+    ],
+)
+def test_when_a_shell_runs_what_it_reads(words: list[str | None], runs_input: bool) -> None:
+    assert shell_runs_its_input(words) is runs_input
