@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
     work_rank,
 )
 from claude_code_hooks_daemon.core.branch_inventory import Pool
+from claude_code_hooks_daemon.core.branch_open_pr_record import HandedPr, recorded_open_prs
 from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command_for_docs,
     whole_reap_command,
@@ -59,6 +60,9 @@ _SECONDS_PER_DAY: Final[float] = 86400.0
 #: attempt per window, not one per tool call.
 FAILURE_CACHE_SECONDS: Final[float] = 60.0
 _ICON: Final[str] = "🌿"
+
+#: How many branches with an open pull request one warning names.
+_MOST_IN_REVIEW: Final[int] = 5
 
 Labels = Mapping[str, Mapping[str, str | None]]
 
@@ -311,15 +315,21 @@ def _headline(pressure: PoolPressure) -> str:
     return _AT_LIMIT_HELD if pressure.held_by_open_pool else _AT_LIMIT_WARNING_ONLY
 
 
-def _first_to_close(pressure: PoolPressure) -> WorkGroup:
+def _pr_of(work: WorkGroup, prs: Mapping[str, HandedPr]) -> HandedPr | None:
+    """The open pull request ``work`` is the head of."""
+    return next((prs[name] for name in (work.name, *sorted(work.names)) if name in prs), None)
+
+
+def _first_to_close(pressure: PoolPressure, prs: Mapping[str, HandedPr]) -> WorkGroup:
     """The branch to finish or remove first.
 
+    A branch in review waits for its pull request, so one without comes before it (#845).
     From the strong level up, the oldest comes first. Only a branch the live default
     holds by ancestry is in the merged pool; a patch-equivalent or content-preserved
     branch is open work, so every branch of the open pool is unfinished.
     At warn the cheapest to close comes first, as the deny list orders them.
     """
-    work = pressure.work
+    work = tuple(w for w in pressure.work if _pr_of(w, prs) is None) or pressure.work
     # A stale member is what refuses creation, so it is the one to close first.
     stale = [w for w in work if w.name in pressure.stale]
     if stale:
@@ -329,7 +339,10 @@ def _first_to_close(pressure: PoolPressure) -> WorkGroup:
     return min(work, key=lambda w: (work_rank(w), w.committed, w.name))
 
 
-def _command(pressure: PoolPressure, work: WorkGroup) -> str:
+def _command(pressure: PoolPressure, work: WorkGroup, prs: Mapping[str, HandedPr]) -> str:
+    in_review = _pr_of(work, prs)
+    if in_review is not None:
+        return f"merge pull request #{in_review.number}, which frees its place in the pool"
     park = daemon_cli_command_for_docs("branch-park")
     if pressure.pool == Pool.MERGED:
         return sweep_clean_command(remote=any(w.on_remote for w in pressure.work))
@@ -361,13 +374,33 @@ def _exit_advice(pool: Pool) -> str:
     )
 
 
-def pressure_lines(pressure: PoolPressure, *, now: float) -> list[str]:
-    """The few lines for one pool: its count against the block point, one branch, one command."""
+def _in_review_line(pressure: PoolPressure, prs: Mapping[str, HandedPr]) -> str | None:
+    """Which branches of the pool wait for a pull request, or None when none does."""
+    waiting = [(work.name, pr) for work in pressure.work if (pr := _pr_of(work, prs)) is not None]
+    if not waiting:
+        return None
+    named = ", ".join(f"{name} (#{pr.number})" for name, pr in waiting[:_MOST_IN_REVIEW])
+    more = len(waiting) - _MOST_IN_REVIEW
+    rest = f" and {more} more" if more > 0 else ""
+    return (
+        f"  In review: {named}{rest}. Such a branch counts until then and leaves the pool "
+        "when its pull request is merged."
+    )
+
+
+def pressure_lines(
+    pressure: PoolPressure, *, now: float, prs: Mapping[str, HandedPr] | None = None
+) -> list[str]:
+    """The few lines for one pool: its count against the block point, one branch, one command.
+
+    ``prs`` are the open pull requests by head branch; only the open pool is worded by them.
+    """
+    prs = prs if prs is not None and pressure.pool == Pool.OPEN else {}
     percent = pressure.count * 100 // pressure.base
     point = (
         "the point where creating a branch is refused" if pressure.refuses else "the pool's limit"
     )
-    first = _first_to_close(pressure)
+    first = _first_to_close(pressure, prs)
     age = max(0, int((now - first.committed) // _SECONDS_PER_DAY))
     if _under_cap_but_stale(pressure):
         detail = (
@@ -378,8 +411,11 @@ def pressure_lines(pressure: PoolPressure, *, now: float) -> list[str]:
         detail = f"holds {pressure.count} of {pressure.base} ({percent}% of {point})."
     lines = [
         f"{_ICON}  BRANCH POOL {_headline(pressure)}: the {pressure.pool.value} pool {detail}",
-        f"  Finish or remove first: {first.name} ({age}d old) -> {_command(pressure, first)}",
+        f"  Finish or remove first: {first.name} ({age}d old) -> {_command(pressure, first, prs)}",
     ]
+    in_review = _in_review_line(pressure, prs)
+    if in_review is not None:
+        lines.append(in_review)
     if pressure.level >= LadderLevel.STRONG:
         lines.append(f"  {_exit_advice(pressure.pool)}")
     preflight = daemon_cli_command_for_docs("branch-preflight")
@@ -513,9 +549,10 @@ def ladder_notice_keyed(
             for pool in Pool:
                 if pool not in pressing:
                     throttle.clear(session_id, pool)
+        prs = recorded_open_prs(now=moment)
         for pressure in reading.pressures:
             if throttle is None or throttle.should_show(session_id, pressure.pool, pressure.level):
-                lines.extend(pressure_lines(pressure, now=moment))
+                lines.extend(pressure_lines(pressure, now=moment, prs=prs))
                 keys.append(f"{pressure.pool.value}:{pressure.level.name}")
     except Exception as exc:  # advisory only: the ladder must never deny or hide a decision
         log_and_continue(
