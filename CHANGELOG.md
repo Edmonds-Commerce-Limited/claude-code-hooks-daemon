@@ -45,7 +45,7 @@ _Minor release: an old clone in scratch (#1113) and a tag that holds nothing (#9
 
 - Text with a star may be written to a note by the note's absolute path (#842).
 
-- The pattern of `pgrep` and `pkill` is no longer read as a file pattern, and the options of a process search that take a value are known (#1181).
+- The quoted pattern of `pgrep` and `pkill` is no longer read as a file pattern, and the options of a process search that take a value are known (#1181).
 
 - A recursive search with an include filter is judged by the searched folder with any pattern (#214).
 
