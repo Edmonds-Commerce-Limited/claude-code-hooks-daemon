@@ -3185,7 +3185,7 @@ def _check_quotable(label: str, text: str) -> None:
         if unicodedata.category(char) in _REFUSED_CATEGORIES:
             raise RejectRefusedError(
                 f"{label} {text!r} holds a control character (U+{ord(char):04X}); the "
-                "review prompt cannot quote it, so this branch cannot be reviewed"
+                "review prompt cannot quote it, so this work cannot be reviewed"
             )
 
 
@@ -3259,7 +3259,7 @@ def _subject(
             # inventory carries the quoted form; it is refused like the raw character.
             raise RejectRefusedError(
                 f"path {path} is git-quoted (it holds a control character or a quote); "
-                "the review prompt cannot quote it, so this branch cannot be reviewed"
+                "the review prompt cannot quote it, so this work cannot be reviewed"
             )
     where = "any of those refs" if bases else "the default branch"
     if listing is None:
