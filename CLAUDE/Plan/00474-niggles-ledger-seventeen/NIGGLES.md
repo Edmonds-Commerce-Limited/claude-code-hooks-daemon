@@ -11458,3 +11458,19 @@ Reported by a reviewer seat, 2026-12-23. A Code Mode script or a Write whose tex
 **Severity**: LOW. It blocks documenting or testing the guard's own configuration.
 
 **Status**: ⬜ Open. Wanted, test first, in the guard group after v3.81.0: a script or Write whose text holds the guard's own options key is allowed, while every real mention of a protected file stays denied. The key is named only in the test file.
+
+### N998 — the commit gates do not judge a project that lives in a sub-folder of its repository
+
+Reported by a reviewer seat, 2026-12-26, for `expected_version_commit_gate`. `utils/commit_location.py` compares the project root with the root of the repository the commit runs in. For a project in a sub-folder the two are never equal, so the commit counts as one in another repository, and the gate allows it without a word. `docs_qa_commit_gate`, `plan_qa_commit_gate`, `staged_lint_gate` and `expected_version_commit_gate` share that comparison.
+
+**Severity**: MEDIUM. The gates are inert for that layout and nothing says so.
+
+**Status**: ⬜ Open. Wanted, test first per gate: a project below the top of its repository is the same repository, and the paths a gate asks for are taken relative to the top.
+
+### N999 — the commit gates do not see a commit inside `bash -c '…'`
+
+Reported by a reviewer seat, 2026-12-26. `bash -c 'git commit -am x'` is not read as a commit by the shared commit reading, so no commit gate judges it.
+
+**Severity**: LOW. The shape is rare, and the pre-commit checks of the repository still run.
+
+**Status**: ⬜ Open. Wanted, test first, in the shared reading: the program of `bash -c` is read like the command line it is.
