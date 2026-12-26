@@ -112,6 +112,14 @@ class TestAClonePathIsNamedExactly:
         with pytest.raises(NotAClonePathError):
             judge_clone(places[where], main=project, seams=seams)
 
+    def test_a_folder_that_holds_a_clone_names_it(
+        self, project: Path, clone: Path, seams: CloneSeams
+    ) -> None:
+        with pytest.raises(NotAClonePathError) as refused:
+            judge_clone(clone.parent, main=project, seams=seams)
+
+        assert f"{clone} in it is one" in str(refused.value)
+
     def test_a_link_on_the_way_is_an_error(
         self, project: Path, clone: Path, seams: CloneSeams
     ) -> None:

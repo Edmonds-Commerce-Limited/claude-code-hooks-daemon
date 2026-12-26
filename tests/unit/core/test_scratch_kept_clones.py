@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import scratch_kept_clones
 from claude_code_hooks_daemon.core.scratch_kept_clones import (
     MAX_NAMED,
     kept_clones,
@@ -134,6 +135,39 @@ def test_an_unreadable_entry_is_passed_over(
 
     monkeypatch.setattr(os, "scandir", refusing)
     assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [readable]
+
+
+@pytest.mark.parametrize("question", ["last_git_write", "holds_repository_here"])
+def test_a_repository_that_may_not_be_read_hides_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    closed = _unsorted(tmp_path, "closed", 9 * _DAY)
+    readable = _unsorted(tmp_path, "open", 4 * _DAY)
+    asked = getattr(scratch_kept_clones, question)
+
+    def refusing(place: Path) -> object:
+        if closed in (place, place.parent):
+            raise PermissionError(13, "Permission denied", str(place))
+        return asked(place)
+
+    monkeypatch.setattr(scratch_kept_clones, question, refusing)
+    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [readable]
+
+
+def test_a_worktree_that_may_not_be_read_hides_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = _worktree(_entry(tmp_path, "ttl-24h", 5 * _DAY, "closed", None))
+    readable = _worktree(_entry(tmp_path, "ttl-24h", 4 * _DAY, "open", None))
+    asked = scratch_kept_clones.is_linked_worktree
+
+    def refusing(place: Path) -> bool:
+        if place == closed:
+            raise PermissionError(13, "Permission denied", str(place))
+        return asked(place)
+
+    monkeypatch.setattr(scratch_kept_clones, "is_linked_worktree", refusing)
+    assert [path for path, _age in kept_worktrees(tmp_path, now=_NOW)] == [readable]
 
 
 def test_the_line_says_how_many_how_old_and_what_to_do(tmp_path: Path) -> None:

@@ -199,7 +199,11 @@ def _expired_entry(given: Path, main: Path, now: float) -> Path:
     if (clone / "HEAD").is_file() and (clone / "objects").is_dir():
         raise NotAClonePathError(f"{clone} is a bare repository, which is not judged")
     if not (clone / ".git").is_dir() or (clone / ".git").is_symlink():
-        raise NotAClonePathError(f"{clone} is not a clone with a `.git` directory of its own")
+        inner = next(iter(sorted(git.parent for git in clone.glob("*/.git") if git.is_dir())), None)
+        named = f"; {inner} in it is one" if inner else ""
+        raise NotAClonePathError(
+            f"{clone} is not a clone with a `.git` directory of its own{named}"
+        )
     if entry.parent == _scratch(main):
         if now - _newest_write(clone) < QUIET_HOURS * _SECONDS_PER_HOUR:
             raise NotAClonePathError(f"{clone} was written to in the last {QUIET_HOURS} hours")

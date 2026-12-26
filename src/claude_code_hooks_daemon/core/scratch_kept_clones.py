@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Final
+from typing import Final, TypeVar
 
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
@@ -35,6 +35,19 @@ SWEEP_MARGIN_SECONDS: Final[float] = 3600.0
 #: Paths the line names; the rest is a count.
 MAX_NAMED: Final[int] = 5
 _DAY_SECONDS: Final[int] = 86400
+
+T = TypeVar("T")
+
+
+def _asked(question: Callable[[Path], T], place: Path) -> T | None:
+    """``question``'s answer for ``place``; None where it may not be read, so one entry of
+    another user never costs the line on the others."""
+    answer: T | None = None
+    try:
+        answer = question(place)
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="an unreadable scratch entry is not reported")
+    return answer
 
 
 def _directories(directory: Path) -> Iterator[Path]:
@@ -71,11 +84,11 @@ def _unsorted_clones(root: Path, now: float) -> Iterator[tuple[Path, float]]:
     """``(entry, age)`` of each repository's entry directly in ``root``, a day after its last use."""
     limit = TTL_FOLDERS["ttl-24h"] + SWEEP_MARGIN_SECONDS
     for entry in _directories(root):
-        if entry.name in TTL_FOLDERS or not _holds_repository(entry):
+        if entry.name in TTL_FOLDERS or not _asked(_holds_repository, entry):
             continue
-        age = now - _last_use(entry)
-        if age > limit:
-            yield entry, age
+        used = _asked(_last_use, entry)
+        if used is not None and now - used > limit:
+            yield entry, now - used
 
 
 def _last_use(entry: Path) -> float:
@@ -91,7 +104,7 @@ def _oldest_first(found: Iterable[tuple[Path, float]]) -> tuple[tuple[Path, floa
 
 def kept_clones(root: Path, *, now: float) -> tuple[tuple[Path, float], ...]:
     """``(entry, age in seconds)`` of each expired entry with a repository, oldest first."""
-    expired = (item for item in _expired_entries(root, now) if _holds_repository(item[0]))
+    expired = (item for item in _expired_entries(root, now) if _asked(_holds_repository, item[0]))
     return _oldest_first((*expired, *_unsorted_clones(root, now)))
 
 
@@ -101,7 +114,7 @@ def kept_worktrees(root: Path, *, now: float) -> tuple[tuple[Path, float], ...]:
         (place, age)
         for entry, age in _expired_entries(root, now)
         for place in (entry, *_directories(entry))
-        if is_linked_worktree(place)
+        if _asked(is_linked_worktree, place)
     )
 
 
