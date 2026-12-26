@@ -11,15 +11,13 @@ self-install source checkout — so nothing below repeats what the core states.
 ## Provisioning a Worktree in This Repo
 
 This repository IS the daemon's source checkout (self-install mode — see
-[SELF_INSTALL.md](SELF_INSTALL.md)), so the core document's Critical Rule 3
-("Daemon Installation Per Worktree") means something concrete here: building
-this project's own fingerprint-keyed Python venv, editable-installed against
-the worktree's own `src/`, rather than installing a separately-packaged
-dependency.
+[SELF_INSTALL.md](SELF_INSTALL.md)). No daemon runs in a worktree (Critical
+Rule 3 of the core document), but the tests and the QA tools do, so each
+worktree needs its own fingerprint-keyed Python venv, editable-installed
+against the worktree's own `src/`.
 
 **Always use `./scripts/setup_worktree.sh`** rather than hand-rolling a venv
-or following the core document's generic two-step (`git worktree add`, then
-separately reinstall). This script does both steps together:
+after a plain `git worktree add`. This script does both steps together:
 
 ```bash
 # Create a parent worktree from main (worktree + venv + editable install together):
@@ -132,100 +130,33 @@ deletes one by hand.
 
 ## Which Daemon Answers a Worktree's Hooks
 
-The daemon that answers a hook is the one belonging to the checkout whose
-`.claude/hooks/*` Claude Code ran, and that depends on how the session started:
+The hooks that run are those of the checkout the SESSION was started in:
 
-- **A session whose project directory is the worktree** (Claude Code started
-  inside it) runs the worktree's hooks via `$CLAUDE_PROJECT_DIR`. `init.sh`
-  derives `PROJECT_PATH` from its own location (`init.sh:1196-1204`), sources
-  that checkout's `.claude/hooks-daemon.env` (`:1213-1216`), and builds the
-  socket under `$HOOKS_DAEMON_ROOT_DIR/untracked` (`:1510`, `:1526`). The
-  worktree's own daemon answers.
-- **A sub-agent in a harness-created worktree** (`isolation: worktree`) is a
-  child of a session whose project directory is the MAIN checkout, so its
-  hooks are main's and main's daemon answers. A harness worktree whose
-  `.claude/hooks-daemon.env` is a symlink to main's file with a literal
-  `HOOKS_DAEMON_ROOT_DIR` (Plan 00474 N369) resolves main's root even when
-  `init.sh` runs from the worktree.
+- **A session of the main checkout, and every sub-agent it sends into a
+  worktree** (`isolation: worktree` included), runs the main checkout's hooks,
+  and the main checkout's daemon answers. This is the way to work.
+- **A session started inside the worktree** runs the worktree's hooks. They
+  start no daemon and talk to none; they print "Not active in this linked git
+  worktree" and name the main checkout. Such a session has no guards.
 
-The rest of this section covers the first case. Two things have to be true for
-a worktree's `.claude/hooks/*` to reach the daemon running in THAT worktree,
-and both are handled for you.
+So a change to a handler made in a worktree guards nothing until it is merged
+and the main checkout's daemon is restarted. To try a handler from the
+worktree, call it in a test, or probe the merged code from the main checkout
+(see [DEBUGGING_HOOKS.md](DEBUGGING_HOOKS.md#probing-a-handler-by-hand-hooks-daemon-probe)).
 
-**`.claude/hooks-daemon.env` must exist in the worktree.** It is gitignored,
-so `git worktree add` never brings it across, and `init.sh` only enters
-self-install mode when it is present. Without it `HOOKS_DAEMON_ROOT_DIR` falls
-back to `.claude/hooks-daemon`, no daemon is found there, and every wrapper
-answers with its "Hooks daemon not installed" fallback. `setup_worktree.sh`
-writes it. The file's content is checkout-agnostic
-(`HOOKS_DAEMON_ROOT_DIR="$PROJECT_PATH"`, expanded by `init.sh` at source
-time), so a worktree created another way can be fixed by re-running the setup
-script — never by copying the file from another checkout, which
-`worktree_file_copy` blocks and which would carry that checkout's edits.
+**The generated `CLAUDE.md` block stays out of a work branch.** The main
+checkout's daemon rewrites the `<hooksdaemon>` block on restart; the block for
+merged code is made there, on the first restart after the merge.
 
-**The relay hot path is scoped to the checkout it was generated for.** The
-generated guard in each `.claude/hooks/<event>` bakes absolute literals on
-purpose — it is a zero-spawn hot path — so a worktree inherits the MAIN
-checkout's socket path with the tracked file. The guard therefore also tests
-`${BASH_SOURCE[0]}` against the hooks directory it was generated for: outside
-that checkout it declines the relay and falls through to `init.sh`, which
-computes this worktree's own project-scoped socket. No environment override is
-needed, and `HOOKS_DAEMON_RELAY_BINARY` is not a workaround for anything.
-
-The cost is one legacy-transport round trip per hook in a worktree, and the
-same applies when a hook is invoked by a RELATIVE path even in the main
-checkout (Claude Code itself always invokes them absolutely, via
-`$CLAUDE_PROJECT_DIR`). A slower answer from the right daemon is the trade
-being made.
-
-This declined relay is deliberate, so it sets no marker and the answers carry
-no warning. The main checkout's guard behaves differently when the relay is
-enabled and its socket exists but the binary is missing or cannot run: it
-falls through to `init.sh` with `HOOKS_DAEMON_RELAY_UNUSED` set, every handler
-still judges the call (a broken binary never runs a call unguarded and never
-changes a verdict), the daemon appends one `WARNING:` line naming the binary
-and `bin/hooks-daemon transport on` to every relay-eligible answer, and session
-start repairs the binary in the background, once per cause, reporting a failed
-repair at every session start. Full behaviour: the transport section of
-[docs/guides/HANDLER_REFERENCE.md](../docs/guides/HANDLER_REFERENCE.md).
-
-Verify with a probe rather than by inspection — the wrong-daemon failure is
-silent, and its answer looks exactly like the right one:
+**The two QA tools that need a live daemon run in the main checkout.** They are
+`smoke_test` and the whole suite (`tests`), marked `live_daemon=True` in
+`llm_qa.py`; neither is part of the targeted run a worktree gets. That run has
+a load check instead, which imports every handler with this project's
+configuration:
 
 ```bash
-printf '{"tool_name":"Bash","tool_input":{"command":"true"},"hook_event_name":"PreToolUse","session_id":"probe","synthetic_source":"manual-probe"}' \
-  | bash .claude/hooks/pre-tool-use
-./bin/hooks-daemon logs -n 5   # the probe's session_id appears in THIS worktree's log
+pytest tests/integration/test_dogfooding_config.py
 ```
-
-`./bin/hooks-daemon probe PreToolUse --json '{"tool_name":"Bash","tool_input":{"command":"true"}}'`
-does the same through this checkout's entry point, and prints the session id
-to look for. Either way the payload carries `synthetic_source`, so the
-verdict log does not count the probe as an agent's tool call (see
-[DEBUGGING_HOOKS.md](DEBUGGING_HOOKS.md#probing-a-handler-by-hand-hooks-daemon-probe)).
-
-A not-installed answer names the checkout it is answering for, so an answer
-about another checkout is visible in the response itself.
-
-**The worktree's daemon does not regenerate `CLAUDE.md` on restart.** In the
-main checkout a restart rewrites the `<hooksdaemon>` block (uncommitted;
-the daemon never commits it). In a linked worktree that write would land on the
-worktree's branch while main's land on main, so the two generated blocks
-conflicted on every merge back. The startup injection therefore skips a linked
-worktree (it logs why), and the branch carries only the work done there; the
-block is regenerated on main, for the merged code, on the first restart after
-the merge. `./bin/hooks-daemon regenerate-docs` still writes it in a worktree
-when asked.
-
-**The worktree's daemon idles out while you work, and QA copes.** A session
-working in a worktree on behalf of a main-checkout session (a sub-agent, see
-"Which Daemon Answers a Worktree's Hooks") sends its hooks to the main
-checkout's daemon, so the worktree's own daemon sees no traffic and stops after
-`idle_timeout_seconds`.
-`llm_qa.py` starts it again, just before each check that probes it (every
-`ToolConfig` with `live_daemon=True`), and prints a `DAEMON STARTED` line; it
-never restarts a running one, so a stale daemon still fails `smoke_test`'s
-freshness check. No keep-alive loop is needed during a long run.
 
 **Never hand-build the venv** (e.g. `python3 -m venv untracked/venv`): that
 produces the retired pre-v3.7.0 layout, and the fingerprint-aware venv
@@ -299,14 +230,13 @@ QA runs collide because two runs share a worktree (rather than each running
 in its own isolated worktree):
 
 1. **Daemon socket collisions** — `test_daemon_smoke.py` starts and stops
-   daemons that compete for socket paths, producing `FileNotFoundError` or
+   test daemons that compete for socket paths, producing `FileNotFoundError` or
    `AssertionError: Daemon still running after stop`.
 2. **MyPy cache corruption** — concurrent mypy processes writing to a shared
    `.mypy_cache` produce spurious type-checker failures (e.g. `Library stubs not installed for "jsonschema"`).
 
 Use `./scripts/validate_worktrees.sh` to run QA sequentially, or make sure
-every concurrent run has its own worktree (own venv, daemon socket, and test
-isolation) — that combination is safe.
+every concurrent run has its own worktree (own venv and test isolation) — that combination is safe.
 
 ## Repo-Specific Pitfall: Skipping `setup_worktree.sh`
 
@@ -326,7 +256,8 @@ worktree's tests silently exercise main's code and a correct fix fails its
 own tests. `tests/conftest.py` refuses to start such a session, naming the
 imported path, the expected path and this remedy (Plan 00358). A harness
 worktree (`Agent(isolation: "worktree")`) arrives with no venv at all; run
-`./scripts/setup_worktree.sh` there rather than linking one.
+`./scripts/setup_worktree.sh --here` in it rather than linking one: that builds
+the venv of the worktree it is run in and creates no branch and no worktree.
 
 ## See Also (This Repo's Own Docs)
 

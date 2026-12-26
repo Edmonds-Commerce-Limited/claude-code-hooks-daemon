@@ -117,7 +117,10 @@ _RULE = Rule(
         "file the coordinator should read, and it is provably clean of "
         "attack-mechanics content.\n"
         "- Confirm the subagent's work by commit hash and CI status (green/red), "
-        "never by reading the DETAIL file's content.\n\n"
+        "never by reading the DETAIL file's content.\n"
+        "- To learn which files of a folder git already holds, run "
+        "`hooks-daemon files-in-git <folder>`: it compares by content, and lists a "
+        "quarantined file without opening it.\n\n"
         "Creating or editing the artefact from the SUBAGENT's own context (e.g. via "
         "the Write tool) is unaffected by this guard — only reading it back into the "
         "coordinator is denied.\n\n"
@@ -161,6 +164,15 @@ _SEED_QUARANTINE_GLOBS: Final[tuple[str, ...]] = (
     "*-opus-security-DETAIL*",
     "*-opus-security-DETAIL.md",
 )
+
+
+def quarantine_globs(mode: str | None, project_globs: list[str] | None) -> tuple[str, ...]:
+    """The globs that name a quarantined artefact: the seed plus the project's, or its alone."""
+    project = [str(entry) for entry in (project_globs or []) if str(entry).strip()]
+    if mode == _MODE_REPLACE:
+        return tuple(project)
+    return tuple(dict.fromkeys((*_SEED_QUARANTINE_GLOBS, *project)))
+
 
 # Tools whose single path argument is checked directly (mirrors secret_file_guard).
 _FIELD_FILE_PATH: Final[str] = "file_path"
@@ -402,16 +414,7 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
     # ── Effective config (mode: additive | replace) ─────────────────────────
 
     def _effective_globs(self) -> tuple[str, ...]:
-        project = [
-            str(entry) for entry in (self._quarantine_artefact_globs or []) if str(entry).strip()
-        ]
-        if self._mode == _MODE_REPLACE:
-            return tuple(project)
-        merged: list[str] = list(_SEED_QUARANTINE_GLOBS)
-        for entry in project:
-            if entry not in merged:
-                merged.append(entry)
-        return tuple(merged)
+        return quarantine_globs(self._mode, self._quarantine_artefact_globs)
 
     # ── Matching (single dispatch point shared by matches()/handle()) ───────
 

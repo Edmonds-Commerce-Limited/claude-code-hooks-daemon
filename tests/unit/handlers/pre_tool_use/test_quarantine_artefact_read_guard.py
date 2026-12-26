@@ -392,6 +392,17 @@ class TestBashDirectoryReaders:
         payload = _hook_input("Bash", {"command": command}, cwd=holding_dir)
         assert handler.matches(payload) is False
 
+    def test_a_refused_hash_of_a_folder_names_the_command_that_compares_it(
+        self, handler: QuarantineArtefactReadGuardHandler, holding_dir: Path
+    ) -> None:
+        """GitHub #1139: the other files of the folder can still be compared with git."""
+        payload = _hook_input(
+            "Bash", {"command": "find reports -exec git hash-object {} +"}, cwd=holding_dir
+        )
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert "files-in-git" in (result.reason or "")
+
 
 class TestBashRevealingVerbs:
     def test_cat_of_detail_artefact_matches(

@@ -72,8 +72,8 @@ def _reach(command: str, cwd: Path | None, root: Path | None = None) -> str | No
         "find . | xargs rg x",
         "find . -type f | xargs -n 1 grep x",
         "find sub -print0 | xargs -0 grep x",
-        "find . -name '*.txt' -exec grep x {} +",
-        "find . -name '*.txt' -exec grep x {} \\;",
+        "find . -name '*.p483vault' -exec grep x {} +",
+        "find . -name '*.p483vault' -exec grep x {} \\;",
         "find . -execdir rg x {} +",
         "bash -c 'grep -r x .'",
         'sh -c "rg x"',
@@ -183,12 +183,32 @@ def test_directory_readers_name_the_roots_they_read(
         "cp -r clean sub",
         "tar cf - clean",
         "git ls-files | xargs echo",
+        "git log --format=%H -S'x' -- a.py | xargs -r -n1 git describe --contains",
+        "git log --format=%H | xargs -n1 git name-rev",
+        "git log --format=%H | xargs git -C sub --no-pager merge-base --is-ancestor HEAD",
+        "find sub | xargs git check-ignore",
     ],
 )
 def test_content_free_or_unrelated_commands_reach_no_protected_file(
     tree: Path, command: str
 ) -> None:
     assert _reach(command, tree) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls | xargs git show",
+        "ls | xargs git diff --no-index a.py",
+        "ls | xargs git grep x",
+        "ls | xargs git commit -F",
+        "ls | xargs git -c core.pager=cat describe",
+        "ls | xargs git",
+        "ls | xargs cat",
+    ],
+)
+def test_names_handed_to_a_command_that_may_open_them_are_judged(tree: Path, command: str) -> None:
+    assert _reach(command, tree) == PROTECTED_GLOB
 
 
 def test_a_root_reached_through_a_link_and_dotdot_is_judged_physically(tree: Path) -> None:
@@ -444,6 +464,13 @@ def test_an_ignored_directory_named_outright_is_read_by_rg(ignored_repo: Path) -
         "rg --glob '!sub' x",
         "rg -g '!*.p483vault' x",
         "rg -g '!sub/**' x",
+        "grep -r --include=*.txt x .",
+        "grep -r --include=*.txt --include=*.md x .",
+        "grep -r --include '*.txt' --exclude-dir=clean x .",
+        "rg -g '*.py' x",
+        "rg -g '*.py' -g '!clean' x",
+        "rg -g '!sub' -g '*.py' x",
+        "rg --glob=*.py --hidden x",
     ],
 )
 def test_an_exclusion_that_removes_the_protected_path_allows_the_search(
@@ -458,8 +485,20 @@ def test_an_exclusion_that_removes_the_protected_path_allows_the_search(
         "grep -r --exclude-dir=clean x .",
         "grep -r --exclude=*.txt x .",
         "rg -g '!clean' x",
-        "rg -g '!sub' -g '*.py' x",
         "rg -g '*.p483vault' x",
+        "rg -g '*.py' -g '*.p483vault' x",
+        "rg -g '*.P483VAULT' x",
+        "rg -g '*' x",
+        "rg -g 'sub/**' x",
+        "grep -r --include=*.p483vault x .",
+        "grep -r --include=*.txt --include=*.p483vault x .",
+        "grep -r --include=*.P483VAULT x .",
+        "grep -r --exclude=q --include=*.txt x .",
+        "grep -r --include=[^x]* x .",
+        "grep -r --include=$KIND x .",
+        "grep -r --include=*.{txt,p483vault} x .",
+        "grep -r --include=*.txt --unknown-option x .",
+        "ack --include=*.txt x .",
     ],
 )
 def test_an_exclusion_that_misses_the_protected_path_does_not_allow_it(

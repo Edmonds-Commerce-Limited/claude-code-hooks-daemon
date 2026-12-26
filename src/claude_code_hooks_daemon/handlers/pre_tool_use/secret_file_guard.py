@@ -112,6 +112,7 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 )
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
+from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
@@ -1102,6 +1103,19 @@ def _python_call_string_literals(call: ast.Call, *, limit: int) -> list[str]:
     return literals[:limit]
 
 
+def _added_text_in_file(before: str, tool_input: dict[str, Any]) -> str:
+    """The text an Edit adds to the shell script ``before``, its comments as the file has them."""
+    old, new = str(tool_input[_FIELD_OLD_STRING]), str(tool_input[_FIELD_NEW_STRING])
+    plain = with_plain_comments(before.replace(old, new))
+    added: dict[str, None] = {}
+    at = 0
+    for kept in before.split(old)[:-1]:
+        at += len(kept)
+        added[plain[at : at + len(new)]] = None
+        at += len(new)
+    return "\n".join(added)
+
+
 def _parse_python_fragment(content: str) -> ast.Module | None:
     """Parse ``content`` as standalone Python, trying two recovery shapes
     before giving up (review 7, read-only finding): the Edit route only
@@ -1129,7 +1143,7 @@ def _parse_python_fragment(content: str) -> ast.Module | None:
     for attempt in (content, textwrap.dedent(content)):
         try:
             return ast.parse(attempt)
-        except (SyntaxError, ValueError) as exc:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             log_and_continue(
                 logger,
                 exc,
@@ -1141,7 +1155,7 @@ def _parse_python_fragment(content: str) -> ast.Module | None:
     tree: ast.Module | None = None
     try:
         tree = ast.parse(wrapped)
-    except (SyntaxError, ValueError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         log_and_continue(
             logger,
             exc,
@@ -2480,7 +2494,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # GitHub #842: what a search leaves out is no mention. The search itself is
         # judged on the command as written, where a masked value would narrow it.
         as_written = command
-        command = without_search_exclusions(command)
+        command = without_regular_expressions(without_search_exclusions(command))
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
@@ -2958,12 +2972,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if around is None:
             return found
         before, edited = around
+        shown = content
+        if found is not None and (is_shell_extension or is_shebang_shell):
+            # GitHub #1163: only the file shows whether an added line is a comment. Read there,
+            # a comment is clear whatever an older line elsewhere does.
+            shown = _added_text_in_file(before, tool_input)
+            found = judge(shown, is_whole=False, plain_comments=False) and found
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
             if not values:
                 return None
-            return judge(values + content, is_whole=False, plain_comments=False)
+            return judge(values + shown, is_whole=False, plain_comments=False)
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:

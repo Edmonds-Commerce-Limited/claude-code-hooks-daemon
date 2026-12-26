@@ -31,6 +31,9 @@ def _folders(tree: Path) -> Iterator[None]:
         "grep -rle y src | xargs cat",
         "rg -l y src | xargs cat",
         "git grep -l y -- src | xargs cat",
+        "git ls-files src | xargs cat",
+        "git ls-files -z -- src | xargs -0 cat",
+        "git ls-files -o --exclude-standard src | xargs cat",
     ],
 )
 def test_the_searched_folder_is_what_is_read(tree: Path, command: str) -> None:
@@ -59,6 +62,13 @@ def test_every_folder_searched_is_read(tree: Path) -> None:
         "echo a | xargs cat",
         "ls src | xargs cat",
         "git ls-files | xargs cat",
+        "git ls-files . | xargs cat",
+        "git ls-files -z | xargs -0 cat",
+        "git ls-files '*.py' | xargs cat",
+        "git ls-files ':/src' | xargs cat",
+        "git ls-files --unknown-option src | xargs cat",
+        "git ls-files -s src | xargs cat",
+        "git -C lib ls-files src | xargs cat",
     ],
 )
 def test_a_list_that_cannot_be_placed_is_the_whole_folder(tree: Path, command: str) -> None:

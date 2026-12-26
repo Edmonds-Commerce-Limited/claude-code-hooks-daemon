@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from tests.support.git_fixtures import git_setup_timeout
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use.staged_lint_gate import StagedLintGateHandler
 
@@ -75,7 +76,14 @@ def _commit(repo: Path) -> Any:
         "ProjectContext.project_root"
     )
     hook_input = {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "x"'}}
-    with patch(target, return_value=repo):
+    # A first `go vet` compiles, which a busy machine does not do in the gate's own limit; past
+    # it the gate lets the commit pass, and test_staged_lint_gate_time_limit.py covers that.
+    limit = git_setup_timeout()
+    with (
+        patch(target, return_value=repo),
+        patch.object(Timeout, "STAGED_LINT_GATE", limit),
+        patch.object(Timeout, "LINT_CHECK", limit),
+    ):
         return handler.handle(hook_input)
 
 
@@ -86,6 +94,7 @@ class TestNestedGoModule:
         result = _commit(repo)
 
         assert result.decision == "allow", result.reason
+        assert "not checked" not in "\n".join(result.context).lower()
 
     def test_a_real_vet_finding_is_denied_and_names_the_file(self, repo: Path) -> None:
         _stage_module(repo, _APP_BAD)

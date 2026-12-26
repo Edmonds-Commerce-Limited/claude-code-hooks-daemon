@@ -103,10 +103,12 @@ from claude_code_hooks_daemon.utils.path_containment import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     known_variables,
+    peel_command_wrappers,
     substitute_known_variables,
 )
 from claude_code_hooks_daemon.utils.simple_commands import (
     SHELL_INTERPRETERS,
+    SUBSTITUTION_WORD,
     SimpleCommand,
     git_subcommand,
     nested_command_strings,
@@ -147,8 +149,20 @@ _PLAIN_TEXT_VERBS: frozenset[str] = frozenset(
         "dirname",
         "test",
         "[",
+        "[[",
     }
 )
+#: Commands that only read the files they are handed; an option of theirs may run a program.
+_FILE_READER_VERBS: frozenset[str] = frozenset(
+    {"cmp", "diff", "file", "md5sum", "sha1sum", "sha256sum", "shellcheck"}
+)
+#: git subcommands whose operands are commits, files and patterns, so none is run.
+_GIT_FILE_SUBCOMMANDS: frozenset[str] = frozenset(
+    {"add", "blame", "commit", "diff", "grep", "log", "ls-files", "ls-tree", "show", "status"}
+)
+_AWK_VERBS: frozenset[str] = frozenset({"awk", "gawk", "mawk"})
+#: What an awk program needs to run a command or to take code from elsewhere.
+_AWK_RUNS_CODE = re.compile(r"system|getline|[|@]")
 #: git subcommands whose message options take text, and those options.
 _GIT_MESSAGE_SUBCOMMANDS: frozenset[str] = frozenset({"commit", "tag", "merge"})
 _GIT_MESSAGE_OPTIONS: frozenset[str] = frozenset({"-m", "--message", "-F", "--file"})
@@ -156,6 +170,8 @@ _GIT_MESSAGE_OPTIONS: frozenset[str] = frozenset({"-m", "--message", "-F", "--fi
 _GH_TEXT_OPTIONS: frozenset[str] = frozenset({"--body", "--title", "-b", "-t"})
 #: Commands that run what they read on standard input or are handed as operands.
 _INPUT_RUNNERS: frozenset[str] = frozenset({"xargs", "parallel"})
+#: A command named by a variable or a substitution (``$f p``): it may be the helper.
+_COMPUTED_VERB = re.compile(r"\$[\w{]|" + re.escape(SUBSTITUTION_WORD) + "$")
 #: Shell options whose value is the next word, so that word is not the script.
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
@@ -173,8 +189,9 @@ def runs_new_plan(command: str, depth: int = 0) -> bool:
 
     The reading fails CLOSED. A command that names the helper counts as a run unless
     every mention sits in a known TEXT position: a ``git commit``/``tag``/``merge``
-    message value, a ``gh`` body or title, or an operand of a command whose operands
-    are all text (``echo``, ``printf``, ``cat``, ``grep``, a ``teamchat`` body). A
+    message value, a file or pattern of a git command that reads or stages, a ``gh``
+    body or title, an awk program that runs nothing, or an operand of a command whose
+    operands are all text (``echo``, ``cat``, ``grep``, a ``teamchat`` body). A
     mention anywhere else, in an assignment's value, or in a command that also runs a
     shell script, a stdin shell, ``xargs`` or ``parallel`` is a run. The code a shell
     is handed (``bash -c '...'``) is read the same way. A run of the helper itself
@@ -226,12 +243,14 @@ def _is_the_helper(word: str) -> bool:
 
 
 def _runs_other_code(simple: SimpleCommand) -> bool:
-    """A command whose code cannot be read here: a script or stdin shell, xargs, parallel.
+    """A command not known here: a script or stdin shell, xargs, parallel, a computed name.
 
     In a command that names the helper anywhere, its name may reach such a command by
     a file or a pipe (``echo ... | tee f && bash f``), so that counts as a run.
     """
-    if simple.verb in _INPUT_RUNNERS:
+    wrapped = simple.words[peel_command_wrappers(simple.words)[1] :][:1]
+    named = (simple.verb, *(word.strip("\"'").rsplit("/", 1)[-1] for word in wrapped))
+    if simple.verb in _INPUT_RUNNERS or any(_COMPUTED_VERB.match(name) for name in named):
         return True
     if simple.verb not in SHELL_INTERPRETERS or nested_command_strings(simple):
         return False
@@ -250,6 +269,8 @@ def _runs_the_helper(simple: SimpleCommand, code: list[str]) -> bool:
         if code:
             # The code is read by the caller; the name anywhere else (``$0``) is a run.
             return any(simple.operands[index] not in code for index in mentions)
+        if simple.file_operands[:1] == ("-n",) and _is_the_helper(simple.file_operands[-1]):
+            return len(simple.file_operands) != 2
         script = _shell_script(simple)
         if script is None:
             return True
@@ -263,9 +284,25 @@ def _in_text_position(simple: SimpleCommand, index: int) -> bool:
     if simple.verb in _PLAIN_TEXT_VERBS:
         return True
     operand = simple.operands[index]
+    if simple.verb in _FILE_READER_VERBS:
+        return not operand.startswith("-")
+    if simple.verb in _AWK_VERBS:
+        # An option other than the field separator hands awk a value or a program.
+        return not operand.startswith("-") and not any(
+            (word.startswith("-") and not word.startswith("-F"))
+            or _AWK_RUNS_CODE.search(word.replace("||", ""))
+            for word in simple.file_operands
+        )
     previous = simple.operands[index - 1] if index else ""
     if simple.verb == "git":
-        return git_subcommand(simple) in _GIT_MESSAGE_SUBCOMMANDS and _is_value_of(
+        subcommand = git_subcommand(simple)
+        if (
+            subcommand in _GIT_FILE_SUBCOMMANDS
+            and not operand.startswith("-")
+            and subcommand in simple.operands[:index]
+        ):
+            return True
+        return subcommand in _GIT_MESSAGE_SUBCOMMANDS and _is_value_of(
             operand, previous, _GIT_MESSAGE_OPTIONS
         )
     if simple.verb == "gh":

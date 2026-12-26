@@ -42,7 +42,7 @@ import re
 import shlex
 import stat
 import time
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
@@ -53,7 +53,11 @@ from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TA
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
-from claude_code_hooks_daemon.utils.find_expression import FIND_EXEC_ACTIONS, find_exec_end
+from claude_code_hooks_daemon.utils.find_expression import (
+    FIND_EXEC_ACTIONS,
+    find_exec_end,
+    find_listed_names,
+)
 from claude_code_hooks_daemon.utils.git_repo import RELOCATING_VARIABLES
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
@@ -63,7 +67,10 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.moved_tree import (
+    changes_ignore_rules,
     climbs_after_a_name,
+    git_adds_files,
+    keeps_tracked_files,
     links_unmoved,
     operands_written,
 )
@@ -188,6 +195,11 @@ _GLOB_OPTIONS: Final[frozenset[str]] = frozenset({"-g", "--glob", "--iglob"})
 _DIRECTORIES_OPTIONS: Final[frozenset[str]] = frozenset({"-d", "--directories"})
 _EXCLUDE_DIR_OPTION: Final[str] = "--exclude-dir"
 _EXCLUDE_OPTION: Final[str] = "--exclude"
+_INCLUDE_OPTION: Final[str] = "--include"
+#: A file-name glob every tool and this module read alike: no bracket, brace, escape or ``/``.
+_PLAIN_NAME_GLOB: Final[re.Pattern[str]] = re.compile(r"[\w.*?+@%,~-]+")
+#: The ``grep`` spellings whose ``--include`` leaves every other file unread.
+_INCLUDING_GREPS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep"})
 _NEGATION: Final[str] = "!"
 _END_OF_OPTIONS: Final[str] = "--"
 
@@ -202,6 +214,23 @@ _NAMES_ONLY_FLAGS: Final[frozenset[str]] = frozenset(
 _NAMES_ONLY_FLAGS_NOT_RG: Final[frozenset[str]] = _NAMES_ONLY_FLAGS | {"-L"}
 #: A pathspec that is more than a plain path: magic, or a wildcard that crosses directories.
 _GIT_MATCHED_PATHSPEC: Final[re.Pattern[str]] = re.compile(r"\A:|[*?\[]")
+_GIT_LS_FILES: Final[str] = "ls-files"
+#: ``git ls-files`` options that choose which files below the folders are listed.
+_GIT_LS_FILES_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-z", "-c", "-d", "-m", "-o", "--cached", "--deleted", "--modified", "--others"}
+    | {"--exclude-standard", "--deduplicate"}
+)
+#: Those that list files git does not track.
+_GIT_LS_FILES_UNTRACKED: Final[frozenset[str]] = frozenset({"-o", "--others"})
+#: ``git ls-files '*.py'``: a pattern every listed path ends with.
+_GIT_NAME_ENDING: Final[re.Pattern[str]] = re.compile(r"\*[\w.+@%,~-]+")
+_GIT_DIFF: Final[str] = "diff"
+_GIT_NAME_ONLY: Final[str] = "--name-only"
+#: ``git diff`` options that leave ``--name-only`` a list of the files that differ.
+_GIT_DIFF_LIST_OPTIONS: Final[frozenset[str]] = frozenset({_GIT_NAME_ONLY, "-z"})
+#: Comparisons that also name a file git no longer tracks, unless deletions are filtered out.
+_GIT_DIFF_WITH_DELETED: Final[frozenset[str]] = frozenset({"--cached", "--staged", "HEAD"})
+_GIT_DIFF_NO_DELETED: Final[re.Pattern[str]] = re.compile(r"--diff-filter=(?:[ACMRT]+|d)")
 _XARGS_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
     {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J"}
 )
@@ -275,6 +304,7 @@ class SearchArguments:
     operands: list[str] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
     excludes: list[str] = field(default_factory=list)
+    includes: list[str] = field(default_factory=list)
     globs: list[str] = field(default_factory=list)
     pattern_given: bool = False
     uncertain: bool = False
@@ -287,6 +317,8 @@ class SearchArguments:
             self.exclude_dirs.append(value)
         elif option == _EXCLUDE_OPTION:
             self.excludes.append(value)
+        elif option == _INCLUDE_OPTION:
+            self.includes.append(value)
         elif option in _GLOB_OPTIONS:
             self.globs.append(value)
         elif option in _DIRECTORIES_OPTIONS and value == "recurse":
@@ -535,7 +567,7 @@ def scan_options(
     operands = [arguments[position] for position in parsed.operands]
     if parsed.uncertain:
         scan.operands = operands
-        scan.exclude_dirs, scan.excludes, scan.globs = [], [], []
+        scan.exclude_dirs, scan.excludes, scan.includes, scan.globs = [], [], [], []
         scan.default_root_possible = len(operands) <= 1 + parsed.maybe_consumed
         return scan
     scan.operands = operands if parsed.pattern_supplied else operands[1:]
@@ -550,6 +582,15 @@ class _Rules:
     ``negated_globs`` are ``rg -g '!glob'`` exclusions, kept only while EVERY
     glob given is negated: one positive glob could re-include what a negation
     removed, so none is tolerated.
+
+    ``only_files`` are the name globs a file must match one of to be read at all
+    (``grep --include=*.py``, ``rg -g '*.py'``); ``rg`` then reads a matching file even
+    when it is hidden or ignored. Case is ignored, which only keeps more files read.
+
+    ``listed_names`` are the name globs a listed path must match one of (``find -name``):
+    a file is left out when neither it nor a folder above it matches, since a reader that
+    is handed a matching folder may open all of it. ``tracked_only`` is a list git made of
+    the files it tracks (``git ls-files``).
     """
 
     skip_hidden: bool = False
@@ -557,14 +598,26 @@ class _Rules:
     exclude_dirs: tuple[str, ...] = ()
     exclude_files: tuple[str, ...] = ()
     negated_globs: tuple[str, ...] = ()
+    only_files: tuple[str, ...] = ()
+    listed_names: tuple[str, ...] = ()
+    tracked_only: bool = False
 
     def predicate(self, root: str) -> Callable[[str, bool], bool] | None:
         """The ``skip(path, is_dir)`` hook for a walk of ``root``, or None to read it all."""
-        if not (self.skip_hidden or self.exclude_dirs or self.exclude_files or self.negated_globs):
+        named = self.exclude_dirs or self.exclude_files or self.negated_globs or self.only_files
+        if not (self.skip_hidden or named or self.listed_names):
             return None
 
         def skip(path: str, is_dir: bool) -> bool:
             name = posixpath.basename(path)
+            if self.listed_names and not is_dir:
+                parts = posixpath.relpath(path, root).lower().split("/")
+                return not any(
+                    fnmatch.fnmatchcase(part, glob) for part in parts for glob in self.listed_names
+                )
+            if self.only_files and not is_dir:
+                lowered = name.lower()
+                return not any(fnmatch.fnmatchcase(lowered, glob) for glob in self.only_files)
             if self.skip_hidden and name.startswith("."):
                 return True
             names = self.exclude_dirs if is_dir else self.exclude_files
@@ -599,6 +652,13 @@ def _glob_excludes(glob: str, relative: str, is_dir: bool) -> bool:
     )
 
 
+def _only_files(globs: Sequence[str]) -> tuple[str, ...]:
+    """``globs`` as the only file names read, or none when one of them is read some other way."""
+    if not all(_PLAIN_NAME_GLOB.fullmatch(glob) for glob in globs):
+        return ()
+    return tuple(glob.lower() for glob in globs)
+
+
 def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rules:
     """The rules of the grep-family tool ``name`` for these ``arguments``.
 
@@ -616,7 +676,13 @@ def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rule
             if globs and all(glob.startswith(_NEGATION) for glob in globs)
             else ()
         )
-        return _Rules(skip_hidden=hidden, honour_ignore=ignore, negated_globs=negated)
+        only = _only_files([glob for glob in globs if not glob.startswith(_NEGATION)])
+        return _Rules(
+            skip_hidden=hidden,
+            honour_ignore=ignore and not only,
+            negated_globs=negated,
+            only_files=only,
+        )
     if name == "ag":
         unrestricted = any(word in ("-u", "--unrestricted") for word in arguments)
         return _Rules(
@@ -628,6 +694,10 @@ def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rule
         return _Rules(
             exclude_dirs=tuple(glob.rstrip("/") for glob in scan.exclude_dirs),
             exclude_files=tuple(scan.excludes),
+            # Beside an --exclude, the order decides whether an unnamed file is read.
+            only_files=(
+                _only_files(scan.includes) if name in _INCLUDING_GREPS and not scan.excludes else ()
+            ),
         )
     return _NO_RULES
 
@@ -989,10 +1059,17 @@ def _trailing_closers_start(segment: str) -> int:
     """Where the run of whitespace, ``)``, ``}`` and backticks ending ``segment`` starts.
 
     A backward scan, linear in the run: a regex anchored at the end would retry
-    from every position of every whitespace run in the text.
+    from every position of every whitespace run in the text. An escaped ``\\)`` ends the
+    run: it is a word of the command (``find . \\( -name x \\)``) and closes nothing.
     """
     start = len(segment)
     while start and (segment[start - 1].isspace() or segment[start - 1] in _CLOSER_CHARACTERS):
+        if segment[start - 1] == ")":
+            slash = start - 2
+            while slash >= 0 and segment[slash] == "\\":
+                slash -= 1
+            if (start - slash) % 2:
+                break
         start -= 1
     return start
 
@@ -1789,6 +1866,13 @@ class _SearchCwds:
     startup_environment: bool = False
     # Aliases an earlier statement defined: a later command word may run one.
     aliases: dict[str, str] = field(default_factory=dict)
+    # An earlier statement may have made git track any file (a script, a commit's hook).
+    may_track_any: bool = False
+    # What git tracks after the `git add` of the statements before: a plain one leaves out
+    # the files git ignores.
+    tracked: TreeView = TreeView.TRACKED
+    # A statement before may have changed what git ignores (`rm .gitignore`).
+    ignore_rules_changed: bool = False
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
     # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH or to
@@ -1924,6 +2008,8 @@ class _SearchCwds:
         return tuple(dict.fromkeys((*matched, *stayed)))
 
 
+#: A loop whose own condition is the statement: what stands in its body runs before it again.
+_LOOP_HEAD: Final[re.Pattern[str]] = re.compile(r"\s*(?:while|until)\s")
 #: A statement that is one comment and nothing else: no newline, so no code after it.
 _COMMENT_LINE: Final[re.Pattern[str]] = re.compile(r"[ \t]*(?:#[^\n]*)?")
 
@@ -1944,6 +2030,7 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             raise IncompleteScanError("a search is nested deeper than the walk follows")
         return
     feeder: tuple[str, ...] | None = None
+    listed_so_far: dict[str, None] = {}
     current = cwds
     saved: list[tuple[str, ...]] = []
     # The resolution mode each open subshell started with: a `set +P` inside one ends there.
@@ -1978,8 +2065,14 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             tracker.producer = source
             yield from _segment_reads(judged, piped_in, fed_by, current, depth, tracker)
         previous_source = source
-        previous = _GROUPED_OUTPUT if _ends_a_group(segment, opens, closes) else segment
+        ends_group = _ends_a_group(segment, opens, closes)
+        previous = _GROUPED_OUTPUT if ends_group else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
+        _note_added_files(_command_words(segment), raw, tracker)
+        listed_so_far.update(dict.fromkeys(feeder or ()))
+        if ends_group and feeder is not None:
+            # `(find a; find b) | xargs cat`: a group hands on what each of its statements lists.
+            feeder = tuple(listed_so_far)
         if len(current) > SEARCH_DIRECTORY_CAP:
             # Each failed `cd` keeps its base beside its target, so the set can double
             # per `cd`. Past the cap no later move is followed, and a later reader of a
@@ -1991,6 +2084,26 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+def _note_added_files(words: list[str], raw: str, tracker: _SearchCwds) -> None:
+    """Note in ``tracker`` which files git may track once the statement ``words`` has run."""
+    if words and posixpath.basename(words[0]) == _XARGS:
+        # Bare, it echoes what it is handed.
+        words = _xargs_command(words) or [_ECHO]
+    tracker.ignore_rules_changed |= changes_ignore_rules(words, raw)
+    if keeps_tracked_files(words, raw):
+        return
+    forced = git_adds_files(words)
+    if forced is None:
+        tracker.may_track_any = True
+        return
+    if forced or tracker.ignore_rules_changed:
+        tracker.tracked = TreeView.ALL
+    elif tracker.tracked is TreeView.TRACKED:
+        tracker.tracked = TreeView.UNIGNORED
+    if _LOOP_HEAD.match(raw):
+        tracker.may_track_any = True
 
 
 def _ends_a_group(segment: str, opens: int, closes: int) -> bool:
@@ -2084,8 +2197,29 @@ def _segment_state(
     elif head == _SHOPT:
         tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
-        return _find_roots(words), current
-    return _listed_roots(words) or fed_by, current
+        return _find_lists(words), current
+    listed = _listed_roots(words)
+    if isinstance(listed, _Listed) and any(
+        word.partition("=")[0] in RELOCATING_VARIABLES
+        for word in _leading_assignments(segment, words)
+    ):
+        # Another repository's list: what this one tracks does not say what is in it.
+        listed = tuple(listed)
+    if isinstance(listed, _Listed) and listed.rules.tracked_only:
+        # The index as it is now does not say what it will list when the command gets there.
+        listed = _Listed(listed, _rules_of_tracked(listed.rules, tracker))
+    if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
+        # The stage may change what it hands on: the roots stand, the names do not.
+        listed = tuple(fed_by)
+    return listed or fed_by, current
+
+
+def _rules_of_tracked(rules: _Rules, tracker: _SearchCwds) -> _Rules:
+    """``rules`` of a list of tracked files, made after the statements ``tracker`` has seen."""
+    if not tracker.may_track_any and tracker.tracked is TreeView.TRACKED:
+        return rules
+    unignored = not tracker.may_track_any and tracker.tracked is TreeView.UNIGNORED
+    return replace(rules, tracked_only=False, honour_ignore=unignored)
 
 
 def runs_a_program(words: list[str]) -> bool:
@@ -2408,7 +2542,9 @@ def _command_reads(
         if _find_execs_a_reader(words):
             # find hands each link it lists to its command, which may follow it
             # (`-exec grep -r {}`, `-exec cat {}/x`): no find proves it follows none.
-            yield from _reads_from_each(_find_roots(words), here)
+            listed = _find_lists(words)
+            rules = listed.rules if _execs_open_as_listed(words) else _NO_RULES
+            yield from _reads_from_each(listed, here, rules=rules)
             yield from _find_exec_reads(words, here, depth, tracker)
     elif (fd_roots := _fd_exec_roots(words)) is not None:
         # fd hands each file it lists to its `-x`/`-X` command, as find does.
@@ -2420,11 +2556,13 @@ def _command_reads(
         inner_words = _xargs_command(words)
         if inner_words and _is_search(inner_words):
             for base in here or (None,):
-                yield from _search_reads(inner_words, base, piped_in=True)
+                yield from _search_reads(inner_words, base, piped_in=True, tracked=tracker.tracked)
         if _runs_a_reader(inner_words):
             # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
             # paths are unknown, so the tree it runs in is judged.
-            yield from _reads_from_each(fed_by or (".",), here)
+            known = isinstance(fed_by, _Listed) and _is_opened_as_listed(words)
+            rules = fed_by.rules if isinstance(fed_by, _Listed) and known else _NO_RULES
+            yield from _reads_from_each(fed_by or (".",), here, rules=rules)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
@@ -2433,6 +2571,7 @@ def _command_reads(
                 words,
                 base,
                 piped_in=piped_in,
+                tracked=tracker.tracked,
                 relocating_env=relocating_env,
                 # An `export` earlier in the command counts, wherever it stands.
                 redefined=git_pathspec.pathspecs_are_redefined(
@@ -3115,11 +3254,12 @@ def _reads_from_each(
     roots: tuple[str, ...],
     bases: tuple[str, ...],
     *,
+    rules: _Rules = _NO_RULES,
     follows: LinkFollow = LinkFollow.ALL,
     single_files: frozenset[str] = frozenset(),
 ) -> Iterator[Read]:
     for base in bases or (None,):
-        yield from _reads_of_roots(roots, base, follows=follows, single_files=single_files)
+        yield from _reads_of_roots(roots, base, rules, follows=follows, single_files=single_files)
 
 
 #: Text the shell reads to the same words however often it reads it.
@@ -3606,11 +3746,13 @@ def _search_reads(
     cwd: str | None,
     *,
     piped_in: bool,
+    tracked: TreeView = TreeView.TRACKED,
     relocating_env: tuple[str, ...] = (),
     redefined: bool = False,
 ) -> Iterator[Read]:
     """The trees one grep-family command reads, if it recurses.
 
+    ``tracked`` are the files git tracks by then (``git add -A && git grep x``).
     ``redefined`` says an option or a variable gives git's pathspecs another meaning.
     """
     # An earlier `-C` does not move what `~+` names, so it is the shell's directory itself.
@@ -3625,9 +3767,10 @@ def _search_reads(
     if not scan.recursive:
         return
     if tool == TOOL_GIT:
-        yield from _relocated_git_grep_reads(
+        for read in _relocated_git_grep_reads(
             words, start, scan, cwd, relocating_env, redefined=redefined
-        )
+        ):
+            yield replace(read, view=tracked) if read.view is TreeView.TRACKED else read
         return
     roots = tuple(scan.operands)
     if scan.default_root_possible and not (tool == TOOL_RG and piped_in):
@@ -3864,6 +4007,89 @@ def _exists(operand: str, cwd: str | None) -> bool:
     return placed is not None and os.path.lexists(placed)
 
 
+class _Listed(tuple[str, ...]):
+    """The roots a producer lists files below, and which of those files it can list."""
+
+    rules: _Rules
+
+    def __new__(cls, roots: Iterable[str], rules: _Rules = _NO_RULES) -> "_Listed":
+        listed = super().__new__(cls, roots)
+        listed.rules = rules
+        return listed
+
+
+#: Commands that open what they are handed and nothing beside it.
+_PLAIN_READERS: Final[frozenset[str]] = _GREP_COMMANDS | frozenset(
+    {"cat", "head", "tail", "wc", "nl", "tac", "sort", "cksum", "file", "awk", "less", "jq"}
+    | {"md5sum", "sha1sum", "sha256sum", "sha512sum", "ls", "stat", "du", "strings", "xxd"}
+)
+#: ``xargs`` options that leave each listed line one whole operand of its own.
+_XARGS_PLAIN_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"-[0rt]+|-[nLP]\d+|--null|--no-run-if-empty|--verbose|--max-(?:args|procs|lines)=\d+"
+)
+_XARGS_PLAIN_COUNT: Final[frozenset[str]] = frozenset({"-n", "-L", "-P"})
+#: Stages that hand on lines they were given and add none, when given no operand.
+_LINE_KEEPERS: Final[frozenset[str]] = frozenset({"sort", "uniq", "head", "tail", "tac", "shuf"})
+_LINE_KEEPING_WORD: Final[re.Pattern[str]] = re.compile(r"-(?:[A-Zabd-z0-9]+|n\+?\d+)|\+?\d+")
+
+
+def _is_opened_as_listed(xargs: list[str]) -> bool:
+    """Does ``xargs`` hand the listed paths, unchanged, to a command that opens only those?"""
+    if any(word.startswith("<") for word in xargs):
+        return False
+    index = 1
+    while index < len(xargs) and xargs[index].startswith("-"):
+        if xargs[index] in _XARGS_PLAIN_COUNT:
+            index += 1
+        elif not _XARGS_PLAIN_OPTION.fullmatch(xargs[index]):
+            return False
+        index += 1
+    # `(find . | xargs cat)`: the segment as written still holds the group's closer.
+    return index < len(xargs) and xargs[index].rstrip(")}`") in _PLAIN_READERS
+
+
+def _keeps_lines(words: list[str]) -> bool:
+    """Is this stage of a pipe one that hands on lines it was given, and no other?"""
+    return words[0] in _LINE_KEEPERS and all(map(_LINE_KEEPING_WORD.fullmatch, words[1:]))
+
+
+def _find_lists(words: list[str]) -> _Listed:
+    """The starting points of a ``find``, with the names every file it lists has."""
+    listed = _Listed(_find_roots(words))
+    first = next(
+        (
+            i
+            for i, w in enumerate(words)
+            if i
+            and (w.startswith("-") or w in _FIND_EXPRESSION_STARTS)
+            and w not in _FIND_LEADING_OPTIONS
+        ),
+        len(words),
+    )
+    names = find_listed_names(words[first:])
+    # `find deep -name 'd*'` lists `deep` itself, and so all of it.
+    starts = {posixpath.basename(root.rstrip("/")).lower() for root in listed}
+    if (
+        names is not None
+        and not any(_UNPLACEABLE_ROOT.search(root) for root in listed)
+        and not any(fnmatch.fnmatchcase(start, glob) for start in starts for glob in names)
+    ):
+        return _Listed(listed, _Rules(listed_names=names))
+    return listed
+
+
+def _execs_open_as_listed(words: list[str]) -> bool:
+    """Is every command a ``find`` runs a plain reader of the one file it is handed?"""
+    for index, word in enumerate(words):
+        if word in FIND_EXEC_ACTIONS:
+            inner = words[index + 1 : find_exec_end(words, index + 1)]
+            if not inner or inner[0] not in _PLAIN_READERS:
+                return False
+            if any(_FIND_MATCH in each and each != _FIND_MATCH for each in inner):
+                return False
+    return True
+
+
 def _find_roots(words: list[str]) -> tuple[str, ...]:
     """The starting points of a ``find`` command (``.`` when it names none)."""
     roots: list[str] = []
@@ -3885,7 +4111,7 @@ def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
     """
     found = search_command(words) if _is_search(words) else None
     if found is None:
-        return None
+        return _git_listed_roots(words)
     tool, start, relocated = found
     arguments, command = words[start:], words[start - 1]
     config = _rg_config_named.get()
@@ -3899,6 +4125,48 @@ def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
     if tool == TOOL_GIT and any(_GIT_MATCHED_PATHSPEC.search(root) for root in roots):
         return None
     return tuple(roots) or None
+
+
+def _git_diff_lists(words: list[str]) -> _Listed | None:
+    """The tracked files ``git diff --name-only`` lists, else None when it may name others."""
+    deletions_out = any(_GIT_DIFF_NO_DELETED.fullmatch(word) for word in words)
+    known = _GIT_DIFF_LIST_OPTIONS | (_GIT_DIFF_WITH_DELETED if deletions_out else frozenset())
+    if _GIT_NAME_ONLY not in words or not all(
+        word in known or _GIT_DIFF_NO_DELETED.fullmatch(word) for word in words
+    ):
+        return None
+    return _Listed((".",), _Rules(tracked_only=True))
+
+
+def _git_listed_roots(words: list[str]) -> tuple[str, ...] | None:
+    """The folders git lists the files of (``git ls-files src``), else None.
+
+    None for a moved ``git``, an option not known to keep the list below its folders, or a
+    pathspec matched by git's own rules, but for ``*.py``: every path it lists ends so.
+    """
+    if words[:2] == [TOOL_GIT, _GIT_DIFF]:
+        return _git_diff_lists(words[2:])
+    if words[:2] != [TOOL_GIT, _GIT_LS_FILES]:
+        return None
+    roots: list[str] = []
+    names: list[str] = []
+    tracked = _GIT_LS_FILES_UNTRACKED.isdisjoint(words)
+    options_over = False
+    for word in words[2:]:
+        if not options_over and word == _END_OF_OPTIONS:
+            options_over = True
+        elif not options_over and word.startswith("-"):
+            if word not in _GIT_LS_FILES_OPTIONS:
+                return None
+        elif _GIT_NAME_ENDING.fullmatch(word):
+            names.append(word.lower())
+        elif _GIT_MATCHED_PATHSPEC.search(word):
+            return None
+        else:
+            roots.append(word)
+    if roots and names:
+        return None
+    return _Listed(roots or (".",), _Rules(listed_names=tuple(names), tracked_only=tracked))
 
 
 def _find_execs_a_reader(words: list[str]) -> bool:
@@ -4080,6 +4348,22 @@ _CONTENT_FREE_COMMANDS: Final[frozenset[str]] = frozenset(
         "mkdir",
     }
 )
+# The git commands that work on revisions and paths by name and open no file they are handed.
+_GIT_NAME_COMMANDS: Final[frozenset[str]] = frozenset(
+    {
+        "branch",
+        "check-ignore",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "merge-base",
+        "name-rev",
+        "rev-list",
+        "rev-parse",
+    }
+)
+# The global git options that may stand before one, with the words each takes up.
+_GIT_PLAIN_OPTIONS: Final[dict[str, int]] = {"-C": 2, "--no-pager": 1}
 _DIFF_COMMANDS: Final[frozenset[str]] = frozenset({"diff", "sdiff", "diff3", "colordiff"})
 _ARCHIVE_COMMANDS: Final[frozenset[str]] = frozenset({"zip", "7z", "7za", "7zr"})
 _TAR_COMMANDS: Final[frozenset[str]] = frozenset({"tar", "gtar", "bsdtar"})
@@ -4208,7 +4492,20 @@ def _runs_a_reader(command: list[str]) -> bool:
     _wrappers, start = peel_command_wrappers(command)
     if start >= len(command):
         return True
+    if command[start] == TOOL_GIT:
+        return not _git_opens_no_file(command[start + 1 :])
     return command[start] not in _CONTENT_FREE_COMMANDS
+
+
+def _git_opens_no_file(arguments: list[str]) -> bool:
+    """Does ``git`` with ``arguments`` take what it is handed as a name, never opening it?
+
+    Any global option but ``-C`` and ``--no-pager`` counts as unknown: it may name a program.
+    """
+    position = 0
+    while position < len(arguments) and arguments[position] in _GIT_PLAIN_OPTIONS:
+        position += _GIT_PLAIN_OPTIONS[arguments[position]]
+    return position < len(arguments) and arguments[position] in _GIT_NAME_COMMANDS
 
 
 def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
@@ -4824,6 +5121,8 @@ def _place_directory_glob(root: str, cwd: str | None) -> str | None:
 
 
 def _view_for(rules: _Rules) -> TreeView:
+    if rules.tracked_only:
+        return TreeView.TRACKED
     return TreeView.UNIGNORED if rules.honour_ignore else TreeView.ALL
 
 

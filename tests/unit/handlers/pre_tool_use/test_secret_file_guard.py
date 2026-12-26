@@ -2785,7 +2785,7 @@ class TestRecursiveSearchReachesProtectedFile:
             "rg --hidden x",
             "rg -uu x",
             "find . | xargs rg x",
-            "find . -name '*.txt' -exec grep x {} +",
+            "find . -type f -exec grep x {} +",
             "bash -c 'grep -r x .'",
             'sh -c "rg --hidden x"',
             'eval "grep -r x ."',

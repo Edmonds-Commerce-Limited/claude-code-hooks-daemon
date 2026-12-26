@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core import Decision
 NOTE = [
     'open("n.md", "w").write("its ** bold")',
     'open("docs/n.md", "a").write("a * b")',
+    'open("docs/c++/n+1.md", "a").write("a * b")',
     'open("/srv/docs/n.md", "w").write("a * b")',
     'p = "/srv/n.md"\nopen(p, "w").write("a ** b")',
     'with open("n.txt", "w") as f:\n    f.write("** a")\n    f.writelines(["a **"])',
@@ -31,7 +32,14 @@ NOTE = [
     'from pathlib import Path\nname = "docs/n.md"\nPath(name).write_text("a * b")',
 ]
 
+_SAID = 'import sys\nopen("n.md", "w").write("a * b")\nprint("a * b", file={})'
+NOTE += [_SAID.format("sys.stderr"), _SAID.format("sys.stdout")]
+
 OTHER = [
+    _SAID.format('open("n.sh", "w")'),
+    _SAID.format("sys.stderr.buffer"),
+    _SAID.format("sys.modules"),
+    'import sys\nopen("n.md", "w").write("a * b")\nf = sys.stderr\nprint("a * b", file=f)',
     'open("n.sh", "w").write("cat *")',
     'open("n", "w").write("cat *")',
     'open("CMakeLists.txt", "w").write("cat *")',
@@ -84,8 +92,17 @@ OTHER = [
         "python3 -I - <<'E'\n{}\nE\n",
         "python3 -I -B -u - <<'E'\n{}\nE\n",
         "python3 -IBq -c '{}'",
+        "python3 -I -O -P -b -c '{}'",
         "python3 - <<'E' && grep -n 'a\\|b' n.md | cut -c1-90\n{}\nE\n",
         "cd docs && python3 -E - <<'E'; wc -l n.md\n{}\nE\ntail -2 n.md\n",
+        "# change the note; it's done\npython3 -c '{}'  # by hand\n",
+        "/usr/bin/python3 - <<'E'\n{}\nE\n",
+        "F=n.md\npython3 - <<'E' && grep -n x \"$F\"\n{}\nE\nwc -l ${{F}}\n",
+        "d='docs'; python3 -c '{}' && tail -2 $d/n.md",
+        "python3 - <<'E'\n{}\nE\ngrep -n 'a\\|-> b' n.md\n",
+        "python3 -c '{}'; grep -n \"a > b\" n.md 2>/dev/null | head -3",
+        "python3 - <<'E' && grep x n.md 2> /dev/null\n{}\nE\n",
+        "python3 -c '{}' && cat n.md >/dev/null 2>&1",
     ],
 )
 def test_a_star_written_into_a_note_is_text(project: Path, program: str, shape: str) -> None:
@@ -137,12 +154,64 @@ def test_a_star_that_may_be_run_later_stays_refused(project: Path, program: str)
         "python3 - <<'E' && \\\nbash n.md\n{}\nE\n",
         "python3 - <<'E' && wc -l n.md\n{}\nE\nbash n.md\n",
         "python3 -i - <<'E'\n{}\nE\n",
+        "python3 -IO -m n -c '{}'",
         "python3 -X importtime - <<'E'\n{}\nE\n",
+        "/usr/bin/python3 -c '{}' && bash n.md",
+        "./python3 - <<'E'\n{}\nE\n",
+        "echo '\n#' ; bash n.md ; echo '\n'\npython3 -c '{}'",
+        "python3 -c '{}' # done\nbash n.md",
+        "F=n.md\npython3 -c '{}'\nbash $F",
+        "s=bash\npython3 -c '{}'\n$s n.md",
+        "s=ls\ns=bash\npython3 -c '{}'\n$s n.md",
+        "s=ls bash n.md; python3 -c '{}'",
+        "echo 's=ls\n'\npython3 -c '{}'\n$s n.md",
+        "GIT_PAGER=./n.md; python3 -c '{}'; git log",
+        "PATH=.; python3 -c '{}'; ls",
+        "python3 -c '{}'; ${{s:-bash}} n.md",
+        "python3 -c '{}' && cat n.md > /dev/null.sh",
+        "python3 -c '{}' && cat n.md 2>/dev/null > run.sh",
+        "python3 -c '{}' && cat n.md 2>/dev/null | sh",
+        "python3 -c '{}' && grep '>' n.md > run.sh",
     ],
 )
 def test_beside_a_command_that_may_run_the_note_it_stays_refused(project: Path, shape: str) -> None:
     program = 'open("n.md", "w").write("cat *")'
     assert _bash(project, shape.format(program)) is Decision.DENY
+
+
+_WORDS = ["at", "script", "watch", "bash", "eval", "xargs", "su", "flock"]
+
+
+@pytest.mark.parametrize("word", _WORDS)
+@pytest.mark.parametrize("shape", ["python3 -c '{}'", "python3 - <<'E' && wc -l n.md\n{}\nE\n"])
+def test_a_command_named_in_the_text_runs_nothing(project: Path, shape: str, word: str) -> None:
+    text = f"**`b`** the {word} text, **(b)**"
+    note = f'open("n.md", "w").write("{text}")'
+    assert _bash(project, shape.format(note)) is Decision.ALLOW
+    assert _bash(project, shape.format(f'print("{text}")')) is Decision.ALLOW
+    script = f'open("n.sh", "w").write("{text}")'
+    assert _bash(project, shape.format(script)) is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "python3 -c '{}' | sh",
+        "python3 -c '{}' | xargs -0 bash -c",
+        "eval \"$(python3 -c '{}')\"",
+        "x=$(python3 -c '{}'); bash -c \"$x\"",
+        "python3 -c '{}' > n.sh; at -f n.sh now",
+        "bash -c 'cat *'; python3 -c '{}'",
+        "python3 - <<'E' | sh\n{}\nE\n",
+        "x=$(python3 - <<'E'\n{}\nE\n); eval \"$x\"",
+        'x=$(python3 - <<"E"\n{}\nE\n)\nbash -c "$x"',
+        "eval \"$(python3 - <<'E'\n{}\nE\n)\"",
+        "bash -c \"$(python3 - <<'E'\nprint('cat *')\nE\n)\" # {}",
+        "x=$(python3 - <<'E'\nprint('cat *') # it's\nE\n); eval \"$x\" # {}",
+    ],
+)
+def test_a_command_beside_the_text_may_run_it(project: Path, shape: str) -> None:
+    assert _bash(project, shape.format('print("cat * # at bash")')) is Decision.DENY
 
 
 def test_an_edit_of_a_note_by_helpers_is_text(project: Path) -> None:

@@ -172,6 +172,37 @@ def is_message_sink_stage(stage: str) -> bool:
     return _plain_teamchat_words(words[start:]) is not None
 
 
+#: The words a stage of a loop, an ``if`` or a group may start with.
+_COMPOUND_WORDS: Final[re.Pattern[str]] = re.compile(r"\s*(?:(?:do|then|else|\{)\s+)+")
+#: A whole word that is one variable in double quotes: it stays one word of the verb.
+_QUOTED_VARIABLE: Final[re.Pattern[str]] = re.compile(
+    r'(?<=\s)"\$(?P<brace>\{)?[A-Za-z_][A-Za-z0-9_]*(?(brace)\})"(?=\s|$)'
+)
+_HERE_STRING_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\s<<<\s*x\s*$")
+#: ``teamchat work add --what '...'``: the seat's own list; it runs and opens nothing.
+_WORK_VERB: Final[re.Pattern[str]] = re.compile(
+    r"(?P<head>\s*(?:timeout +[0-9]+ +)?teamchat) +work +(?:add|update|done|list)(?=\s|$)"
+)
+_WORK_FLAG: Final[re.Pattern[str]] = re.compile(
+    r"(?<=\s)--(?:what|owner|waits-on|next-check|link|status)(?=[\s=])"
+)
+
+
+def is_posting_stage(stage: str) -> bool:
+    """Whether ``stage`` only posts or notes its words and its stdin, wherever it stands.
+
+    :func:`is_message_sink_stage`, also behind the words that open a branch or a loop's
+    body, with whole words that are one quoted variable (``--to "$s"``, ``<<< "$m"``), and
+    for ``teamchat work``. For a caller that asks only whether the text can RUN.
+    """
+    stage = _QUOTED_VARIABLE.sub("x", _COMPOUND_WORDS.sub("", stage, count=1))
+    stage = _HERE_STRING_VARIABLE.sub("", stage)
+    worked = _WORK_VERB.match(stage)
+    if worked is not None:
+        stage = f"{worked['head']} say{_WORK_FLAG.sub('--note', stage[worked.end() :])}"
+    return is_message_sink_stage(stage)
+
+
 def _without_inert_redirects(words: list[str]) -> list[str] | None:
     """``words`` without fd duplications and ``/dev/null`` redirects; None when
     another redirect (a file, stdin) is present, so the stage is not a sink."""

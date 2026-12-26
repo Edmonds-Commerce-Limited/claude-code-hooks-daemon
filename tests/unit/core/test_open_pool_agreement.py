@@ -23,7 +23,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.branch_creation import LABELS_RELATIVE_PATH, read_labels
-from claude_code_hooks_daemon.core.branch_inventory import Pool
+from claude_code_hooks_daemon.core.branch_inventory import CACHE_RELATIVE_PATH, Pool
 from claude_code_hooks_daemon.core.branch_ladder import LadderLevel, try_pool_pressures
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_branch_preflight
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
@@ -292,3 +292,16 @@ def test_the_same_answer_from_a_linked_worktree(
         assert guard_refuses(kind, linked)[0] is True
     reading = banner(linked)
     assert reading is not None and reading[0] == CAP + GRACE
+
+
+def test_a_recorded_proof_of_another_kind_takes_no_branch_out_of_the_pool(tmp_path: Path) -> None:
+    """Only ancestry merges a branch; a squash is open work in every count (#1057)."""
+    repo = build(tmp_path, local=CAP + GRACE)
+    assert guard_refuses("branch", repo)[0]
+    default = git(repo, "rev-parse", "origin/main")
+    tips = git(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/work-*").split()
+    cache = repo / CACHE_RELATIVE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    proofs = {f"v6:{tip}:{default}": "content-preserved" for tip in tips}
+    cache.write_text(json.dumps({"version": 7, "proofs": proofs}), encoding="utf-8")
+    assert guard_refuses("branch", repo)[0]

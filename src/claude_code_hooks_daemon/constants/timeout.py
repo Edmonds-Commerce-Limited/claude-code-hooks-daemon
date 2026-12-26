@@ -202,6 +202,11 @@ class Timeout:
     # Handler-specific timeouts (seconds, used in subprocess calls)
     ESLINT_CHECK = 30  # 30 seconds (ESLint validation)
     LINT_CHECK = 15  # 15 seconds (generic lint validation)
+    # 5 seconds for ALL files of one commit, however many. The chain refuses a commit it
+    # could not judge in time, while this gate lets an unchecked file through, so it has
+    # to end first, and to leave the handlers after it the margin below.
+    STAGED_LINT_GATE: ClassVar[float] = 5
+    STAGED_LINT_GATE_CHAIN_MARGIN = 2
     # 8 seconds (one `gh` call: identity, issue view/list, or the claim edit).
     # Short on purpose: a lookup that cannot answer in this time degrades to an
     # advisory, never a denial, so waiting longer buys nothing.

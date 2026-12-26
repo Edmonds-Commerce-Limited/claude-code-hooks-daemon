@@ -169,7 +169,7 @@ class TestMigrationReminderHandler:
 
 ### 6. Restart Daemon
 
-<!-- ssot-quote: CLAUDE/core/Worktree.core.md#skipping-daemon-restart-verification -->
+<!-- ssot-quote: CLAUDE/core/Worktree.core.md#skipping-the-daemon-restart-after-a-configuration-change -->
 
 ```bash
 .claude/hooks-daemon/bin/hooks-daemon restart

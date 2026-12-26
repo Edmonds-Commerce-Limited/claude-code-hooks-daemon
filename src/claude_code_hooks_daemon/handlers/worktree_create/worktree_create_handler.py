@@ -1160,7 +1160,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             "an opaque `wf_<hash>`. The short hash suffix keeps identically-named "
             "agents from colliding.\n\n"
             "**A fresh worktree has no Python venv.** Build its own with "
-            "`./scripts/setup_worktree.sh` — never symlink `untracked/venv` to "
+            "`./scripts/setup_worktree.sh --here`, run in it — never symlink `untracked/venv` to "
             "the main checkout's, whose editable install points at main's `src/`: "
             "the tests would then run against main's code, and the suite refuses "
             "to start against another checkout's source.\n\n"

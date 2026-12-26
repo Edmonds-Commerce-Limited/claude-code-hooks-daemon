@@ -62,6 +62,10 @@ _ANOTHER_SHELL: Final = re.compile(
     r"^#!(?!.*\bbash\b)|(?<![\w.-])(?:da|a|pda|m?k|ya|po|z)?sh(?![\w.-])|\bbusybox\b", re.MULTILINE
 )
 _INTERPRETER_LINE: Final = "#!"
+#: What makes the text of a here-document on the same line a part of something else.
+_JOINS_WORDS: Final = re.compile(r"[$<>]\(|`|\beval\b")
+#: A backslash that bash takes out of a here-document it expands.
+_HEREDOC_ESCAPE: Final = re.compile(r"\\[$`\\]")
 _UNKNOWN_SHELL_LINE: Final = "#!/bin/sh\n"
 
 _BLANKS: Final = " \t"
@@ -654,6 +658,38 @@ def quoted_program_spans(text: str, quoted: Iterable[tuple[int, int]]) -> list[t
         spans.extend(
             (start + shift, end + shift)
             for start, end in (*string_pattern_spans(judged), *arithmetic_spans(judged))
+        )
+    return spans
+
+
+def heredoc_program_spans(text: str) -> list[tuple[int, int]]:
+    """The offsets in ``text`` of what the programs in its here-documents compare with (#1190).
+
+    For a here-document bash expands: a backslash there takes the meaning from ``$``, a backtick
+    and itself, and is gone in the program. One whose text is joined with other words, in a
+    substitution or by ``eval``, is no whole program.
+    """
+    if "<<" not in text or not any(o in text for o in (_CASE, _TEST_OPEN, _ARITHMETIC_OPEN)):
+        return []
+    strict = another_shell_may_read(text)
+    spans: list[tuple[int, int]] = []
+    for heredoc in scan_heredocs(text).heredocs:
+        line = text[text.rfind("\n", 0, heredoc.operator.start) + 1 : heredoc.operator.start]
+        if heredoc.operator.quoted or not heredoc.terminated or _JOINS_WORDS.search(line):
+            continue
+        body = heredoc.body(text)
+        gone = {escape.start() for escape in _HEREDOC_ESCAPE.finditer(body)}
+        kept = [at for at in range(len(body)) if at not in gone]
+        program = "".join(body[at] for at in kept)
+        judged = marked_for_an_unknown_shell(program) if strict else program
+        mark = len(judged) - len(program)
+        spans.extend(
+            (
+                heredoc.body_start + kept[start - mark],
+                heredoc.body_start + kept[end - mark - 1] + 1,
+            )
+            for start, end in (*string_pattern_spans(judged), *arithmetic_spans(judged))
+            if start < end
         )
     return spans
 

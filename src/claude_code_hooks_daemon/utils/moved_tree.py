@@ -94,10 +94,11 @@ def climbs_after_a_name(path: str) -> bool:
 #: ``ln``, ``link`` and ``mv`` are here because each link they place is recorded itself.
 _NO_LINK_MADE: Final[frozenset[str]] = frozenset(
     {
-        "[", "[[", "basename", "cat", "cd", "chmod", "cut", "date", "df", "diff", "dirname",
-        "du", "echo", "false", "fi", "file", "grep", "head", "link", "ln", "ls", "mkdir", "mv",
-        "printf", "pwd", "rg", "rm", "rmdir", "set", "sleep", "sort", "stat", "tail", "test",
-        "touch", "true", "uniq", "wc",
+        "[", "[[", "basename", "cat", "cd", "chmod", "comm", "cut", "date", "df", "diff", "dirname",
+        "du", "echo", "false", "fi", "file", "find", "grep", "head", "jq", "link", "ln", "ls",
+        "mkdir", "mv", "paste", "printf", "pwd", "readlink", "realpath", "rg", "rm", "rmdir",
+        "seq", "set", "sleep", "sort", "stat", "tail", "tee", "test", "touch", "tr", "true",
+        "uniq", "wc",
     }
 )  # fmt: skip
 _COPY: Final[str] = "cp"
@@ -115,9 +116,74 @@ _BACKGROUND: Final[str] = "&"
 _SYSTEM_DIRECTORIES: Final[frozenset[str]] = frozenset({"", "/bin", "/usr/bin"})
 #: Options of a known command that start a program, by the shortest form accepted.
 _STARTS_A_PROGRAM: Final[dict[str, tuple[str, ...]]] = {
+    "find": ("-exec", "-ok"),
     "rg": ("--pre", "--hostname-bin"),
     "sort": ("--co",),
 }
+
+_GIT: Final[str] = "git"
+#: Options before the git command that take no value.
+_GIT_PLAIN_OPTIONS: Final[frozenset[str]] = frozenset({"--no-pager", "--no-optional-locks"})
+#: Options before the git command whose value is the next word.
+_GIT_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
+#: Git commands that add nothing to the list of files git tracks.
+_GIT_KEEPS_INDEX: Final[frozenset[str]] = frozenset(
+    {
+        "blame", "branch", "cat-file", "describe", "diff", "fetch", "for-each-ref", "grep", "log",
+        "ls-files", "ls-remote", "ls-tree", "merge-base", "remote", "rev-list", "rev-parse",
+        "shortlog", "show", "show-ref", "status",
+    }
+)  # fmt: skip
+
+
+_GIT_ADDS: Final[frozenset[str]] = frozenset({"add", "stage"})
+#: ``git add -f``, alone or in a cluster: the files git ignores are added too.
+_FORCED: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*f[A-Za-z]*|--fo[a-z]*")
+
+
+#: The files that say what git ignores.
+_IGNORE_RULES: Final[re.Pattern[str]] = re.compile(r"\.gitignore|info/exclude|excludesfile", re.I)
+_CHANGES_FILES: Final[re.Pattern[str]] = re.compile(r"(?:rm|mv|cp|ln|tee|dd|truncate|sed|perl)")
+
+
+def changes_ignore_rules(words: list[str], segment: str) -> bool:
+    """May the statement ``words`` change which files git ignores (``rm .gitignore``)?"""
+    if _IGNORE_RULES.search(segment) is None:
+        return False
+    return ">" in segment or any(_CHANGES_FILES.fullmatch(word) for word in words[:3])
+
+
+def git_adds_files(words: list[str]) -> bool | None:
+    """Does ``git add`` add ignored files too; None when ``words`` is no plain ``git add``."""
+    if words[:1] != [_GIT] or _git_subcommand(words) not in _GIT_ADDS:
+        return None
+    return any(_FORCED.fullmatch(word) for word in words)
+
+
+def _git_subcommand(words: list[str]) -> str | None:
+    index = 1
+    while index < len(words):
+        if words[index] in _GIT_VALUE_OPTIONS:
+            index += 2
+        elif words[index] in _GIT_PLAIN_OPTIONS or "=" in words[index]:
+            index += 1
+        else:
+            return words[index]
+    return None
+
+
+def keeps_tracked_files(words: list[str], segment: str) -> bool:
+    """Is git's list of tracked files surely the same after the statement ``words``?
+
+    False for a program not known here, which may run ``git add`` itself, for a loop,
+    whose later statements run before its first one does again, and for a substitution.
+    """
+    if words[:1] != [_GIT]:
+        return operands_written(words, segment) is not None
+    return (
+        _git_subcommand(words) in _GIT_KEEPS_INDEX
+        and _NOT_ONE_KNOWN_COMMAND.search(segment) is None
+    )
 
 
 def operands_written(words: list[str], segment: str) -> list[str] | None:

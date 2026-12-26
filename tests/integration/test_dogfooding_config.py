@@ -9,13 +9,24 @@ Enable missing handlers in .claude/hooks-daemon.yaml.
 """
 
 import importlib
+import logging
 import pkgutil
 from pathlib import Path
 
 import pytest
 import yaml
 
-from claude_code_hooks_daemon.handlers.registry import is_discoverable_handler
+from claude_code_hooks_daemon import handlers
+from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.router import EventRouter
+from claude_code_hooks_daemon.handlers import registry as registry_module
+from claude_code_hooks_daemon.handlers.registry import (
+    EVENT_TYPE_MAPPING,
+    HandlerRegistry,
+    is_discoverable_handler,
+)
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def discover_all_production_handlers() -> dict[str, list[str]]:
@@ -42,34 +53,25 @@ def discover_all_production_handlers() -> dict[str, list[str]]:
 
     for event_dir in event_dirs:
         handlers_by_event[event_dir] = []
-        try:
-            event_module = importlib.import_module(f"claude_code_hooks_daemon.handlers.{event_dir}")
-        except ImportError:
-            continue
-
-        if not hasattr(event_module, "__path__"):
-            continue
+        event_module = importlib.import_module(f"claude_code_hooks_daemon.handlers.{event_dir}")
 
         for _importer, modname, _ispkg in pkgutil.iter_modules(event_module.__path__):
             # Skip private modules
             if modname.startswith("_"):
                 continue
 
-            try:
-                module = importlib.import_module(
-                    f"claude_code_hooks_daemon.handlers.{event_dir}.{modname}"
-                )
-                for attr_name in dir(module):
-                    attr = getattr(module, attr_name)
-                    # The production predicate, not a copy of it. This helper's
-                    # own copy filtered bases by NAME (`"Base" not in ...`),
-                    # which cannot work: a per-event alias shares the class
-                    # object, so `PreCompactHandlerBase` reports itself as
-                    # `AdvisoryHandler`. Abstractness is the real question.
-                    if is_discoverable_handler(attr):
-                        handlers_by_event[event_dir].append(attr.__name__)
-            except Exception:
-                pass
+            module = importlib.import_module(
+                f"claude_code_hooks_daemon.handlers.{event_dir}.{modname}"
+            )
+            for attr_name in dir(module):
+                attr = getattr(module, attr_name)
+                # The production predicate, not a copy of it. This helper's
+                # own copy filtered bases by NAME (`"Base" not in ...`),
+                # which cannot work: a per-event alias shares the class
+                # object, so `PreCompactHandlerBase` reports itself as
+                # `AdvisoryHandler`. Abstractness is the real question.
+                if is_discoverable_handler(attr):
+                    handlers_by_event[event_dir].append(attr.__name__)
 
     return handlers_by_event
 
@@ -182,9 +184,9 @@ class TestDogfoodingConfiguration:
                 "\n❌ DOGFOODING FAILURE: This project is not using all its own handlers!",
                 "\nMissing or disabled handlers by event type:",
             ]
-            for event_type, handlers in sorted(missing_handlers.items()):
+            for event_type, missing in sorted(missing_handlers.items()):
                 error_msg.append(f"\n{event_type}:")
-                for handler in handlers:
+                for handler in missing:
                     error_msg.append(f"  - {handler}")
 
             error_msg.append(
@@ -239,3 +241,37 @@ class TestDogfoodingConfiguration:
             f"Config missing sections for event types: {missing_events}\n"
             "Add these sections to .claude/hooks-daemon.yaml"
         )
+
+
+class TestEveryHandlerLoads:
+    """The load check a worktree gets, where no daemon runs (GitHub #1030).
+
+    The registry leaves a handler it cannot load out and goes on, so the daemon starts
+    without it; here that is a failure.
+    """
+
+    def test_every_handler_module_imports(self) -> None:
+        folders = [
+            module.name for module in pkgutil.iter_modules(handlers.__path__) if module.ispkg
+        ]
+        events = sorted(set(folders) & set(EVENT_TYPE_MAPPING))
+        assert "pre_tool_use" in events
+        for event in events:
+            package = importlib.import_module(f"{handlers.__name__}.{event}")
+            for module in pkgutil.iter_modules(package.__path__):
+                importlib.import_module(f"{package.__name__}.{module.name}")
+
+    def test_every_handler_is_made_with_the_project_configuration(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ProjectContext.reset()
+        ProjectContext.initialize(_PROJECT_ROOT / ".claude" / "hooks-daemon.yaml")
+        registry = HandlerRegistry()
+        with caplog.at_level(logging.DEBUG, logger=registry_module.__name__):
+            assert registry.register_all(EventRouter(), config=load_project_config()["handlers"])
+        assert not registry.option_failures
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if "fails to instantiate" in record.getMessage()
+        ] == []

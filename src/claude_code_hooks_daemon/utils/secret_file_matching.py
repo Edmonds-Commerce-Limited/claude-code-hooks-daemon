@@ -91,9 +91,11 @@ from claude_code_hooks_daemon.utils.process_search_pattern import (
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
+    evident_code_offsets,
     groups_are_code,
     literal_glob_offsets,
     literal_group_offsets,
+    without_kept_programs,
 )
 from claude_code_hooks_daemon.utils.quoted_groups import (
     letters_around,
@@ -133,6 +135,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import (
     arithmetic_spans,
+    heredoc_program_spans,
     quoted_program_spans,
     string_pattern_spans,
 )
@@ -2903,7 +2906,13 @@ class _GlobExpansionGate:
             return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
-                self._unquoted = set(self._tokenise(_text_a_shell_reads_unquoted(self._command)))
+                self._unquoted = set(
+                    self._tokenise(
+                        _text_a_shell_reads_unquoted(
+                            self._command, whole_command=self._whole_command
+                        )
+                    )
+                )
             if token not in self._unquoted:
                 return True
         if not self._globs_resolved:
@@ -2941,9 +2950,16 @@ _SECOND_SHELL: Final = re.compile(
 _SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
 
 
-def _names_a_second_shell(command: str) -> bool:
-    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
-    return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
+def _names_a_second_shell(command: str, *, whole_command: bool = False) -> bool:
+    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``).
+
+    A word in the text of a Python program that keeps its text names none (GitHub #1107); for
+    ``whole_command`` see :func:`unexpanded_globs_masked`.
+    """
+    if _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is None:
+        return False
+    outside = without_kept_programs(command, whole_command=whole_command)
+    return outside == command or _SECOND_SHELL.search(_SHEBANG_LINE.sub("", outside)) is not None
 
 
 #: How many shells deep a quoted text is read as a program (``bash -c "sh -c '…'"``).
@@ -2952,14 +2968,14 @@ _PROGRAM_DEPTH: Final = 3
 _PROGRAM_BREAKS: Final = frozenset(" \t\n<>;|&(`")
 
 
-def _text_a_shell_reads_unquoted(command: str) -> str:
+def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -> str:
     """``command`` with its quoted text masked, then each program a second shell may read.
 
     To a second shell a quoted text is a command with quotes of its own, so a pattern bare in
     it is expanded, wherever else the same word stands quoted (GitHub #1162).
     """
-    unquoted = [mask_quoted(command, keep_double=False)]
-    if not _names_a_second_shell(command):
+    unquoted = [_quoted_text_masked(command)]
+    if not _names_a_second_shell(command, whole_command=whole_command):
         return unquoted[0]
     texts = [command]
     for _ in range(_PROGRAM_DEPTH):
@@ -2974,8 +2990,21 @@ def _text_a_shell_reads_unquoted(command: str) -> str:
         ]
         # A text of one word is an argument, and what is asked about is that very word.
         texts = [text for text in texts if any(char in _PROGRAM_BREAKS for char in text)]
-        unquoted.extend(mask_quoted(text, keep_double=False) for text in texts)
+        unquoted.extend(_quoted_text_masked(text) for text in texts)
     return "\n".join(unquoted)
+
+
+def _quoted_text_masked(text: str) -> str:
+    """``text`` without its quoted text, but with the end word of each here-document, which
+    may be quoted: without it nothing says where the here-document ends."""
+    masked = mask_quoted(text, keep_double=False)
+    if _HEREDOC_OPERATOR not in text:
+        return masked
+    shown = list(masked)
+    for heredoc in scan_heredocs(text).heredocs:
+        operator = slice(heredoc.operator.start, heredoc.operator.end)
+        shown[operator] = text[operator]
+    return "".join(shown)
 
 
 def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str:
@@ -3004,7 +3033,7 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
     program write its text into a note: a statement cut out of one does not show what runs it.
     """
     out = list(command)
-    if not _names_a_second_shell(command):
+    if not _names_a_second_shell(command, whole_command=whole_command):
         quoted: set[int] = set()
         for start, end in _quoted_spans(command):
             quoted.update(range(start, end + 1))
@@ -3033,10 +3062,13 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         *string_pattern_spans(command),
         *arithmetic_spans(command),
         *quoted_program_spans(command, _quoted_whole_programs(command)),
+        *heredoc_program_spans(command),
     ):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
+    for position in evident_code_offsets(command):
+        out[position] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
 
 
@@ -4500,7 +4532,7 @@ def iter_protected_mentions(
     # GitHub #1160: one a program hands to its own glob is expanded by the program.
     expanded_values = ""
     if context == "bash":
-        nested = _names_a_second_shell(command)
+        nested = _names_a_second_shell(command, whole_command=whole_command)
         run_text = strip_never_run_heredoc_bodies(command) if "<<" in command else command
         expanded_values = " ".join(
             [*expanded_glob_words(command, second_shell=nested), *program_glob_patterns(run_text)]
@@ -4668,14 +4700,14 @@ def iter_protected_mentions(
         Keyed by the assignment as the token stream spells it; None holds those that stand
         nowhere else in the command.
         """
-        if _names_a_second_shell(command):
+        if _names_a_second_shell(command, whole_command=whole_command):
             return {}
         quoted = quoted_groups(command)
         found: dict[str | None, list[str]] = {
             f"{q.name}={command[q.start : q.end]}": _extglob_words(command[q.start - 1 : q.end + 1])
             for q in quoted
         }
-        shown = _without_quoted_extglob_text(command)
+        shown = _without_quoted_extglob_text(command, whole_command=whole_command)
         outside = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
         inside = [word for words in found.values() for word in words if word not in outside]
         return {**found, None: inside}
@@ -4683,7 +4715,7 @@ def iter_protected_mentions(
     @functools.cache
     def words_beside_quoted_groups() -> frozenset[str] | None:
         """The words of the command without its quoted groups; None when it has none."""
-        if _names_a_second_shell(command):
+        if _names_a_second_shell(command, whole_command=whole_command):
             return None
         quoted = quoted_groups(command, computed=False)
         if not quoted:
@@ -4702,7 +4734,9 @@ def iter_protected_mentions(
     @functools.cache
     def python_programs_with_groups() -> frozenset[str]:
         """The programs only Python reads that hold a product spelled like a group (#842)."""
-        if _names_a_second_shell(command) or names_earlier_text(command):
+        if _names_a_second_shell(command, whole_command=whole_command) or names_earlier_text(
+            command
+        ):
             return frozenset()
         return frozenset(program for _, _, program in _python_programs_with_groups(command))
 
@@ -4757,7 +4791,9 @@ def iter_protected_mentions(
         # stream is judged before that limit, and an extglob word is too.
         extglob_words = _extglob_words(command)
         if extglob_words:
-            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
+            extglob_words = _extglob_words(
+                _without_quoted_extglob_text(command, whole_command=whole_command)
+            )
         for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -4864,7 +4900,7 @@ _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
 _DEFINES_AWK: Final = re.compile(r"\b[gm]?awk[ \t]*\([ \t]*\)|\bfunction[ \t]+[gm]?awk\b|\balias\b")
 
 
-def _without_quoted_extglob_text(command: str) -> str:
+def _without_quoted_extglob_text(command: str, *, whole_command: bool = False) -> str:
     """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
@@ -4877,7 +4913,7 @@ def _without_quoted_extglob_text(command: str) -> str:
     """
     if "<<<" in command or names_earlier_text(command):
         return command
-    second_shell = _names_a_second_shell(command)
+    second_shell = _names_a_second_shell(command, whole_command=whole_command)
     if second_shell and _DEFINES_AWK.search(command) is not None:
         return command
     scan = scan_heredocs(command)
@@ -4894,7 +4930,7 @@ def _without_quoted_extglob_text(command: str) -> str:
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     if second_shell:
         return "".join(out)
-    for offset in literal_group_offsets(command):
+    for offset in literal_group_offsets(command, whole_command=whole_command):
         out[offset] = _UNEXPANDED_GLOB_STAND_IN
     for offset, word, _ in _python_programs_with_groups("".join(shown)):
         for opening in GROUP_OPENING.finditer(word):
@@ -7310,9 +7346,8 @@ def _shell_glob_regex(pattern: str) -> str:
     keeps its glob meaning, which covers both readings. The two readings of a
     bracket with a backslash in it or right before it can close in different
     places, so from there to the last ``]`` anything matches; what follows holds
-    no bracket and is read as usual (GitHub #842). A bracket holding a POSIX
-    class, equivalence class or collating symbol makes the whole component
-    anything; any other bracket is read exactly by :func:`_bracket_regex`, and
+    no bracket and is read as usual (GitHub #842). A bracket holding a collating
+    symbol makes the whole component anything; any other bracket is read exactly by :func:`_bracket_regex`, and
     one that does not close is a literal ``[``.
     """
     parts: list[str] = []
@@ -7342,6 +7377,10 @@ def _shell_glob_regex(pattern: str) -> str:
 _GLOB_CHARACTER_REGEX: Final[dict[str, str]] = {"*": ".*", "?": ".", "\\": "\\\\?"}
 #: Openers of a POSIX class (``[:alpha:]``), equivalence class or collating symbol in a bracket.
 _BRACKET_CLASS_KINDS: Final[str] = ":=."
+#: The class kind that may stand for more than one character (``[.ch.]``).
+_BRACKET_COLLATING: Final[str] = "."
+#: What a bracket is read as when its members are not told apart: any one character.
+_ANY_CHARACTER_REGEX: Final[str] = "[^/]"
 #: Characters that negate a bracket when they come first: bash takes ``^`` as well as ``!``.
 _BRACKET_NEGATORS: Final[str] = "!^"
 #: Characters :func:`_extglob_regex` does not translate beside a group.
@@ -7353,7 +7392,9 @@ def _bracket_regex(pattern: str, start: int) -> tuple[str, int] | None:
 
     Read as bash reads it: ``!`` or ``^`` negates only right after the opening
     ``[``; a ``]`` right after that (or after the negator) is a member; a ``[``
-    inside is a member; ``a-z`` is a range. A class of any kind answers
+    inside is a member; ``a-z`` is a range. A reversed range, which the locale's order
+    may fill, and a named class (``[:alpha:]``) make it any ONE character (GitHub #1192).
+    A collating symbol, or a class that does not close, answers
     :data:`_ANY_NAME_REGEX` for the whole component. None when the bracket does
     not close: bash reads its ``[`` literally.
     """
@@ -7363,19 +7404,28 @@ def _bracket_regex(pattern: str, start: int) -> tuple[str, int] | None:
         index += 1
     members: list[str] = []
     first = True
+    any_character = False
     while index < len(pattern):
         char = pattern[index]
         if char == "]" and not first:
+            if any_character:
+                return _ANY_CHARACTER_REGEX, index + 1
             prefix = "^" if negated else ""
             return f"[{prefix}{''.join(members)}]", index + 1
         first = False
         following = pattern[index + 1] if index + 1 < len(pattern) else ""
         if char == "[" and following and following in _BRACKET_CLASS_KINDS:
-            return _ANY_NAME_REGEX, len(pattern)
+            closed = pattern.find(f"{following}]", index + 2)
+            if following == _BRACKET_COLLATING or closed < 0:
+                return _ANY_NAME_REGEX, len(pattern)
+            any_character = True
+            index = closed + 2
+            continue
         if following == "-" and index + 2 < len(pattern) and pattern[index + 2] != "]":
             if pattern[index + 2] < char:
-                # A reversed range the regex engine refuses: anything (N720, fail closed).
-                return _ANY_NAME_REGEX, len(pattern)
+                any_character = True
+                index += 3
+                continue
             members.append(f"{re.escape(char)}-{re.escape(pattern[index + 2])}")
             index += 3
             continue

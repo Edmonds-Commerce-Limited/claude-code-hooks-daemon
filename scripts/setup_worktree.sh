@@ -8,6 +8,10 @@
 # Usage:
 #   ./scripts/setup_worktree.sh <branch-name>
 #   ./scripts/setup_worktree.sh <branch-name> <base-branch>
+#   ./scripts/setup_worktree.sh --here
+#
+# --here gives the checkout this script stands in its own venv: run it inside a
+# worktree that exists already and has none.
 #
 # Examples:
 #   # Create parent worktree from main:
@@ -80,10 +84,12 @@ PY
 
 usage() {
     echo "Usage: $0 <branch-name> [base-branch]"
+    echo "       $0 --here"
     echo ""
     echo "Arguments:"
     echo "  branch-name   Branch name for the worktree (must start with 'worktree-')"
     echo "  base-branch   Optional base branch to create from (default: current branch)"
+    echo "  --here        Set up the worktree you are in; no branch or worktree is created"
     echo ""
     echo "Examples:"
     echo "  # Parent worktree from main:"
@@ -101,9 +107,17 @@ fi
 
 BRANCH_NAME="$1"
 BASE_BRANCH="${2:-}"
+HERE="false"
+if [[ "${BRANCH_NAME}" == "--here" ]]; then
+    if [[ $# -gt 1 ]]; then
+        usage
+    fi
+    HERE="true"
+    BRANCH_NAME="$(git -C "${PROJECT_ROOT}" rev-parse --abbrev-ref HEAD)"
+fi
 
 # Validate branch name prefix
-if [[ ! "${BRANCH_NAME}" =~ ^worktree- ]]; then
+if [[ "${HERE}" == "false" ]] && [[ ! "${BRANCH_NAME}" =~ ^worktree- ]]; then
     echo -e "${RED}ERROR${NC}: Branch name must start with 'worktree-'"
     echo "  Got: ${BRANCH_NAME}"
     echo "  Expected: worktree-plan-NNNNN or worktree-child-<parent>-<task>"
@@ -120,6 +134,9 @@ if [[ "${BRANCH_NAME}" =~ ^worktree-child- ]] && [[ -z "${BASE_BRANCH}" ]]; then
 fi
 
 WORKTREE_DIR="${WORKTREES_DIR}/${BRANCH_NAME}"
+if [[ "${HERE}" == "true" ]]; then
+    WORKTREE_DIR="${PROJECT_ROOT}"
+fi
 
 echo -e "${CYAN}=== Worktree Setup ===${NC}"
 echo "  Branch:    ${BRANCH_NAME}"
@@ -183,11 +200,12 @@ preflight_not_nested() {
     echo "    ${rerun}"
     echo ""
     echo "  If you were dispatched with isolation: worktree, you already have an"
-    echo "  isolated checkout — this one — and need no second."
+    echo "  isolated checkout — this one — and need no second. To give it its own"
+    echo "  venv, run here: ./scripts/setup_worktree.sh --here"
     return 1
 }
 
-if ! preflight_not_nested; then
+if [[ "${HERE}" == "false" ]] && ! preflight_not_nested; then
     exit 1
 fi
 
@@ -276,29 +294,36 @@ if ! _resolve_setup_python; then
     exit 1
 fi
 
-if ! preflight_socket_path "${WORKTREE_DIR}"; then
+# A worktree that exists cannot get a shorter path from here, and its tests run without a
+# daemon of its own, so --here goes on after the message.
+if ! preflight_socket_path "${WORKTREE_DIR}" && [[ "${HERE}" == "false" ]]; then
     exit 1
 fi
 
-# Step 1: Ensure worktrees directory exists
-mkdir -p "${WORKTREES_DIR}"
+# Steps 1 to 3: a new worktree; --here has one.
+create_worktree() {
+    mkdir -p "${WORKTREES_DIR}"
+    if [[ -d "${WORKTREE_DIR}" ]]; then
+        echo -e "${RED}ERROR${NC}: Worktree directory already exists: ${WORKTREE_DIR}"
+        echo "  To give it its own venv: cd ${WORKTREE_DIR} && ./scripts/setup_worktree.sh --here"
+        echo "  To remove: git worktree remove ${WORKTREE_DIR}"
+        return 1
+    fi
+    echo -e "${YELLOW}→${NC} Creating git worktree..."
+    if [[ -n "${BASE_BRANCH}" ]]; then
+        git -C "${PROJECT_ROOT}" worktree add "${WORKTREE_DIR}" -b "${BRANCH_NAME}" "${BASE_BRANCH}"
+    else
+        git -C "${PROJECT_ROOT}" worktree add "${WORKTREE_DIR}" -b "${BRANCH_NAME}"
+    fi
+}
 
-# Step 2: Check if worktree already exists
-if [[ -d "${WORKTREE_DIR}" ]]; then
-    echo -e "${RED}ERROR${NC}: Worktree directory already exists: ${WORKTREE_DIR}"
-    echo "  To remove: git worktree remove ${WORKTREE_DIR}"
-    exit 1
-fi
-
-# Step 3: Create worktree
-echo -e "${YELLOW}→${NC} Creating git worktree..."
 cd "${PROJECT_ROOT}"
-if [[ -n "${BASE_BRANCH}" ]]; then
-    git worktree add "${WORKTREE_DIR}" -b "${BRANCH_NAME}" "${BASE_BRANCH}"
-else
-    git worktree add "${WORKTREE_DIR}" -b "${BRANCH_NAME}"
+if [[ "${HERE}" == "false" ]]; then
+    if ! create_worktree; then
+        exit 1
+    fi
+    echo -e "${GREEN}✓${NC} Worktree created"
 fi
-echo -e "${GREEN}✓${NC} Worktree created"
 
 # Step 4: Create fingerprint-keyed Python venv via SSOT helper.
 # ensure_venv picks untracked/venv-{fingerprint}/ so concurrent containers
@@ -433,15 +458,14 @@ echo ""
 echo "Run QA (targeted; full QA is the coordinator's batched integration gate):"
 echo "  cd ${WORKTREE_DIR} && ./scripts/qa/llm_qa.py changed"
 echo ""
-echo "Verify daemon (run from INSIDE the worktree — ./bin/hooks-daemon anchors"
-echo "to its own location, so it resolves this worktree's venv, not the main one):"
-echo "  ./bin/hooks-daemon restart"
-echo "  ./bin/hooks-daemon status"
+echo "Check that every handler loads (no daemon runs in a worktree; the main"
+echo "checkout's daemon guards the work):"
+echo "  pytest tests/integration/test_dogfooding_config.py"
 echo ""
 echo "Agent prompt template:"
 echo "  You are working in a git worktree at ${WORKTREE_DIR}/"
 echo "  DO NOT work in /workspace - only work in YOUR worktree directory."
-echo "  Run the daemon CLI as ./bin/hooks-daemon from that worktree."
+echo "  Do not start or restart a daemon there: the main checkout's guards you."
 echo "  Before committing, run TARGETED QA: ./scripts/qa/llm_qa.py changed, plus"
 echo "  ./scripts/qa/llm_qa.py <tool>, and pytest tests/unit/qa/test_x.py naming"
 echo "  each test file you touched by its path."

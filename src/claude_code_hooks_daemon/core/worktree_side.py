@@ -374,8 +374,8 @@ SPARE_LOCK_STALE_SECONDS: Final[float] = 600.0
 #: Below this per-call share of the deadline a prune is not started.
 _MIN_STEP_SECONDS: Final[float] = 0.5
 #: Calls the reachability check spends reading which remote-tracking refs still hold:
-#: the tracking-ref listing and the remote's live tips.
-_LIVE_HOLDER_CALLS: Final[int] = 2
+#: the tracking-ref listing, the configured remotes and the remote's live tips.
+_LIVE_HOLDER_CALLS: Final[int] = 3
 #: Git calls a sparing prune makes, whatever the record count: two listings of
 #: two calls each, two asks of what git would prune, one reachability check with its
 #: live holder read, then the prune. Locks are files, so they cost none.
@@ -945,7 +945,8 @@ def stale_tracking_refs(
 
     A tracking ref as last fetched is a memory of the remote, not a holder: it counts
     only while it equals what the remote reports now. A remote that cannot be read
-    leaves every one of its refs stale.
+    leaves every one of its refs stale, and so does a namespace no configured remote
+    owns, which is never asked for (#803).
     """
     listing = run_git(
         repo,
@@ -956,12 +957,20 @@ def stale_tracking_refs(
     )
     if listing.returncode != 0:
         return f"its remote-tracking refs could not be listed ({listing.stderr.strip()[:200]})"
+    if not listing.stdout.strip():
+        return ()
+    names = run_git(repo, "remote", timeout=timeout)
+    if names.returncode != 0:
+        return f"its remotes could not be listed ({names.stderr.strip()[:200]})"
+    # The longest name first: a remote may be called `team/a` beside one called `team`.
+    owners = sorted(names.stdout.splitlines(), key=len, reverse=True)
     stale: list[str] = []
     for line in listing.stdout.splitlines():
         sha, _, ref = line.partition(" ")
-        remote, _, branch = ref.removeprefix(_REMOTES_PREFIX).partition("/")
-        heads = live_heads_fn(remote)
-        if heads is None or heads.get(branch) != sha:
+        name = ref.removeprefix(_REMOTES_PREFIX)
+        remote = next((owner for owner in owners if name.startswith(f"{owner}/")), None)
+        heads = None if remote is None else live_heads_fn(remote)
+        if remote is None or heads is None or heads.get(name[len(remote) + 1 :]) != sha:
             stale.append(ref)
     return tuple(stale)
 

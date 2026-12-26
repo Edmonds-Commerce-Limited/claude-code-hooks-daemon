@@ -332,7 +332,12 @@ class LiveReads:
     @property
     def unread(self) -> bool:
         """True when any remote asked about could not be read."""
-        return any(heads is None for heads in self._reads.values())
+        return bool(self.unread_remotes)
+
+    @property
+    def unread_remotes(self) -> tuple[str, ...]:
+        """The names of the remotes asked about that could not be read, sorted."""
+        return tuple(sorted(name for name, heads in self._reads.items() if heads is None))
 
 
 def live_base_ref(

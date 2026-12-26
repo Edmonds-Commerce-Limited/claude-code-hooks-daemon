@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from tests.support.ladder_repo import add_open_branches, git, init_repo
 
 from claude_code_hooks_daemon.config.models import (
@@ -20,6 +21,7 @@ from claude_code_hooks_daemon.config.models import (
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
+    runs_new_plan,
 )
 
 # New work is refused at cap + creation_grace (11 open here), as a branch creation is (#763).
@@ -307,6 +309,67 @@ class TestOnlyRunningTheHelperIsNewWork:
             f"echo '{helper} p' | tee f && bash f",
         ):
             assert _is_refused(handler, _bash(command)), command
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git diff abc1234 HEAD -- docs/a.md HELPER",
+            "git status --short && git ls-files | awk '/mkplan.bash/ {print}'",
+            "git ls-files | awk -F/ '$NF == \"mkplan.bash\" || /x/ {n++} END {print n}'",
+            "git diff --numstat abc1234 def5678 -- HELPER; git ls-files | grep mkplan.bash",
+            "git ls-files '*mkplan.bash'",
+            "git -C /repo diff --stat main...HEAD -- HELPER",
+            "git show HEAD:HELPER | awk 'NR<40'",
+            "git log --oneline -5 -- HELPER",
+            "git blame HELPER",
+            "git grep -n lock -- HELPER",
+            "git add HELPER && git commit -m 'x' -- HELPER",
+            "bash -n HELPER",
+            "shellcheck -x HELPER",
+            "diff HELPER other.bash",
+            "sha256sum HELPER",
+            "[[ -x HELPER ]] && echo there",
+            'n=$(git diff --stat -- HELPER | wc -l) && echo "$n"',
+        ],
+    )
+    def test_reading_reviewing_and_staging_the_helper_is_not_new_work(self, command: str) -> None:
+        """At a full pool a change to the helper itself is still reviewed and landed."""
+        assert not runs_new_plan(command.replace("HELPER", "CLAUDE/Plan/mkplan.bash"))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git diff abc1234 HEAD -- HELPER && HELPER p",
+            "git show HEAD:HELPER | bash -s p",
+            "git show HEAD:HELPER > f && bash f p",
+            "git -c diff.external=HELPER diff",
+            "git -c core.pager=HELPER diff -- docs",
+            "git grep --open-files-in-pager=HELPER x",
+            "git grep -OHELPER x",
+            'git log --format=%H | awk \'{print "HELPER p" | "sh"}\'',
+            "awk 'BEGIN{\"HELPER p\" | getline x}'",
+            'awk \'BEGIN{print "HELPER p" |& "sh"}\'',
+            "awk -v c='HELPER p' 'BEGIN{system(c)}'",
+            "awk -v c='HELPER p' -f run.awk",
+            "sort --compress-program=HELPER big",
+            "bash -n other.bash; bash HELPER p",
+            "bash -n -c 'x' && HELPER p",
+            "bash +n HELPER p",
+            "f=$(git ls-files '*mkplan.bash') && $f p",
+            'f=$(ls HELPER); "$f" p',
+            "f=`ls HELPER`; ${f} p",
+            "$(git ls-files '*mkplan.bash') p",
+            "f=$(ls HELPER) && timeout 5 $f p",
+            'for f in HELPER; do timeout -k 5 60 "./$f" p; done',
+            'f=$(ls HELPER) && nice "$f" p',
+            '"$(ls HELPER)" p',
+            "git ls-files '*mkplan.bash' | while read -r f; do $f p; done",
+            "for f in HELPER; do ./$f p; done",
+            "for f in $(git ls-files '*mkplan.bash'); do \"$f\" p; done",
+        ],
+    )
+    def test_a_run_beside_or_through_a_reader_is_still_new_work(self, command: str) -> None:
+        assert runs_new_plan(command.replace("HELPER", "CLAUDE/Plan/mkplan.bash"))
 
     def test_an_exempt_flag_counts_only_where_the_helper_reads_it(self, tmp_path: Path) -> None:
         """The helper reads -h/--help only as its sole argument, --journal only as its first."""

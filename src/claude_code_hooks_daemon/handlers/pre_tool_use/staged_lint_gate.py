@@ -16,6 +16,9 @@ Cost bounds are part of the contract, not an afterthought (Plan 00268 Task
   already exists to keep optional;
 * only staged Added/Copied/Modified files are considered (a deleted or
   renamed-away path has nothing left on disk to check);
+* one time limit (``Timeout.STAGED_LINT_GATE``) holds for all files of a commit
+  together, and never past what the chain has left: what it cut off is named as
+  not checked, and never blocks;
 * ``max_files`` stands the whole check down, with an advisory naming how many
   files were skipped, rather than linting an unbounded set on a large commit.
 
@@ -30,6 +33,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -45,6 +49,7 @@ from claude_code_hooks_daemon.constants import (
 from claude_code_hooks_daemon.constants.dbf import DefectClass
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import AcceptanceTest, Decision, GatingResult, get_data_layer
+from claude_code_hooks_daemon.core.dispatch_cancellation import dispatch_seconds_left
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -113,6 +118,9 @@ _MODE_BLOCK: Final[str] = "block"
 # linting a subset silently -- either every staged file was considered, or
 # the advisory says none were.
 _DEFAULT_MAX_FILES: Final[int] = 20
+
+# How many files the note on unchecked ones names before it counts the rest.
+_MOST_NAMED: Final[int] = 5
 
 _FIELD_COMMAND: Final[str] = "command"
 
@@ -290,17 +298,43 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 ],
             )
 
-        failures = self.check_all(lintable, session_path_from_hook_input(hook_input))
+        cut_off: list[str] = []
+        failures = self.check_all(
+            lintable,
+            session_path_from_hook_input(hook_input),
+            deadline=time.monotonic() + self._seconds_for_the_gate(),
+            cut_off=cut_off,
+        )
+        unchecked = [self._unchecked_message(cut_off)] if cut_off else []
         if not failures:
-            return GatingResult(decision=Decision.ALLOW, context=[])
+            return GatingResult(decision=Decision.ALLOW, context=unchecked)
 
         if self._mode == _MODE_BLOCK:
             return GatingResult(
                 decision=Decision.DENY,
-                reason=self._blocking_message(failures, hook_input),
+                reason="\n\n".join([self._blocking_message(failures, hook_input), *unchecked]),
             )
-        message = self._message(failures)
-        return GatingResult(decision=Decision.ALLOW, context=[message])
+        return GatingResult(decision=Decision.ALLOW, context=[self._message(failures), *unchecked])
+
+    @staticmethod
+    def _seconds_for_the_gate() -> float:
+        """The gate's own limit, or what the chain has left beyond the margin if that is less."""
+        left = dispatch_seconds_left()
+        if left is None:
+            return Timeout.STAGED_LINT_GATE
+        return min(Timeout.STAGED_LINT_GATE, left - Timeout.STAGED_LINT_GATE_CHAIN_MARGIN)
+
+    @staticmethod
+    def _unchecked_message(cut_off: list[str]) -> str:
+        """The line that names the files the time limit left unchecked."""
+        said = "file was" if len(cut_off) == 1 else "files were"
+        named = ", ".join(Path(path).name for path in cut_off[:_MOST_NAMED])
+        more = len(cut_off) - _MOST_NAMED
+        return (
+            f"⚠️ staged-lint-gate: {len(cut_off)} staged {said} not checked: the time for "
+            f"the syntax checks ran out ({named}{f' and {more} more' if more > 0 else ''}). "
+            "This does not hold the commit back."
+        )
 
     def get_rules(self) -> list[Rule]:
         """Return the single Rule backing this handler's block-mode denial."""
@@ -369,20 +403,46 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         return _DEFAULT_MAX_FILES
 
     def check_all(
-        self, lintable: list[tuple[str, LintStrategy]], session_path: str | None = None
+        self,
+        lintable: list[tuple[str, LintStrategy]],
+        session_path: str | None = None,
+        *,
+        deadline: float | None = None,
+        cut_off: list[str] | None = None,
     ) -> list[tuple[str, str]]:
-        """Run the cheap syntax check on every file; return (path, diagnosis) failures."""
+        """Run the cheap syntax check on every file; return (path, diagnosis) failures.
+
+        ``deadline`` (a ``time.monotonic()`` reading) ends the run; ``cut_off`` takes each
+        file that the time ran out on.
+        """
         failures: list[tuple[str, str]] = []
+        cut_off = [] if cut_off is None else cut_off
         for path, strategy in lintable:
-            diagnosis = self._syntax_check(path, strategy, session_path)
+            limit: float = Timeout.LINT_CHECK
+            if deadline is not None:
+                limit = min(limit, deadline - time.monotonic())
+            if limit <= 0:
+                cut_off.append(path)
+                continue
+            diagnosis = self._syntax_check(
+                path, strategy, session_path, limit=limit, cut_off=cut_off
+            )
             if diagnosis is not None:
                 failures.append((path, diagnosis))
         return failures
 
     def _syntax_check(
-        self, file_path: str, strategy: LintStrategy, session_path: str | None = None
+        self,
+        file_path: str,
+        strategy: LintStrategy,
+        session_path: str | None = None,
+        *,
+        limit: float = Timeout.LINT_CHECK,
+        cut_off: list[str] | None = None,
     ) -> str | None:
         """Run ONLY the strategy's cheap default command; None means it passed.
+
+        A linter that runs past ``limit`` seconds adds the file to ``cut_off``.
 
         Deliberately never runs `extended_lint_command` -- that is the
         deeper, slower linter the `default`/`extended` split exists to keep
@@ -438,7 +498,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                     parts,
                     capture_output=True,
                     text=True,
-                    timeout=Timeout.LINT_CHECK,
+                    timeout=limit,
                     cwd=module_context.working_dir(workspace),
                     env=lint_subprocess_env(module_context.env, session_path),
                 )
@@ -459,6 +519,8 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 ),
             )
             result = None
+            if cut_off is not None and isinstance(exc, subprocess.TimeoutExpired):
+                cut_off.append(file_path)
 
         if result is None:
             return None
@@ -547,13 +609,15 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             "`go vet`, `php -l`, …) at the moment of `git commit` — never the "
             "deeper `extended` linter, and never more than `max_files` (default 20) "
             "files, which stands the whole check down with an advisory naming how "
-            "many were skipped rather than linting a subset silently.\n\n"
+            "many were skipped rather than linting a subset silently. All files of a "
+            f"commit share {Timeout.STAGED_LINT_GATE:g} s; a file the time ran out on is "
+            "named as not checked and never blocks.\n\n"
             "**A staged GitHub workflow is the exception.** A file directly inside "
             "`.github/workflows/` has no cheap syntax tier: its check IS the "
             "optional `actions-qa check --file` linter, run on the working-tree "
-            "copy with a 15s budget. Only exit 1 (findings) counts as a failure; "
+            "copy within the same time limit. Only exit 1 (findings) counts as a failure; "
             "any other exit, a missing linter or a timeout never affects the "
-            "commit and is only logged, so a commit that passes did not "
+            "commit, and only a timeout is named, so a commit that passes did not "
             "necessarily have its workflows checked.\n\n"
             "**This is a BACKSTOP, not a replacement for `lint_on_edit`.** "
             "`lint_on_edit` only ever sees a file at the moment `Write`/`Edit` "

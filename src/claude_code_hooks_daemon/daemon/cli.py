@@ -9966,6 +9966,18 @@ def cmd_secret_meta(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_files_in_git(args: argparse.Namespace) -> int:
+    """Say which files of a folder git already holds, by content; opens no protected file.
+
+    Returns:
+        0 every file is on a remote branch, 1 some are not, 2 it could not be told.
+    """
+    from claude_code_hooks_daemon.daemon.files_in_git_cli import run_files_in_git
+
+    project_root = Path(getattr(args, "project_root", None) or get_project_path(None))
+    return run_files_in_git(project_root, args.folders, as_json=args.json)
+
+
 def cmd_issue_validity(args: argparse.Namespace) -> int:
     """Check whether a GitHub issue may be worked on; optionally claim it.
 
@@ -10445,6 +10457,11 @@ def cmd_transport(args: argparse.Namespace) -> int:
             f"transport {outcome.action}: relay binary provisioned via "
             f"{outcome.provisioned_route} at {outcome.provisioned_binary}"
         )
+    if outcome.seeded:
+        print(
+            f"transport {outcome.action}: wrote daemon.transport.relay_enabled, which was "
+            "absent, into .claude/hooks-daemon.yaml: commit that change"
+        )
 
     if outcome.verified is False:
         # Failure first: a pre-flip refusal (e.g. relay provisioning) also
@@ -10484,7 +10501,7 @@ def cmd_transport(args: argparse.Namespace) -> int:
                 "it and the daemon before relying on the relay transport",
                 file=sys.stderr,
             )
-        elif not outcome.changed:
+        elif not outcome.changed and not outcome.seeded:
             print(
                 "No state was changed — the toggle refused before flipping anything",
                 file=sys.stderr,
@@ -10507,7 +10524,8 @@ def cmd_transport(args: argparse.Namespace) -> int:
                 "forwarders were current — the provisioned relay rung verified"
             )
             return 0
-        print(f"transport {outcome.action}: relay already {state} — nothing to do")
+        rest = "" if outcome.seeded else " — nothing to do"
+        print(f"transport {outcome.action}: relay already {state}{rest}")
         return 0
     print(
         f"transport {outcome.action}: flipped, forwarders regenerated, daemon restarted, verified"
@@ -16669,6 +16687,25 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser_secret_meta.set_defaults(func=cmd_secret_meta)
+
+    # files-in-git (GitHub #1139): which files of a folder git already holds
+    parser_files_in_git = subparsers.add_parser(
+        "files-in-git",
+        help=(
+            "Say per file of a folder whether git holds its content, on a remote branch or "
+            "only locally (read-only; a protected file is listed and never opened)"
+        ),
+    )
+    parser_files_in_git.add_argument(
+        "folders", type=Path, nargs="+", metavar="folder", help="Folder to check"
+    )
+    parser_files_in_git.add_argument("--json", action="store_true", help="Print the files as JSON")
+    parser_files_in_git.add_argument(
+        "--project-root",
+        type=Path,
+        help="Repository whose history is read (auto-detected by default)",
+    )
+    parser_files_in_git.set_defaults(func=cmd_files_in_git)
 
     # release-authorise (Plan 00643 Task 1.7) — a human's teamchat /release
     parser_release_authorise = subparsers.add_parser(

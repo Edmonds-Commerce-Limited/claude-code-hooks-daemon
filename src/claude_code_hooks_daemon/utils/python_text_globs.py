@@ -14,12 +14,16 @@ import ast
 import io
 import re
 import tokenize
+from bisect import bisect
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from itertools import pairwise
 from typing import Final
 
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.note_redirections import is_note, may_write_a_file, runs_no_file
 from claude_code_hooks_daemon.utils.shell_expansion import python_programs
+from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 _PYTHON: Final = "python"
@@ -87,6 +91,7 @@ _WRITE_MODES: Final = frozenset({"a", "at", "w", "wt", "x", "xt"})
 #: Methods that put text into a file ``open`` or ``Path`` has named.
 _WRITING_METHODS: Final = frozenset({"write", "write_text", "writelines"})
 _PATH: Final = "Path"
+_STREAMS: Final = frozenset({"stderr", "stdout"})
 #: What makes another path of a path, gives a file another name, or is no file of its own.
 _LEADS_ELSEWHERE: Final = frozenset(
     {
@@ -106,7 +111,7 @@ _LEADS_ELSEWHERE: Final = frozenset(
         "with_stem",
         "with_suffix",
     }
-    | {"stderr", "stdout"}
+    | _STREAMS
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
 #: How a program that is a command of its own begins and ends: what the shell reads before
@@ -114,9 +119,16 @@ _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
 #: here-document. The options before the program only narrow or quieten Python.
 _PROGRAM_BEGINS: Final = re.compile(
     r"""(?P<others>(?:[\s\S]*(?:&&|[;\n]))?\s*)"""
-    r"""python[0-9.]*(?:[ ]+-[BEISqsu]+)*[ ]+"""
+    r"""(?:/usr/(?:local/)?bin/)?python[0-9.]*(?:[ ]+-[BEIOPSbqsu]+)*[ ]+"""
     r"""(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\2(?P<beside>(?:[ \t;&|][^\n]*(?<!\\))?)\n)"""
 )
+#: A variable set to one plain word, as a command of its own. The names that a program looks
+#: at are in capitals (``PATH``, ``GIT_PAGER``), so of those only a few are taken.
+_SETS_A_WORD: Final = re.compile(
+    r"""(?:(?<=[;\n])|(?<=&&)|\A)[ \t]*(?P<name>[a-z][a-z0-9_]*|[A-Z]|DOC|FILE|NOTE|PLAN)="""
+    r"""(?P<quote>['"]?)(?P<word>[\w./-]+)(?P=quote)(?=[ \t]*(?:[;\n]|&&|\Z))"""
+)
+_VARIABLE: Final = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
 #: Stands for the program where the rest of its line is judged: runs no file, takes any word.
 _PROGRAM_ITSELF: Final = "true"
 _PROGRAM_ENDS: Final = re.compile(
@@ -124,6 +136,105 @@ _PROGRAM_ENDS: Final = re.compile(
 )
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
+
+_RE: Final = "re"
+#: What of ``re`` takes a regular expression first and never hands it back.
+_TAKES_A_REGEX: Final = frozenset(
+    {"compile", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn"}
+)
+#: What may give the output of a command to another one, and ``2>&1``, which does not.
+_HANDS_ON: Final = re.compile(r"[|<>`]|\$\(")
+_JOINED_OUTPUTS: Final = re.compile(r"2>&1(?=\s|\Z)")
+#: What a compiled expression hands its own text back as.
+_REGEX_TEXT: Final = "pattern"
+#: The line that writes a here-document, taken as written, into a Python program.
+_WRITES_PYTHON: Final = re.compile(
+    r"""^[ \t]*cat[ \t]*(?:>[ \t]*[\w./-]+\.py[ \t]*<<[ \t]*(['"])\w+\1"""
+    r"""|<<[ \t]*(['"])\w+\2[ \t]*>[ \t]*[\w./-]+\.py)[ \t]*\n""",
+    re.MULTILINE,
+)
+
+_LINE_END: Final = re.compile("\n")
+_QUOTES: Final = (re.compile("'"), re.compile(r'(?<!\\)"'))
+#: What opens a here-document, whatever reads it, and a line that may end one.
+_HERE_OPENER: Final = re.compile(r"""<<-?[ \t]*(['"]?)(?P<end>\w+)\1[^\n]*\n""")
+_HERE_END: Final = re.compile(r"""^[ \t]*(\w+)(?=\s|\Z|[)"'])""", re.MULTILINE)
+#: A variable the shell puts into a text it expands, and a quote escaped in one.
+_PUT_IN_BY_SHELL: Final = re.compile(r'\$\w+|\$\{\w+\}|\\"')
+#: What a statement that is one expression is, when Python code has a use for it.
+_USED_EXPRESSIONS: Final = (ast.Call, ast.Constant, ast.Yield, ast.YieldFrom, ast.Await)
+
+
+def evident_code_offsets(command: str) -> Iterator[int]:
+    """The offset of each glob character that is an operator of evident Python code (#1194).
+
+    Asked of each text between two quotes and of each here-document, whatever receives it:
+    a shell given ``total = count * size`` runs no command that opens a file. A statement
+    that is a bare expression (``cat * x``) may be a shell's own, so it stays judged, as does
+    a text with a command substitution, which is no Python.
+    """
+    if _GLOB_CHARACTERS.isdisjoint(command):
+        return
+    texts: list[tuple[int, int]] = []
+    for quote in _QUOTES:
+        found = [match.start() for match in quote.finditer(command)]
+        texts.extend((start + 1, end) for start, end in pairwise(found))
+    texts.extend(_here_documents(command))
+    for start, end in texts:
+        source = command[start:end]
+        if _GLOB_CHARACTERS.isdisjoint(source):
+            continue
+        source = _PUT_IN_BY_SHELL.sub(_as_python, source)
+        offsets = _code_offsets(source)
+        if offsets is None:
+            continue
+        bare = {
+            line for first, last in _bare_expressions(source) for line in range(first, last + 1)
+        }
+        line_ends = [match.start() for match in _LINE_END.finditer(source)]
+        for offset in offsets:
+            if source[offset] in _GLOB_CHARACTERS and bisect(line_ends, offset) + 1 not in bare:
+                yield start + offset
+
+
+def _here_documents(command: str) -> Iterator[tuple[int, int]]:
+    """Where the text of each here-document of ``command`` starts and ends."""
+    ends: dict[str, list[int]] = {}
+    for line in _HERE_END.finditer(command):
+        ends.setdefault(line[1], []).append(line.start())
+    at = 0
+    while (opener := _HERE_OPENER.search(command, at)) is not None:
+        found = ends.get(opener["end"], [])
+        nearest = bisect(found, opener.end())
+        if nearest < len(found):
+            at = found[nearest]
+            yield opener.end(), at
+        else:
+            at = opener.end("end")
+
+
+def _as_python(put_in: re.Match[str]) -> str:
+    """Python of the same length for what the shell puts into a text."""
+    return ' "' if put_in[0].endswith('"') else re.sub(r"\W", "_", put_in[0])
+
+
+def _bare_expressions(source: str) -> Iterator[tuple[int, int]]:
+    """The lines of each statement of ``source`` that only names or computes a value, or that
+    assigns or returns a starred one (``cat = * notes``, ``* text=auto``): neither is evident."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Expr):
+            bare = not isinstance(node.value, _USED_EXPRESSIONS)
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Return):
+            sides = [*(node.targets if isinstance(node, ast.Assign) else ()), node.value]
+            bare = any(
+                isinstance(item, ast.Starred)
+                for side in sides
+                for item in (side.elts if isinstance(side, ast.Tuple) else (side,))
+            )
+        else:
+            continue
+        if bare:
+            yield node.lineno, node.end_lineno or node.lineno
 
 
 def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterator[int]:
@@ -143,38 +254,199 @@ def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterat
                 yield start + offset
 
 
+def without_regular_expressions(command: str) -> str:
+    """``command`` with each literal that only Python's ``re`` reads blanked (GitHub #1195).
+
+    A regular expression names no file. It may still choose one, so a program counts only
+    when it names each file it opens itself, and does nothing else with its text.
+    Length and lines stay as they are.
+    """
+    if _RE not in command or "(" not in command:
+        return command
+    programs = [(start, end) for start, end, _writes in python_programs(command)]
+    programs.extend(_written_programs(command))
+    out = command
+    for start, end in programs:
+        for first, last in _regex_literals(command[start:end]):
+            text = command[start + first : start + last]
+            blank = "0" + "".join("\n" if char == "\n" else " " for char in text[1:])
+            out = out[: start + first] + blank + out[start + last :]
+    return out
+
+
+def _written_programs(command: str) -> list[tuple[int, int]]:
+    """Where each Python program ``command`` writes with ``cat`` starts and ends.
+
+    None if anything beside them may hand on what a command prints: the program may be run
+    there, and its match then chooses a file.
+    """
+    openers = {match.end(): match.start() for match in _WRITES_PYTHON.finditer(command)}
+    if not openers:
+        return []
+    written = [span for span in _here_documents(command) if span[0] in openers]
+    beside = ""
+    at = 0
+    for start, end in written:
+        beside += command[at : openers[start]]
+        at = end
+    beside += command[at:]
+    return [] if _HANDS_ON.search(_JOINED_OUTPUTS.sub("", beside)) else written
+
+
+def _regex_literals(source: str) -> list[tuple[int, int]]:
+    """Where each literal expression given to ``re`` starts and ends in ``source``."""
+    if _code_offsets(source) is None or not _keeps_its_text(source):
+        return []
+    tree = ast.parse(source)
+    if not _names_each_file_itself(tree):
+        return []
+    nodes = list(ast.walk(tree))
+    modules = {
+        alias.asname or alias.name
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == _RE
+    }
+    lines = source.split("\n")
+    line_starts = [0]
+    for line in lines:
+        line_starts.append(line_starts[-1] + len(line) + 1)
+
+    def offset(line: int, column: int) -> int:
+        # ``ast`` counts a column in bytes.
+        return line_starts[line - 1] + len(lines[line - 1].encode()[:column].decode())
+
+    spans: list[tuple[int, int]] = []
+    for node in nodes:
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _TAKES_A_REGEX
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in modules
+            and node.args
+        ):
+            regex = node.args[0]
+            if _is_text(regex) and regex.end_lineno and regex.end_col_offset:
+                spans.append(
+                    (
+                        offset(regex.lineno, regex.col_offset),
+                        offset(regex.end_lineno, regex.end_col_offset),
+                    )
+                )
+    return spans
+
+
+def _names_each_file_itself(tree: ast.Module) -> bool:
+    """Whether each file the program opens is written out in it, none chosen by a match."""
+    names = _names_of(tree, _is_text)
+    opening = (_OPEN, _PATH)
+    opened: set[int] = set()
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        if isinstance(node, ast.Call) and _named(node.func) in opening:
+            if not node.args or not _is_text(node.args[0], names):
+                return False
+            if _named(node.func) == _PATH and len(node.args) != 1:
+                return False
+            opened.add(id(node.func))
+        elif (
+            _leads_elsewhere(node)
+            or (isinstance(node, ast.Attribute) and node.attr == _REGEX_TEXT)
+            or (isinstance(node, ast.alias) and node.name == _PATH and node.asname is not None)
+        ):
+            return False
+    return all(
+        id(node) in opened
+        for node in nodes
+        if isinstance(node, (ast.Name, ast.Attribute)) and _named(node) in opening
+    )
+
+
+def _is_text(node: ast.expr, names: frozenset[str] = frozenset()) -> bool:
+    """Whether ``node`` is a text written out, or a variable of ``names``."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
 def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
     """Whether every other command beside the program at ``start`` to ``end`` runs no file."""
+    for first, last in scan_heredocs(command).comments:
+        command = command[:first] + " " * (last - first) + command[last:]
     before = _PROGRAM_BEGINS.fullmatch(command, 0, start)
     behind = _PROGRAM_ENDS.fullmatch(command, end)
-    return (
-        before is not None
-        and behind is not None
-        and all(
-            # A redirection may put the note into a file that is run.
-            not may_write_a_file(others) and runs_no_file(others)
-            for others in (
-                before["others"],
-                _PROGRAM_ITSELF + (before["beside"] or ""),
-                behind["others"],
-            )
+    if before is None or behind is None:
+        return False
+    leading, words = _with_words_set(before["others"])
+
+    def as_run(others: str) -> str:
+        return _VARIABLE.sub(lambda name: words.get(name[1] or name[2], name[0]), others)
+
+    return all(
+        # A redirection may put the note into a file that is run.
+        not may_write_a_file(others) and runs_no_file(others)
+        for others in (
+            as_run(leading),
+            as_run(_PROGRAM_ITSELF + (before["beside"] or "")),
+            as_run(behind["others"]),
         )
     )
 
 
-def literal_group_offsets(command: str) -> Iterator[int]:
+def _with_words_set(others: str) -> tuple[str, dict[str, str]]:
+    """``others`` with each command that only sets a variable to a plain word taken out, and
+    the words. One set twice holds a word nobody can tell, so its commands stay."""
+    unquoted = mask_quoted(others, keep_double=False)
+    found = [
+        match
+        for match in _SETS_A_WORD.finditer(others)
+        if unquoted.startswith(f"{match['name']}=", match.start("name"))
+    ]
+    times = Counter(match["name"] for match in found)
+    words = {match["name"]: match["word"] for match in found if times[match["name"]] == 1}
+    for match in reversed(found):
+        if match["name"] in words:
+            others = others[: match.start()] + _PROGRAM_ITSELF + others[match.end() :]
+    return others, words
+
+
+def literal_group_offsets(command: str, *, whole_command: bool = False) -> Iterator[int]:
     """The offset in ``command`` of each group opener only Python reads, as no glob (#1107).
 
-    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is.
+    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is, and so is
+    ``**(b)`` written into a note.
     """
     if _PYTHON not in command or GROUP_OPENING.search(command) is None:
         return
+    for start, end in _kept_programs(command, whole_command=whole_command):
+        for opening in GROUP_OPENING.finditer(command, start, end):
+            yield opening.start()
+
+
+def without_kept_programs(command: str, *, whole_command: bool = False) -> str:
+    """``command``, offsets kept, without the text of each program that keeps it (#1107).
+
+    A word such as ``at`` in a note is no command there. What the program prints is given on
+    by the command around it, which stays.
+    """
+    if _PYTHON not in command:
+        return command
+    for start, end in _kept_programs(command, whole_command=whole_command):
+        command = command[:start] + " " * (end - start) + command[end:]
+    return command
+
+
+def _kept_programs(command: str, *, whole_command: bool) -> Iterator[tuple[int, int]]:
+    """Where each program that expands, runs and writes none of its text starts and ends."""
     for start, end, writes_a_file in python_programs(command):
         source = command[start:end]
-        if writes_a_file or _code_offsets(source) is None or not _keeps_its_text(source):
+        if writes_a_file or _code_offsets(source) is None:
             continue
-        for opening in GROUP_OPENING.finditer(source):
-            yield start + opening.start()
+        unread = whole_command and _nothing_runs_a_note_beside(command, start, end)
+        if _keeps_its_text(source, may_write_notes=unread):
+            yield start, end
 
 
 def groups_are_code(source: str) -> bool:
@@ -214,7 +486,7 @@ def _code_offsets(source: str) -> list[int] | range | None:
             if token.type == tokenize.OP:
                 begin = line_starts[token.start[0] - 1] + token.start[1]
                 offsets.extend(range(begin, begin + len(token.string)))
-    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
         offsets.clear()
         readable = False
     else:
@@ -235,6 +507,7 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
         _WRITING_METHODS if may_write_notes and _writes_only_notes(tree, notes) else frozenset()
     )
     modules: dict[str, str] = {}
+    streams = _streams_printed_to(tree) if may_write_notes else frozenset()
     #: The names read as the base of an attribute, and ``open`` where it is called to read.
     placed: set[int] = set()
     nodes = list(ast.walk(tree))
@@ -264,7 +537,11 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
             _opens_to_read(node) or (writing and _opens_a_note(node, notes))
         ):
             placed.add(id(node.func))
-        elif isinstance(node, ast.keyword) and node.arg in (None, _FILE_KEYWORD):
+        elif (
+            isinstance(node, ast.keyword)
+            and node.arg in (None, _FILE_KEYWORD)
+            and id(node.value) not in streams
+        ):
             return False
     return not any(
         isinstance(node, ast.Name)
@@ -279,14 +556,34 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
     )
 
 
+def _streams_printed_to(tree: ast.Module) -> frozenset[int]:
+    """Each ``sys.stderr`` or ``sys.stdout`` that is only the ``file`` of a ``print``."""
+    return frozenset(
+        id(keyword.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _named(node.func) == "print"
+        for keyword in node.keywords
+        if keyword.arg == _FILE_KEYWORD
+        and isinstance(keyword.value, ast.Attribute)
+        and keyword.value.attr in _STREAMS
+        and isinstance(keyword.value.value, ast.Name)
+        and keyword.value.value.id == "sys"
+    )
+
+
 def _names_of_notes(tree: ast.Module) -> frozenset[str]:
-    """The variables that hold the name of a note wherever they are read: set once in the
-    whole program, by a statement of its own, to a literal text."""
+    """The variables that hold the name of a note wherever they are read."""
+    return _names_of(tree, _is_note_name)
+
+
+def _names_of(tree: ast.Module, holds: Callable[[ast.expr], bool]) -> frozenset[str]:
+    """The variables set once in the whole program, by a statement of its own, to a literal
+    text that ``holds`` accepts."""
     bound = Counter(name for node in ast.walk(tree) for name in _bound_by(node))
     return frozenset(
         target.id
         for statement in tree.body
-        if isinstance(statement, ast.Assign) and _is_note_name(statement.value)
+        if isinstance(statement, ast.Assign) and holds(statement.value)
         for target in statement.targets
         if isinstance(target, ast.Name) and bound[target.id] == 1
     )
@@ -324,7 +621,10 @@ def _writes_only_notes(tree: ast.Module, notes: frozenset[str]) -> bool:
     so each one must be a note, and the class itself may not be handed on.
     """
     made: set[int] = set()
+    streams = _streams_printed_to(tree)
     for node in ast.walk(tree):
+        if id(node) in streams:
+            continue
         if isinstance(node, ast.Call) and _named(node.func) == _PATH:
             if len(node.args) != 1 or node.keywords or not _is_note_name(node.args[0], notes):
                 return False

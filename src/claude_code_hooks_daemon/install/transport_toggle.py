@@ -31,7 +31,7 @@ import re
 import subprocess  # nosec B404
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +101,8 @@ class ToggleOutcome:
     provisioned_route: str | None = None
     #: Where that binary was written; set together with ``provisioned_route``.
     provisioned_binary: str | None = None
+    #: The tracked config gained an explicit ``relay_enabled`` line, whatever else happened.
+    seeded: bool = False
 
     @property
     def succeeded(self) -> bool:
@@ -542,6 +544,28 @@ def run_toggle(
         The outcome; ``succeeded`` is False whenever verification failed —
         even when the auto-revert restored and re-verified the prior state.
     """
+    # Defect D3: a fresh client config has no relay_enabled: line at all —
+    # seed the documented default instead of refusing.
+    seeded = seed_relay_enabled_line(_config_path(project_root))
+    outcome = _toggle(
+        project_root,
+        enable=enable,
+        restart_fn=restart_fn,
+        verify_fn=verify_fn,
+        provision_fn=provision_fn,
+    )
+    return replace(outcome, seeded=seeded)
+
+
+def _toggle(
+    project_root: Path,
+    *,
+    enable: bool,
+    restart_fn: Callable[[], int] | None,
+    verify_fn: Callable[[bool], list[ProbeResult]] | None,
+    provision_fn: Callable[[], RelayProvision] | None,
+) -> ToggleOutcome:
+    """:func:`run_toggle` on a config that holds the ``relay_enabled`` line."""
     config_path = _config_path(project_root)
     hooks_dir = project_root / ".claude" / "hooks"
     action = "on" if enable else "off"
@@ -551,10 +575,6 @@ def run_toggle(
         if verify_fn is not None
         else lambda expect_relay: run_probes(project_root, hooks_dir, expect_relay=expect_relay)
     )
-
-    # Defect D3: a fresh client config has no relay_enabled: line at all —
-    # seed the documented default instead of refusing.
-    seed_relay_enabled_line(config_path)
 
     provision = (
         provision_fn if provision_fn is not None else lambda: ensure_relay_binary(project_root)

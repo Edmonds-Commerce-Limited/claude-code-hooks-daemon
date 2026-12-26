@@ -30,15 +30,21 @@ from __future__ import annotations
 
 import contextvars
 import threading
+import time
 
 
 class DispatchCancellation:
-    """One dispatch's cancellation flag: starts live, ``cancel()`` is one-way."""
+    """One dispatch's cancellation flag: starts live, ``cancel()`` is one-way.
 
-    __slots__ = ("_event",)
+    ``deadline`` is the ``time.perf_counter()`` reading at which the chain gives up, or
+    None when it has no deadline.
+    """
 
-    def __init__(self) -> None:
+    __slots__ = ("_event", "deadline")
+
+    def __init__(self, deadline: float | None = None) -> None:
         self._event = threading.Event()
+        self.deadline = deadline
 
     def cancel(self) -> None:
         """Mark this dispatch as abandoned. Idempotent."""
@@ -70,6 +76,14 @@ def bind_dispatch_cancellation(
 def reset_dispatch_cancellation(ctx_token: contextvars.Token[DispatchCancellation | None]) -> None:
     """Undo :func:`bind_dispatch_cancellation`. See its own docstring."""
     _current_dispatch_cancellation.reset(ctx_token)
+
+
+def dispatch_seconds_left() -> float | None:
+    """The seconds until the dispatch bound on THIS thread is given up; None: no deadline."""
+    token = _current_dispatch_cancellation.get()
+    if token is None or token.deadline is None:
+        return None
+    return token.deadline - time.perf_counter()
 
 
 def is_dispatch_cancelled() -> bool:

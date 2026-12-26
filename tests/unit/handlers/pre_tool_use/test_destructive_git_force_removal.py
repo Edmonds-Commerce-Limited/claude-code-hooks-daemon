@@ -379,6 +379,15 @@ class TestWorktreeRemoveForce:
         rule, reason = _deny(handler, f"git worktree remove -f {wt}", repo)
         assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
         assert "tag" in reason
+        assert "`origin` could not be read" in reason
+        assert "would lose" not in reason
+
+    def test_commits_no_copy_of_an_unreadable_remote_holds_are_counted(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path
+    ) -> None:
+        self._detached_commit_on_origin(repo, wt, url=str(tmp_path / "gone.git"))
+        _, reason = _deny(handler, f"git worktree remove -f {wt}", repo)
+        assert "would lose 1 commit" in reason
 
     def test_a_head_the_live_remote_holds_is_allowed(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path

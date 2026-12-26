@@ -93,3 +93,38 @@ def test_a_read_and_a_name_are_refused_as_before(project: Path, text: str) -> No
 def test_an_edit_inside_a_text_that_is_run_is_refused(project: Path) -> None:
     """The fragment looks like a comment line; in the file it stands in a string bash runs."""
     assert _edit(project, "# $(cat *)\n", around='bash -c "{}"\n')
+
+
+_OLDER_READ = "{}echo a\ncat *\n"
+
+
+@pytest.mark.parametrize("text", _COMMENTS.values(), ids=_COMMENTS.keys())
+def test_an_added_comment_is_allowed_beside_an_older_read(project: Path, text: str) -> None:
+    assert not _edit(project, text, around=_OLDER_READ)
+
+
+def test_a_comment_added_at_each_place_is_allowed(project: Path) -> None:
+    script = project / "run.sh"
+    script.write_text(f"{_SHEBANG}# case\necho a\n# case\ncat *\n")
+    edit = {"file_path": str(script), "old_string": "# case\n", "replace_all": "true"}
+    assert not _is_denied(project, "Edit", {**edit, "new_string": "# case\n#  * b\n"})
+    assert _is_denied(project, "Edit", {**edit, "new_string": "# case\nls; cat *\n"})
+
+
+@pytest.mark.parametrize("text", _READS.values(), ids=_READS.keys())
+def test_an_added_read_is_refused_beside_an_older_one(project: Path, text: str) -> None:
+    assert _edit(project, text, around=_OLDER_READ)
+
+
+@pytest.mark.parametrize(
+    "around",
+    ['bash -c "{}"\ncat *\n', "bash <<E\n{}E\ncat *\n", 'x="{}"\neval "$x"\ncat *\n'],
+    ids=["a string", "a here-document", "a variable"],
+)
+def test_text_that_is_run_is_refused_beside_an_older_read(project: Path, around: str) -> None:
+    assert _edit(project, "# $(cat *)\n", around=around)
+
+
+def test_a_value_put_to_use_beside_a_comment_is_refused(project: Path) -> None:
+    around = "x='*'\necho \"$x\"\n{}cat *\n"
+    assert _edit(project, "#  * b\ncat $x\n", around=around)

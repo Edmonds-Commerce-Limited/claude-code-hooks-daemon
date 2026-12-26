@@ -1,12 +1,14 @@
 """WorktreeFileCopyHandler - prevents copying files between worktrees and main repo."""
 
+import os
 import re
 import tempfile
 from enum import Enum
+from pathlib import Path
 from typing import Any, ClassVar
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
-from claude_code_hooks_daemon.constants.paths import ProjectPath
+from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler import WorkspaceScope
@@ -24,8 +26,10 @@ from claude_code_hooks_daemon.utils.find_expression import (
     FIND_EXEC_TERMINATORS,
     find_exec_end,
 )
+from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    iter_shell_words,
     peel_command_wrappers,
     resolve_shell_word,
     shell_word_spans,
@@ -188,6 +192,15 @@ def _effective_command(segment: str, depth: int = 0) -> str:
 #   as often as it caught `cd "$ROOT" && cp -r ... .`, and an explicit code-dir
 #   destination is still denied whatever the cwd. A `cd` inside a subshell
 #   (`(cd x; ...)`) is not tracked, since it ends with the subshell.
+# * A cwd that is for certain a folder under `untracked/` (the hook's `cwd`, or the
+#   `cd`s the command starts with) makes a relative destination the place it names
+#   from there, judged as if written in full: `src/` in a scratch clone is the
+#   clone's. That holds only while every later command is one that cannot move the
+#   shell (`_stays_put`): a move this reader does not follow would put `src/` back into
+#   the main checkout. Otherwise, and for any other cwd, the destination's first
+#   component decides.
+# * From a worktree cwd a destination that climbs out (`../../../src/`) is judged as if
+#   written in full too.
 # * A bare `.` into the main checkout is denied only when the copy is a whole-tree
 #   one (`-r`/`-a`, `mv`, a bare worktree root, `<wt>/.`) or the source is a
 #   main-repo code path (`<wt>/src/x.py`). `cp <wt>/notes.txt .` is allowed.
@@ -228,12 +241,45 @@ _XARGS_VALUE_OPTIONS = frozenset({"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"
 _CLOSERS = frozenset({")", "}"})
 
 
+#: Commands behind which the shell stands where it stood, and which run no other
+#: command from a folder of its own choice.
+_STAYS_PUT = _COPY_VERBS | frozenset(
+    {
+        "black",
+        "cat",
+        "chmod",
+        "cmake",
+        "cmp",
+        "ctest",
+        "cut",
+        "date",
+        "diff",
+        "du",
+        "echo",
+        "false",
+        "file",
+    }
+    | {"find", "git", "grep", "head", "ls", "md5sum", "mkdir", "printf", "pwd", "pytest"}
+    | {"python", "python3", "rm", "ruff", "sha256sum", "sleep", "sort", "stat", "tail"}
+    | {"test", "[", "touch", "tree", "true", "uniq", "wc", "xargs"}
+)
+#: Wrappers that run their command where the shell stands.
+_HARMLESS_WRAPPERS = frozenset({"nice", "timeout"})
+#: Words that move the shell, or hand a command to something that may.
+_MAY_MOVE = frozenset(
+    {"cd", "pushd", "popd", "env", "eval", "source", "builtin", "command", "exec", "sudo"}
+    | {"-execdir", "-okdir", "chroot", "nsenter", "parallel", "trap", "alias"}
+    | _SHELL_NAMES
+)
+
+
 class _Cwd(Enum):
     """Where a bare `.` points, as far as a literal `cd` in the command says."""
 
     MAIN = "main"
     MAIN_CODE = "main-code-dir"
     WORKTREE = "worktree"
+    SCRATCH = "scratch"
     UNKNOWN = "unknown"
 
 
@@ -420,6 +466,58 @@ def _initial_cwd(hook_input: dict[str, Any]) -> tuple[_Cwd, str]:
     return _Cwd.MAIN, ""
 
 
+def _may_be_scratch(path: str) -> bool:
+    """Whether `path` runs through a folder named `untracked`, and is in no worktree.
+
+    Whether that folder is the main checkout's own is judged with the destination, once
+    the checkout is known.
+    """
+    return (
+        path.startswith("/")
+        and DaemonPath.UNTRACKED_DIR in path.split("/")
+        and _worktree_path(path) is None
+    )
+
+
+def _stays_put(text: str) -> bool:
+    """Whether no command of `text` can run a copy from another folder than the first one.
+
+    A command not known here may be a function, or run text that holds a move.
+    """
+    # The placeholder and the escaped parentheses of `find` group nothing.
+    if re.search(r"[(){}`]", re.sub(r"\{\}|\\[()]", "", text)):
+        return False
+    words = re.split(r"[\s;&|<>]+", re.sub(r"['\"\\]", "", text))
+    if any(word.rsplit("/", 1)[-1] in _MAY_MOVE for word in words):
+        return False
+    for segment in command_position_segments(text):
+        words = _words_before_unresolved(list(iter_shell_words(segment)))
+        wrappers, start = peel_command_wrappers(words)
+        if not {name.rsplit("/", 1)[-1] for name in wrappers} <= _HARMLESS_WRAPPERS:
+            return False
+        head = next(iter(words[start:]), "").rsplit("/", 1)[-1]
+        # `cmake -E chdir` runs a command elsewhere.
+        if head == "cmake" and "-E" in words:
+            return False
+        if segment.strip() and head not in _STAYS_PUT:
+            return False
+    return True
+
+
+def _start(hook_input: dict[str, Any], command: str) -> tuple[tuple[_Cwd, str], str]:
+    """The cwd to begin with and the text to walk from there.
+
+    A scratch folder when the command runs in one from its first copy on: the hook's cwd,
+    or where the moves it begins with are certain to lead.
+    """
+    cwd = hook_input.get(HookInputField.CWD)
+    started = cwd if isinstance(cwd, str) else None
+    folder, rest = after_leading_moves(command, started) or (started or "", command)
+    if _may_be_scratch(folder) and _stays_put(rest):
+        return (_Cwd.SCRATCH, folder), rest
+    return _initial_cwd(hook_input), command
+
+
 def _is_whole_tree_or_code(source: str, code_dirs: tuple[str, ...]) -> bool:
     """Whether a worktree source is the whole tree or a path inside a main-repo code dir."""
     located = _worktree_path(source)
@@ -471,9 +569,27 @@ def _bare_directory_is_main_code(
     """Whether a destination that is the cwd itself (`.`, `./`) is main-repo code."""
     if cwd is _Cwd.MAIN_CODE:
         return True
-    if cwd is not _Cwd.MAIN:
+    if cwd not in {_Cwd.MAIN, _Cwd.SCRATCH}:
         return False
     return recursive or fed or any(_is_whole_tree_or_code(s, code_dirs) for s in sources)
+
+
+def _from_scratch(destination: str, folder: str, roots: list[str]) -> str:
+    """A relative `destination` in full, when `folder` lies in a main checkout's `untracked/`."""
+    in_untracked = any(f"{folder}/".startswith(f"{r}/{DaemonPath.UNTRACKED_DIR}/") for r in roots)
+    if destination.startswith(("/", "~", "$")) or not in_untracked:
+        return destination
+    return os.path.normpath(f"{folder}/{destination}")
+
+
+def _out_of_worktree(destination: str, folder: str) -> str:
+    """A `destination` that climbs from the worktree `folder` out of every worktree, in full."""
+    if ".." not in destination.split("/") or not folder.startswith("/"):
+        return destination
+    if destination.startswith(("/", "~", "$")):
+        return destination
+    full = os.path.normpath(f"{folder}/{destination}")
+    return destination if _worktree_path(full) is not None else full
 
 
 def _destination_is_main_code(
@@ -614,7 +730,8 @@ class WorktreeFileCopyHandler(PreToolUseHandlerBase):
         # The segments are walked in order so that a literal `cd` before a copy
         # says where a bare `.` destination points, and so that an `xargs` knows
         # whether the stage feeding it named a worktree (see "Operand reading").
-        cwd = _initial_cwd(hook_input)
+        started = hook_input.get(HookInputField.CWD)
+        cwd, command = _start(hook_input, command)
         code_dirs = self._all_main_repo_code_dirs()
         previous_names_worktree = False  # a stage before an `xargs` that names a worktree
         for segment in command_position_segments(command):
@@ -623,6 +740,8 @@ class WorktreeFileCopyHandler(PreToolUseHandlerBase):
                 # A `cd` inside a subshell ends with it, so it is not tracked.
                 if not strip_reserved_word_prefix(segment).lstrip().startswith("("):
                     cwd = _next_cwd(words, cwd, code_dirs)
+                    if cwd[0] is _Cwd.WORKTREE and isinstance(started, str):
+                        cwd = _Cwd.WORKTREE, str(Path(started) / cwd[1])
                 continue
             verdict = self._operands_relocate(words, cwd, code_dirs, previous_names_worktree)
             # A copy whose operands were read is judged on them. The text patterns
@@ -659,7 +778,14 @@ class WorktreeFileCopyHandler(PreToolUseHandlerBase):
             # Within one worktree is fine; into ANOTHER worktree stays with the text patterns.
             same = any((_worktree_path(s) or ("",))[0] == into[0] for s in worktree_sources)
             return False if same else None
-        roots = _main_roots([*worktree_sources, cwd[1]] if cwd[1] else worktree_sources)
+        in_worktree = cwd[0] is _Cwd.WORKTREE
+        roots = _main_roots([*worktree_sources, cwd[1]] if in_worktree else worktree_sources)
+        if in_worktree:
+            destination = _out_of_worktree(destination, cwd[1])
+        if cwd[0] is _Cwd.SCRATCH:
+            # A clone in scratch has worktrees of its own, and is their main checkout.
+            roots = _main_roots([_resolve_in_worktree(s, cwd[1]) for s in worktree_sources])
+            destination = _from_scratch(destination, cwd[1], roots)
         return _destination_is_main_code(
             destination, cwd[0], code_dirs, worktree_sources or sources, recursive, fed, roots
         )

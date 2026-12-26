@@ -108,6 +108,21 @@ class TestTransportToggleWiring:
         assert "already" in out
         assert "nothing to do" in out
 
+    def test_a_line_written_into_the_config_is_reported(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The value held already, but the tracked file changed (#783)."""
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.install.transport_toggle.run_toggle",
+            lambda *_a, **_k: ToggleOutcome(action="on", changed=False, verified=None, seeded=True),
+        )
+
+        assert cmd_transport(_args(project, "on")) == 0
+        out = capsys.readouterr().out
+        assert "wrote daemon.transport.relay_enabled" in out
+        assert "already enabled" in out
+        assert "nothing to do" not in out
+
     def test_a_reconciled_drift_is_not_reported_as_nothing_to_do(
         self, project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

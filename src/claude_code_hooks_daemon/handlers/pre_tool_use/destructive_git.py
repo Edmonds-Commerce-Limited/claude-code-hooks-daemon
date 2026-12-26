@@ -1303,10 +1303,32 @@ class _ForceRemovalJudge:
     def _describe(self, held: _HeldTip) -> str:
         if held.tip is None:
             return f"{held.label} (its tip could not be read)"
+        unread = self._only_unread_remotes_hold(held)
+        if unread:
+            named = ", ".join(f"`{remote}`" for remote in unread)
+            return (
+                f"{held.label} is held only by what was last fetched from {named}, and {named} "
+                f"could not be read now to confirm it: retry once it answers, or {held.advice}"
+            )
         count = lost_commit_count(
             held.directory, held.tip, self._stale.get(held.directory, frozenset()), self._namespaces
         )
         return f"{held.label} ({held.advice}) would lose {_lost_phrase(count)}"
+
+    def _only_unread_remotes_hold(self, held: _HeldTip) -> tuple[str, ...]:
+        """The remotes that could not be read, when their fetched copies hold all of ``held``."""
+        if held.tip is None:
+            return ()
+        # Read by _not_holders, so it goes first.
+        not_holders = self._not_holders(held.directory)
+        unread = self._live_reads(held.directory).unread_remotes
+        if not unread:
+            return ()
+        copies = tuple(f"{_REMOTES_PREFIX}{remote}/" for remote in unread)
+        dropped = self._dropped(held.directory)
+        rest = {ref for ref in not_holders if ref in dropped or not ref.startswith(copies)}
+        lost = lost_commit_count(held.directory, held.tip, rest, self._namespaces)
+        return unread if lost == 0 else ()
 
     def judge(self, command: str) -> tuple[str, str] | None:
         """None when nothing would be lost, else the rule that denies and why.
