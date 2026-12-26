@@ -33,8 +33,8 @@ class LinkedTree:
         if not pointer.is_file() or not self._points_back(pointer):
             return "is not at its place any more: see `git worktree prune` and `repair` there"
         real = Path(os.path.realpath(self.place))
-        inside = path_is_relative_to(real, os.path.realpath(project))
-        if real != self.place or not inside:
+        root = os.path.realpath(project)
+        if real != self.place or real == Path(root) or not path_is_relative_to(real, root):
             return "lies outside the project or behind a link"
         return None
 

@@ -61,6 +61,8 @@ logger = logging.getLogger(__name__)
 QUIET_HOURS: Final[int] = 6
 _SECONDS_PER_HOUR: Final[int] = 3600
 _LISTED: Final[int] = 5
+#: The status of `git ls-files --error-unmatch` when git tracks nothing by that name.
+_GIT_MATCHES_NOTHING: Final[int] = 1
 _SHORT: Final[int] = 12
 #: Files and directories of a git operation somebody has not finished.
 _UNFINISHED: Final[tuple[str, ...]] = (
@@ -291,8 +293,9 @@ def _expired_entry(given: Path, main: Path, now: float) -> Path | None:
 
 
 def _tracked(clone: Path, main: Path) -> bool:
-    listed = run_git(main, "ls-files", "--", str(path_relative_to(clone, main)))
-    return listed.returncode != 0 or bool(listed.stdout)
+    """Whether git tracks ``clone`` or a file in it; so it counts when git cannot tell."""
+    asked = run_git(main, "ls-files", "--error-unmatch", "--", str(path_relative_to(clone, main)))
+    return asked.returncode != _GIT_MATCHES_NOTHING
 
 
 def _newest_write(clone: Path) -> float:
