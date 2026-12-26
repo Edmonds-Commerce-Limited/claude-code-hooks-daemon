@@ -110,12 +110,15 @@ class RemoteProof:
             the remote default or of a holder).
         holders: Branch name to the remote ref(s) that proved it, as ``<remote>/<branch>``
             (the default or the integration line), for every branch proven deletable.
+        unmerged: The branches judged and found to hold unmerged work, as opposed to
+            those the proof could not judge.
     """
 
     tips: dict[str, str]
     problems: dict[str, str]
     evidence: dict[str, str]
     holders: dict[str, str] = field(default_factory=dict)
+    unmerged: tuple[str, ...] = ()
 
 
 def branch_name(ref: str) -> str:
@@ -888,6 +891,13 @@ def prove_remote_merged(
         )
 
 
+def _default_advice(remote: str, branches: BranchesConfig) -> str:
+    """How to name the right default: ``branches.default`` is the project's own remote's alone."""
+    if branches.on_remote_args:
+        return f"run `git remote set-head {remote} --auto`"
+    return "use that branch or set `branches.default`"
+
+
 def _prove_from_top(
     directory: Path,
     remote: str,
@@ -943,7 +953,7 @@ def _prove_from_top(
             reason = (
                 f"`{default}` is not confirmed as {remote}'s default branch (its live default "
                 f"is `{remote_default}`; the default is read from {remote} for every delete, "
-                f"so use that branch or set `branches.default`)"
+                f"so {_default_advice(remote, branches)})"
             )
         else:
             reason = (
@@ -982,6 +992,7 @@ def _prove_from_top(
             for name in local.tips
             if name not in stale
         },
+        unmerged=tuple(name for name in local.unmerged if name not in stale),
     )
 
 

@@ -125,6 +125,46 @@ class TestDeleteBranch:
         assert code == _REFUSED
         assert f"refs/heads/{name}" in _heads(work, "priv")
 
+    def test_a_refusal_names_the_vote_for_that_remote(
+        self, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _run(work, "delete-branch", "--remote-only", "--on-remote", "priv", "open")
+
+        advised = capsys.readouterr().err.split("branch-reject request <name> ")[1]
+        assert advised.startswith("--remote-only --on-remote priv --reasons")
+
+    def test_no_human_is_asked_about_a_branch_nothing_judged(
+        self, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An unread remote proves neither merged nor unmerged: a command settles it, not a person."""
+        run_git(work, "remote", "set-url", "priv", str(work / "gone.git"))
+
+        assert _run(work, "delete-branch", "--remote-only", "--on-remote", "priv", "open") == 1
+        assert "To ask a human" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ("delete-branch", "--remote-only", "done"),
+            ("delete-branch", "done"),
+            ("branch-sweep", "--clean"),
+            ("branch-sweep",),
+        ],
+    )
+    def test_a_remote_whose_default_is_not_known_here_is_not_judged(
+        self, work: Path, argv: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A remote added by hand has no recorded default: say how to record it, clean nothing."""
+        run_git(work, "remote", "set-head", "priv", "--delete")
+
+        with pytest.raises(SystemExit) as stopped:
+            _run(work, *argv, "--on-remote", "priv")
+
+        assert stopped.value.code == _USAGE
+        said = capsys.readouterr().err
+        assert "git remote set-head priv --auto" in said
+        assert "branches.default" not in said
+
     def test_the_local_copy_is_judged_against_it(
         self, work: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

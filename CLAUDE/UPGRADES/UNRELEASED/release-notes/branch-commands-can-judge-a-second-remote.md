@@ -8,4 +8,4 @@
 
 The run uses that remote's own default branch and the project's `integration_lines`. The project's own default branch stays protected, and `branch-sweep --clean` on another remote leaves every local branch alone. Votes and the `refuse_after` count were already kept per remote.
 
-`git remote set-head NAME --auto` tells git the default branch of a remote that has none recorded here.
+A remote whose default branch is not recorded here is not judged: the command stops and names `git remote set-head NAME --auto`, which records it.

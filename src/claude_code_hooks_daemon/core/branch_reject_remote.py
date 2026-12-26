@@ -487,7 +487,8 @@ def check_subject(
         known = f"`{remote_default}`" if remote_default else "unknown here"
         raise RejectRefusedError(
             f"`{default}` is not confirmed as {remote}'s default branch ({known}); run "
-            f"`git remote set-head {remote} --auto` or set `branches.default`"
+            f"`git remote set-head {remote} --auto`"
+            + ("" if branches.on_remote_args else " or set `branches.default`")
         )
     tip = _tracking_tip(top, ref)
     if tip is None:

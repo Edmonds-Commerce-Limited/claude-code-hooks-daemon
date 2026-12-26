@@ -27,7 +27,7 @@ OTHER_REMOTES_LIST_LIMIT = 10
 
 
 class UnknownRemoteError(ValueError):
-    """``--on-remote`` named something git has no remote for; the message lists the remotes."""
+    """``--on-remote`` named a remote no run can judge; the message says why and what to do."""
 
 
 def judge_on_remote(repo: Path, config: BranchesConfig, remote: str) -> BranchesConfig:
@@ -39,7 +39,13 @@ def judge_on_remote(repo: Path, config: BranchesConfig, remote: str) -> Branches
         raise UnknownRemoteError(
             f"`{remote}` is not a remote of this repository ({', '.join(known) or 'it has none'})"
         )
-    return config.for_remote(remote, own_default=git_sync.resolve_default_branch(config, repo))
+    judged = config.for_remote(remote, own_default=git_sync.resolve_default_branch(config, repo))
+    if git_sync.resolve_remote_default_branch(judged, repo) is None:
+        raise UnknownRemoteError(
+            f"the default branch of `{remote}` is not known here, so nothing can be judged "
+            f"against it; run `git remote set-head {remote} --auto`, then this command again"
+        )
+    return judged
 
 
 @dataclass(frozen=True)

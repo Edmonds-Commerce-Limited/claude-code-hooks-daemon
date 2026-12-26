@@ -195,6 +195,7 @@ class CleanupReport:
         skipped: ``"<name>: <reason>"`` for every branch left alone.
         commands: Commands to run by hand (advice, restore lines, remote deletes).
         deleted_remote: Remote branches removed, as ``<remote>/<name>``.
+        unmerged_remote: Names the remote proof judged and found to hold unmerged work.
         deleted_orphan_refs: Local remote-tracking refs no configured remote owns,
             removed locally only (full ref names; nothing is pushed).
         remaining: Branches proven for deletion that this run did not delete
@@ -210,6 +211,7 @@ class CleanupReport:
     skipped: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     deleted_remote: tuple[str, ...] = ()
+    unmerged_remote: tuple[str, ...] = ()
     #: Local remote-tracking refs no configured remote owns, removed here only (full names).
     deleted_orphan_refs: tuple[str, ...] = ()
     park_cleared: tuple[str, ...] = ()
@@ -2362,6 +2364,7 @@ def delete_remote_branches(
             for name in gone
         ),
         deleted_remote=tuple(f"{config.remote}/{name}" for name in gone),
+        unmerged_remote=proof.unmerged,
     )
 
 

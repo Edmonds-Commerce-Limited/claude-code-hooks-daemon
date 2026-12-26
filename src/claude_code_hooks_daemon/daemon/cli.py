@@ -7197,7 +7197,7 @@ def _branches_config(repo: Path) -> BranchesConfig:
 
 
 def _judged_branches(repo: Path, args: argparse.Namespace) -> BranchesConfig:
-    """The branch settings for this run, ``--on-remote`` applied; an unknown remote is a usage error."""
+    """The branch settings for this run; an ``--on-remote`` nothing can judge is a usage error."""
     from claude_code_hooks_daemon.core.other_remotes import UnknownRemoteError, judge_on_remote
 
     branches = _branches_config(repo)
@@ -8645,16 +8645,17 @@ def _delete_remote_branches(
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
     if any(not isinstance(line, PushRefusal) for line in (*report.skipped, *refused)):
+        vote_scope = " ".join(("--remote-only", *branches.on_remote_args))
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
             "through the voted route: no open review comment, and a defender's concession "
             "for exactly that tip (`hooks-daemon "
-            "branch-reject request <name> --remote-only --reasons '<why>'`). "
+            f"branch-reject request <name> {vote_scope} --reasons '<why>'`). "
             "Otherwise finish the work (merge it) or park it with a reason.",
             file=sys.stderr,
         )
-        for name in dict.fromkeys(branch_name(n) for n in args.branches):
-            if name in removed or f"{branches.remote}/{name}" in deleted:
+        for name in report.unmerged_remote:
+            if name in removed:
                 continue
             question = approval_question(repo, branches, default, name)
             if question is not None:
