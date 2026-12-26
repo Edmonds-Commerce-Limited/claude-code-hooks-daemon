@@ -33,6 +33,8 @@ _EVERYDAY = {
         ' $(git -C "$w" rev-parse --short HEAD) dirty=$(git -C "$w" status --porcelain | grep -c .)'
         ' gitdir=$(git -C "$w" rev-parse --git-common-dir)"; done'
     ),
+    # The letters of a joined flag are no path (#839).
+    "joined-flags-in-a-loop": 'for w in . src; do git -C "$w" status -sb; done',
     "grep-beside-a-date": 'echo "$(grep -c x README.md) $(git log -1 --date=short --format=%cd)"',
     "git-grep-while-read": (
         "bash -c 'git show HEAD:f | while read -r l; do "
