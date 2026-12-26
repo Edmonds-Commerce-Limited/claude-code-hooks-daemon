@@ -3,7 +3,8 @@
 ``ssh host 'PROGRAM'`` hands PROGRAM to exactly one shell, on the host. So does an Ansible shell
 call, and a shell script such as ``run.sh 'PROGRAM'`` that takes a command. Judged as a command of
 its own the text is read as that shell reads it; inside the local command its quotes hide which
-words are text. The local shell must compute no part of the text, and what stands behind it may
+words are text. A text run on this machine is judged behind the statements before it, so in the
+folder they lead to. The local shell must compute no part of the text, and what stands behind it may
 take the output as text only: into a file, through a text filter or nowhere, never into a shell.
 """
 
@@ -50,6 +51,13 @@ _FURTHER_WORDS: Final = re.compile(
 _STATEMENT_END: Final = re.compile(r"&&|\|\||[;\n]")
 #: An earlier statement holding one of these may change how the later text is read.
 _EARLIER_COMPUTED: Final = frozenset("<()`$#\\'\"")
+#: What may stand before a local program: assignments, and wrappers that change no folder.
+_KEEPS_THE_FOLDER: Final = re.compile(
+    r"(?:(?:\w+=\S*|(?:\S*/)?(?:env|ionice|nice|nohup|setsid|stdbuf|time|timeout)"
+    r"(?: -[a-zA-BE-Z]\w*| \d[\d.]*[smhd]?)*)(?: |$))*"
+)
+#: A group or a compound statement that is still open where the text stands.
+_OPEN: Final = re.compile(r"[{}]|(?<!\S)(?:if|while|until|for|case|select|then|else|elif|do)(?!\S)")
 #: Texts split off one command; any further one stays where it is.
 _MOST_TEXTS: Final = 8
 _VARIABLE: Final = frozenset("$`")
@@ -97,6 +105,11 @@ def split_remote_command(command: str) -> tuple[str, str] | None:
         return None
     if not _hands_text_to_a_shell(name, words[at + 1 :], further.group().split()):
         return None
+    if name != _SSH:
+        # Run on this machine, so in the folder the statements before it lead to.
+        if not _KEEPS_THE_FOLDER.fullmatch(" ".join(words[:at])) or _OPEN.search(command[:before]):
+            return None
+        text = command[:before] + text
     return command[:start] + _NOTHING + behind, text
 
 
