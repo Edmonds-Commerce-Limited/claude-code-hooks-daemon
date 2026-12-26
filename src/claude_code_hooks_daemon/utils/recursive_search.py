@@ -53,7 +53,11 @@ from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TA
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
-from claude_code_hooks_daemon.utils.find_expression import FIND_EXEC_ACTIONS, find_exec_end
+from claude_code_hooks_daemon.utils.find_expression import (
+    FIND_EXEC_ACTIONS,
+    find_exec_end,
+    find_listed_names,
+)
 from claude_code_hooks_daemon.utils.git_repo import RELOCATING_VARIABLES
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
@@ -568,6 +572,10 @@ class _Rules:
     ``only_files`` are the name globs a file must match one of to be read at all
     (``grep --include=*.py``, ``rg -g '*.py'``); ``rg`` then reads a matching file even
     when it is hidden or ignored. Case is ignored, which only keeps more files read.
+
+    ``listed_names`` are the name globs a listed path must match one of (``find -name``):
+    a file is left out when neither it nor a folder above it matches, since a reader that
+    is handed a matching folder may open all of it.
     """
 
     skip_hidden: bool = False
@@ -576,15 +584,21 @@ class _Rules:
     exclude_files: tuple[str, ...] = ()
     negated_globs: tuple[str, ...] = ()
     only_files: tuple[str, ...] = ()
+    listed_names: tuple[str, ...] = ()
 
     def predicate(self, root: str) -> Callable[[str, bool], bool] | None:
         """The ``skip(path, is_dir)`` hook for a walk of ``root``, or None to read it all."""
         named = self.exclude_dirs or self.exclude_files or self.negated_globs or self.only_files
-        if not (self.skip_hidden or named):
+        if not (self.skip_hidden or named or self.listed_names):
             return None
 
         def skip(path: str, is_dir: bool) -> bool:
             name = posixpath.basename(path)
+            if self.listed_names and not is_dir:
+                parts = posixpath.relpath(path, root).lower().split("/")
+                return not any(
+                    fnmatch.fnmatchcase(part, glob) for part in parts for glob in self.listed_names
+                )
             if self.only_files and not is_dir:
                 lowered = name.lower()
                 return not any(fnmatch.fnmatchcase(lowered, glob) for glob in self.only_files)
@@ -1029,10 +1043,17 @@ def _trailing_closers_start(segment: str) -> int:
     """Where the run of whitespace, ``)``, ``}`` and backticks ending ``segment`` starts.
 
     A backward scan, linear in the run: a regex anchored at the end would retry
-    from every position of every whitespace run in the text.
+    from every position of every whitespace run in the text. An escaped ``\\)`` ends the
+    run: it is a word of the command (``find . \\( -name x \\)``) and closes nothing.
     """
     start = len(segment)
     while start and (segment[start - 1].isspace() or segment[start - 1] in _CLOSER_CHARACTERS):
+        if segment[start - 1] == ")":
+            slash = start - 2
+            while slash >= 0 and segment[slash] == "\\":
+                slash -= 1
+            if (start - slash) % 2:
+                break
         start -= 1
     return start
 
@@ -1984,6 +2005,7 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             raise IncompleteScanError("a search is nested deeper than the walk follows")
         return
     feeder: tuple[str, ...] | None = None
+    listed_so_far: dict[str, None] = {}
     current = cwds
     saved: list[tuple[str, ...]] = []
     # The resolution mode each open subshell started with: a `set +P` inside one ends there.
@@ -2018,8 +2040,13 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             tracker.producer = source
             yield from _segment_reads(judged, piped_in, fed_by, current, depth, tracker)
         previous_source = source
-        previous = _GROUPED_OUTPUT if _ends_a_group(segment, opens, closes) else segment
+        ends_group = _ends_a_group(segment, opens, closes)
+        previous = _GROUPED_OUTPUT if ends_group else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
+        listed_so_far.update(dict.fromkeys(feeder or ()))
+        if ends_group and feeder is not None:
+            # `(find a; find b) | xargs cat`: a group hands on what each of its statements lists.
+            feeder = tuple(listed_so_far)
         if len(current) > SEARCH_DIRECTORY_CAP:
             # Each failed `cd` keeps its base beside its target, so the set can double
             # per `cd`. Past the cap no later move is followed, and a later reader of a
@@ -2124,8 +2151,12 @@ def _segment_state(
     elif head == _SHOPT:
         tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
-        return _find_roots(words), current
-    return _listed_roots(words) or fed_by, current
+        return _find_lists(words), current
+    listed = _listed_roots(words)
+    if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
+        # The stage may change what it hands on: the roots stand, the names do not.
+        listed = tuple(fed_by)
+    return listed or fed_by, current
 
 
 def runs_a_program(words: list[str]) -> bool:
@@ -2448,7 +2479,9 @@ def _command_reads(
         if _find_execs_a_reader(words):
             # find hands each link it lists to its command, which may follow it
             # (`-exec grep -r {}`, `-exec cat {}/x`): no find proves it follows none.
-            yield from _reads_from_each(_find_roots(words), here)
+            listed = _find_lists(words)
+            rules = listed.rules if _execs_open_as_listed(words) else _NO_RULES
+            yield from _reads_from_each(listed, here, rules=rules)
             yield from _find_exec_reads(words, here, depth, tracker)
     elif (fd_roots := _fd_exec_roots(words)) is not None:
         # fd hands each file it lists to its `-x`/`-X` command, as find does.
@@ -2464,7 +2497,9 @@ def _command_reads(
         if _runs_a_reader(inner_words):
             # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
             # paths are unknown, so the tree it runs in is judged.
-            yield from _reads_from_each(fed_by or (".",), here)
+            known = isinstance(fed_by, _Listed) and _is_opened_as_listed(words)
+            rules = fed_by.rules if isinstance(fed_by, _Listed) and known else _NO_RULES
+            yield from _reads_from_each(fed_by or (".",), here, rules=rules)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
@@ -3155,11 +3190,12 @@ def _reads_from_each(
     roots: tuple[str, ...],
     bases: tuple[str, ...],
     *,
+    rules: _Rules = _NO_RULES,
     follows: LinkFollow = LinkFollow.ALL,
     single_files: frozenset[str] = frozenset(),
 ) -> Iterator[Read]:
     for base in bases or (None,):
-        yield from _reads_of_roots(roots, base, follows=follows, single_files=single_files)
+        yield from _reads_of_roots(roots, base, rules, follows=follows, single_files=single_files)
 
 
 #: Text the shell reads to the same words however often it reads it.
@@ -3902,6 +3938,84 @@ def _left_out_by_git(named: list[str], cwd: str | None) -> Callable[[str, bool],
 def _exists(operand: str, cwd: str | None) -> bool:
     placed = _place(operand, cwd)
     return placed is not None and os.path.lexists(placed)
+
+
+class _Listed(tuple[str, ...]):
+    """The roots a producer lists files below, and which of those files it can list."""
+
+    rules: _Rules = _NO_RULES
+
+
+#: Commands that open what they are handed and nothing beside it.
+_PLAIN_READERS: Final[frozenset[str]] = _GREP_COMMANDS | frozenset(
+    {"cat", "head", "tail", "wc", "nl", "tac", "sort", "cksum", "file", "awk", "less", "jq"}
+    | {"md5sum", "sha1sum", "sha256sum", "sha512sum", "ls", "stat", "du", "strings", "xxd"}
+)
+#: ``xargs`` options that leave each listed line one whole operand of its own.
+_XARGS_PLAIN_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"-[0rt]+|-[nLP]\d+|--null|--no-run-if-empty|--verbose|--max-(?:args|procs|lines)=\d+"
+)
+_XARGS_PLAIN_COUNT: Final[frozenset[str]] = frozenset({"-n", "-L", "-P"})
+#: Stages that hand on lines they were given and add none, when given no operand.
+_LINE_KEEPERS: Final[frozenset[str]] = frozenset({"sort", "uniq", "head", "tail", "tac", "shuf"})
+_LINE_KEEPING_WORD: Final[re.Pattern[str]] = re.compile(r"-(?:[A-Zabd-z0-9]+|n\+?\d+)|\+?\d+")
+
+
+def _is_opened_as_listed(xargs: list[str]) -> bool:
+    """Does ``xargs`` hand the listed paths, unchanged, to a command that opens only those?"""
+    if any(word.startswith("<") for word in xargs):
+        return False
+    index = 1
+    while index < len(xargs) and xargs[index].startswith("-"):
+        if xargs[index] in _XARGS_PLAIN_COUNT:
+            index += 1
+        elif not _XARGS_PLAIN_OPTION.fullmatch(xargs[index]):
+            return False
+        index += 1
+    # `(find . | xargs cat)`: the segment as written still holds the group's closer.
+    return index < len(xargs) and xargs[index].rstrip(")}`") in _PLAIN_READERS
+
+
+def _keeps_lines(words: list[str]) -> bool:
+    """Is this stage of a pipe one that hands on lines it was given, and no other?"""
+    return words[0] in _LINE_KEEPERS and all(map(_LINE_KEEPING_WORD.fullmatch, words[1:]))
+
+
+def _find_lists(words: list[str]) -> _Listed:
+    """The starting points of a ``find``, with the names every file it lists has."""
+    listed = _Listed(_find_roots(words))
+    first = next(
+        (
+            i
+            for i, w in enumerate(words)
+            if i
+            and (w.startswith("-") or w in _FIND_EXPRESSION_STARTS)
+            and w not in _FIND_LEADING_OPTIONS
+        ),
+        len(words),
+    )
+    names = find_listed_names(words[first:])
+    # `find deep -name 'd*'` lists `deep` itself, and so all of it.
+    starts = {posixpath.basename(root.rstrip("/")).lower() for root in listed}
+    if (
+        names is not None
+        and not any(_UNPLACEABLE_ROOT.search(root) for root in listed)
+        and not any(fnmatch.fnmatchcase(start, glob) for start in starts for glob in names)
+    ):
+        listed.rules = _Rules(listed_names=names)
+    return listed
+
+
+def _execs_open_as_listed(words: list[str]) -> bool:
+    """Is every command a ``find`` runs a plain reader of the one file it is handed?"""
+    for index, word in enumerate(words):
+        if word in FIND_EXEC_ACTIONS:
+            inner = words[index + 1 : find_exec_end(words, index + 1)]
+            if not inner or inner[0] not in _PLAIN_READERS:
+                return False
+            if any(_FIND_MATCH in each and each != _FIND_MATCH for each in inner):
+                return False
+    return True
 
 
 def _find_roots(words: list[str]) -> tuple[str, ...]:

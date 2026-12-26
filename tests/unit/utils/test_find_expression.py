@@ -43,3 +43,63 @@ class TestFindExecEnd:
 
     def test_a_custom_terminator_set(self) -> None:
         assert fe.find_exec_end(["cat", "\\;"], 0, frozenset({"\\;"})) == 1
+
+
+@pytest.mark.parametrize(
+    ("expression", "names"),
+    [
+        ("-name *.py", ("*.py",)),
+        ("-type f -name *.py", ("*.py",)),
+        ("-iname *.PY -print0", ("*.py",)),
+        ("-name *.py -newer ref -print", ("*.py",)),
+        ("-name *.py -o -name *.md", ("*.py", "*.md")),
+        ("( -name *.py -o -name *.md ) -type f", ("*.py", "*.md")),
+        ("-type f ( -name *.py -o -name *.md )", ("*.py", "*.md")),
+        ("( -name *.py -o -name *.md ) -print0", ("*.py", "*.md")),
+        ("-type f ( -name *.py -o -name *.md ) -exec cat {} +", ("*.py", "*.md")),
+        ("-name a* -name *.py", ("a*",)),
+        ("-not -path ./x/* -name *.py", ("*.py",)),
+        ("! -name x.py -a -name *.py", ("*.py",)),
+        ("-path ./x -prune -o -name *.py -print", ("*.py",)),
+        ("-name x -prune -o -name *.py", ("x", "*.py")),
+        ("-name *.py -exec wc -l {} +", ("*.py",)),
+        ("-name *.py -exec wc -l {} ; -print", ("*.py",)),
+        ("-maxdepth 2 -name *.py -mtime -1", ("*.py",)),
+    ],
+)
+def test_the_names_one_of_which_every_listed_file_has(
+    expression: str, names: tuple[str, ...]
+) -> None:
+    assert fe.find_listed_names(expression.split()) == names
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "",
+        "-type f",
+        "-not -name *.py",
+        "! ( -name *.py )",
+        "-name *.py -o -type f",
+        "-name *.py -o -print",
+        "-print -name *.py",
+        "-type f -exec cat {} ; -name *.py",
+        "( -print ) -name *.py",
+        "( -type d -o -name *.py -exec echo {} + ) -name b*",
+        "( -name *.py -print ) -name b*",
+        "( -name *.py -o -type f ) -print",
+        "( -name *.py -o -type f -print )",
+        "! -print -name *.py",
+        "-name *.py , -print",
+        "-name *.py -unknown",
+        "-name [^x]*",
+        "-name $KIND",
+        "-name",
+        "( -name *.py",
+        "-name *.py )",
+        "-name *.py -exec wc {}",
+        "-path *.py",
+    ],
+)
+def test_no_names_are_told_where_another_file_may_be_listed(expression: str) -> None:
+    assert fe.find_listed_names(expression.split()) is None
