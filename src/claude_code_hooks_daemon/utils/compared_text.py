@@ -11,7 +11,9 @@ full:
   substitution and no redirection to a file. A script that gives ``grep`` another meaning, a
   ``grep`` outside the system's directories and the words of an array are not looked at;
 * a word after ``==`` or ``!=`` inside ``[[ ]]`` that begins or ends with an unquoted ``*``. A
-  whole name (``[[ $file == name ]]``) picks a file out, so it stays judged.
+  whole name (``[[ $file == name ]]``) picks a file out, so it stays judged;
+* a word inside ``[[ ]]`` or of a ``case`` arm that begins with ``.*``, and such a text in a
+  variable that is used in these places only (GitHub #1202).
 
 :func:`unrunnable_text_spans` answers a smaller question: which quoted texts cannot be a command
 some program runs, so that a ``*`` in one is no glob. The text is a whole word, its command neither
@@ -61,6 +63,25 @@ _LITERAL_WORD: Final = re.compile(r"'[^']*'|\"(?:[^\"$`\\]|\\[^\n])*\"")
 _BLANK: Final = "_"
 _COMPARISONS: Final = ("==", "!=")
 _STAR: Final = "*"
+#: How a regular expression for "anything, then" begins. As a glob it reaches any hidden file.
+_ANYTHING: Final = ".*"
+_QUOTES: Final = "'\""
+#: A command that keeps such a text in a variable of this shell and does nothing else.
+_KEEPS_EXPRESSION: Final = re.compile(
+    r"(?:^|(?<=[\s;{]))(?:(?:local|readonly|declare|typeset)[ \t]+)?(?P<name>[A-Za-z_]\w*)="
+    r"(?P<text>'\.\*[^'\n]*'|\"\.\*[^\"$`\\\n]*\")(?=[ \t]*(?:[;\n]|\Z))",
+    re.MULTILINE,
+)
+#: What hands a variable on without writing ``$name``: to another program, by its name in
+#: another variable, or to a file that runs in this shell.
+_HANDS_ON_UNNAMED: Final = re.compile(
+    r"\$\{!|\bexport\b|\ballexport\b|\bset[ \t]+-\w*a|\b(?:local|declare|typeset)[ \t]+-"
+    r"|(?:^|(?<=[\s;&|({]))\.[ \t]",
+    re.MULTILINE,
+)
+_FUNCTION_OPENS: Final = re.compile(
+    r"\s*(?:function\s+[\w-]+\s*(?:\(\s*\))?|[\w-]+\s*\(\s*\))\s*\{\s"
+)
 #: What bash still computes inside double quotes.
 _COMPUTED: Final = re.compile(r"[$`]")
 
@@ -117,7 +138,7 @@ def text_blanked(script: str) -> str:
     if names_earlier_text(script):
         return script
     out = list(script)
-    for start, end in (*_searched_for(script), *_matched(script)):
+    for start, end in (*_searched_for(script), *_matched(script), *_kept_to_match(script)):
         out[start:end] = [char if char == "\n" else _BLANK for char in script[start:end]]
     return "".join(out)
 
@@ -182,6 +203,9 @@ def _searched_for(script: str) -> list[tuple[int, int]]:
     arrays = _array_spans(code)
     found: list[tuple[int, int]] = []
     for start, end in split_unquoted_spans(script, _SEPARATORS):
+        function = _FUNCTION_OPENS.match(script, start, end)
+        if function is not None:
+            start = function.end()
         segment = script[start:end]
         if _GREP not in segment or segment_command_word(segment) not in _SEARCHES:
             continue
@@ -234,9 +258,36 @@ def _matched(script: str) -> list[tuple[int, int]]:
     return [
         (start, end)
         for start, end in string_pattern_spans(script)
-        if script.startswith(_STAR, start) or script[start:end].endswith((f'"{_STAR}', f"'{_STAR}"))
-        if script[max(0, start - _LONGEST_GAP) : start].rstrip(" \t").endswith(_COMPARISONS)
+        if script[start:end].lstrip(_QUOTES).startswith(_ANYTHING)
+        or (
+            (
+                script.startswith(_STAR, start)
+                or script[start:end].endswith((f'"{_STAR}', f"'{_STAR}"))
+            )
+            and script[max(0, start - _LONGEST_GAP) : start].rstrip(" \t").endswith(_COMPARISONS)
+        )
     ]
+
+
+def _kept_to_match(script: str) -> list[tuple[int, int]]:
+    """Each ``name='.*…'`` whose variable is named nowhere but where bash matches a string."""
+    kept = list(_KEEPS_EXPRESSION.finditer(script))
+    if (
+        not kept
+        or _HANDS_ON_UNNAMED.search(script) is not None
+        or _MAY_RUN_A_VALUE.search(_COMMENT.sub("", script)) is not None
+    ):
+        return []
+    matching = [*string_pattern_spans(script), *(found.span("name") for found in kept)]
+    clear = {
+        name
+        for name in {found["name"] for found in kept}
+        if all(
+            _is_inside(matching, use.start(), use.end())
+            for use in re.finditer(rf"(?<!\w){name}(?!\w)", script)
+        )
+    }
+    return [found.span("text") for found in kept if found["name"] in clear]
 
 
 #: How far before a word its operator is looked for.
