@@ -371,6 +371,35 @@
       },
       "kind": "list"
      },
+     "push_checks": {
+      "items": {
+       "fields": {
+        "command": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "name": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "paths": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        },
+        "timeout_seconds": {
+         "kind": "scalar",
+         "type": "int"
+        }
+       },
+       "kind": "model",
+       "model": "BranchPushCheckConfig",
+       "open": false
+      },
+      "kind": "list"
+     },
      "reject": {
       "fields": {
        "ledger_path": {

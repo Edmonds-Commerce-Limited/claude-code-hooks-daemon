@@ -517,6 +517,24 @@ While git tracks the ledger, new records wait in an untracked file beside it, so
 
 `branch-sweep --clean` leaves a live agent's worktree and branch alone, locally and on the remote, and prints `Skipped <name>: ...` with the reason. Three signals mark one: a `running` work-queue record naming the branch or worktree, a worktree under `.claude/worktrees/` (Claude Code creates and cleans those itself), and a worktree git reports `locked`. `worktree-reap` honours the work-queue and lock signals too.
 
+### Cheap checks at push time (`branches.push_checks`)
+
+A list of commands the git `pre-push` hook runs when a commit pushed to a branch touches a declared path. Empty by default. Use it for a check of a few seconds on lines your CI does not cover.
+
+```yaml
+branches:
+  push_checks:
+    - name: release notes
+      paths: ["docs/notes/**"]
+      command: "python3 -m pytest -q tests/test_notes.py"
+      timeout_seconds: 120
+```
+
+- The command runs from the checkout's root, without a shell. A failing exit refuses the push, names the check and shows the end of its output.
+- It judges the files in the work tree. When the pushed commit is not the one checked out, the check is not run; a warning says so. Uncommitted changes are named too.
+- A command that cannot start, or runs past `timeout_seconds`, gives a warning and lets the push through.
+- `paths` uses the glob dialect of `exclude_paths`.
+
 ## Rule tiers in the CLAUDE.md block (`claude_md.rules_format`, `claude_md.hot_rules`)
 
 ```yaml

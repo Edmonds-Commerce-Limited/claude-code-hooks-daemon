@@ -1,0 +1,25 @@
+# GitHub #1015: a project's own cheap checks in the git pre-push hook.
+version: "3.85.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: branches.push_checks
+      description: >-
+        Commands the git pre-push hook runs when a commit pushed to a branch
+        touches a declared path. A failing one refuses the push. Empty by default.
+      example_yaml: |
+        branches:
+          push_checks:
+            - name: release notes
+              paths: ["docs/notes/**"]
+              command: "python3 -m pytest -q tests/test_notes.py"
+      migration_note: >-
+        Worth filling where CI does not run for every line you push. Only the
+        project knows its cheap checks, so nothing is switched on for you.
+      dormant: true
+  renamed: []
+  removed: []
+  changed: []

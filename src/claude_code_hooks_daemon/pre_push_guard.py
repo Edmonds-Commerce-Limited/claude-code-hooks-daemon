@@ -297,6 +297,7 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     # Imported here: the CLI module is large and imports this one's registration.
     from claude_code_hooks_daemon.config.models import Config, HandlerConfig, handler_options
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
+    from claude_code_hooks_daemon.core.push_checks import run_push_checks
     from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
         AncestryPreservingMergeHandler,
     )
@@ -319,6 +320,12 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
         if report is not None:
             print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
             return PRE_PUSH_REFUSED_EXIT
+    checked = run_push_checks(project_root, lines, config.branches.push_checks)
+    for note in checked.notes:
+        print(f"hooks-daemon pre-push: WARNING: {note}", file=sys.stderr)
+    if checked.refusal is not None:
+        print(f"hooks-daemon pre-push: push refused. {checked.refusal}", file=sys.stderr)
+        return PRE_PUSH_REFUSED_EXIT
     # Last, and only for a push that goes ahead: the landing verdict above is
     # already given whatever happens here, and a refused push publishes nothing.
     _publish_stamped_plans(project_root, lines)
