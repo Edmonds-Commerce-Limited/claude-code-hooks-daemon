@@ -15,7 +15,7 @@ from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
-_NOTE: Final = r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
+_NOTE: Final = r"/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
 _TARGET: Final = re.compile(
     rf"(?:(?P<bare>{_NOTE})|'(?P<single>{_NOTE})'|\"(?P<double>{_NOTE})\")(?=[\s;&|)]|$)"
 )

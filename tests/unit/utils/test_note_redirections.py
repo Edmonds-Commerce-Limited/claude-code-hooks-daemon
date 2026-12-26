@@ -22,6 +22,11 @@ from claude_code_hooks_daemon.utils.note_redirections import without_note_redire
             "echo 'a' > a.md; teamchat say --to s <'a.md'; date",
             "echo 'a' ; teamchat say --to s ; date",
         ),
+        # The same by an absolute path, as scratch paths are handed out.
+        ("printf 'a' > /srv/app/case.txt", "printf 'a'"),
+        ("echo 'a' >> '/srv/my.d/case.md'; date", "echo 'a' ; date"),
+        ('echo "a" > "/case.log" 2>&1', 'echo "a" 2>&1'),
+        ("echo 'a' > /srv/a.md && teamchat reply x < /srv/a.md", "echo 'a' && teamchat reply x"),
     ],
 )
 def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
@@ -46,6 +51,11 @@ def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
         "echo 'x > a.txt'",
         "echo 'a' > CMakeLists.txt",
         "echo 'a' > sub/cmakelists.txt",
+        "echo 'a' > /srv/CMakeLists.txt",
+        "echo 'a' > /srv/run.sh",
+        "echo 'a' > /srv/run",
+        "echo 'a' > ~/a.txt",
+        "echo 'a' > /srv/a.txt; . /srv/a.txt",
         # A command that is not known to run nothing, however it is written.
         "echo 'a' > a.txt; . ./a.txt",
         "echo 'a' > a.txt; make",

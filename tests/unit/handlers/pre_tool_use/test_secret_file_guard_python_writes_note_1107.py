@@ -21,6 +21,8 @@ from claude_code_hooks_daemon.core import Decision
 NOTE = [
     'open("n.md", "w").write("its ** bold")',
     'open("docs/n.md", "a").write("a * b")',
+    'open("/srv/docs/n.md", "w").write("a * b")',
+    'p = "/srv/n.md"\nopen(p, "w").write("a ** b")',
     'with open("n.txt", "w") as f:\n    f.write("** a")\n    f.writelines(["a **"])',
     'from pathlib import Path\nPath("n.md").write_text("a * b")',
     'import pathlib\np = pathlib.Path("n.md")\np.write_text(p.read_text().replace("* x", "- x"))',
