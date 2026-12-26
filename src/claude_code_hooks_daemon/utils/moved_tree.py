@@ -94,10 +94,11 @@ def climbs_after_a_name(path: str) -> bool:
 #: ``ln``, ``link`` and ``mv`` are here because each link they place is recorded itself.
 _NO_LINK_MADE: Final[frozenset[str]] = frozenset(
     {
-        "[", "[[", "basename", "cat", "cd", "chmod", "cut", "date", "df", "diff", "dirname",
-        "du", "echo", "false", "fi", "file", "grep", "head", "link", "ln", "ls", "mkdir", "mv",
-        "printf", "pwd", "rg", "rm", "rmdir", "set", "sleep", "sort", "stat", "tail", "test",
-        "touch", "true", "uniq", "wc",
+        "[", "[[", "basename", "cat", "cd", "chmod", "comm", "cut", "date", "df", "diff", "dirname",
+        "du", "echo", "false", "fi", "file", "find", "grep", "head", "jq", "link", "ln", "ls",
+        "mkdir", "mv", "paste", "printf", "pwd", "readlink", "realpath", "rg", "rm", "rmdir",
+        "seq", "set", "sleep", "sort", "stat", "tail", "tee", "test", "touch", "tr", "true",
+        "uniq", "wc",
     }
 )  # fmt: skip
 _COPY: Final[str] = "cp"
@@ -115,6 +116,7 @@ _BACKGROUND: Final[str] = "&"
 _SYSTEM_DIRECTORIES: Final[frozenset[str]] = frozenset({"", "/bin", "/usr/bin"})
 #: Options of a known command that start a program, by the shortest form accepted.
 _STARTS_A_PROGRAM: Final[dict[str, tuple[str, ...]]] = {
+    "find": ("-exec", "-ok"),
     "rg": ("--pre", "--hostname-bin"),
     "sort": ("--co",),
 }
