@@ -2,7 +2,7 @@
 
 **Plan**: 00672
 
-**Audience**: projects where several runners share one GitHub login
+**Audience**: client projects
 
 **`issue-validity N --claim` now also posts one comment that names the runner, so a second runner with the same login no longer gets the same issue as valid.** It exits 1 there, with or without `--claim`, and `--list-eligible` leaves the issue out.
 

@@ -200,8 +200,9 @@ exits 1, with or without `--claim`, and `--list-eligible` leaves it out. A claim
 ends 24 hours after its comment was last written: run `--claim` again to renew
 it during long work. `--park` drops it. `--claim --take-over` replaces another
 runner's claim at once and names it; use it only when that runner is known to
-have stopped. The assignment guard's `auto_claim` sets the assignee only and
-names no runner.
+have stopped. Run the check on the issue again before the push and before the
+pull request is opened, so a runner that was replaced stops there. The
+assignment guard's `auto_claim` sets the assignee only and names no runner.
 
 **Admin seat takeover (Plan 00573).** A repository admin seat (GitHub's own
 `permissions.admin`) is never blocked by a NON-admin's assignment: the guard
