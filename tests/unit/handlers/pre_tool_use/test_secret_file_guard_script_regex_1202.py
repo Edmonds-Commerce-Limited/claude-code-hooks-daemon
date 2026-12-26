@@ -88,6 +88,15 @@ _SEARCHED_IN_A_PROGRAM = {
     "quiet": "on_host 'bootlist -v | grep -q \".*abc\"' || exit 1\n",
     "with-an-option-for-the-pattern": "on_host \"grep -e '.*abc' log\"\n",
     "for-bash": "bash -c \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
+    "over-ssh": "ssh h \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
+    "over-ssh-with-options": "ssh -p 22 u@h 'bootlist -v | grep -E \".*abc[.]efi\"'\n",
+}
+#: A Bash command that runs on another machine reads no file here, so only a script is judged.
+_READ_OVER_SSH = {
+    "cat": "ssh h 'cat .*abc'\n",
+    "unquoted-pattern": "ssh h 'grep .*abc log'\n",
+    "cat-behind-the-grep": "ssh h \"grep -q '.*abc' log && cat .*abc\"\n",
+    "output-run-here": "ssh h \"grep '.*abc' list\" | sh\n",
 }
 _READ_IN_A_PROGRAM = {
     "cat": "on_host 'cat .*abc'\n",
@@ -121,6 +130,13 @@ def _is_denied_as_a_command(tmp_path: Path, command: str) -> bool:
 def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path, body: str) -> None:
     assert not _is_denied(tmp_path, body)
     assert not _is_denied_as_a_command(tmp_path, body)
+
+
+@pytest.mark.parametrize("body", _READ_OVER_SSH.values(), ids=_READ_OVER_SSH.keys())
+def test_what_a_program_for_another_machine_may_read_is_refused_in_a_script(
+    tmp_path: Path, body: str
+) -> None:
+    assert _is_denied(tmp_path, body)
 
 
 @pytest.mark.parametrize("body", _READ_IN_A_PROGRAM.values(), ids=_READ_IN_A_PROGRAM.keys())

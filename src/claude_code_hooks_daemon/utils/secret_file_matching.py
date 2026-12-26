@@ -3141,6 +3141,8 @@ _SEARCH_OPENERS: Final = ("grep",)
 _BASH_PROGRAM_OPTION: Final = re.compile(
     r"(?:^|(?<=[\s;|&(]))(?:/[^\s;|&()]*/)?bash(?:[ \t]+-\w+)*[ \t]+-\w*c(?=\s)"
 )
+#: ``ssh`` joins its words, but a text that is quoted inside the program stays quoted there.
+_SSH_COMMAND: Final = re.compile(r"(?:^|(?<=[\s;|&(]))ssh(?=[ \t])")
 #: A pipe at the end of a line, whose reader stands on the next one.
 _PIPE_AT_LINE_END: Final = re.compile(r"\|[ \t]*\n")
 
@@ -3188,7 +3190,10 @@ def _quoted_whole_programs(command: str, openers: tuple[str, ...]) -> list[tuple
         if line not in joined:
             stop = lines.find("\n", line)
             statement = lines[line : stop if stop >= 0 else len(lines)]
-            joined[line] = _names_a_second_shell(_BASH_PROGRAM_OPTION.sub("", statement))
+            statement = _BASH_PROGRAM_OPTION.sub("", statement)
+            if openers == _SEARCH_OPENERS:
+                statement = _SSH_COMMAND.sub("", statement)
+            joined[line] = _names_a_second_shell(statement)
         if not joined[line]:
             programs.append((start, end))
     return programs
