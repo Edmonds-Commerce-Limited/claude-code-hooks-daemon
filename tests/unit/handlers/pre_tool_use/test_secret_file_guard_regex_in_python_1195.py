@@ -48,7 +48,22 @@ A_REGEX = {
     "written-the-other-way-round": f"cat <<'PY' > form.py\nimport re\n{_MATCH}\nPY",
 }
 
+A_REGEX |= {
+    "written-and-run": A_REGEX["written-to-a-program"] + "\npython3 form.py 2>&1",
+    "two-written": A_REGEX["written-to-a-program"] + "\n" + _script(_MATCH, "cat > b.py"),
+}
+
+_PICK = _script(
+    'import sys\nfor f in sys.stdin:\n    if re.match("NAME", f): print(f.strip())',
+    "cat > pick.py",
+)
+
 A_FILE = {
+    "written-and-chosen-from": f'{_PICK}\ncat "$(ls | python3 pick.py)"',
+    "written-and-chosen-in-backticks": f"{_PICK}\ncat `python3 pick.py`",
+    "written-and-piped": f"{_PICK}\npython3 pick.py | xargs cat",
+    "written-and-listed": f"{_PICK}\npython3 pick.py > l\nxargs cat < l",
+    "written-and-substituted": f"{_PICK}\ncat <(python3 pick.py)",
     "opened": _script('print(open("NAME").read())'),
     "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
     "subject": _script('print(re.match("a", open("NAME").read()))'),

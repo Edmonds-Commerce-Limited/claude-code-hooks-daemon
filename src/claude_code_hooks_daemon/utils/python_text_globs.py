@@ -132,6 +132,9 @@ _RE: Final = "re"
 _TAKES_A_REGEX: Final = frozenset(
     {"compile", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn"}
 )
+#: What may give the output of a command to another one, and ``2>&1``, which does not.
+_HANDS_ON: Final = re.compile(r"[|<>`]|\$\(")
+_JOINED_OUTPUTS: Final = re.compile(r"2>&1(?=\s|\Z)")
 #: What a compiled expression hands its own text back as.
 _REGEX_TEXT: Final = "pattern"
 #: The line that writes a here-document, taken as written, into a Python program.
@@ -251,9 +254,7 @@ def without_regular_expressions(command: str) -> str:
     if _RE not in command or "(" not in command:
         return command
     programs = [(start, end) for start, end, _writes in python_programs(command)]
-    written = {match.end() for match in _WRITES_PYTHON.finditer(command)}
-    if written:
-        programs.extend(span for span in _here_documents(command) if span[0] in written)
+    programs.extend(_written_programs(command))
     out = command
     for start, end in programs:
         for first, last in _regex_literals(command[start:end]):
@@ -261,6 +262,25 @@ def without_regular_expressions(command: str) -> str:
             blank = "0" + "".join("\n" if char == "\n" else " " for char in text[1:])
             out = out[: start + first] + blank + out[start + last :]
     return out
+
+
+def _written_programs(command: str) -> list[tuple[int, int]]:
+    """Where each Python program ``command`` writes with ``cat`` starts and ends.
+
+    None if anything beside them may hand on what a command prints: the program may be run
+    there, and its match then chooses a file.
+    """
+    openers = {match.end(): match.start() for match in _WRITES_PYTHON.finditer(command)}
+    if not openers:
+        return []
+    written = [span for span in _here_documents(command) if span[0] in openers]
+    beside = ""
+    at = 0
+    for start, end in written:
+        beside += command[at : openers[start]]
+        at = end
+    beside += command[at:]
+    return [] if _HANDS_ON.search(_JOINED_OUTPUTS.sub("", beside)) else written
 
 
 def _regex_literals(source: str) -> list[tuple[int, int]]:
