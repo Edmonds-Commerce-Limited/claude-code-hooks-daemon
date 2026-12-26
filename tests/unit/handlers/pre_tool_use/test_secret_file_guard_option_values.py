@@ -240,6 +240,13 @@ class TestGrepFilterValueIsScopedToSearchedPath:
             "rg -l zz sub --glob '*'",
             "rg -l zz sub --glob=*",
             "rg -l zz sub --iglob '*'",
+            # GitHub #214: a quoted separator belongs to the pattern, and with the
+            # pattern given by option every operand is a searched path.
+            "grep -rn 'a|b' --include=* sub",
+            'grep -rn -i "a|b;c&d" --include=* sub',
+            "grep -rn -e zz --include=* sub",
+            "grep -rn -e a -e 'b|c' --include=* sub | wc -l",
+            "grep -rn --regexp=zz --include=* sub",
         ],
     )
     def test_filter_over_clean_directory_allowed(self, project: Path, command: str) -> None:
@@ -253,6 +260,11 @@ class TestGrepFilterValueIsScopedToSearchedPath:
             "grep -r x deep --include=*",
             "rg x --glob=*",
             "grep -r x sub deep --include=*",
+            "grep -r 'a|b' sub deep --include=*",
+            "grep -r 'a|b' --include=* . | wc -l",
+            "grep -r -e a -e b deep --include=* sub",
+            "grep -r -e 'a|b' --include=*",
+            "grep -r 'a|b' --include=* sub; grep -r x --include=* deep",
             "grep -r x * --include=*",
             f"grep -r x deep --include=*.{_SUFFIX}",
             "rg x . -g '*'",

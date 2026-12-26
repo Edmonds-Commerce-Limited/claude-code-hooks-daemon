@@ -3692,14 +3692,15 @@ def _searched_paths_hold_no_protected_file(
         return False
     rest = segment_words[command + 1 :]
     parsed = parse_arguments(grammar_for(names[command], rg_config=rg_config), rest)
-    if parsed.uncertain or parsed.pattern_supplied or _END_OF_OPTIONS in rest:
-        # An option the grammar cannot place, a pattern given by option (or none at
-        # all), or ``--`` (a dash-led path after it): the first operand may be a
-        # searched path too, so never skip it and judge nothing clean.
+    if parsed.uncertain or _END_OF_OPTIONS in rest:
+        # An option the grammar cannot place, or ``--`` (a dash-led path after it):
+        # which operands are searched paths is not known, so judge nothing clean.
         return False
     if any(_follows_links(word, names[command]) for word in rest):
         return False
-    paths = [rest[position] for position in parsed.operands[1:]]
+    # With the pattern given by option (or none at all) the first operand is a path too.
+    searched = parsed.operands if parsed.pattern_supplied else parsed.operands[1:]
+    paths = [rest[position] for position in searched]
     if not paths or any(char in _WORD_EXPANDING_CHARACTERS for p in paths for char in p):
         return False
     bases = [cwd for cwd in cwds if cwd]
@@ -3805,6 +3806,20 @@ def _is_wildcard_filter_over_foreign_cwd(
     return any(not _is_inside(os.path.realpath(cwd), project) for cwd in cwds if cwd)
 
 
+#: A quoted part or an escaped character, passed over whole, or a bare separator.
+_QUOTED_OR_SEPARATOR: Final[re.Pattern[str]] = re.compile(
+    r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(?P<separator>[;|&\n])", re.DOTALL
+)
+
+
+def _first_segment(text: str) -> str:
+    """``text`` up to its first command separator that is neither quoted nor escaped."""
+    for match in _QUOTED_OR_SEPARATOR.finditer(text):
+        if match.group("separator"):
+            return text[: match.start()]
+    return text
+
+
 def _is_scoped_filter_value(
     word: str, command: str, index: "ProtectedFileIndex | None", cwds: tuple[str, ...]
 ) -> bool:
@@ -3829,7 +3844,7 @@ def _is_scoped_filter_value(
         if not (before.endswith(_FILTER_VALUE_PREFIXES) or (start, value) in quoted):
             return False
         segment_start = _scan_shell_prefix(command[:start])[0]
-        segment = _COMMAND_SEGMENT_SEPARATORS.split(command[segment_start:])[0]
+        segment = _first_segment(command[segment_start:])
         try:
             words = linear_shlex.split(segment)
         except ValueError:
