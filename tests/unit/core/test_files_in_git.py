@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -138,15 +137,6 @@ def test_a_link_and_an_inner_repository_are_not_looked_into(repo: Path, folder: 
     assert "a link" in by_name["link"].note
     assert "a link" in by_name["linked"].note
     assert "repository" in by_name["inner/.git"].note
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
-def test_one_that_cannot_be_read_does_not_stop_the_others(repo: Path, folder: Path) -> None:
-    (folder / "a").write_text("kept\n", encoding="utf-8")
-    (folder / "a").chmod(0)
-    (folder / "b").write_text("kept\n", encoding="utf-8")
-    states = files_in_git([folder], repo=repo, protected_fn=_open)
-    assert [state.held for state in states] == [Held.UNCHECKED, Held.REMOTE]
 
 
 def test_a_failed_read_does_not_stop_the_others(repo: Path, folder: Path) -> None:

@@ -994,12 +994,14 @@ _GROUP_OPENERS: frozenset[str] = frozenset({"{", "if", "for", "while", "until", 
 _GROUP_CLOSERS: frozenset[str] = frozenset({"}", "fi", "done", "esac"})
 #: The words that may stand between them and the next command.
 _GROUP_WORDS: frozenset[str] = frozenset({"then", "do", "else", "elif", "!", "time"})
+#: A word, or the empty brackets behind a function's name.
+_WORD_OR_BRACKETS: re.Pattern[str] = re.compile(r"\(\)|(?:(?!\(\))\S)+")
 
 
 def _group_words(segment: str) -> Iterator[str]:
     """The group words ``segment`` starts with, past a `case` pattern, a function's name
     and an opening bracket, up to the command itself."""
-    words = segment.replace("()", " () ").split()
+    words = _WORD_OR_BRACKETS.findall(segment)
     at = 0
     while at < len(words):
         word = words[at].lstrip("(")

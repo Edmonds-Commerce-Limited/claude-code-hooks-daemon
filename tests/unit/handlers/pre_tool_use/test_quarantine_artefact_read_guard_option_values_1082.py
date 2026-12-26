@@ -146,7 +146,7 @@ def test_a_refused_search_names_the_folder_that_led_to_it(
         f"bin/hooks-daemon probe --file {_ARTEFACT}",
         "bin/hooks-daemon status --project-root ROOT; grep -r x CLAUDE",
         "./scan.sh --root ROOT && cat CLAUDE/Plan/*/*",
-        "grep -r --include x CLAUDE",
+        "grep -r --include '*.md' x CLAUDE",
     ],
 )
 def test_a_read_that_is_known_is_still_refused(

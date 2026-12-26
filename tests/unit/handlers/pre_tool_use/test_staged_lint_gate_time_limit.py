@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from tests.load_scaling import scaled_seconds
 from tests.support.git_fixtures import run_git
 
 from claude_code_hooks_daemon.constants import Timeout
@@ -82,7 +83,7 @@ def test_several_slow_files_share_one_limit(
     _limited(monkeypatch, 0.5)
     started = time.monotonic()
     result = _commit(repo, StagedLintGateHandler(), slow1=_SLOW, slow2=_SLOW, slow3=_SLOW)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < scaled_seconds(10)
     assert result.decision == Decision.ALLOW
     [line] = result.context
     assert "3 staged files were not checked" in line

@@ -1100,7 +1100,8 @@ committed head:
    shard (`scripts/qa/run_test_matrix.py --shard unit-tooling`).
 5. **The tests that scan the whole source tree.** A rule about all modules has
    no link to the module that breaks it, so step 3 does not pick it: run the
-   files `git grep -lE "rglob\(|ast\.parse" -- tests/integration` names, but for
+   files `git grep -lE "rglob\(|ast\.parse" -- tests/integration` and
+   `git grep -lE "(SRC|ROOT|src)[A-Z_]*\.rglob\(" -- tests/unit` name, but for
    `test_suite_passes_on_a_released_unreleased_tree.py`, which runs hundreds of
    other tests again and is left to the slow leg of CI.
 
