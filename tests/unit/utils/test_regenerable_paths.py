@@ -7,8 +7,10 @@ from collections.abc import Iterable, Iterator
 import pytest
 
 from claude_code_hooks_daemon.utils.regenerable_paths import (
+    BUNDLER_CLONE_PROBE,
     DEFAULT_REGENERABLE_STORES,
     NEVER_REGENERABLE,
+    clone_probe_globs,
     is_regenerable,
     lock_regenerated_dirs,
     never_regenerable_violations,
@@ -191,6 +193,118 @@ class TestLockRegeneratedDirs:
         assert lock_regenerated_dirs(committed, _no_read) == ("vendor/bin/",)
 
 
+class TestManagerSettingsAreRead:
+    """Where a manager's own committed settings put its output (issue #956)."""
+
+    CARGO = ("rs/Cargo.toml", "rs/Cargo.lock", "rs/.cargo/config.toml")
+    RUBY = ("Gemfile", "Gemfile.lock", ".bundle/config")
+
+    def _cargo(self, text: str) -> tuple[str, ...]:
+        return lock_regenerated_dirs(self.CARGO, {"rs/.cargo/config.toml": text}.get)
+
+    def test_cargo_target_dir_replaces_the_default(self) -> None:
+        assert self._cargo('[build]\ntarget-dir = "./out/cargo"\n') == ("rs/out/cargo/",)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "[build]\njobs = 2\n",
+            "not toml [",
+            "build = 3\n",
+            "[build]\ntarget-dir = 3\n",
+            '[build]\ntarget-dir = "/abs"\n',
+            '[build]\ntarget-dir = "../up"\n',
+            '[build]\ntarget-dir = "a/../../up"\n',
+            '[build]\ntarget-dir = "."\n',
+        ],
+    )
+    def test_cargo_settings_that_name_no_place_inside_keep_the_default(self, text: str) -> None:
+        assert self._cargo(text) == ("rs/target/",)
+
+    def test_settings_that_are_not_committed_are_not_read(self) -> None:
+        def read(path: str) -> str | None:
+            raise AssertionError(path)
+
+        assert lock_regenerated_dirs(["Cargo.toml", "Cargo.lock"], read) == ("target/",)
+
+    def test_bundler_path_replaces_the_default(self) -> None:
+        read = {".bundle/config": '---\nBUNDLE_PATH: "gems"\n'}.get
+        assert lock_regenerated_dirs(self.RUBY, read) == ("gems/",)
+
+    @pytest.mark.parametrize("text", ["", "- a\n", "a: [", "BUNDLE_PATH: 3\n"])
+    def test_odd_bundler_settings_keep_the_default(self, text: str) -> None:
+        assert lock_regenerated_dirs(self.RUBY, {".bundle/config": text}.get) == ("vendor/bundle/",)
+
+    def test_a_clone_is_looked_for_wherever_the_gems_are(self) -> None:
+        assert BUNDLER_CLONE_PROBE in clone_probe_globs()
+
+    @pytest.mark.parametrize("named", ["untracked", "untracked/scratch", "untracked/scratch/x"])
+    def test_no_setting_reaches_the_scratch_notes(self, named: str) -> None:
+        assert _cargo_at_the_root(f'[build]\ntarget-dir = "{named}"\n') == ()
+
+
+def _cargo_at_the_root(text: str) -> tuple[str, ...]:
+    """The Cargo output of a manifest at the root of the tree."""
+    files = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml"]
+    return lock_regenerated_dirs(files, {".cargo/config.toml": text}.get)
+
+
+class TestWorkspaceMembers:
+    """A member of a JavaScript workspace has no lock of its own (issue #956)."""
+
+    TREE = (
+        "web/package.json",
+        "web/yarn.lock",
+        "web/packages/a/package.json",
+        "web/packages/b/package.json",
+        "web/packages/b/deep/package.json",
+        "web/other/package.json",
+        "elsewhere/package.json",
+    )
+
+    def _dirs(self, workspaces: str, *more: str, pnpm: str | None = None) -> set[str]:
+        texts = {"web/package.json": f'{{"workspaces": {workspaces}}}'}
+        if pnpm is not None:
+            texts["web/pnpm-workspace.yaml"] = pnpm
+        return set(lock_regenerated_dirs([*self.TREE, *more], texts.get))
+
+    @pytest.mark.parametrize(
+        ("workspaces", "members"),
+        [
+            ('["packages/*"]', ["packages/a", "packages/b"]),
+            ('{"packages": ["./packages/a/"]}', ["packages/a"]),
+            ('["packages/**"]', ["packages/a", "packages/b", "packages/b/deep"]),
+            ('["packages/*", "!packages/b"]', ["packages/a"]),
+            ('["../elsewhere"]', []),
+            ("[3]", []),
+            ('"packages/*"', []),
+        ],
+    )
+    def test_members_the_root_names(self, workspaces: str, members: list[str]) -> None:
+        expected = {"web/node_modules/"} | {f"web/{m}/node_modules/" for m in members}
+        assert self._dirs(workspaces) == expected
+
+    def test_pnpm_names_its_members_in_a_file_of_its_own(self) -> None:
+        found = self._dirs(
+            "null", "web/pnpm-workspace.yaml", pnpm="packages:\n  - other\n  - packages/a\n"
+        )
+        assert found == {
+            "web/node_modules/",
+            "web/other/node_modules/",
+            "web/packages/a/node_modules/",
+        }
+
+    def test_a_root_without_a_lock_names_no_members(self) -> None:
+        tree = [path for path in self.TREE if path != "web/yarn.lock"]
+        read = {"web/package.json": '{"workspaces": ["packages/*"]}'}.get
+        assert lock_regenerated_dirs(tree, read) == ()
+
+    def test_a_member_with_a_committed_file_in_its_modules_is_kept(self) -> None:
+        found = self._dirs('["packages/*"]', "web/packages/a/node_modules/keep.js")
+        assert "web/packages/a/node_modules/" not in found
+
+
 class _CountingTree(list[str]):
     """A committed-path listing that counts how often it is walked or probed."""
 
@@ -250,13 +364,5 @@ class TestUnderAny:
 
 
 class TestCloneProbeGlobs:
-    def test_bundler_output_carries_its_deeper_clone_probe(self) -> None:
-        from claude_code_hooks_daemon.utils.regenerable_paths import clone_probe_globs
-
-        assert clone_probe_globs("svc/vendor/bundle/") == ("ruby/*/bundler/gems/*/.git",)
-
-    def test_other_managers_keep_only_the_generic_probe(self) -> None:
-        from claude_code_hooks_daemon.utils.regenerable_paths import clone_probe_globs
-
-        for directory in ("vendor/", "node_modules/", "target/", ".venv/"):
-            assert clone_probe_globs(directory) == ()
+    def test_the_deeper_clone_places_of_every_manager(self) -> None:
+        assert clone_probe_globs() == ("ruby/*/bundler/gems/*/.git",)

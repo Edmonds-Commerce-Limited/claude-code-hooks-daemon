@@ -473,7 +473,8 @@ def _lock_regenerated(path: Path) -> tuple[str, ...]:
         return shown.stdout if shown.returncode == 0 else None
 
     rebuilt = lock_regenerated_dirs([p for p in listing.stdout.split("\0") if p], read_committed)
-    return tuple(d for d in rebuilt if not _holds_git_clone(path / d, clone_probe_globs(d)))
+    probes = clone_probe_globs()
+    return tuple(d for d in rebuilt if not _holds_git_clone(path / d, probes))
 
 
 def _holds_git_clone(directory: Path, extra_probes: Sequence[str] = ()) -> bool:
