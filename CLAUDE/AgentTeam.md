@@ -66,7 +66,7 @@ Coordinator's Check" and "A red batch".
 
 - Write code following TDD (write tests first)
 - Implement features/handlers in isolated worktrees
-- Run targeted QA (`./scripts/qa/llm_qa.py changed`) and verify daemon restarts
+- Run targeted QA (`./scripts/qa/llm_qa.py changed`) and the handler load check
 - Commit work with plan reference
 - Report "implementation complete" (NOT "task complete") with the commit hash
 - **Cannot claim completion** - only claim "ready for testing"
@@ -86,7 +86,7 @@ Coordinator's Check" and "A red batch".
 
 - **See CLAUDE/QA.md for complete QA Agent role definition**
 - Verify every TARGETED check passes (`./scripts/qa/llm_qa.py changed security`)
-- Verify daemon restarts successfully
+- Verify the handler load check passes
 - Coverage is measured by the lead's full run, not here
 - **Check library/plugin separation** (no project-specific handlers in library)
 - Review code for architectural issues
@@ -230,7 +230,7 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
 
 - Spawns after Tester reports "tests pass"
 - Runs targeted QA (`./scripts/qa/llm_qa.py changed security`) in developer's worktree
-- Verifies daemon restarts successfully
+- Verifies the handler load check passes
 - Reports: "QA pass" → advance to Gate 3, OR "QA fail" → back to developer
 
 **Gate 3 - Senior Reviewer:**
@@ -294,13 +294,11 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
 - Merge without passing all 4 gates
 - Skip final Honesty Checker on integrated code
 - Merge parent to main without syncing first
-- Remove worktrees without stopping daemons
 
 ### 5. Cleanup Phase
 
 **Do:**
 
-- Stop the parent's and each child's daemon after the merge to main succeeds
 - Remove the parent and child worktrees and branches immediately
 - Send shutdown requests to all agents (all 5 roles per task)
 - **`TaskStop` every teammate whose work you have harvested** — see
@@ -313,7 +311,6 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
 
 - Leave merged worktrees around
 - Leave harvested teammates registered and idle
-- Skip daemon shutdown (creates orphaned processes)
 - Update plan status before human verification of merge
 - Claim completion without evidence
 
@@ -367,7 +364,7 @@ All agents operate from `/workspace/untracked/worktrees/worktree-child-plan-NNNN
 
 - Verify `pwd` shows your worktree path before ANY file operation
 - Use absolute paths relative to your worktree root
-- Run the daemon CLI as `./bin/hooks-daemon` from inside your worktree — it resolves your worktree's own venv
+- Leave the daemon alone: none runs in a worktree, and the main checkout's guards your work
 - Communicate via `SendMessage` tool (text output NOT visible to team lead)
 - Respond to shutdown requests with `SendMessage(type="shutdown_response")`
 
@@ -393,7 +390,7 @@ All agents operate from `/workspace/untracked/worktrees/worktree-child-plan-NNNN
 4. Implement code to make tests pass
 5. Run targeted QA: `./scripts/qa/llm_qa.py changed` (auto-fix what you can with
    `./scripts/qa/run_autofix.sh`). Not `all`: the full suite is a release step, the main thread's.
-6. Verify daemon: `./bin/hooks-daemon restart && status`
+6. Run the handler load check: `pytest tests/integration/test_dogfooding_config.py`
 7. Commit with "Plan NNNNN: " prefix
 8. Update task to `ready_for_testing` status (NOT "completed")
 9. Report "ready for testing" via `SendMessage` to team lead
@@ -403,7 +400,7 @@ All agents operate from `/workspace/untracked/worktrees/worktree-child-plan-NNNN
 - Claim task is "complete" or "done" (you can only claim "ready for testing")
 - Skip TDD workflow (tests must be written first)
 - Commit without running QA
-- Skip daemon restart verification
+- Skip the handler load check
 - Move to next task (you're done after implementation)
 
 **Report Format:**
@@ -412,7 +409,7 @@ All agents operate from `/workspace/untracked/worktrees/worktree-child-plan-NNNN
 SendMessage(
   type="message",
   recipient="team-lead",
-  content="Implementation complete for [task]. All tests pass, QA checks pass, daemon restarts successfully. Ready for independent verification.",
+  content="Implementation complete for [task]. All tests pass, QA checks pass, every handler loads. Ready for independent verification.",
   summary="Ready for testing"
 )
 ```
@@ -475,7 +472,7 @@ SendMessage(
 2. `cd` to developer's worktree
 3. Run targeted QA: `./scripts/qa/llm_qa.py changed security` (every check it
    runs must pass). Not `all`: the full suite is a release step, the main thread's.
-4. Verify daemon restarts: `./bin/hooks-daemon restart && status`
+4. Run the handler load check: `pytest tests/integration/test_dogfooding_config.py`
 5. Coverage is measured by the team lead's full run; do not claim a figure
 6. Verify no security issues (Bandit must pass)
 7. Report "QA verified" or "QA failed" via `SendMessage`
@@ -493,7 +490,7 @@ SendMessage(
 SendMessage(
   type="message",
   recipient="team-lead",
-  content="QA complete for [task]. Every targeted check passes. Daemon restarts successfully. Ready for senior review.",
+  content="QA complete for [task]. Every targeted check passes. Every handler loads. Ready for senior review.",
   summary="QA verified - pass"
 )
 ```
@@ -750,14 +747,13 @@ You are a DEVELOPER AGENT working on Plan NNNNN: [Plan Name], Task: [Task Descri
 CRITICAL WORKTREE ISOLATION:
 - Your worktree: /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X/
 - DO NOT work in /workspace - ONLY work in YOUR worktree
-- Run the daemon CLI as ./bin/hooks-daemon from inside that worktree — it
-  resolves that worktree's own venv, so you never name an interpreter
+- Leave the daemon alone: none runs in a worktree
 
 YOUR ROLE (Developer):
 1. Implement features/handlers following TDD (tests FIRST)
 2. Make tests pass
 3. Run TARGETED QA (the full suite is a release step, and is denied to you)
-4. Verify daemon restarts
+4. Run the handler load check
 5. Commit work
 6. Report "ready for testing" (NOT "complete") with the commit hash
 
@@ -768,7 +764,7 @@ WORKFLOW:
 4. Implement code to make tests pass
 5. Run: ./scripts/qa/llm_qa.py changed (MUST pass), plus any named tools the
    change calls for (e.g. handler_reference docs_qa plan_qa)
-6. Verify: ./bin/hooks-daemon restart && status
+6. Verify: pytest tests/integration/test_dogfooding_config.py
 7. Commit: "Plan NNNNN: [description]"
 8. Update task status to "ready_for_testing"
 9. SendMessage to team-lead: "Ready for testing" + commit hash
@@ -778,11 +774,11 @@ YOU CANNOT:
 - Skip TDD (tests must be written BEFORE implementation)
 - Commit without targeted QA passing
 - Run the full suite (llm_qa.py all / run_tests.sh / a whole-tree pytest)
-- Skip daemon restart check
+- Skip the handler load check
 
 REPORT COMPLETION:
 SendMessage(type="message", recipient="team-lead",
-  content="Implementation complete at <commit>. Targeted QA passes, daemon restarts. Ready for verification.",
+  content="Implementation complete at <commit>. Targeted QA passes, every handler loads. Ready for verification.",
   summary="Ready for testing")
 ```
 
@@ -793,8 +789,7 @@ You are a TESTER AGENT verifying work for Plan NNNNN: [Plan Name], Task: [Task D
 
 CRITICAL WORKTREE:
 - Work in: /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X/
-- Run the daemon CLI as ./bin/hooks-daemon from inside that worktree — it
-  resolves that worktree's own venv, so you never name an interpreter
+- Leave the daemon alone: none runs in a worktree
 
 YOUR ROLE (Tester - Gate 1):
 Independently verify developer's implementation actually works.
@@ -835,8 +830,7 @@ You are a QA AGENT verifying code quality for Plan NNNNN: [Plan Name], Task: [Ta
 
 CRITICAL WORKTREE:
 - Work in: /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X/
-- Run the daemon CLI as ./bin/hooks-daemon from inside that worktree — it
-  resolves that worktree's own venv, so you never name an interpreter
+- Leave the daemon alone: none runs in a worktree
 
 YOUR ROLE (QA - Gate 2):
 See CLAUDE/QA.md for complete role definition. Key responsibilities:
@@ -847,7 +841,7 @@ WORKFLOW:
 1. cd to worktree path above
 2. Run: ./scripts/qa/llm_qa.py changed security (every check must pass; not
    `all`, which is the team lead's gate and is denied to you)
-3. Verify daemon: ./bin/hooks-daemon restart && status
+3. Verify handlers load: pytest tests/integration/test_dogfooding_config.py
 4. Coverage is measured by the team lead's full run; do not claim a figure
 5. Verify no security issues (Bandit must pass)
 6. Check library/plugin separation (see CLAUDE/QA.md)
@@ -855,14 +849,14 @@ WORKFLOW:
 
 PASS CRITERIA:
 - Every targeted check passes
-- Daemon restarts successfully
+- Every handler loads
 - No security issues
 - Library/plugin separation maintained
 
 REPORT FORMAT:
 If PASS:
   SendMessage(type="message", recipient="team-lead",
-    content="QA complete. Every targeted check passes. Daemon restarts. Library/plugin separation verified. Ready for review.",
+    content="QA complete. Every targeted check passes. Every handler loads. Library/plugin separation verified. Ready for review.",
     summary="QA verified - pass")
 
 If FAIL:
@@ -878,8 +872,7 @@ You are a SENIOR REVIEWER AGENT reviewing Plan NNNNN: [Plan Name], Task: [Task D
 
 CRITICAL WORKTREE:
 - Work in: /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X/
-- Run the daemon CLI as ./bin/hooks-daemon from inside that worktree — it
-  resolves that worktree's own venv, so you never name an interpreter
+- Leave the daemon alone: none runs in a worktree
 
 YOUR ROLE (Senior Reviewer - Gate 3):
 Verify work is COMPLETE per plan and architecturally sound.
@@ -919,8 +912,7 @@ You are an HONESTY CHECKER AGENT auditing Plan NNNNN: [Plan Name], Task: [Task D
 
 CRITICAL WORKTREE:
 - Work in: /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X/
-- Run the daemon CLI as ./bin/hooks-daemon from inside that worktree — it
-  resolves that worktree's own venv, so you never name an interpreter
+- Leave the daemon alone: none runs in a worktree
 
 YOUR ROLE (Honesty Checker - Gate 4 - FINAL):
 Verify work delivers REAL VALUE, not just "looks complete".
@@ -1070,49 +1062,20 @@ If THEATER:
 
 ---
 
-## Daemon Isolation (CRITICAL)
+## No Daemon in a Worktree (CRITICAL)
 
-**See [CLAUDE/Worktree.md](Worktree.md) sections "Python Venv Setup" and "Daemon Process Isolation" for complete details.**
+The daemon runs in the main checkout only, and its guards cover every agent
+that a session of the main checkout sends into a worktree. Nothing is started,
+restarted or stopped in a worktree, and `bin/hooks-daemon` refuses there. See
+Critical Rule 3 in [core/Worktree.core.md](core/Worktree.core.md).
 
-### Summary
+Two checks take the place of a restart in the worktree:
 
-Each worktree gets its own daemon with isolated socket/PID/log files:
-
-```
-Main workspace daemon:
-  Socket: /workspace/.claude/hooks-daemon/untracked/daemon-{hostname}.sock
-  PID:    /workspace/.claude/hooks-daemon/untracked/daemon-{hostname}.pid
-
-Child worktree daemon (isolated automatically):
-  Socket: {worktree}/.claude/hooks-daemon/untracked/daemon-{hostname}.sock
-  PID:    {worktree}/.claude/hooks-daemon/untracked/daemon-{hostname}.pid
-```
-
-Logs are in memory only: read them with `hooks-daemon logs`. A deny's durable
-cause is in `verdicts.jsonl`.
-
-**How isolation works:**
-
-1. Daemon CLI discovers project root by walking up from CWD to find `.claude/`
-2. In a worktree, it finds the worktree's own `.claude/` directory (tracked by git)
-3. Paths resolve relative to worktree root, not main workspace
-4. No collision because each worktree has a different absolute path
-
-**Starting daemon in worktree:**
-
-```bash
-cd /workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X
-./bin/hooks-daemon start
-```
-
-**Stopping daemon (MANDATORY before worktree removal):**
-
-```bash
-WT=/workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-X
-$WT/bin/hooks-daemon stop
-```
-
-**Reference:** Plan 00028 adds `--pid-file` and `--socket` CLI flags for explicit path overrides (optional, not required for basic isolation).
+- **In the worktree**: `pytest tests/integration/test_dogfooding_config.py`
+  imports every handler and reads this project's configuration, so a handler
+  that cannot load fails there.
+- **In the main checkout, after the merge**: `./bin/hooks-daemon restart` and
+  `./bin/hooks-daemon status`, before the push.
 
 ---
 
@@ -1179,7 +1142,7 @@ git merge --no-ff worktree-child-plan-NNNNN-task-a
 
 # 4. KEEP the child worktree and branch until the batch is on main: a red
 #    gate is fixed on the child branch, never in the parent. Parent -> Main
-#    STEP 8 stops each child's daemon and removes its worktree and branch.
+#    STEP 8 removes its worktree and branch.
 
 # 5. Send shutdown requests to ALL 5 agents for this task (a red gate
 #    dispatches a fresh developer into the kept child worktree)
@@ -1226,9 +1189,7 @@ git merge main --no-edit
 # GREEN on a clean tree: record the sha it tested. STEP 5 lands exactly this.
 git status --porcelain | grep -q . && echo "dirty tree: commit, then re-run" && exit 1
 git rev-parse HEAD > untracked/tested-sha
-./bin/hooks-daemon restart
-./bin/hooks-daemon status
-# Expected: Status: RUNNING
+pytest tests/integration/test_dogfooding_config.py  # no daemon runs in a worktree; STEP 6 restarts main's
 
 # ===================================================================
 # STEP 2: FINAL HONESTY CHECK (INTEGRATED CODE - CRITICAL!)
@@ -1316,13 +1277,8 @@ git status  # Should show clean state
 git push
 
 # ===================================================================
-# STEP 8: STOP DAEMONS, THEN CLEANUP WORKTREES (parent AND kept children)
+# STEP 8: CLEANUP WORKTREES (parent AND kept children)
 # ===================================================================
-WT=/workspace/untracked/worktrees/worktree-plan-NNNNN
-$WT/bin/hooks-daemon stop 2>/dev/null || true
-CHILD_WT=/workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-a
-$CHILD_WT/bin/hooks-daemon stop 2>/dev/null || true
-
 git worktree remove untracked/worktrees/worktree-child-plan-NNNNN-task-a
 hooks-daemon delete-branch worktree-child-plan-NNNNN-task-a  # proves it merged
 git worktree remove untracked/worktrees/worktree-plan-NNNNN
@@ -1419,11 +1375,10 @@ git status  # Confirm everything clean
 
 **Solution**:
 
-- Worktree isolation now automatic (daemon discovers worktree's own `.claude/`)
-- Plan 00028 adds `--pid-file`/`--socket` CLI flags for explicit overrides
-- Agent prompts now include explicit `cd` to worktree path
+- No daemon runs in a worktree, and `bin/hooks-daemon` refuses there
+- Agent prompts include explicit `cd` to worktree path
 
-**Prevention**: Always verify agent's `pwd` before daemon operations.
+**Prevention**: Only the main checkout's own session restarts the daemon.
 
 ### Lesson from Wave 1: Agent Autonomy (Turn Limits)
 
@@ -1499,26 +1454,27 @@ don't run the full suite outside release preparation.
 
 - **Every worktree needs its own venv**
 - Venv setup is mandatory — via `scripts/setup_worktree.sh`, which provisions the fingerprint-keyed layout (`untracked/venv-{slug}-py{MM}-{fingerprint}/`; see the "Venv layout" section in [SELF_INSTALL.md](SELF_INSTALL.md)). Never `python3 -m venv` by hand: that builds the retired `untracked/venv/` layout, which `resolve_venv.sh` refuses (exit 5)
-- Agents resolve the interpreter via `scripts/lib/resolve_venv.sh` or use `./bin/hooks-daemon` from the worktree root — never a hardcoded venv path
+- Agents resolve the interpreter via `scripts/lib/resolve_venv.sh` — never a hardcoded venv path
 
 **Prevention**: Use `scripts/setup_worktree.sh` to automate venv creation.
 
-### Lesson 6: Daemon Restart Verification
+### Lesson 6: Handler Load Verification
 
 **Problem**: Code merged with import errors that unit tests didn't catch.
 
 **Root Cause**:
 
 - Unit tests use mocks, don't import handlers through daemon registry
-- Agents skipped daemon restart check before committing
+- Agents committed without loading the handlers
 
 **Solution**:
 
-- **MANDATORY in agent prompts**: Verify daemon restarts after code changes
-- Command: `./bin/hooks-daemon restart && status`
-- Expected output: `Status: RUNNING`
+- **MANDATORY in agent prompts**: the handler load check after code changes,
+  `pytest tests/integration/test_dogfooding_config.py`
+- The team lead restarts the daemon in the main checkout after the merge and
+  before the push: `./bin/hooks-daemon restart && ./bin/hooks-daemon status`
 
-**Prevention**: Add daemon restart to QA checklist in agent prompts.
+**Prevention**: Add the handler load check to the QA checklist in agent prompts.
 
 ---
 
@@ -1536,16 +1492,12 @@ don't run the full suite outside release preparation.
 4. Remind agent of correct path in next message
 5. Update agent prompt to be more explicit about location
 
-### Daemon Cross-Kill Between Worktrees
+### `bin/hooks-daemon` Refuses in a Worktree
 
-**Symptoms**: Restarting daemon in one worktree affects another.
+**Symptoms**: `REFUSED: bin/hooks-daemon does not run in a linked git worktree.`
 
-**Solution**:
-
-1. Verify each worktree has its own socket path: `ls .claude/hooks-daemon/untracked/`
-2. Check agent is actually in worktree: `pwd`
-3. Use explicit paths if needed (Plan 00028): `--pid-file` and `--socket` flags
-4. See [CLAUDE/Worktree.md](Worktree.md) "Daemon Process Isolation" section
+**Solution**: run the command from the main checkout. To check that handlers
+load, use the handler load check of [No Daemon in a Worktree](#no-daemon-in-a-worktree-critical).
 
 ### Agent Hit Turn Limit Without Committing
 
@@ -1573,17 +1525,10 @@ don't run the full suite outside release preparation.
 
 **Prevention**: ALWAYS sync worktree with main BEFORE merging to main.
 
-### Orphaned Daemon After Worktree Removal
+### A Daemon Process of a Worktree Is Still Running
 
-**Symptoms**: `ps aux | grep claude_code_hooks_daemon` shows process for deleted worktree.
-
-**Solution**:
-
-1. Find orphaned process PID: `ps aux | grep claude_code_hooks_daemon | grep -v grep`
-2. Kill the process: `kill <PID>`
-3. Clean up stale socket: `rm -f /path/to/.claude/hooks-daemon/untracked/daemon-*.sock`
-
-**Prevention**: ALWAYS stop daemon BEFORE removing worktree.
+An older version started it. See the section of the same name in
+[core/Worktree.core.md](core/Worktree.core.md#a-daemon-process-of-a-worktree-is-still-running).
 
 ---
 
@@ -1664,7 +1609,7 @@ Each developer agent in their worktree:
 2. Writes failing tests FIRST (TDD)
 3. Implements handler to make tests pass
 4. Runs `./scripts/qa/llm_qa.py changed` (targeted; the full suite is a release step)
-5. Verifies daemon restarts successfully
+5. Runs the handler load check
 6. Commits with "Plan 00028: " prefix
 7. Updates task to `ready_for_testing` (NOT completed)
 8. Reports "ready for testing" to team lead
@@ -1763,8 +1708,7 @@ git merge main --no-edit
 ./scripts/qa/llm_qa.py changed
 # GREEN on a clean tree: record the sha it tested; Phase 5 lands exactly this
 git rev-parse HEAD > untracked/tested-sha
-./bin/hooks-daemon restart
-./bin/hooks-daemon status
+pytest tests/integration/test_dogfooding_config.py
 
 # CRITICAL: Final Honesty Check on integrated code
 Task(subagent_type="general-purpose", team_name="plan-00028", name="final-honesty-checker",
@@ -1804,15 +1748,11 @@ git merge --no-ff --no-edit "$tested"
 # Push to origin
 git push
 
-# Stop daemons, cleanup the kept children and the parent
+# Cleanup the kept children and the parent
 for CHILD in handler-a handler-b handler-c handler-d; do
-  CWT=/workspace/untracked/worktrees/worktree-child-plan-00028-$CHILD
-  $CWT/bin/hooks-daemon stop 2>/dev/null || true
   git worktree remove untracked/worktrees/worktree-child-plan-00028-$CHILD
   hooks-daemon delete-branch worktree-child-plan-00028-$CHILD
 done
-WT=/workspace/untracked/worktrees/worktree-plan-00028
-$WT/bin/hooks-daemon stop 2>/dev/null || true
 git worktree remove untracked/worktrees/worktree-plan-00028
 hooks-daemon delete-branch worktree-plan-00028
 
@@ -1890,7 +1830,7 @@ Wave 2 audit revealed 50% of merged work was incomplete with false claims. The m
 - [ ] Restart and check the daemon in main; if it fails, DO NOT PUSH:
   `git reset --keep` to the main sha from before the merge
 - [ ] Push to origin
-- [ ] Stop parent and child daemons, cleanup their worktrees and branches
+- [ ] Cleanup the parent and child worktrees and branches
 
 **Cleanup:**
 
@@ -1912,7 +1852,7 @@ Wave 2 audit revealed 50% of merged work was incomplete with false claims. The m
 - [ ] Write failing tests FIRST (TDD)
 - [ ] Implement code to pass tests
 - [ ] Run `./scripts/qa/llm_qa.py changed` (MUST pass; never `all`, which is the lead's)
-- [ ] Verify daemon: `./bin/hooks-daemon restart && status`
+- [ ] Handler load check: `pytest tests/integration/test_dogfooding_config.py`
 - [ ] Commit with "Plan NNNNN: " prefix
 - [ ] Update task to `ready_for_testing` (NOT completed)
 
@@ -1937,7 +1877,7 @@ Wave 2 audit revealed 50% of merged work was incomplete with false claims. The m
 
 - [ ] Verify in developer's worktree
 - [ ] Run `./scripts/qa/llm_qa.py changed security` (every check must pass)
-- [ ] Verify daemon restarts successfully
+- [ ] Handler load check passes
 - [ ] Leave coverage to the lead's full run (a targeted run does not measure it)
 - [ ] Verify no security issues
 - [ ] Report "QA verified" (pass) OR "QA failed" (reject) via `SendMessage`
