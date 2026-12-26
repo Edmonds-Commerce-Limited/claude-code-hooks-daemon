@@ -227,3 +227,11 @@ def record_open_prs_default(repo: Path) -> None:
     if not ProjectContext.is_initialized():
         return
     record_open_prs_for(repo, ProjectContext.daemon_untracked_dir())
+
+
+def recorded_open_prs(*, now: float) -> dict[str, HandedPr]:
+    """The project's recorded open pull requests by head branch; nothing without a project."""
+    if not ProjectContext.is_initialized():
+        return {}
+    directory = ProjectContext.daemon_untracked_dir()
+    return read_open_pr_record(directory / OPEN_PR_RECORD_FILENAME, now=now)

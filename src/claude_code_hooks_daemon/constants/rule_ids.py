@@ -604,6 +604,9 @@ class RuleID:
     REMOTE_DOCS_VENDORED_COPY: str = "R-REMOTE-DOCS-VENDORED-COPY"
     REMOTE_DOCS_STAGED_PROVENANCE: str = "R-REMOTE-DOCS-STAGED-PROVENANCE"
 
+    #: A commit whose config sets a key the release it pins refuses.
+    CONFIG_AHEAD_OF_PIN: str = "R-CONFIG-AHEAD-OF-PIN"
+
     #: plansDirectory misconfigured/out of sync with the daemon's plan_workflow config.
     MARKDOWN_PLAN_SYNC: str = "R-MARKDOWN-PLAN-SYNC"
 

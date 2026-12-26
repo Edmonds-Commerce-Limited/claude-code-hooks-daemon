@@ -15,12 +15,14 @@ Works in both self-install mode (workspace root) and normal installations
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from claude_code_hooks_daemon.config.pin_advice import upgrade_first
+from claude_code_hooks_daemon.config.pin_report import pin_of
 from claude_code_hooks_daemon.install.handler_key_audit import (
     HandlerKeyFinding,
     audit_handler_keys,
@@ -315,6 +317,8 @@ class AdvisorySuggestion:
         recommended_value: The value the client should set (UNSET if N/A).
         current_value: The client's current value (UNSET if not set).
         migration_note: Optional migration guidance (e.g. "migrate memory first").
+        upgrade_first: What to do before setting it, when the release the
+            project pins does not know the key (Plan 00645).
     """
 
     key: str
@@ -326,6 +330,7 @@ class AdvisorySuggestion:
     recommended_value: Any = UNSET
     current_value: Any = UNSET
     migration_note: str | None = None
+    upgrade_first: str | None = None
 
 
 @dataclass
@@ -578,6 +583,7 @@ def generate_migration_advisory(
     user_config_path: Path,
     manifests_dir: Path | None = None,
     include_unreleased: bool | None = None,
+    pin_is_replaced: bool = False,
 ) -> MigrationAdvisory:
     """Generate a config migration advisory for the given version range.
 
@@ -592,6 +598,8 @@ def generate_migration_advisory(
         user_config_path: Path to user's hooks-daemon.yaml
         manifests_dir: Override default manifest directory (for testing)
         include_unreleased: Passed through to :func:`load_manifests_between`.
+        pin_is_replaced: The caller is about to record a new
+            ``daemon.expected_version``, so the one in the config judges nothing.
 
     Returns:
         MigrationAdvisory with warnings and suggestions
@@ -674,9 +682,13 @@ def generate_migration_advisory(
                     )
                 )
 
+    pin = None if pin_is_replaced else pin_of(user_config)
     return MigrationAdvisory(
         warnings=warnings,
-        suggestions=suggestions,
+        suggestions=[
+            replace(entry, upgrade_first=upgrade_first(pin, entry.key, since=entry.version))
+            for entry in suggestions
+        ],
         from_version=from_version,
         to_version=to_version,
         stale_handler_keys=audit_handler_keys(user_config),
@@ -834,6 +846,8 @@ def _recommended_summary_line(suggestion: AdvisorySuggestion) -> str:
             f" = {_format_config_value(suggestion.recommended_value)}"
             f"  (your config: {_format_config_value(suggestion.current_value)})"
         )
+    if suggestion.upgrade_first:
+        line += f" — {suggestion.upgrade_first}"
     if suggestion.migration_note:
         line += " — has a migration Note; read it in the full advisory before enabling"
     return line
@@ -863,6 +877,8 @@ def _append_suggestion_lines(
     """Append the formatted lines for a single suggestion to ``lines``."""
     lines.append(f"  v{suggestion.version}: {suggestion.key}")
     lines.append(f"    {suggestion.description}")
+    if suggestion.upgrade_first:
+        lines.append(f"    ⚠️  {suggestion.upgrade_first}")
     if show_recommended_value and suggestion.recommended_value is not UNSET:
         lines.append(
             f"    Recommended: {suggestion.key.split(_KEY_SEPARATOR)[-1]} = "

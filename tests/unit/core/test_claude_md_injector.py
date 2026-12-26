@@ -2306,6 +2306,22 @@ class TestCurrentNotices:
         _git(tmp_path, "merge", "-q", "--ff-only", "work")
         assert injector.current_notices() == []
 
+    def test_a_project_in_a_folder_is_compared_with_its_own_committed_file(
+        self, tmp_path: Path
+    ) -> None:
+        """The CLAUDE.md at the top of the larger repository is another file."""
+        _init_repo_on_main(tmp_path)
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "CLAUDE.md").write_text("# Project\n")
+        _git(tmp_path, "checkout", "-q", "-b", "work")
+        injector = self._injector(project)
+        injector.inject()
+        assert injector._block_differs_from_head() is True
+        _git(tmp_path, "add", "project/CLAUDE.md")
+        _git(tmp_path, "commit", "-qm", "block")
+        assert injector._block_differs_from_head() is False
+
     def test_notice_follows_the_branch(self, tmp_path: Path) -> None:
         _init_repo_on_main(tmp_path)
         injector = self._injector(tmp_path)

@@ -2,7 +2,10 @@
 
 import pytest
 
-from claude_code_hooks_daemon.utils.remote_command_text import split_remote_command
+from claude_code_hooks_daemon.utils.remote_command_text import (
+    split_remote_command,
+    split_remote_commands,
+)
 
 _SPLIT = {
     "single quotes": ("ssh host 'cat a.txt'", ("ssh host true", "cat a.txt")),
@@ -46,6 +49,34 @@ _SPLIT = {
         "sub/ans h -m shell -a 'cat a'",
         ("sub/ans h -m shell -a true", "cat a"),
     ),
+    "ansible with an option behind the text": (
+        "ansible h -m shell -a 'cat a' -b",
+        ("ansible h -m shell -a true -b", "cat a"),
+    ),
+    "ansible with the module behind the text": (
+        "sub/ans h -a 'cat a' -m shell",
+        ("sub/ans h -a true -m shell", "cat a"),
+    ),
+    "a descriptor behind the text": ("ssh host 'cat a' 2>&1", ("ssh host true 2>&1", "cat a")),
+    "a pipe into a text filter": (
+        "ssh host 'cat a' 2>&1 | grep x | sort -u",
+        ("ssh host true 2>&1 | grep x | sort -u", "cat a"),
+    ),
+    "a second statement": ("ssh host 'cat a'; cat b", ("ssh host true; cat b", "cat a")),
+    "a chained statement": ("ssh host 'cat a' && cat b", ("ssh host true && cat b", "cat a")),
+    "a file written": ("ssh host 'cat a' > b.txt", ("ssh host true > b.txt", "cat a")),
+    "a file written and read by a program": (
+        "ansible h -m shell -a 'cat a' > b.txt 2>&1; python3 read.py b.txt",
+        ("ansible h -m shell -a true > b.txt 2>&1; python3 read.py b.txt", "cat a"),
+    ),
+    "an earlier statement": (
+        "cd sub && ls; ssh host 'cat a'",
+        ("cd sub && ls; ssh host true", "cat a"),
+    ),
+    "two of them": (
+        "ssh one 'cat a'; ssh two 'cat b'",
+        ("ssh one true; ssh two 'cat b'", "cat a"),
+    ),
 }
 
 _WHOLE = {
@@ -60,8 +91,20 @@ _WHOLE = {
     "an option that takes the text": "ssh host -o 'ProxyCommand cat a'",
     "an unknown option": "ssh --what host 'cat a'",
     "a pipe": "ssh host 'cat a' | sh",
-    "a second statement": "ssh host 'cat a'; cat b",
-    "a file written": "ssh host 'cat a' > b.sh",
+    "a pipe into a filter and a shell": "ssh host 'cat a' | sort | sh",
+    "a pipe that reads named files": "ssh host 'cat a' | xargs cat",
+    "a pipe into a loop": "ssh host 'cat a' | while read f; do cat $f; done",
+    "a group piped into a shell": "{ ssh host 'cat a'; } | sh",
+    "a file written and run by a shell": "ssh host 'cat a' > b; sh b",
+    "a file written and sourced": "ssh host 'cat a' > b; . b",
+    "a file written and run": "ssh host 'cat a' > b && chmod +x b && ./b",
+    "a file written by a filter and run": "ssh host 'cat a' | sort > b && ./b",
+    "a file written and run by a variable": "ssh host 'cat a' > $b; $b",
+    "output handed to a shell": "ssh host 'cat a' > >(sh)",
+    "a file read behind a pipe": "ssh host 'sh -s' 2>&1 < b.sh",
+    "ansible with another module behind the text": "ansible h -a 'cat a' -m copy",
+    "a pipe before it": "cat b | ssh host 'cat a'",
+    "a substitution in an earlier statement": "x=$(cat b); ssh host 'cat a'",
     "a file read": "ssh host 'sh -s' < b.sh",
     "a heredoc": "ssh host 'sh -s' <<'E'\ncat a\nE",
     "a substitution": "echo $(ssh host 'cat a')",
@@ -92,3 +135,16 @@ def test_the_remote_text_is_split_off(command: str, parts: tuple[str, str]) -> N
 @pytest.mark.parametrize("command", _WHOLE.values(), ids=_WHOLE.keys())
 def test_every_other_command_is_left_whole(command: str) -> None:
     assert split_remote_command(command) is None
+
+
+def test_every_text_of_a_command_is_split_off() -> None:
+    command = "ssh one 'cat a' 2>&1; ssh two 'cat b' | sort"
+    split = ("ssh one true 2>&1; ssh two true | sort", "cat a", "cat b")
+    assert split_remote_commands(command) == split
+    assert split_remote_commands("cat a") is None
+
+
+def test_many_texts_end_the_splitting() -> None:
+    parts = split_remote_commands("; ".join(["ssh host 'cat a'"] * 40))
+    assert parts is not None
+    assert "ssh host 'cat a'" in parts[0]

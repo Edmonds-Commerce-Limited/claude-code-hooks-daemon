@@ -20,12 +20,12 @@ def _pairs(command: str) -> list[tuple[str, str | None]]:
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        ("bash a.sh one", [("a.sh", True)]),
-        ("bash -eu -o pipefail a.sh", [("a.sh", True)]),
-        ("bash -euo pipefail a.sh", [("a.sh", True)]),
-        ("bash --norc -- a.sh", [("a.sh", True)]),
-        ("FOO=1 timeout 5 sh a.sh && ./b.sh", [("a.sh", True), ("./b.sh", False)]),
-        ("source x/env; . y/env", [("x/env", True), ("y/env", True)]),
+        ("bash a.sh one", [("a.sh", True, False)]),
+        ("bash -eu -o pipefail a.sh", [("a.sh", True, False)]),
+        ("bash -euo pipefail a.sh", [("a.sh", True, False)]),
+        ("bash --norc -- a.sh", [("a.sh", True, False)]),
+        ("FOO=1 timeout 5 sh a.sh && ./b.sh", [("a.sh", True, False), ("./b.sh", False, False)]),
+        ("source x/env; . y/env", [("x/env", True, True), ("y/env", True, True)]),
         ("bash -c 'x' a.sh", []),
         ("bash -s < a.sh", []),
         ("bash -n a.sh", []),
@@ -35,7 +35,7 @@ def _pairs(command: str) -> list[tuple[str, str | None]]:
         ("", []),
     ],
 )
-def test_run_scripts(command: str, expected: list[tuple[str, bool]]) -> None:
+def test_run_scripts(command: str, expected: list[tuple[str, bool, bool]]) -> None:
     assert [tuple(script) for script in run_scripts(command)] == expected
 
 

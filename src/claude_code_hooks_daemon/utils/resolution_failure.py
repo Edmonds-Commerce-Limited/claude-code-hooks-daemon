@@ -34,6 +34,14 @@ class ResolutionFailedError(Exception):
     """Where a command's words lead could not be worked out; never a silent allow."""
 
 
+class PlacementRaisedError(ResolutionFailedError):
+    """An unexpected exception in a function that places words (:func:`fails_closed`).
+
+    GitHub #1189: a fault of the guard. Every other :class:`ResolutionFailedError` is a
+    limit it knows, whose text says what could not be placed.
+    """
+
+
 class IncompleteScanError(ResolutionFailedError):
     """A scan a placement depends on stopped before it finished.
 
@@ -239,7 +247,7 @@ def fail_closed_finding(patterns: Sequence[str], detail: str) -> tuple[str, str]
 
 
 def fails_closed(function: Callable[_Params, _Result]) -> Callable[_Params, _Result]:
-    """``function``, with any unexpected ``Exception`` re-raised as :class:`ResolutionFailedError`."""
+    """``function``, with any unexpected ``Exception`` re-raised as :class:`PlacementRaisedError`."""
 
     @functools.wraps(function)
     def wrapper(*args: _Params.args, **kwargs: _Params.kwargs) -> _Result:
@@ -248,7 +256,7 @@ def fails_closed(function: Callable[_Params, _Result]) -> Callable[_Params, _Res
         except _PASSED_THROUGH:
             raise
         except Exception as exc:
-            raise ResolutionFailedError(
+            raise PlacementRaisedError(
                 f"{function.__qualname__} raised {type(exc).__name__}"
             ) from exc
 

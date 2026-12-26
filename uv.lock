@@ -392,7 +392,7 @@ wheels = [
 
 [[package]]
 name = "claude-code-hooks-daemon"
-version = "3.85.0"
+version = "3.86.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },

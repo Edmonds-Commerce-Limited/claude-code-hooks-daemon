@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.support.git_spawn import every_git_by_run as every_git_by_run
 
 from claude_code_hooks_daemon.handlers.status_line import GitBranchHandler
 
@@ -722,6 +723,7 @@ class TestGitStatusIcons:
         )
 
 
+@pytest.mark.usefixtures("every_git_by_run")
 class TestBackgroundFetch:
     """TTL-gated background fetch keeps remote-tracking refs fresh.
 

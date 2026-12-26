@@ -413,6 +413,7 @@ dispatch_declaration: a `Task` dispatch prompt that declares no plan folder and 
 docs_qa_commit_gate: a git commit violates a block-level docs QA staged-tree check [R-DOCS-QA-COMMIT]
 docs_qa_edit: a documentation Write/Edit violates a block-level docs QA check [R-DOCS-QA-EDIT]
 enforce_llm_qa: running `run_all.sh` directly [R-ENFORCE-LLM-QA]
+expected_version_commit_gate: a commit whose hooks-daemon.yaml sets a key the release in its own `daemon.expected_version` refuses [R-CONFIG-AHEAD-OF-PIN]
 failsafe_cron_blockage_suppressor: A delivered failsafe-cron tick, while the session is in the awaiting-human mode [R-FAILSAFE-CRON-SUPPRESSED R-FAILSAFE-CRON-BACKED-OFF R-DECLARED-CRON-SUPPRESSED]
 flaggable_content_channel_guard: a content-revealing git/grep command shape over a flaggable path [R-FLAGGABLE-CONTENT-CHANNEL]
 gh_issue_comments: `gh issue view` without `--json …comments` [R-GH-ISSUE-VIEW-NO-COMMENTS]

@@ -35,10 +35,7 @@ from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreig
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     extract_commit_message as _extract_commit_message,
 )
-from claude_code_hooks_daemon.utils.git_commit_parsing import (
-    is_git_commit as _is_git_commit,
-)
-from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
+from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form, runs_git_commit
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     tokenise_command as _tokenise,
 )
@@ -115,7 +112,7 @@ class PlanQaCommitGateHandler(PreToolUseHandlerBase):
         if policy is None or not policy.enabled or policy.commit_gate_mode == _MODE_OFF:
             return False
         command = hook_input.get(HookInputField.TOOL_INPUT, {}).get(_FIELD_COMMAND, "")
-        return _is_git_commit(_tokenise(command))
+        return runs_git_commit(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         project_root = ProjectContext.project_root()

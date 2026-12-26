@@ -264,6 +264,40 @@ class VersionCheckHandler(SessionStartHandlerBase):
         return True
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
+        """The version advisory, led by a word on a config ahead of the pinned release."""
+        result = self._version_result()
+        ahead = self._config_ahead_lines()
+        if ahead:
+            result.context = [*ahead, *([""] if result.context else []), *result.context]
+        return result
+
+    @staticmethod
+    def _config_ahead_lines() -> list[str]:
+        """The keys in the working tree's config the pinned daemon refuses (Plan 00645).
+
+        Nothing in the daemon's own repository, which pins no release.
+        """
+        # Loaded here, not when the handler is registered (startup budget).
+        from claude_code_hooks_daemon.config.pin_report import ahead_lines, report_on
+
+        try:
+            if ProjectContext.self_install_mode():
+                return []
+            text = ProjectContext.config_path().read_text(encoding="utf-8")
+        except (RuntimeError, OSError, UnicodeDecodeError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "a config that cannot be read is reported by config validation; there is "
+                    "nothing here to compare with the pinned release"
+                ),
+                level=logging.DEBUG,
+            )
+            return []
+        return ahead_lines(report_on(text))
+
+    def _version_result(self) -> AdvisoryResult:
         """Check daemon version and advise upgrade if outdated.
 
         Returns:

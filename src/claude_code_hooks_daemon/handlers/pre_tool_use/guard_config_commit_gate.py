@@ -54,7 +54,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     tokenise_command,
 )
 from claude_code_hooks_daemon.utils.git_facts import run_directories
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import enclosing_checkout, run_git
 from claude_code_hooks_daemon.utils.guard_config_drift import (
     DriftReport,
     compare_guard_config,
@@ -65,8 +65,9 @@ from claude_code_hooks_daemon.utils.path_predicates import read_text_or_reason
 logger = logging.getLogger(__name__)
 
 CONFIG_RELATIVE_PATH: Final[str] = ".claude/hooks-daemon.yaml"
-_HEAD_REF: Final[str] = f"HEAD:{CONFIG_RELATIVE_PATH}"
-_INDEX_REF: Final[str] = f":{CONFIG_RELATIVE_PATH}"
+# ``./`` is where git runs, the project's root, which need not be the repository's top.
+_HEAD_REF: Final[str] = f"HEAD:./{CONFIG_RELATIVE_PATH}"
+_INDEX_REF: Final[str] = f":./{CONFIG_RELATIVE_PATH}"
 _GIT_COMMIT_SUBCOMMAND: Final[str] = "commit"
 _GIT_EXECUTABLE: Final[str] = "git"
 #: Pathspec magic that anchors a pathspec at the repository root.
@@ -91,7 +92,8 @@ def recorded_config_source(
     ``cwd`` and ``project_root`` anchor the pathspecs (ledger 00474 N304): a
     pathspec is relative to where the commit runs, so ``cd .claude && git
     commit hooks-daemon.yaml`` names the config. Without them pathspecs are
-    read from the repository root.
+    read from the repository root. ``config_path`` is relative to the project,
+    which may be a folder of its repository (ledger 00474 N998).
 
     Three shapes, and reading the wrong one makes the gate look clean on a
     commit it never examined:
@@ -113,8 +115,12 @@ def recorded_config_source(
     if any(run.commits_all for run in runs):
         return RecordedSource.WORKING_TREE
 
+    root = None if project_root is None else project_root.resolve()
+    if root is not None:
+        within = path_relative_to(root, enclosing_checkout(root)).as_posix()
+        config_path = posixpath.normpath(posixpath.join(within, config_path))
     for run in runs:
-        bases = _pathspec_bases(run, cwd, project_root)
+        bases = _pathspec_bases(run, cwd, root)
         if any(
             _pathspec_covers(spec, config_path, base)
             for base in bases
@@ -147,9 +153,9 @@ def _pathspec_bases(run: CommitRun, cwd: str | None, project_root: Path | None) 
     """
     if project_root is None:
         return ("",)
-    root = project_root.resolve()
-    directories = run_directories(run.moves, run.optional_moves, cwd, root)
-    relatives = (path_relative_to(directory, root).as_posix() for directory in directories)
+    checkout = enclosing_checkout(project_root)
+    directories = run_directories(run.moves, run.optional_moves, cwd, project_root)
+    relatives = (path_relative_to(directory, checkout).as_posix() for directory in directories)
     return tuple("" if relative == "." else relative for relative in relatives)
 
 

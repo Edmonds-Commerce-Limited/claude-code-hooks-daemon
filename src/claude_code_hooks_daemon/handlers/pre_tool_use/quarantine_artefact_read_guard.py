@@ -70,7 +70,11 @@ from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
-from claude_code_hooks_daemon.utils.named_file_reads import SegmentReading, read_segment
+from claude_code_hooks_daemon.utils.named_file_reads import (
+    SegmentReading,
+    only_filters_text,
+    read_segment,
+)
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
@@ -841,9 +845,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             "command that NAMES such a file, whatever its verb: the guard "
             "judges by the file named (in any command, shell `-c` body or "
             "substitution), not by a list of reading verbs. Exceptions: "
-            "`ls`/`stat`/`test`/`rm`/`touch`/`mkdir`/`echo`/`printf`/`cd`/"
-            "`git add`/`git rm` while their stdout reaches no pipe or "
-            "substitution, the target of an output redirect, and "
+            "`ls`/`stat`/`readlink`/`test`/`rm`/`touch`/`mkdir`/`echo`/`printf`/`cd`/"
+            "`git add`/`git rm` while their stdout reaches no substitution and "
+            "no pipe but into plain text filters (`grep`, `sort`, `wc`), the target of an output redirect, and "
             "here-string/heredoc text. An input redirect (`< FILE`) is "
             "always a read, and `git add -p`/`-i`/`-e` is denied.\n\n"
             "**Why**: the two-file artefact contract has a quarantine "
@@ -998,19 +1002,26 @@ def _segments(
     guard agrees on what one "command" is.
 
     ``output_escapes`` is whether the stdout of ``command`` reaches a pipe or a
-    substitution: a body inherits it, and so does every segment before a pipe or in a
-    group that is piped.
+    substitution: a body inherits it, and so does every segment in a group that is piped
+    or before a pipe, unless every stage behind that pipe only filters text.
     """
     escapes = output_escapes or _GROUP_PIPE.search(command) is not None
     texts: list[tuple[str, bool]] = []
     for raw_statement in split_statements(command, heredoc_bodies_executable=True):
         # `>|` is one output redirect (noclobber override), not a pipe after `>`.
         statement = raw_statement.replace(_CLOBBER_REDIRECT, _OUTPUT_REDIRECT)
-        for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
+        # Read from the last stage back: a stage's stdout stays text while every stage
+        # behind it only filters text.
+        stays_text = True
+        stages: list[tuple[str, bool]] = []
+        for start, end in reversed(list(split_unquoted_spans(statement, SPAN_SEPARATORS))):
             text = statement[start:end].strip()
+            if not statement.startswith("|", end) or statement.startswith("||", end):
+                stays_text = True
             if text:
-                piped = statement.startswith("|", end) and not statement.startswith("||", end)
-                texts.append((text, escapes or piped))
+                stages.append((text, escapes or not stays_text))
+            stays_text = stays_text and only_filters_text(text)
+        texts.extend(reversed(stages))
     scopes = (*around, command)
     nested = depth < _MAX_NESTED_SHELLS
     found = [

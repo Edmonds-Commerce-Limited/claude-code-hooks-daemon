@@ -407,10 +407,15 @@ _NO_SCRIPT_LETTERS: Final[frozenset[str]] = frozenset("csn")
 
 
 class RunScript(NamedTuple):
-    """A script file a command runs; `by_shell` when a shell is named to run it."""
+    """A script file a command runs; `by_shell` when a shell is named to run it.
+
+    `in_place` when the shell itself reads it (`source f`, `. f`), so a directory
+    change in it stays in force after it.
+    """
 
     path: str
     by_shell: bool
+    in_place: bool = False
 
 
 def run_scripts(command: str) -> list[RunScript]:
@@ -425,7 +430,7 @@ def run_scripts(command: str) -> list[RunScript]:
             continue
         name = command_word(argv[0])
         if name in ("source", "."):
-            found.extend(RunScript(path, True) for path in argv[1:2])
+            found.extend(RunScript(path, True, in_place=True) for path in argv[1:2])
         elif _SHELL_NAME.fullmatch(name):
             operand = _shell_script_operand(argv[1:])
             if operand is not None:

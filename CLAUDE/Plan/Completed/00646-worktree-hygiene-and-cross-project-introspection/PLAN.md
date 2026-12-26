@@ -19,7 +19,7 @@ hygiene can follow and we should start introspecting projects across all teams
 now".
 
 **Queue position**: AFTER branch hygiene works cleanly. The daemon seat's
-order stays N798 ([Plan 00645](../../00645-config-never-ahead-of-expected-version/PLAN.md)),
+order stays N798 ([Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md)),
 the [Plan 00643](../../00643-coordinator-relayed-human-release-approval/PLAN.md)
 re-scope, then [Plan 00625](../00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md)
 Phase 9. This plan starts after those.

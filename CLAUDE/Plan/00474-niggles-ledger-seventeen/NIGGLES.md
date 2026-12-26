@@ -9368,7 +9368,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
 
-**Status**: ⬜ Open, planned in [Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md). Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
+**Status**: ✅ Fixed in [Plan 00645](../Completed/00645-config-never-ahead-of-expected-version/PLAN.md): the commit gate `expected_version_commit_gate` and `config-pin-check` (83df6a265), advice that respects the pin (4bb789e07), and an upgrade that rolls back instead of leaving the config ahead of a pin it could not record (the commit that marks this entry).
 
 ### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
 
@@ -11458,3 +11458,27 @@ Reported by a reviewer seat, 2026-12-23. A Code Mode script or a Write whose tex
 **Severity**: LOW. It blocks documenting or testing the guard's own configuration.
 
 **Status**: ⬜ Open. Wanted, test first, in the guard group after v3.81.0: a script or Write whose text holds the guard's own options key is allowed, while every real mention of a protected file stays denied. The key is named only in the test file.
+
+### N998 — the commit gates do not judge a project that lives in a sub-folder of its repository
+
+Reported by a reviewer seat, 2026-12-26, for `expected_version_commit_gate`. `utils/commit_location.py` compares the project root with the root of the repository the commit runs in. For a project in a sub-folder the two are never equal, so the commit counts as one in another repository, and the gate allows it without a word. `docs_qa_commit_gate`, `plan_qa_commit_gate`, `staged_lint_gate` and `expected_version_commit_gate` share that comparison.
+
+**Severity**: MEDIUM. The gates are inert for that layout and nothing says so.
+
+**Status**: ✅ Fixed. `enclosing_checkout` in `utils/git_repo.py` finds the repository a project lies in, `commit_location.py` compares that one, and `GitFactsBase` takes and gives every path relative to the project. `guard_config_commit_gate` and `guard_config_drift` read the project's own config the same way.
+
+### N999 — the commit gates do not see a commit inside `bash -c '…'`
+
+Reported by a reviewer seat, 2026-12-26. `bash -c 'git commit -am x'` is not read as a commit by the shared commit reading, so no commit gate judges it.
+
+**Severity**: LOW. The shape is rare, and the pre-commit checks of the repository still run.
+
+**Status**: ✅ Fixed. `runs_git_commit` in `utils/git_commit_parsing.py` decides for every commit gate, and `sensitive_content` reads the nested run too.
+
+### N1000 — a few reads of a committed file name it from the repository's top, not from the project
+
+Found while fixing N998, 2026-12-26. `git show HEAD:<path>` reads the path from the top of the repository. For a project in a folder of a larger repository these name another file or none: the uncommitted-block notice in `core/claude_md_injector.py` (`HEAD:CLAUDE.md`), the committed config for a new worktree in `utils/worktree_seed_apply.py`, and the committed removals ledger in `core/conceded_removals.py`. The branch and worktree modules take a whole checkout and are not part of this.
+
+**Severity**: LOW. The notice is missing or compares another CLAUDE.md, and a new worktree gets fewer links than it could; nothing is lost.
+
+**Status**: ✅ Fixed. The three reads name `HEAD:./<path>`, which git reads from where it runs; a test for each.

@@ -110,11 +110,15 @@ _LEADS_ELSEWHERE: Final = frozenset(
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
 #: How a program that is a command of its own begins and ends: what the shell reads before
-#: it and behind it is ``others``.
+#: it and behind it is ``others``, and ``beside`` is what follows on the line that opens a
+#: here-document. The options before the program only narrow or quieten Python.
 _PROGRAM_BEGINS: Final = re.compile(
     r"""(?P<others>(?:[\s\S]*(?:&&|[;\n]))?\s*)"""
-    r"""python[0-9.]*[ ]+(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\2\n)"""
+    r"""python[0-9.]*(?:[ ]+-[BEISqsu]+)*[ ]+"""
+    r"""(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\2(?P<beside>(?:[ \t;&|][^\n]*(?<!\\))?)\n)"""
 )
+#: Stands for the program where the rest of its line is judged: runs no file, takes any word.
+_PROGRAM_ITSELF: Final = "true"
 _PROGRAM_ENDS: Final = re.compile(
     r"""(?:['"]|\n?\w+(?=\s*\n|\s*\Z))?(?P<others>\s*(?:(?:&&|\|\||[;\n])[\s\S]*)?)"""
 )
@@ -149,7 +153,11 @@ def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
         and all(
             # A redirection may put the note into a file that is run.
             not may_write_a_file(others) and runs_no_file(others)
-            for others in (before["others"], behind["others"])
+            for others in (
+                before["others"],
+                _PROGRAM_ITSELF + (before["beside"] or ""),
+                behind["others"],
+            )
         )
     )
 

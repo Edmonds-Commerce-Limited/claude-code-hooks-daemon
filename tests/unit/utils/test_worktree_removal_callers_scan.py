@@ -72,6 +72,13 @@ EXEMPT: dict[str, str] = {
         "a step of _delete_judged, its only caller: it takes away the loose files proven to hold "
         "no work and the ignored files beside the daemon's ignore file, which the walk judged"
     ),
+    "core/scratch_clone_removal.py::remove_clone": (
+        "removes a clone a person named, with its linked worktrees: judge_clone, its first step, "
+        "asks the gate about the clone and about each worktree (_files), and one name the gate "
+        "gives keeps them all. After the renames git answers in no worktree any more, so what "
+        "arrived since is told by its time. Pinned by test_anything_of_value_in_one_keeps_everything "
+        "in tests/unit/core/test_clone_worktrees.py"
+    ),
     "core/half_removed_worktree.py::clear_removal_mark": (
         "unlinks its own note in the admin entry; no worktree content"
     ),

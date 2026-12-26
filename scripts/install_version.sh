@@ -494,6 +494,7 @@ from claude_code_hooks_daemon.install.config_cli import (
     list_known_versions,
     run_check_config_migrations,
 )
+from claude_code_hooks_daemon.install.install_stamp import is_branch_install
 
 config_path = Path(sys.argv[1])
 installed_version = sys.argv[2]
@@ -509,6 +510,8 @@ result = run_check_config_migrations(
     to_version=installed_version,
     user_config_path=config_path,
     output_format="text",
+    # This install records its own version as the pin below; a branch install does not.
+    pin_is_replaced=not is_branch_install(),
 )
 if not (result["has_warnings"] or result["has_suggestions"]):
     sys.exit(0)
@@ -650,9 +653,7 @@ else
 fi
 
 # Plan 00477: the tracked config names the version a fresh clone provisions.
-if ! record_expected_version "$VENV_PYTHON" "$PROJECT_ROOT"; then
-    print_warning "Could not record daemon.expected_version in $TARGET_CONFIG (non-fatal; provision falls back to the HOOKS-DAEMON.md header)"
-fi
+record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1
 
 # ============================================================
 # Step 14: Plan workflow deployment (config-driven SSoT — Plan 00136)

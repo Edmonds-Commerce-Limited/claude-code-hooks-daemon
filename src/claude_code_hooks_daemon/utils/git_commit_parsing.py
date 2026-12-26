@@ -37,8 +37,14 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.heredoc_operators import substitution_end
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
-from claude_code_hooks_daemon.utils.shell_options import shell_code_position
-from claude_code_hooks_daemon.utils.shell_segmentation import command_word
+from claude_code_hooks_daemon.utils.shell_options import (
+    shell_code_position,
+    shell_runs_its_input,
+)
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    command_word,
+    peel_command_wrappers,
+)
 from claude_code_hooks_daemon.utils.simple_commands import substitution_bodies
 
 #: The commit message flags recognised as a WHOLE token (own token). The
@@ -88,7 +94,14 @@ UPDATE_INDEX_TOKEN: Final[str] = "update-index"
 APPLY_TOKEN: Final[str] = "apply"
 _PIPE: Final[str] = "|"
 _INPUT_REDIRECT: Final[str] = "<"
-STAGING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({ADD_TOKEN, UPDATE_INDEX_TOKEN, APPLY_TOKEN})
+#: Each subcommand that stages, and the name its reading goes by: git documents
+#: ``stage`` as a synonym of ``add``.
+_STAGING_SUBCOMMANDS: Final[dict[str, str]] = {
+    ADD_TOKEN: ADD_TOKEN,
+    "stage": ADD_TOKEN,
+    UPDATE_INDEX_TOKEN: UPDATE_INDEX_TOKEN,
+    APPLY_TOKEN: APPLY_TOKEN,
+}
 
 #: The ``-a``/``--all`` flag, which makes a commit record the WORKING TREE
 #: rather than the index.
@@ -331,6 +344,8 @@ _OPERATOR_CHARS: Final[frozenset[str]] = frozenset("();<>|&")
 #: target (or, for ``<<``, the heredoc delimiter); every other operator ends
 #: the simple command.
 _REDIRECT_CHARS: Final[frozenset[str]] = frozenset("<>")
+#: The redirections whose next word is the input text itself, once bodies are kept.
+_TEXT_REDIRECTS: Final[frozenset[str]] = frozenset({"<<", "<<<"})
 _SUBSHELL_OPEN: Final[str] = "("
 _SUBSHELL_CLOSE: Final[str] = ")"
 _STATEMENT_SEPARATOR: Final[str] = " ; "
@@ -341,6 +356,7 @@ _HEREDOC_OPERATOR: Final[re.Pattern[str]] = re.compile(
     r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([^\s;&|()<>'\"]+))"
 )
 _HEREDOC_STRIP_TABS: Final[str] = "-"
+_EXIT: Final[str] = "exit"
 #: A file-descriptor prefix on a redirection: ``2>``, ``10>&1``, ``{fd}>``.
 #: Only at the start of a word, which the scanner guarantees.
 _IO_NUMBER: Final[re.Pattern[str]] = re.compile(r"(?:\d+|\{[A-Za-z_]\w*\})(?=[<>])")
@@ -352,20 +368,26 @@ _NEWLINE: Final[str] = "\n"
 _COMMENT_CHAR: Final[str] = "#"
 
 
-def _skip_heredoc_bodies(command: str, start: int, pending: list[tuple[str, bool]]) -> int:
-    """Index just past the bodies of ``pending`` heredocs, which begin at ``start``."""
+def _heredoc_bodies(
+    command: str, start: int, pending: list[tuple[str, bool]]
+) -> tuple[int, list[str]]:
+    """Index just past the bodies of ``pending`` heredocs, which begin at ``start``, and them."""
     position = start
+    bodies: list[str] = []
     for delimiter, strip_tabs in pending:
+        began = body_end = position
         while position < len(command):
             end = command.find(_NEWLINE, position)
             line = command[position:] if end < 0 else command[position:end]
             position = len(command) if end < 0 else end + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
-    return position
+            body_end = position
+        bodies.append(command[began:body_end])
+    return position, bodies
 
 
-def _lexable_text(command: str) -> str:
+def _lexable_text(command: str, *, keep_bodies: bool = False) -> str:
     """``command`` rewritten so a punctuation-aware ``shlex`` reads it as bash does.
 
     Three things bash knows that ``shlex`` does not are applied first, each
@@ -373,8 +395,11 @@ def _lexable_text(command: str) -> str:
     operator is left with its bare delimiter; a file-descriptor number before a
     redirection belongs to the operator, not the argument list (``2>&1``); and
     a newline ends a statement, so it becomes ``;``.
+
+    With ``keep_bodies`` the word after a heredoc operator is its body, not its delimiter.
     """
     text = normalise_line_continuations(command)
+    operators: list[int] = []  # where in `out` each pending heredoc's operator stands
     out: list[str] = []
     quote: str | None = None
     pending: list[tuple[str, bool]] = []
@@ -394,8 +419,11 @@ def _lexable_text(command: str) -> str:
             continue
         if char == _NEWLINE:
             out.append(_STATEMENT_SEPARATOR)
-            index = _skip_heredoc_bodies(text, index + 1, pending)
-            pending = []
+            index, bodies = _heredoc_bodies(text, index + 1, pending)
+            if keep_bodies:
+                for place, body in zip(operators, bodies, strict=True):
+                    out[place] = f" << {shlex.quote(body)} "
+            pending, operators = [], []
             word_start = True
             continue
         if char == _BACKSLASH and index + 1 < len(text):
@@ -419,6 +447,7 @@ def _lexable_text(command: str) -> str:
         if heredoc is not None:
             delimiter = next(group for group in heredoc.groups()[1:] if group is not None)
             pending.append((delimiter, heredoc.group(1) == _HEREDOC_STRIP_TABS))
+            operators.append(len(out))
             out.append(f" << {shlex.quote(delimiter)} ")
             index = heredoc.end()
             word_start = True
@@ -442,16 +471,87 @@ def command_words(command: str) -> list[str]:
     """
     text = _lexable_text(command)
     try:
-        lexer = linear_shlex.LinearShlex(text, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        # Comments were removed by _lexable_text, line by line; shlex's own
-        # `#` handling would eat every later line and cut `issue#12` short.
-        lexer.commenters = ""
-        return list(lexer)
+        return _split_words(text)
     except ValueError:
         # Unbalanced quoting: bash would not run it either, but a guard must
         # still see the words, so they are read on whitespace alone.
         return text.split()
+
+
+def _split_words(text: str) -> list[str]:
+    """The words of :func:`_lexable_text`'s ``text``; ValueError when a quote stays open."""
+    lexer = linear_shlex.LinearShlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    # Comments were removed by _lexable_text, line by line; shlex's own
+    # `#` handling would eat every later line and cut `issue#12` short.
+    lexer.commenters = ""
+    return list(lexer)
+
+
+#: A line that names a shell before a heredoc: only then are the bodies worth reading.
+_SHELL_BEFORE_HEREDOC: Final[re.Pattern[str]] = re.compile(r"sh\b[^\n]*<<")
+
+
+def _words_with_shell_input(command: str) -> list[str]:
+    """:func:`command_words` with the body of each heredoc in place of its delimiter,
+    when a shell may read one."""
+    if _SHELL_BEFORE_HEREDOC.search(command):
+        try:
+            return _split_words(_lexable_text(command, keep_bodies=True))
+        except ValueError:
+            return command_words(command)
+    return command_words(command)
+
+
+def _from_command_word(words: list[str]) -> list[str]:
+    """``words`` less the assignments and reserved words that lead up to the command."""
+    start = 0
+    while start < len(words) and (
+        words[start] in _BEFORE_COMMAND_WORDS or is_assignment_word(words[start])
+    ):
+        start += 1
+    return words[start:]
+
+
+def _shell_input(segment: list[str], redirected: Sequence[str]) -> str | None:
+    """The text a shell run by ``segment`` reads as its commands, or None.
+
+    ``redirected`` is the same simple command with its redirections; bash takes the last.
+    """
+    words = _from_command_word(segment)
+    words = _from_command_word(words[peel_command_wrappers(words)[1] :])
+    if not words or command_word(words[0]) not in SHELL_NAMES:
+        return None
+    if not shell_runs_its_input(words[1:]):
+        return None
+    texts = [
+        redirected[index + 1]
+        for index, word in enumerate(redirected[:-1])
+        if word in _TEXT_REDIRECTS
+    ]
+    return texts[-1] if texts else None
+
+
+def shell_input_texts(command: str) -> list[str]:
+    """The text each shell in ``command`` reads as commands from a heredoc or here-string."""
+    words = _words_with_shell_input(command)
+    found: list[str] = []
+    index = 0
+    while index < len(words):
+        end = _simple_command_end(words, index)
+        text = _shell_input(commit_option_words(words, index), words[index:end])
+        if text is not None:
+            found.append(text)
+        index = end + 1
+    return found
+
+
+def _simple_command_end(words: list[str], start: int) -> int:
+    """The index of the operator that ends the simple command at ``start``."""
+    end = start
+    while end < len(words) and not (is_operator(words[end]) and not is_redirection(words[end])):
+        end += 2 if is_redirection(words[end]) else 1
+    return end
 
 
 def is_operator(word: str) -> bool:
@@ -851,7 +951,7 @@ def _staging_runs(invocations: Sequence[GitInvocation], command: str) -> tuple[S
         (position for position, run in enumerate(invocations) if run.subcommand == _COMMIT_TOKEN),
         default=-1,
     )
-    staging = [run for run in invocations[:last_commit] if run.subcommand in STAGING_SUBCOMMANDS]
+    staging = [run for run in invocations[:last_commit] if run.subcommand in _STAGING_SUBCOMMANDS]
     if not staging:
         return ()
     piped = {step.position for step in simple_commands(command) if step.operator == _PIPE}
@@ -863,7 +963,7 @@ def _staging_runs(invocations: Sequence[GitInvocation], command: str) -> tuple[S
             moves=_commit_moves(run),
             optional_moves=_optional_moves(run),
             position=run.position,
-            subcommand=run.subcommand,
+            subcommand=_STAGING_SUBCOMMANDS[run.subcommand],
             stdin_fed=run.position in fed or run.position in piped,
             written_names=frozenset(written),
         )
@@ -999,7 +1099,10 @@ class SimpleCommand:
 
 @request_memoised(copy_list)
 def simple_commands(command: str, *, bodies_follow_cd: bool = False) -> list[SimpleCommand]:
-    """The simple commands of ``command`` (a string run by ``eval``/``sh -c`` is inlined).
+    """The simple commands of ``command``.
+
+    A string run by ``eval``/``sh -c``, and a heredoc or here-string a shell reads as its
+    commands, is inlined.
 
     ``bodies_follow_cd`` reads a compound body (``for``/``while``/``if``/``( )``)
     that no ``cd`` of its own has moved as certainly in the directory the ``&&``
@@ -1023,7 +1126,9 @@ def simple_commands(command: str, *, bodies_follow_cd: bool = False) -> list[Sim
             operator,
             redirects,
             reads_input,
-        ) in enumerate(_walk(command_words(command), (), bodies_follow_cd=bodies_follow_cd))
+        ) in enumerate(
+            _walk(_words_with_shell_input(command), (), bodies_follow_cd=bodies_follow_cd)
+        )
     ]
 
 
@@ -1039,6 +1144,19 @@ def git_invocations(command: str) -> list[GitInvocation]:
     ``cd`` ends with the subshell.
     """
     return [step.git for step in simple_commands(command) if step.git is not None]
+
+
+def runs_git_commit(command: str) -> bool:
+    """True when ``command`` runs a ``git commit``, for a gate to decide whether to look.
+
+    The words of the command line, or a run in a string another shell is given
+    (``bash -c 'git commit …'``), which is one word there, or in the input it reads.
+    """
+    if _COMMIT_TOKEN not in command:
+        return False
+    return is_git_commit(tokenise_command(command)) or any(
+        run.subcommand == _COMMIT_TOKEN for run in git_invocations(command)
+    )
 
 
 COMMIT_TREE: Final[str] = "commit-tree"
@@ -1368,10 +1486,11 @@ def _walk(
     """The simple commands of ``words``: ``(segment, directory, uncertain, operator)``.
 
     A move is CERTAIN only when git cannot run unless it took effect: every
-    operator from the ``cd`` on is ``&&``, and the operator before it neither
-    makes it optional (``||``) nor private (a pipeline stage). Anything else
+    operator from the ``cd`` on is ``&&`` (or a ``|`` of a pipeline behind one),
+    and the operator before it neither makes it optional (``||``) nor private (a pipeline stage). Anything else
     (``cd nosuch; git commit``, ``cd sub & git commit``, ``a || cd sub``) may
-    leave git running where it started, which ``uncertain`` records.
+    leave git running where it started, which ``uncertain`` records. ``cd sub || exit 1;``
+    leaves no doubt either: nothing after it runs unless the move took effect.
     """
     found: list[_Step] = []
     stack: list[_State] = []
@@ -1389,6 +1508,9 @@ def _walk(
     # when a closer returns the nesting to it. An operator deeper than that is
     # inside a compound last stage (`ls | { cd /tmp; cat > y; }`) and ends nothing.
     pipelines: list[_PipelineMark] = []
+    # Between the `||` and the end of a `cd … || exit;`, and the directory one has proven.
+    ends_without_move = False
+    proven: tuple[str | None, ...] | None = None
     index = 0
     while index < len(words):
         if is_operator(words[index]) and not is_redirection(words[index]):
@@ -1410,6 +1532,7 @@ def _walk(
                 elif char == _SUBSHELL_OPEN:
                     stack.append((directory, uncertain))
                 elif char == _SUBSHELL_CLOSE:
+                    proven = None
                     directory, uncertain = stack.pop() if stack else (directory, uncertain)
                     stage_start = (directory, uncertain)
                     began = _pipeline_ended_by_closer(pipelines, len(stack) + len(groups))
@@ -1438,9 +1561,18 @@ def _walk(
             in_unmoved_body = bodies_follow_cd and any(
                 frames and frames[-1][0] == directory for frames in (stack, groups)
             )
+            # The next stage of a pipeline runs exactly when the pipeline does, so in
+            # `cd sub && make | tee x` it has the certainty the pipeline began with.
+            next_stage = previous_operator in _PIPE_OPERATORS and not in_case_pattern
+            if ends_without_move and not uncertain:
+                proven = directory
+            ends_without_move = not groups and _exits_without_move(last_segment, words, index)
             if (
                 directory
+                and directory != proven
+                and not ends_without_move
                 and previous_operator != _AND_OPERATOR
+                and not next_stage
                 and not in_unmoved_body
                 and not only_closes
             ):
@@ -1451,9 +1583,7 @@ def _walk(
                 expecting_pattern = True
             index += 1
             continue
-        end = index
-        while end < len(words) and not (is_operator(words[end]) and not is_redirection(words[end])):
-            end += 2 if is_redirection(words[end]) else 1
+        end = _simple_command_end(words, index)
         segment = [word for word in commit_option_words(words, index) if word]
         # A redirect on a group (`{ …; } > x`, `if … fi > x`) is opened by the
         # shell BEFORE the group runs, so it is read where the group began.
@@ -1489,8 +1619,9 @@ def _walk(
         defining = None
         last_segment = segment
         moved = _after_directory_change(_body_of_function_keyword(segment), directory)
-        if moved != directory and previous_operator in _MOVE_DOUBTING_PRECEDING_OPERATORS:
-            uncertain = True
+        if moved != directory:
+            proven = None
+            uncertain = uncertain or previous_operator in _MOVE_DOUBTING_PRECEDING_OPERATORS
         directory = moved
         if forgotten is not None:
             directory, uncertain = forgotten
@@ -1498,11 +1629,20 @@ def _walk(
             uncertain = True
         if pipeline_began is not None:
             directory, uncertain = stage_start = pipeline_began
-        body = _evaluated_string(segment) if depth < MAX_EVAL_NESTING else None
+        body = None
+        if depth < MAX_EVAL_NESTING:
+            body = evaluated_string(segment)
+            if body is None:
+                body = _shell_input(segment, words[index:end])
         if body is not None:
+            # The commands of ``body`` take the shell's place; what the shell itself is
+            # redirected to stays, as a step with no words, where the shell starts.
+            writes = _write_redirects(words, index, end)
+            if writes:
+                found.append(([], directory, uncertain, previous_operator, writes, False))
             found.extend(
                 _walk(
-                    command_words(body),
+                    _words_with_shell_input(body),
                     directory,
                     uncertain,
                     depth + 1,
@@ -1522,6 +1662,20 @@ def _walk(
             )
         index = end
     return found
+
+
+def _exits_without_move(segment: list[str], words: list[str], index: int) -> bool:
+    """Whether ``words[index]`` is the ``||`` of ``cd <directory> || exit [n];``.
+
+    ``segment`` is the simple command before it. Only a ``;`` (or a line break) may follow:
+    behind ``&`` or in a pipeline the ``exit`` ends a subshell, not the shell that goes on.
+    """
+    if segment[:1] not in (["cd"], ["pushd"]) or words[index : index + 2] != ["||", _EXIT]:
+        return False
+    end = index + 2
+    if end < len(words) and words[end].isdecimal():
+        end += 1
+    return words[end : end + 1] == [_STATEMENT_SEPARATOR.strip()]
 
 
 def _git_run(
@@ -1546,7 +1700,7 @@ def _git_run(
     return None
 
 
-def _evaluated_string(segment: list[str]) -> str | None:
+def evaluated_string(segment: list[str]) -> str | None:
     """The string ``eval``/``sh -c`` runs as shell, or None when there is none."""
     for position, word in enumerate(segment):
         name = command_word(word)

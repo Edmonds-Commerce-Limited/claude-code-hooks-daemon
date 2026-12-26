@@ -1749,6 +1749,15 @@ def cite_command(branch: str) -> str:
     return f"hooks-daemon branch-reject cite {branch} --work 'Plan NNNNN Task X.Y' (or '#N')"
 
 
+def completed_command(keep: CompletionKeep) -> str:
+    """The command that names the commit which finished a kept branch's work elsewhere."""
+    scope = " --remote-only" if keep.remote else ""
+    return (
+        f"hooks-daemon branch-reject completed {keep.branch}{scope} "
+        "--commit <owner>/<repo>@<full commit id> --reason '<what it covers>'"
+    )
+
+
 def related_completions(
     store: RejectStore, tip: str, commits: Iterable[str], *, remote: str
 ) -> list[CompletionKeep]:
@@ -1778,6 +1787,8 @@ class VoteEpoch:
     #: Why no vote runs: a live completion record holds the work; empty when none does.
     #: Raised after the tip's own refusals, so a withdrawn decision still names itself.
     refusal: str = ""
+    #: What ends a live completion record, for a refusal that names the decision itself.
+    ways_on: str = "finish the work and merge it"
 
 
 def vote_epoch(
@@ -1803,17 +1814,40 @@ def vote_epoch(
         keep = max(live, key=lambda candidate: candidate.recorded_at)
         due = completion_due(keep, max_age_days=days)
         cite = "" if keep.citation else f"; file that work first: {cite_command(keep.branch)}"
+        ways_on = (
+            f"finish the work and merge it{cite}. If it was finished without merging this "
+            f"branch, name the commit, which opens a new vote: {completed_command(keep)}"
+        )
         return VoteEpoch(
             refusal=f"vote 3 answered complete for this work ({keep.branch} at {keep.tip[:12]}, kept "
             f"on {_date(keep.recorded_at)}); until its completion date {_date(due)} that "
             "decision is final for the same work, so a new or empty commit earns no new vote: "
-            f"finish the work and merge it{cite}"
+            f"{ways_on}",
+            ways_on=f"{ways_on}. After its completion date {_date(due)} a request opens a new "
+            "vote as well",
         )
     if not related:
         return VoteEpoch()
     keep = max(related, key=lambda candidate: completion_due(candidate, max_age_days=days))
     due = completion_due(keep, max_age_days=days)
     cited = keep.citation or "no completion work cited"
+    if keep.completed_at is not None:
+        earlier = [each.completed_by for each in related if each is not keep and each.completed_by]
+        before = (
+            f". Commits cited before for the same work, and answered complete again: "
+            f"{', '.join(earlier)}"
+            if earlier
+            else ""
+        )
+        return VoteEpoch(
+            since=due,
+            evidence=(
+                f"kept on {_date(keep.recorded_at)} for completion ({cited}), reported finished "
+                f"on {_date(due)} by {keep.completed_by}. The daemon checked only that the commit is "
+                "on that repository's default branch; whether it covers this work is for the vote "
+                f"to judge{before}; the requester says of it: {keep.completed_reason}"
+            ),
+        )
     return VoteEpoch(
         since=due,
         evidence=(
@@ -1823,7 +1857,7 @@ def vote_epoch(
     )
 
 
-def _named_completion(
+def named_completion(
     store: RejectStore, repo: Path, branch: str, *, remote: str, default_refs: Sequence[str]
 ) -> CompletionKeep:
     """The newest record of ``branch`` in this scope whose work has not ended.
@@ -1851,7 +1885,7 @@ def _named_completion(
 
 
 #: A ``gh`` failure that means the issue does not exist, not that gh could not answer.
-_GH_NOT_FOUND = ("HTTP 404", "Not Found")
+GH_NOT_FOUND = ("HTTP 404", "Not Found")
 
 
 def resolve_citation(citation: str, lookups: Lookups) -> None:
@@ -1880,7 +1914,7 @@ def resolve_citation(citation: str, lookups: Lookups) -> None:
     try:
         answer = lookups.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".number"])
     except GhError as exc:
-        if any(marker in str(exc) for marker in _GH_NOT_FOUND):
+        if any(marker in str(exc) for marker in GH_NOT_FOUND):
             raise RejectRefusedError(
                 f"no issue #{number} exists: file the completion work under an issue that "
                 "exists, or under a plan task"
@@ -1912,7 +1946,7 @@ def cite_kept_branch(
     there is no standing record or the citation is not an existing plan or issue, and
     RejectError on a damaged store or an unanswered git read.
     """
-    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
+    keep = named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
         cited = cite_completion(keep, citation)
     except BranchKeepError as exc:
@@ -1939,7 +1973,7 @@ def extend_kept_branch(
     it is overdue or the reason is unusable; RejectError on a damaged store or an
     unanswered git read.
     """
-    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
+    keep = named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
         extended = extend_completion(keep, reason=reason, now=now, max_age_days=days)
     except BranchKeepError as exc:
@@ -2280,10 +2314,9 @@ def plan_vote(
         inventory,
         remote=remote,
         decider_required=decider_required,
-        since=epoch.since,
         now=now,
         lifetime=lifetime_hours * _SECONDS_PER_HOUR,
-        live_refusal=epoch.refusal,
+        epoch=epoch,
         spent=spent,
     )
     history = (epoch.evidence, spent.evidence if spent is not None else "")
@@ -2317,16 +2350,15 @@ def _next_vote(
     *,
     remote: str,
     decider_required: str,
-    since: float,
     now: float,
     lifetime: float,
-    live_refusal: str,
+    epoch: VoteEpoch,
     spent: SpentDecision | None,
 ) -> VotePlan:
-    """The vote of :func:`plan_vote` within one round (votes from ``since`` on).
+    """The vote of :func:`plan_vote` within one round (votes from ``epoch.since`` on).
 
     A vote-3 decision on the tip is final, either way, but for a ``spent`` one: then only
-    votes after it count, while reviews that ended with no verdict count from ``since``, so
+    votes after it count, while reviews that ended with no verdict count from the epoch, so
     a vote that opens again gets no new attempts. Vote 3 is required after a vote-2
     keep, after a concession while ``decider_required`` names unresolved review threads
     (D5), after a withdrawn vote-2 verdict, which counts as keep, and once vote 2 has
@@ -2336,12 +2368,13 @@ def _next_vote(
     human. Earlier keeps on other tips of the same work never close the route: they
     prime the defender (D7 replaces the old two-keep lock).
     """
+    since = epoch.since
     on_tip = [v for v in store.verdicts_for(branch, tip, remote=remote) if v.issued_at >= since]
     decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
     if any(v.overall == DECISION_COMPLETE for v in decided):
         raise RejectRefusedError(
             f"vote 3 answered complete on tip {tip[:12]}; that decision is final for this "
-            "tip: finish the work and merge it"
+            f"tip: {epoch.ways_on}"
         )
     if spent is None and any(v.overall == DECISION_REMOVE for v in decided):
         raise RejectRefusedError(
@@ -2355,8 +2388,8 @@ def _next_vote(
     )
     if pending:
         raise RejectRefusedError(pending)
-    if live_refusal:
-        raise RejectRefusedError(live_refusal)
+    if epoch.refusal:
+        raise RejectRefusedError(epoch.refusal)
     opened = since if spent is None else spent.since
     defences = sorted(
         (v for v in on_tip if v.vote == VOTE_DEFEND and v.issued_at >= opened),
@@ -3298,7 +3331,8 @@ def compose_prompt(
     second line (:func:`_store_lines`), and the prompt is byte-identical to one composed
     without it apart from that line.
 
-    Composed from git facts and the stored keep history only, never from caller text.
+    Composed from git facts and the stored keep history. The caller's own words in it are
+    vote 1's reasons and the reason of a ``branch-reject completed``, each named as theirs.
     Deterministic and without a trailing newline, so its sha256 is a stable identity.
     A remote-scope prompt (``remote`` set) names the tracking ref and the closed pull
     request by NUMBER only (its title is caller text), and raises RejectError without
@@ -4473,8 +4507,7 @@ def _agreed_verdicts(
     decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
     if any(v.overall == DECISION_COMPLETE for v in decided):
         raise RejectRefusedError(
-            "vote 3 answered complete for this tip; that decision is final: finish the work "
-            "and merge it"
+            f"vote 3 answered complete for this tip; that decision is final: {epoch.ways_on}"
         )
     closed = _withdrawn_decision_refusal(route.store, tip, remote=remote, since=epoch.since)
     if closed:

@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.utils import git_commit_parsing
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     MAX_EVAL_NESTING,
     CommitForm,
+    command_words,
     commits_working_tree,
     extract_commit_form,
     extract_commit_message,
@@ -537,6 +538,12 @@ class TestTheAddsBeforeTheLastCommitAreRead:
         assert staging.moves == ("sub",)
         assert staging.optional_moves == 1
 
+    def test_gits_other_name_for_add_is_an_add(self) -> None:
+        """``git stage`` is a synonym git documents for ``git add``."""
+        (staging,) = read_commit_form("git stage -f leak.txt && git commit -m x").stagings
+        assert staging.subcommand == "add"
+        assert staging.arguments == ("-f", "leak.txt")
+
     def test_a_command_with_no_commit_has_no_stagings(self) -> None:
         assert read_commit_form("git add leak.txt").stagings == ()
 
@@ -980,3 +987,80 @@ class TestCompoundBodiesFollowACertainCd:
         command = "cd sub && for x in a; do cd ..; echo hi > y; done"
         steps = git_commit_parsing.simple_commands(command, bodies_follow_cd=True)
         assert [s.moves_certain for s in steps if s.redirects] == [False]
+
+
+class TestTheInputOfAShell:
+    """The text a shell reads as its input is read as commands, where the shell runs."""
+
+    def test_it_runs_where_the_shell_does(self) -> None:
+        runs = git_invocations("cd sub && bash <<'EOF'\ncd deep && git commit -m x\nEOF\ngit push")
+        assert [(run.subcommand, run.directory) for run in runs] == [
+            ("commit", ("sub", "deep")),
+            ("push", ("sub",)),
+        ]
+
+    def test_a_message_that_names_a_shell_is_a_message(self) -> None:
+        runs = git_invocations("git commit -m bash -F - <<'EOF'\ngit push\nEOF")
+        assert [run.subcommand for run in runs] == ["commit"]
+
+    @pytest.mark.parametrize(
+        "reader", ["cat", "bash s.sh", "bash -c cat", "grep bash", "ssh h bash"]
+    )
+    def test_the_input_of_another_program_runs_nothing(self, reader: str) -> None:
+        assert git_invocations(f"{reader} <<'EOF'\ngit commit -m x\nEOF") == []
+
+    def test_text_no_shell_can_split_keeps_the_line_as_it_was(self) -> None:
+        line = "bash <<'EOF' && echo it's\ngit commit -m x\nEOF"
+        assert git_commit_parsing._words_with_shell_input(line) == command_words(line)
+
+    def test_the_words_of_the_line_do_not_hold_it(self) -> None:
+        assert "git" not in command_words("bash <<'EOF'\ngit commit -m x\nEOF")
+
+
+@pytest.mark.parametrize(
+    ("command", "certain"),
+    [
+        ("cd sub || exit 1; git push", True),
+        ("cd sub || exit\ngit push", True),
+        ("true && cd sub || exit 1; ls; ls | cat; git push", True),
+        ("(cd sub || exit 1; git push)", True),
+        ("cd sub || exit 1; for f in a; do ls; done; git push", True),
+        ("cd sub || exit 1; cd deep && git push", True),
+        ("cd sub || exit 1; cd deep; git push", False),
+        ("cd sub || exit 1 & git push", False),
+        ("cd sub || exit 1 | cat; git push", False),
+        ("cd sub || echo exit; git push", False),
+        ("cd sub || ls || exit 1; git push", False),
+        ("! cd sub || exit 1; git push", False),
+        ("false || cd sub || exit 1; git push", False),
+        ("if x; then cd sub || exit 1; fi; git push", False),
+        ("case x in a) cd sub || exit 1; ls;; b) git push;; esac", False),
+        ("(cd sub || exit 1; ls); cd sub; git push", False),
+        ("cd sub; git push", False),
+    ],
+)
+def test_a_move_the_line_ends_without_is_certain(command: str, certain: bool) -> None:
+    [run] = git_invocations(command)
+    assert run.directory[:1] == ("sub",)
+    assert run.moves_certain is certain
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd sub && bash -c 'cd deep && ls' > o.txt",
+        "cd sub && bash <<'EOF' > o.txt\ncd deep && ls\nEOF",
+        "cd sub && bash <<< 'cd deep && ls' > o.txt",
+    ],
+)
+def test_the_redirections_of_a_shell_stay_where_it_starts(command: str) -> None:
+    steps = simple_commands(command)
+    [writer] = [step for step in steps if step.redirects]
+    assert (writer.directory, writer.moves_certain) == (("sub",), True)
+    assert writer.redirects == ((">", "o.txt"),)
+    assert [step.directory for step in steps if step.words == ("ls",)] == [("sub", "deep")]
+
+
+def test_a_shell_behind_env_and_an_assignment_reads_its_input() -> None:
+    [run] = git_invocations("env A=1 sh -s <<'EOF'\ngit push\nEOF")
+    assert run.subcommand == "push"

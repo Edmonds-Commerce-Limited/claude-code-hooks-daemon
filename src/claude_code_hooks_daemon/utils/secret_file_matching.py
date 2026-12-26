@@ -22,6 +22,7 @@ scripts that open the file internally are NOT detectable at command-text
 level — see the plan's RESEARCH-read-routes.md class-(d) rows.
 """
 
+import bisect
 import contextlib
 import contextvars
 import errno
@@ -64,6 +65,7 @@ from claude_code_hooks_daemon.utils.find_expression import (
     FIND_NAME_TESTS,
     find_regex_operand_indexes,
 )
+from claude_code_hooks_daemon.utils.go_test_patterns import GO_HEAD, go_test_pattern_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
     grammar_for,
@@ -99,6 +101,7 @@ from claude_code_hooks_daemon.utils.quoted_groups import (
     with_known_values,
 )
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanError,
@@ -130,6 +133,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import (
     arithmetic_spans,
+    quoted_program_spans,
     string_pattern_spans,
 )
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
@@ -1995,10 +1999,12 @@ def find_protected_mention_detail(
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
     index_unavailable: list[str] | None = None,
+    names_no_file: list[str] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, token)`` for the first protected mention, else ``None``.
 
-    ``present_index`` and ``index_unavailable`` -- see :func:`iter_protected_mentions`.
+    ``present_index``, ``index_unavailable`` and ``names_no_file`` -- see
+    :func:`iter_protected_mentions`.
 
     ``whole_command`` -- see :func:`iter_protected_mentions`.
 
@@ -2036,6 +2042,7 @@ def find_protected_mention_detail(
                 whole_command=whole_command,
                 present_index=present_index,
                 index_unavailable=index_unavailable,
+                names_no_file=names_no_file,
             ),
             None,
         )
@@ -2576,6 +2583,24 @@ def _process_pattern_spans(segment: str, head: str) -> list[tuple[int, int]]:
     return [spans[first + pattern]]
 
 
+def _go_test_pattern_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of each literal-quoted test name pattern of ``go test``.
+
+    It is compared with the names of tests and opens no file; any other word stays judged.
+    """
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    first = next(
+        (index + 1 for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == GO_HEAD),
+        len(words),
+    )
+    return [
+        spans[first + index]
+        for index in go_test_pattern_indexes(words[first:])
+        if _is_literal_quoted_word(words[first + index])
+    ]
+
+
 def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
@@ -2595,6 +2620,8 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         return head, [(offset + s, offset + e) for s, e in _find_regex_spans(segment)]
     if head in PROCESS_SEARCH_HEADS:
         return head, [(offset + s, offset + e) for s, e in _process_pattern_spans(segment, head)]
+    if head == GO_HEAD:
+        return head, [(offset + s, offset + e) for s, e in _go_test_pattern_spans(segment)]
     if head not in _TEXT_CONSUMER_HEADS:
         return head, []
     spans = shell_word_spans(segment)
@@ -2999,10 +3026,14 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         for position in literal_glob_offsets(command, whole_command=whole_command):
             out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
-        # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
-        if not _is_escaped(command, parameter.start()):
-            out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
-    for start, end in (*string_pattern_spans(command), *arithmetic_spans(command)):
+        # In any quoting, a shell body included. Behind an escaped dollar it is a glob only for a
+        # name that holds a dollar sign, or a parameter of the script written (GitHub #1190).
+        out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    for start, end in (
+        *string_pattern_spans(command),
+        *arithmetic_spans(command),
+        *quoted_program_spans(command, _quoted_whole_programs(command)),
+    ):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
                 out[position] = _UNEXPANDED_GLOB_STAND_IN
@@ -3011,6 +3042,11 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
 
 #: Characters whose presence in a quoted span means some shell may run it as commands.
 _RUNNABLE_TEXT_CHARACTERS: Final = frozenset(" \t\n;|&<>()`$")
+
+
+#: What may stand on either side of a word, the ends of the text included.
+_AROUND_A_WORD: Final = frozenset(("", " ", "\t", "\n", ";", "|", "&", "(", ")"))
+_BEFORE_A_VALUE: Final = _AROUND_A_WORD | {"="}
 
 
 def _quoted_spans(command: str) -> list[tuple[int, int]]:
@@ -3038,6 +3074,49 @@ def _quoted_spans(command: str) -> list[tuple[int, int]]:
             escapes = char == '"' or command.startswith("$'", index - 1)
         index += 1
     return spans
+
+
+#: What a quoted shell text must hold to be asked for the patterns in it.
+_STRING_PATTERN_OPENERS: Final = ("[[", "case", "((")
+#: ``bash -c`` reads its operand as one program, so no other word is joined to it.
+_BASH_PROGRAM_OPTION: Final = re.compile(
+    r"(?:^|(?<=[\s;|&(]))(?:/[^\s;|&()]*/)?bash(?:[ \t]+-\w+)*[ \t]+-\w*c(?=\s)"
+)
+#: A pipe at the end of a line, whose reader stands on the next one.
+_PIPE_AT_LINE_END: Final = re.compile(r"\|[ \t]*\n")
+
+
+def _quoted_whole_programs(command: str) -> list[tuple[int, int]]:
+    """The quotes in ``command`` whose content reaches any shell only as one whole text.
+
+    That is a word, or the value of an assignment, that is one quote and nothing else, on a
+    line where no second shell joins it with other words (``eval cat '…'``, ``ssh``). In
+    double quotes the text is the shell's own only without an escape or a backtick.
+    """
+    if not any(opener in command for opener in _STRING_PATTERN_OPENERS):
+        return []
+    lines = _PIPE_AT_LINE_END.sub(
+        lambda pipe: " " * len(pipe[0]), mask_quoted(command, keep_double=False)
+    )
+    joined: dict[int, bool] = {}
+    programs: list[tuple[int, int]] = []
+    for start, end in _quoted_spans(command):
+        text = command[start + 1 : end]
+        if (
+            not any(opener in text for opener in _STRING_PATTERN_OPENERS)
+            or (command[start] == '"' and (_BACKSLASH in text or "`" in text))
+            or command[end + 1 : end + 2] not in _AROUND_A_WORD
+            or command[max(0, start - 1) : start] not in _BEFORE_A_VALUE
+        ):
+            continue
+        line = lines.rfind("\n", 0, start) + 1
+        if line not in joined:
+            stop = lines.find("\n", line)
+            statement = lines[line : stop if stop >= 0 else len(lines)]
+            joined[line] = _names_a_second_shell(_BASH_PROGRAM_OPTION.sub("", statement))
+        if not joined[line]:
+            programs.append((start, end))
+    return programs
 
 
 def _is_escaped(command: str, position: int) -> bool:
@@ -3224,18 +3303,32 @@ def _is_spaced_word(token: str) -> bool:
     return len(token.split()) > 1 and "/" not in token and "\\" not in token
 
 
-def _scan_shell_prefix(prefix: str) -> tuple[int, int | None]:
-    """``(segment_start, open_quote_index)`` for the end of ``prefix``.
+def _shell_state_at(command: str, end: int) -> tuple[int, int | None]:
+    """``(segment_start, open_quote_index)`` at ``command[end]``, from what stands before it.
 
     ``segment_start`` follows the last unquoted command separator;
-    ``open_quote_index`` is where the quote still open at the end began.
+    ``open_quote_index`` is where the quote still open there began.
     """
+    places, states = _shell_states(command)
+    return states[bisect.bisect_left(places, end)]
+
+
+@request_memoised()
+def _shell_states(command: str) -> tuple[tuple[int, ...], tuple[tuple[int, int | None], ...]]:
+    """Every place that changes the state :func:`_shell_state_at` reads, and the states.
+
+    ``states[0]`` holds up to ``places[0]``, ``states[n]`` from after ``places[n - 1]``. One
+    reading serves every name in the command.
+    """
+    places: list[int] = []
+    states: list[tuple[int, int | None]] = [(0, None)]
     segment_start = 0
     quote_index: int | None = None
     quote_char = ""
     index = 0
-    while index < len(prefix):
-        char = prefix[index]
+    while index < len(command):
+        char = command[index]
+        place = index
         if quote_index is not None:
             if char == "\\" and quote_char == '"':
                 index += 1
@@ -3248,7 +3341,10 @@ def _scan_shell_prefix(prefix: str) -> tuple[int, int | None]:
         elif char in _COMMAND_SEPARATOR_CHARS:
             segment_start = index + 1
         index += 1
-    return segment_start, quote_index
+        if (segment_start, quote_index) != states[-1]:
+            places.append(place)
+            states.append((segment_start, quote_index))
+    return tuple(places), tuple(states)
 
 
 #: git options whose value is a search string (a commit-message regex, a pickaxe
@@ -3398,7 +3494,7 @@ def _is_git_search_word(word: str, command: str) -> bool:
     occurrences = [m.start() for m in re.finditer(re.escape(word), command)]
     return bool(occurrences) and all(
         _git_search_value_prefix_before(
-            command, start + len(prefix), _scan_shell_prefix(command[:start])[0]
+            command, start + len(prefix), _shell_state_at(command, start)[0]
         )
         for start in occurrences
     )
@@ -3541,7 +3637,7 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     substitution, a redirect, a wrapper, an unreadable word or an option this
     reading cannot place leaves the word judged as a path.
     """
-    segment_start, _ = _scan_shell_prefix(command[:start])
+    segment_start, _ = _shell_state_at(command, start)
     if (
         segment_start > 0
         and command[segment_start - 1] in "(`"
@@ -3551,6 +3647,9 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     # GitHub #961: the tail is read from the segment's start, never from inside the word,
     # so a `|` quoted in the program is not taken for the end of the command.
     segment = command[segment_start : segment_start + len(_segment_tail(command, segment_start))]
+    unquoted = segment.translate(_WITHOUT_QUOTING)
+    if not any(host in unquoted for host in _JQ_PROGRAM_HOSTS):
+        return False
     spans = shell_word_spans(segment)
     if not spans or spans[-1][1] != len(segment.rstrip()):
         return False
@@ -3636,6 +3735,8 @@ _TIMEOUT_VALUELESS_OPTIONS: Final = frozenset(
 _TIMEOUT_ATTACHED_PREFIXES: Final = ("--signal=", "--kill-after=")
 _TIMEOUT_DURATION: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
+#: Drops the characters that can stand inside a word without being part of it (``j"q"``).
+_WITHOUT_QUOTING: Final = str.maketrans("", "", "'\"\\\n")
 #: ``$(`` opens a command substitution whose first word is a command like any other.
 _COMMAND_SUBSTITUTION_OPENER: Final = "$("
 #: Words that may stand before a command inside a compound command (``do jq ...``)
@@ -3843,7 +3944,7 @@ def _is_scoped_filter_value(
         before = command[:start]
         if not (before.endswith(_FILTER_VALUE_PREFIXES) or (start, value) in quoted):
             return False
-        segment_start = _scan_shell_prefix(command[:start])[0]
+        segment_start = _shell_state_at(command, start)[0]
         segment = _first_segment(command[segment_start:])
         try:
             words = linear_shlex.split(segment)
@@ -3920,7 +4021,7 @@ def _token_is_pattern_operand(
 
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` may be an opened file."""
-    segment_start, quote_index = _scan_shell_prefix(command[:start])
+    segment_start, quote_index = _shell_state_at(command, start)
     if quote_index is None:
         word_start, word_end = start, end
     else:
@@ -3952,6 +4053,46 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     return _opens_files(
         segment, _segment_tail(command, word_end), rg_config=RG_CONFIG_ENV in command
     )
+
+
+#: Commands that take a bare dotted word as text, a setting or a pattern, never as a file.
+_NAME_IS_TEXT_COMMANDS: Final[frozenset[str]] = (
+    frozenset({"git", "gh", "teamchat", "echo", "printf", "export", "local", "declare"})
+    | _PATTERN_FIRST_COMMANDS
+)
+#: Where a command may change directory: ``cd``, ``pushd``, or a script read into the shell.
+_MOVE_WORD: Final[re.Pattern[str]] = re.compile(r"\b(?:cd|pushd|source)\b|(?:^|[\s;&|(])\.\s")
+
+
+def name_read_after_a_move(command: str, names: Iterable[str]) -> str | None:
+    """The first of ``names`` a command may open as a file after a directory change, or None.
+
+    GitHub #1184. For names :func:`iter_protected_mentions` let through because they
+    are no file where the command is seen to run. A name inside longer quoted text, or
+    given to a command that takes it as text, is none of these.
+    """
+    moved = _MOVE_WORD.search(command)
+    if moved is None:
+        return None
+    for name in names:
+        for found in re.finditer(re.escape(name), command):
+            if found.start() > moved.end() and _may_be_operand(command, *found.span()):
+                return name
+    return None
+
+
+def _may_be_operand(command: str, start: int, end: int) -> bool:
+    """Whether the name at ``command[start:end]`` is a whole word of a command that may open it."""
+    segment_start, quote_index = _shell_state_at(command, start)
+    if quote_index is not None:
+        if quote_index + 1 != start or command[end : end + 1] != command[quote_index]:
+            return False
+        start = quote_index
+    segment = _outside_substitutions(command, segment_start, command[segment_start:start])
+    if segment is None:
+        return True
+    chain = segment_command_chain(_PLAIN_LEADING_ASSIGNMENTS.sub(" ", segment)) or ()
+    return not any(word.rsplit("/", 1)[-1] in _NAME_IS_TEXT_COMMANDS for word in chain)
 
 
 def _unquoted_close_paren(text: str) -> int:
@@ -3991,7 +4132,7 @@ def _outside_substitutions(command: str, segment_start: int, segment: str) -> st
         outer_end = segment_start - 1
         if command[:outer_end].endswith("$"):
             outer_end -= 1
-        outer_start = _scan_shell_prefix(command[:outer_end])[0]
+        outer_start = _shell_state_at(command, outer_end)[0]
         segment = f"{command[outer_start:outer_end]} {_SUBSTITUTION_WORD} {segment[close + 1 :]}"
         segment_start = outer_start
     return segment
@@ -4000,7 +4141,7 @@ def _outside_substitutions(command: str, segment_start: int, segment: str) -> st
 def _segment_tail(command: str, word_end: int) -> str:
     """The text after ``word_end`` up to the next unquoted command separator."""
     rest = command[word_end:]
-    spans = split_unquoted_spans(rest, _SEGMENT_END_SEPARATORS)
+    spans = split_unquoted_spans(rest, _SEGMENT_END_SEPARATORS, first_only=True)
     return rest[: spans[0][1]] if spans else ""
 
 
@@ -4224,6 +4365,7 @@ def iter_protected_mentions(
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
     index_unavailable: list[str] | None = None,
+    names_no_file: list[str] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """``(pattern, token)`` for EVERY protected mention in ``command``, in order.
 
@@ -4233,6 +4375,9 @@ def iter_protected_mentions(
     scanned file's directory, the cwd and the project root are checked for a file
     of that name, and each identifier exempted on that thinner check is appended
     to ``index_unavailable`` (when given) so the caller can say it was not fully judged.
+
+    Each bare dotted word that matched a pattern, and was let through because it
+    names no file here, is appended to ``names_no_file`` (when given).
 
     ``whole_command`` (PR 291 review) is True only when ``command`` is the WHOLE
     Bash tool command the guard judges. Never for authored Write/Edit content: an
@@ -4499,6 +4644,8 @@ def iter_protected_mentions(
                 project_root=project_root,
             )
         ):
+            if names_no_file is not None:
+                names_no_file.append(core)
             return None
         return found
 
@@ -7611,6 +7758,8 @@ class CwdSet(tuple[str, ...]):
     #: operand (the `..` of a walk-up loop, or any other directory) is a move, so it is no
     #: read even past the directory cap.
     moved_only: frozenset[str]
+    #: Some move leads to a place only the running shell knows (GitHub #1184).
+    unplaced_move: bool
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
     _listings: dict[str, dict[str, tuple[bool, bool]] | None]
@@ -7626,10 +7775,12 @@ class CwdSet(tuple[str, ...]):
         not_read: frozenset[str] = frozenset(),
         moved_only: frozenset[str] = frozenset(),
         unscanned_causes: Sequence[str] = (),
+        unplaced_move: bool = False,
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
         instance.moved_only = moved_only
+        instance.unplaced_move = unplaced_move
         instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
         # Past the scan cap the holding directories are judged by name, never one by
         # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
@@ -7857,6 +8008,8 @@ class _DirectoryWalk:
         self.cdpath = cdpath
         # A computed move's link scan did not finish: where it lands is not known.
         self.unscanned = False
+        # A move whose target is in the command's text in no form (GitHub #1184).
+        self.unplaced_move = False
         # Why it is unscanned, in order (GitHub #958: only time or size warns).
         self.unscanned_causes: dict[str, None] = {}
         # What a computed move's scan found: a deeper word may pass through one of them.
@@ -8016,6 +8169,7 @@ class _DirectoryWalk:
             or any(c in _COMPUTED_CHARACTERS for c in target)
             or any(opener in target for opener in EXTGLOB_OPENERS)
         ):
+            self.unplaced_move = True
             self.indeterminate()
             return
         if self.cdpath and not Path(target).is_absolute():
@@ -8065,6 +8219,7 @@ class _DirectoryWalk:
             list(self.existing),
             unscanned=self.unscanned,
             unscanned_causes=tuple(self.unscanned_causes),
+            unplaced_move=self.unplaced_move,
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
@@ -8867,6 +9022,9 @@ def _git_subcommand_index(words: list[str], start: int) -> int:
     return -1
 
 
+_FUNCTION_KEYWORD: Final[str] = "function"
+
+
 def _walk_words(
     words: list[str],
     walk: _DirectoryWalk,
@@ -8883,6 +9041,7 @@ def _walk_words(
     subcommand_at = -1
     revision_words: frozenset[int] = frozenset()
     after_operator = False
+    function_name = False
     operands: list[str] = []
     for index, word in enumerate(words):
         walk.check_deadline()
@@ -8983,7 +9142,12 @@ def _walk_words(
                     if inner_name in _CHDIR_OPTIONS and inner_name in COMMAND_WRAPPERS:
                         for move in chdir_wrapper_targets(inner_name, words, inner + 1):
                             walk.change(move)
-        if not (word in _COMMAND_START_WORDS or (at_start and _ASSIGNMENT_WORD.match(word))):
+        if function_name:
+            # `function NAME {`: the body starts a command, as after `NAME() {` (GitHub #1184).
+            function_name, at_start = False, True
+        elif at_start and word == _FUNCTION_KEYWORD:
+            function_name, at_start = True, False
+        elif not (word in _COMMAND_START_WORDS or (at_start and _ASSIGNMENT_WORD.match(word))):
             at_start = opened and not head
 
 

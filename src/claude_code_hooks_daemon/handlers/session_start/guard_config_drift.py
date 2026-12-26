@@ -44,7 +44,8 @@ from claude_code_hooks_daemon.utils.path_predicates import read_text_or_reason
 logger = logging.getLogger(__name__)
 
 _CONFIG_RELATIVE_PATH: Final[str] = ".claude/hooks-daemon.yaml"
-_HEAD_REF: Final[str] = f"HEAD:{_CONFIG_RELATIVE_PATH}"
+# ``./`` is where git runs, the project's root, which need not be the repository's top.
+_HEAD_REF: Final[str] = f"HEAD:./{_CONFIG_RELATIVE_PATH}"
 
 
 def _known_handlers() -> frozenset[str]:

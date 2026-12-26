@@ -192,6 +192,18 @@ The claim publishes one assignment to GitHub, which is why the code does it only
 for an issue that already passed every other check. A non-admin seat never
 claims an issue held by someone else.
 
+**Several runners with one login (#1183).** The assignee names a login only, so
+the claim also posts one comment that names the runner. A runner is a clone (a
+linked worktree counts as its main checkout), so one that died and was started
+again finds its own claim. An issue that another runner of the same login holds
+exits 1, with or without `--claim`, and `--list-eligible` leaves it out. A claim
+ends 24 hours after its comment was last written: run `--claim` again to renew
+it during long work. `--park` drops it. `--claim --take-over` replaces another
+runner's claim at once and names it; use it only when that runner is known to
+have stopped. Run the check on the issue again before the push and before the
+pull request is opened, so a runner that was replaced stops there. The
+assignment guard's `auto_claim` sets the assignee only and names no runner.
+
 **Admin seat takeover (Plan 00573).** A repository admin seat (GitHub's own
 `permissions.admin`) is never blocked by a NON-admin's assignment: the guard
 allows the work with an advisory naming the assignee, and `--claim` performs a

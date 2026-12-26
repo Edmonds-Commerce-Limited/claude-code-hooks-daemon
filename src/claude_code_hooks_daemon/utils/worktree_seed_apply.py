@@ -232,7 +232,7 @@ def _committed_config(main: Path, ref: str) -> Config | None:
     protected link.
     """
     for name in _CONFIG_NAMES:
-        shown = run_git(main, "show", f"{ref}:.claude/{name}", timeout=Timeout.GIT_WORKTREE)
+        shown = run_git(main, "show", f"{ref}:./.claude/{name}", timeout=Timeout.GIT_WORKTREE)
         if shown.returncode != 0:
             continue
         parsed: Config | None = None

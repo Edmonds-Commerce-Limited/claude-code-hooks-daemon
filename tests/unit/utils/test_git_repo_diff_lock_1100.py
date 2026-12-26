@@ -5,6 +5,7 @@ A working-tree `git diff` refreshes the index, under its lock, even with
 """
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -46,7 +47,9 @@ def slow_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     program = folder / "git"
     program.write_text(
         "#!/usr/bin/env python3\n"
-        "import pathlib, signal, sys, time\n"
+        "import os, pathlib, signal, sys, time\n"
+        # The fence around the real repository asks where a writing git would write.
+        f"if 'rev-parse' in sys.argv:\n    os.execv({shutil.which('git')!r}, sys.argv)\n"
         f"lock = pathlib.Path({str(lock)!r})\n"
         "signal.signal(signal.SIGTERM, lambda *_: (lock.unlink(), sys.exit(143)))\n"
         "lock.touch()\n"
@@ -77,6 +80,69 @@ def test_a_diff_that_ran_out_of_time_removes_its_lock(tmp_path: Path, slow_git: 
     result = run_git(tmp_path, "diff", "--name-only", timeout=Timeout.PROCESS_KILL_WAIT)
     assert result.returncode == GIT_TIMED_OUT
     assert not slow_git.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("update-ref", "--no-deref", "-d", "refs/heads/x", "0" * 40),
+        ("symbolic-ref", "--delete", "refs/remotes/origin/HEAD"),
+        ("config", "--remove-section", "branch.x"),
+        ("worktree", "remove", "x"),
+        ("fetch", "origin"),
+        ("push", "origin", ":refs/heads/x"),
+        ("notes", "add", "-m", "x"),
+        ("switch", "x"),
+        ("a-command-nobody-listed",),
+    ],
+    ids=lambda args: args[0],
+)
+def test_a_git_that_may_write_removes_its_lock_when_time_runs_out(
+    tmp_path: Path, slow_git: Path, args: tuple[str, ...]
+) -> None:
+    result = run_git(tmp_path, *args, timeout=Timeout.PROCESS_KILL_WAIT)
+    assert result.returncode == GIT_TIMED_OUT
+    assert not slow_git.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "may_write"),
+    [
+        (("status", "--porcelain"), False),
+        (("remote",), False),
+        (("remote", "get-url", "origin"), False),
+        (("remote", "remove", "origin"), True),
+        (("remote", "prune", "origin"), True),
+        (("remote", "update"), True),
+        (("remote", "add", "get-url", "u"), True),
+        (("worktree", "remove", "list"), True),
+        (("worktree", "add", "../w", "list"), True),
+        (("notes", "--ref=x", "list"), False),
+        (("notes", "add", "-m", "show"), True),
+        (("stash", "push", "-m", "list"), True),
+        (("reflog", "show", "main"), False),
+        (("reflog", "delete", "show"), True),
+        (("config", "user.name"), False),
+        (("config", "--local", "-z", "--get-regexp", "x"), False),
+        (("config", "user.name", "x"), True),
+        (("config", "--unset", "user.name"), True),
+        (("symbolic-ref", "--quiet", "HEAD"), False),
+        (("symbolic-ref", "HEAD", "refs/heads/x"), True),
+        (("symbolic-ref", "-d", "HEAD"), True),
+        (("worktree", "list", "--porcelain"), False),
+        (("worktree", "prune"), True),
+        (("branch", "--show-current"), False),
+        (("branch", "x"), True),
+        (("-c", "user.name=t", "commit"), True),
+        (("-c", "color.ui=false", "grep", "x"), False),
+        (("--literal-pathspecs", "grep", "x"), False),
+        (("--literal-pathspecs", "add", "x"), True),
+        (("--version",), True),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, tuple) else "",
+)
+def test_which_git_may_hold_a_lock(args: tuple[str, ...], may_write: bool) -> None:
+    assert git_repo._may_hold_a_lock(args) is may_write
 
 
 def test_a_diff_that_ignores_the_request_is_killed(

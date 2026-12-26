@@ -37,6 +37,11 @@ UNEXPANDED = {
     "double-quoted-status": 'echo "$?"\n',
     "echo-status": "false\necho $?\n",
     "escaped": "echo what\\?\n",
+    # GitHub #1190: only a file whose name begins with a dollar sign could match these.
+    "escaped-parameter": 'echo "\\$*" >>"$log"\necho \\$*\necho \\$?\n',
+    "stub-with-escaped-parameters": (
+        'cat >"$d/stub" <<EOF\necho "\\$*" >>"$log"\nprintf "%s" \\$* \\$?\nEOF\n'
+    ),
 }
 
 
@@ -113,6 +118,10 @@ class TestARealGlobIsStillJudged:
         self, project: Path
     ) -> None:
         assert _write(project, project / "linkout", "ls ?\n") == Decision.DENY
+
+    def test_a_real_glob_beside_an_escaped_parameter_is_still_judged(self, project: Path) -> None:
+        body = f'cat >"$d/stub" <<EOF\necho \\$* "$log"\nEOF\ncat .claude/*{_SUFFIX}\n'
+        assert _write(project, project, body) == Decision.DENY
 
     def test_an_exit_status_beside_a_real_glob_keeps_the_glob_judged(self, project: Path) -> None:
         body = f"make || rc=$?\ncat .claude/*{_SUFFIX}\n"
@@ -197,6 +206,7 @@ class TestOnlyTextNoShellRunsIsMasked:
             "rc=$?",
             'echo "$?"',
             "bash -c 'exit $?'",
+            "echo \\$?",
         ],
     )
     def test_a_glob_character_no_shell_expands_is_masked(self, command: str) -> None:
@@ -211,7 +221,7 @@ class TestOnlyTextNoShellRunsIsMasked:
             "cat 'd/*'",
             "x='$(cat d/*)'",
             "x='a b/*'",
-            "echo \\$?",
+            "echo \\$x?",
         ],
     )
     def test_a_glob_character_a_shell_may_expand_is_kept(self, command: str) -> None:

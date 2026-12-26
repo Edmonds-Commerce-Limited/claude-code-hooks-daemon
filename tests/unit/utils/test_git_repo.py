@@ -415,7 +415,7 @@ class TestCallerSuppliedEnvironment:
     def test_caller_variables_are_added_to_the_environment(self, tmp_git_repo: Path) -> None:
         with mock.patch("subprocess.run") as runner:
             runner.return_value = subprocess.CompletedProcess([], 0, "", "")
-            run_git(tmp_git_repo, "fetch", env={"GIT_TERMINAL_PROMPT": "0"})
+            run_git(tmp_git_repo, "ls-remote", env={"GIT_TERMINAL_PROMPT": "0"})
 
         passed = runner.call_args.kwargs["env"]
         assert passed["GIT_TERMINAL_PROMPT"] == "0"
@@ -424,7 +424,7 @@ class TestCallerSuppliedEnvironment:
         """Replacing it would drop PATH, and git would not be found at all."""
         with mock.patch("subprocess.run") as runner:
             runner.return_value = subprocess.CompletedProcess([], 0, "", "")
-            run_git(tmp_git_repo, "fetch", env={"GIT_TERMINAL_PROMPT": "0"})
+            run_git(tmp_git_repo, "ls-remote", env={"GIT_TERMINAL_PROMPT": "0"})
 
         passed = runner.call_args.kwargs["env"]
         assert "PATH" in passed
@@ -435,7 +435,7 @@ class TestCallerSuppliedEnvironment:
         """The whole point of the runner must not be overridable by accident."""
         with mock.patch("subprocess.run") as runner:
             runner.return_value = subprocess.CompletedProcess([], 0, "", "")
-            run_git(tmp_git_repo, "fetch", env={"GIT_TERMINAL_PROMPT": "0"})
+            run_git(tmp_git_repo, "ls-remote", env={"GIT_TERMINAL_PROMPT": "0"})
 
         assert runner.call_args.kwargs["env"]["GIT_OPTIONAL_LOCKS"] == "0"
 

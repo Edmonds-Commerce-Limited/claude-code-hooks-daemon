@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -64,7 +65,74 @@ class TestRecordExpectedVersionLibrary:
         for name in ("install_version.sh", "upgrade_version.sh"):
             text = (REPO_ROOT / "scripts" / name).read_text()
             assert 'source "$INSTALL_LIB_DIR/expected_version.sh"' in text, name
-            assert 'record_expected_version "$VENV_PYTHON" "$PROJECT_ROOT"' in text, name
+            call = 'record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1'
+            assert call in text, name
+            assert "record_expected_version " not in text, name
+
+    def test_the_path_without_a_snapshot_asks_before_anything_is_built(self) -> None:
+        text = (REPO_ROOT / "scripts" / "upgrade_version.sh").read_text()
+        path = text.split('\nif [ "$ROLLBACK_REF" = "$TARGET_VERSION" ]', 1)[1]
+        assert (
+            path.index("\n    run_pre_deploy_phase\n")
+            < path.index("\n    stop_if_the_pin_would_stay_behind\n")
+            < path.index("$(ensure_venv ")
+        )
+
+    @pytest.mark.parametrize(
+        ("python_status", "state", "stopped"),
+        [(3, "", True), (0, "", False), (1, "", False), (3, "armed", False)],
+    )
+    def test_only_a_config_that_would_stay_ahead_stops_it(
+        self, tmp_path: Path, python_status: int, state: str, stopped: bool
+    ) -> None:
+        text = (REPO_ROOT / "scripts" / "upgrade_version.sh").read_text()
+        body = text.split("\nstop_if_the_pin_would_stay_behind() {", 1)[1].split("\n}\n", 1)[0]
+        fake = tmp_path / "python"
+        fake.write_text(f"#!{BASH}\nexit {python_status}\n")
+        fake.chmod(0o755)
+
+        result = _run(
+            "set -euo pipefail\n"
+            f'source "{INSTALL_LIB}/expected_version.sh"\n'
+            "venv_python_usable() { return 0; }\n"
+            'abort_before_deploy() { echo "ABORT $2"; exit "$1"; }\n'
+            f'BRANCH_INSTALL_STATE="{state}"; VENV_PYTHON="{fake}"; PROJECT_ROOT="{tmp_path}"\n'
+            f"stop_if_the_pin_would_stay_behind() {{{body}\n}}\n"
+            "stop_if_the_pin_would_stay_behind\n"
+        )
+
+        assert ("ABORT" in result.stdout, result.returncode) == (stopped, int(stopped))
+
+    def test_a_refusal_comes_while_the_previous_daemon_can_still_be_restored(self) -> None:
+        """The rollback restarts the previous daemon, which needs its venv."""
+        text = (REPO_ROOT / "scripts" / "upgrade_version.sh").read_text()
+        started = text.split("\nUPGRADE_STARTED=true\n", 1)[1]
+        assert (
+            started.index("record_expected_version_or_refuse")
+            < started.index("\n_record_tracking\n")
+            < started.index("eager_cleanup_stale_venvs")
+        )
+
+    @pytest.mark.parametrize(
+        ("python_status", "status", "said"),
+        [(0, 0, ""), (1, 0, "Could not record"), (3, 1, "ahead of the version it names")],
+    )
+    def test_only_a_config_left_ahead_ends_the_deploy(
+        self, tmp_path: Path, python_status: int, status: int, said: str
+    ) -> None:
+        fake = tmp_path / "python"
+        fake.write_text(f"#!{BASH}\nexit {python_status}\n")
+        fake.chmod(0o755)
+
+        result = _run(
+            "set -euo pipefail\n"
+            f'source "{INSTALL_LIB}/output.sh"\n'
+            f'source "{INSTALL_LIB}/expected_version.sh"\n'
+            f'record_expected_version_or_refuse "{fake}" "{tmp_path}" || exit 1\n'
+        )
+
+        assert result.returncode == status, result.stdout + result.stderr
+        assert said in result.stdout + result.stderr
 
 
 class TestDeployProvisionScript:

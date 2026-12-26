@@ -530,6 +530,10 @@ handlers:
       enabled: false       # Enable via top-level documentation.enabled: true; warn-first via documentation.qa
       priority: 47
 
+    expected_version_commit_gate:  # Refuses a commit whose config is ahead of daemon.expected_version (Plan 00645)
+      enabled: true        # A project without a pin is not judged
+      priority: 48
+
     guard_config_commit_gate:  # Guard weakenings named at commit time (Plan 00412 class 2a)
       enabled: true        # Reports only -- never denies, so it costs nothing when nothing is weakened
       priority: 49

@@ -185,6 +185,7 @@ def run_check_config_migrations(
     manifests_dir: Path | None = None,
     include_unreleased: bool | None = None,
     report_dir: Path | None = None,
+    pin_is_replaced: bool = False,
 ) -> dict[str, Any]:
     """Generate config migration advisory between two daemon versions.
 
@@ -204,6 +205,7 @@ def run_check_config_migrations(
             advisory is written to ``report_dir/v{from}-to-v{to}/ADVISORY.md``
             and the text form is the bounded summary (Plan 00329). None keeps
             the whole advisory inline.
+        pin_is_replaced: Passed through to :func:`generate_migration_advisory`.
 
     Returns:
         Dictionary with advisory results (JSON-serializable).
@@ -224,6 +226,7 @@ def run_check_config_migrations(
         user_config_path=user_config_path,
         manifests_dir=manifests_dir,
         include_unreleased=include_unreleased,
+        pin_is_replaced=pin_is_replaced,
     )
 
     result: dict[str, Any] = {
@@ -252,6 +255,7 @@ def run_check_config_migrations(
                 "recommended_value": _json_safe_value(s.recommended_value),
                 "current_value": _json_safe_value(s.current_value),
                 "migration_note": s.migration_note,
+                "upgrade_first": s.upgrade_first,
             }
             for s in advisory.suggestions
         ],

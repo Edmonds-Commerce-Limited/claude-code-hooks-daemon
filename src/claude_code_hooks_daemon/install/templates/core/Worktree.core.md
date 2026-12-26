@@ -94,6 +94,9 @@ This is the one home for these habits; other documents point here.
   place; the route never deletes one. A `complete` is a KEEP: finishing and
   merging the work is tracked work (`.claude/hooks-daemon/bin/hooks-daemon branch-reject cite <branch> --work 'Plan NNNNN Task X.Y'`
   or `--work '#N'`) that must end by its date, and past it the branch returns to the vote.
+  Work finished without merging the branch, here or in another repository, is named with
+  `branch-reject completed <branch> --commit <owner>/<repo>@<full commit id> --reason '<what it covers>'`:
+  that opens the next vote at once, in which the voters judge whether the commit covers the work.
 - **Parking is time-boxed.** The park clock belongs to the work, not the
   branch name: it runs from the first park of the same work, and a re-park
   with a new reason, after commits on top, after an unpark, or under another

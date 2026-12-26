@@ -152,7 +152,7 @@ def _committed_entries(source: CommittedLedger, run_fn: Callable[..., Any]) -> l
         raise RejectError(f"{source.checkout}: git could not list {source.relative} at HEAD")
     if not listed.stdout.strip():
         return []
-    shown = run_fn(source.checkout, "show", f"HEAD:{source.relative}")
+    shown = run_fn(source.checkout, "show", f"HEAD:./{source.relative}")
     if shown.returncode != 0:
         raise RejectError(f"{source.checkout}: git could not show {source.relative} at HEAD")
     return ledger_entries_from_text(shown.stdout, f"{source.checkout}:HEAD:{source.relative}")

@@ -33,7 +33,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 _ASSIGNMENT: Final = re.compile(
     r"(?:^|(?<=[\n;]))[ \t]*(?P<name>_*[A-Za-z][A-Za-z0-9_]*)="
     r"(?:'(?P<single>[^']*)'|\$'(?P<ansi>(?:[^'\\]|\\[\s\S])*)'"
-    r"|\"(?P<double>[^\"$`\\]*)\")(?=[ \t]*(?:[\n;]|$))"
+    r"|\"(?P<double>[^\"$`\\]*\$?)\")(?=[ \t]*(?:[\n;]|$))"
 )
 #: An interpreter line for a shell that may not know ``$'...'``: there ``\'`` closes the string.
 _PLAIN_SHELL: Final = re.compile(r"\A#![^\n]*[/ \t](?:sh|dash|ash|busybox)\b")
@@ -77,6 +77,14 @@ _LIST_OPENS: Final = re.compile(r"=\(")
 _COMPARE: Final = rf"(?:-[nz][ \t]+{_WORD}|{_WORD}[ \t]+(?:==?|!=)[ \t]+{_WORD})"
 _TEST: Final = re.compile(
     rf"(?:\[\[[ \t]+{_COMPARE}[ \t]+\]\]|\[[ \t]+{_COMPARE}[ \t]+\])[ \t]*", re.DOTALL
+)
+#: ``go test`` whose only words that may expand are test name patterns, which it compares with
+#: the names of tests. What follows ``-args`` goes to the test binary, so it is not read.
+_GO_PATTERN_OPTION: Final = r"--?(?:test\.)?(?:run|skip|bench|list)"
+_GO_TEST: Final = re.compile(
+    rf"(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?go[ \t]+test(?:[ \t]+(?:{_GO_PATTERN_OPTION}(?:=|[ \t]+){_WORD}"
+    rf"|(?!{_GO_PATTERN_OPTION}[=\s]|--?args\b)[A-Za-z0-9_%./:=,+@^-]+|2>&1))*[ \t]*",
+    re.DOTALL,
 )
 #: A longer command is not read: its uses are then not known to be harmless.
 _LONGEST_COMMAND: Final = 4_000
@@ -143,6 +151,8 @@ class _Uses:
         begin = reserved.end() if reserved is not None else start
         if _TEST.fullmatch(self._text, begin, end) is not None:
             return True
+        if _GO_TEST.fullmatch(self._text, begin, end) is not None:
+            return self._rereads.never_reread(begin, self._whole, prints=False)
         if _PRINT.fullmatch(self._text, begin, end) is None:
             return False
         piped = self._masked.startswith("|", end) and not self._masked.startswith("||", end)

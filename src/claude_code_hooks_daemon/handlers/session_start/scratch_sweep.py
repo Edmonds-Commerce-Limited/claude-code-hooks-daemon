@@ -23,7 +23,10 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.scratch_kept_clones import kept_clones_line
+from claude_code_hooks_daemon.core.scratch_kept_clones import (
+    kept_clones_line,
+    kept_worktrees_line,
+)
 from claude_code_hooks_daemon.core.scratch_ttl import (
     SessionError,
     check_session_id,
@@ -116,7 +119,7 @@ class ScratchSweepHandler(SessionStartHandlerBase):
         # The per-prompt step also remembers today's directory, so the first prompt announces nothing.
         session_scratch_step(root, session_id, now=now)
         schedule = schedule_line(read_or_announce(root.parent / RECORD_NAME, now), now)
-        kept = kept_clones_line(root, now=now)
+        kept = (kept_clones_line(root, now=now), kept_worktrees_line(root, now=now))
         return AdvisoryResult(
             decision=Decision.ALLOW,
             context=[
@@ -126,7 +129,7 @@ class ScratchSweepHandler(SessionStartHandlerBase):
                 "limit is up. There is no keep: file anything worth keeping where git carries it.",
                 *([f"   Scratch is this checkout's own: {fallback}"] if fallback else []),
                 *([f"   {schedule}"] if schedule else []),
-                *([f"   {kept}"] if kept else []),
+                *(f"   {line}" for line in kept if line),
             ],
         )
 

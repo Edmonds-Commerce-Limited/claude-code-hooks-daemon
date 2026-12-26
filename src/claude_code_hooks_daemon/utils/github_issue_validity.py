@@ -206,6 +206,8 @@ class ValidityReport:
     fresh: bool = field(default=True, compare=False)
     #: The issue's labels, when its facts were read (empty when they were not).
     labels: tuple[str, ...] = field(default=(), compare=False)
+    #: The logins the issue is assigned to, when its facts were read.
+    assignees: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def verdict(self) -> Verdict:
@@ -586,6 +588,14 @@ class IssueValidityService:
         self._facts[number] = _Entry(now + self._facts_ttl, facts, None)
         return facts, None
 
+    def run_gh(self, args: Sequence[str]) -> str:
+        """Run one ``gh`` call with this service's runner.
+
+        Raises:
+            GhError: The call failed.
+        """
+        return self._runner(args)
+
     def forget(self, number: int) -> None:
         """Drop an issue's cached facts."""
         self._facts.pop(number, None)
@@ -603,7 +613,13 @@ class IssueValidityService:
             return ValidityReport(number, results, fresh=self._asked)
         identity = self.identity() if any(c.needs_identity for c in checks) else None
         results = tuple(self._evaluate(c, facts, identity) for c in checks)
-        return ValidityReport(number, results, fresh=self._asked, labels=facts.labels)
+        return ValidityReport(
+            number,
+            results,
+            fresh=self._asked,
+            labels=facts.labels,
+            assignees=facts.assignees,
+        )
 
     def _evaluate(
         self, check: ValidityCheck, facts: IssueFacts, identity: str | None

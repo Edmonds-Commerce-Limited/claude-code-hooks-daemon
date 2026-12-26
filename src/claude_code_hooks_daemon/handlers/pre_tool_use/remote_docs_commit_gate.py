@@ -45,9 +45,8 @@ from claude_code_hooks_daemon.utils.commit_location import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     CommitReading,
-    is_git_commit,
     read_commit_form,
-    tokenise_command,
+    runs_git_commit,
     with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
@@ -141,9 +140,7 @@ class RemoteDocsCommitGateHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
             return False
         command = with_plumbing_commit(get_bash_command(hook_input) or "")
-        if not command:
-            return False
-        return is_git_commit(tokenise_command(command))
+        return runs_git_commit(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny when a staged remote-docs file lacks valid provenance.

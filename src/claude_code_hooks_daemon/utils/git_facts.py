@@ -39,7 +39,12 @@ from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading, CommitRun
-from claude_code_hooks_daemon.utils.git_repo import GitRepo, read_blobs, run_git
+from claude_code_hooks_daemon.utils.git_repo import (
+    GitRepo,
+    enclosing_checkout,
+    read_blobs,
+    run_git,
+)
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import read_text_or_reason
 
@@ -94,7 +99,11 @@ class PathspecScope:
 
 
 class GitFactsBase:
-    """Read-only git facts for one repository root."""
+    """Read-only git facts for one project root.
+
+    The root is the top of its repository, or a folder of a larger one. Every path
+    taken or given is relative to the root, and a change outside it is not listed.
+    """
 
     def __init__(
         self,
@@ -109,7 +118,7 @@ class GitFactsBase:
         """Initialise.
 
         Args:
-            repo_root: Repository root ``git -C`` targets.
+            repo_root: Project root ``git -C`` targets.
             pathspecs: The commit's explicit pathspec arguments, when the
                 inspected ``git commit`` invocation names paths directly
                 (``git commit <pathspec>...``). ``None``/empty means a bare
@@ -136,6 +145,10 @@ class GitFactsBase:
                 00474 N246), so the index read is the one the commit records.
         """
         self._repo_root = repo_root
+        within = path_relative_to(repo_root, enclosing_checkout(repo_root)).as_posix()
+        #: What git puts before a path of this project: empty at the repository's top.
+        self._prefix = "" if within == "." else f"{within}/"
+        self._diff_paths = f"--relative={self._prefix}" if self._prefix else NO_RELATIVE
         self._env = index_env
         primary = tuple(pathspecs) if pathspecs else ()
         self._directory = scopes[0].directory if scopes else directory or repo_root
@@ -223,7 +236,7 @@ class GitFactsBase:
                 "--name-status",
                 "-z",
                 "--find-renames",
-                NO_RELATIVE,
+                self._diff_paths,
             )
             changes = None if outputs is None else self._resurrected(_merged_changes(outputs))
             if self._union:
@@ -245,7 +258,7 @@ class GitFactsBase:
     def _index_changes(self) -> tuple[StagedChange, ...] | None:
         """The index against HEAD, or ``None`` when git could not say."""
         output = self._git_output(
-            "diff", "--cached", "--name-status", "-z", "--find-renames", NO_RELATIVE
+            "diff", "--cached", "--name-status", "-z", "--find-renames", self._diff_paths
         )
         return None if output is None else _parse_name_status_z(output)
 
@@ -359,7 +372,10 @@ class GitFactsBase:
         if changes is None or indexed is None:
             return None
         self._named = frozenset(changes) | {
-            path for output in indexed for path in output.split(_NUL) if path
+            path.removeprefix(self._prefix)
+            for output in indexed
+            for path in output.split(_NUL)
+            if path and path.startswith(self._prefix)
         }
         return self._named
 
@@ -373,7 +389,7 @@ class GitFactsBase:
             "--name-status",
             "-z",
             "--no-renames",
-            NO_RELATIVE,
+            self._diff_paths,
         )
         if outputs is None:
             return None
@@ -406,7 +422,7 @@ class GitFactsBase:
 
     def staged_file_text(self, path: str) -> str | None:
         """Content of ``path`` in the index, or ``None`` when not present."""
-        return self._git_output("show", f":{path}")
+        return self._git_output("show", f":{self._prefix}{path}")
 
     def index_listing(self, prefix: str) -> dict[str, str] | None:
         """Every path the commit will record under ``prefix``, mapped to its blob sha.
@@ -515,7 +531,7 @@ class GitFactsBase:
 
     def head_file_text(self, path: str) -> str | None:
         """Content of ``path`` at HEAD, or ``None`` when not present."""
-        return self._git_output("show", f"HEAD:{path}")
+        return self._git_output("show", f"HEAD:{self._prefix}{path}")
 
     def last_commit_date(self, path: str) -> date | None:
         """Committer date of the last commit touching ``path`` (None = never)."""
@@ -657,20 +673,22 @@ _MAX_SUBSET_MOVES: Final[int] = 5
 def run_directories(
     moves: Sequence[str | None], optional: int, cwd: str | Path | None, repo_root: Path
 ) -> tuple[Path, ...]:
-    """Every directory inside ``repo_root`` a command with ``moves`` may run git in.
+    """Every directory of ``repo_root``'s checkout a command with ``moves`` may run git in.
 
-    The :func:`landing_directories` that lie inside the repository; ``cwd`` (or
+    The :func:`landing_directories` that lie inside it, which for a project in a
+    folder of a larger repository includes the places beside the project; ``cwd`` (or
     ``repo_root`` without one) stands in when none does, so there is always a
     directory to read from.
     """
     if not cwd:
         return (repo_root,)
+    checkout = enclosing_checkout(repo_root)
     inside = [
         found
         for landed in landing_directories(moves, optional, Path(cwd))
-        if (found := _directory_inside(landed, repo_root)) is not None
+        if (found := _directory_inside(landed, checkout)) is not None
     ]
-    return tuple(dict.fromkeys(inside)) or (_directory_inside(cwd, repo_root) or repo_root,)
+    return tuple(dict.fromkeys(inside)) or (_directory_inside(cwd, checkout) or repo_root,)
 
 
 def landing_directories(

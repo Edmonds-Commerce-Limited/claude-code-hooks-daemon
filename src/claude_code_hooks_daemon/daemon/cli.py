@@ -19,6 +19,7 @@ Provides:
 - config-diff: Compare user config against default
 - config-merge: Merge user customizations onto new default
 - config-validate (alias validate-config): Validate config against Pydantic schema
+- config-pin-check: Say whether the pinned release starts with the config
 - init-project-handlers: Scaffold project-handlers directory structure
 - validate-project-handlers: Validate project handler files
 - test-project-handlers: Run project handler tests
@@ -527,7 +528,7 @@ def _validate_installation(
             # Format Pydantic errors with user-friendly messages
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
-            friendly_msg = format_validation_error(e, config_dict)
+            friendly_msg = format_validation_error(e, config_dict) + _ahead_of_pin_note(config_file)
             _report_config_failure(
                 f"Invalid configuration in {config_file}:\n\n{friendly_msg}",
                 _FIX_THE_CONFIG,
@@ -596,6 +597,14 @@ def _warn_on_refused_release_call(project_root: Path, config_dict: dict[str, Any
             f"WARNING: {problem}\nThe coordinator release route stays off until this is fixed.",
             file=sys.stderr,
         )
+
+
+def _ahead_of_pin_note(config_file: Path) -> str:
+    """What to add to a refused config that is ahead of the release it pins (Plan 00645)."""
+    from claude_code_hooks_daemon.config.pin_report import ahead_lines, report_on
+
+    lines = ahead_lines(report_on(config_file.read_text(encoding="utf-8")))
+    return "\n\n" + "\n".join(lines) if lines else ""
 
 
 def _report_config_failure(problem: str, remedy: str, *, require_valid_config: bool) -> None:
@@ -2460,6 +2469,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"  {len(warnings)} issue(s):")
         for warning in warnings:
             print(f"  ⚠️  {warning}")
+
+    # The release every checkout installs may refuse what this one runs with.
+    print("\nConfig and the pinned release:")
+    for line in _pin_status_lines(project_path):
+        print(f"  {line}")
 
     # 5. Project-handler protection (Plan 00143): are any project handlers
     # silently skipped by the running daemon?
@@ -5558,6 +5572,56 @@ def cmd_config_validate(args: argparse.Namespace) -> int:
         return 1
 
 
+#: ``config-pin-check``: the pinned daemon starts, it does not, or nothing could be read.
+_PIN_CHECK_OK: Final[int] = 0
+_PIN_CHECK_AHEAD: Final[int] = 1
+_PIN_CHECK_UNREADABLE: Final[int] = 2
+
+
+def cmd_config_pin_check(args: argparse.Namespace) -> int:
+    """Say whether the daemon of ``daemon.expected_version`` starts with the config.
+
+    Read-only. The config is not loaded through the running daemon's models: one
+    that is ahead of its pin may be refused by them too.
+
+    Returns:
+        0 when nothing in it stops the pinned daemon, 1 when something does, 2 when
+        the config cannot be read.
+    """
+    from claude_code_hooks_daemon.config.pin_report import PinState, report_on, status_lines
+
+    if args.config_path is not None:
+        config_path = Path(args.config_path)
+    else:
+        project_path = _find_project_tree_root(getattr(args, "project_root", None))
+        if project_path is None:
+            print("ERROR: no project root found; name the config file", file=sys.stderr)
+            return _PIN_CHECK_UNREADABLE
+        config_path = project_path / ".claude" / "hooks-daemon.yaml"
+    try:
+        report = report_on(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"ERROR: cannot read {config_path}: {exc}", file=sys.stderr)
+        return _PIN_CHECK_UNREADABLE
+    text = "\n".join(status_lines(report))
+    if report.state is PinState.UNREADABLE:
+        print(f"ERROR: {config_path}: {text}", file=sys.stderr)
+        return _PIN_CHECK_UNREADABLE
+    print(text)
+    return _PIN_CHECK_AHEAD if report.fatal else _PIN_CHECK_OK
+
+
+def _pin_status_lines(project_path: Path) -> list[str]:
+    """``check``'s lines on the project's config and the release it pins."""
+    from claude_code_hooks_daemon.config.pin_report import report_on, status_lines
+
+    config_path = project_path / ".claude" / "hooks-daemon.yaml"
+    try:
+        return status_lines(report_on(config_path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"The config cannot be read: {exc}"]
+
+
 _REPORT_OFFLOAD_TRUTH_SUBDIR = Path("untracked") / "truth-changes"
 _REPORT_OFFLOAD_CONFIG_SUBDIR = Path("untracked") / "config-changes"
 
@@ -7430,11 +7494,14 @@ def cmd_scratch_new(
 
 
 def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
-    """``scratch remove-clone <path> [--dry-run]``: one expired clone, when nothing is only there.
+    """``scratch remove-clone <path> [--dry-run]``: one finished clone, when nothing is only there.
+
+    Its linked worktrees go with it. It lies in an expired scratch entry, or anywhere else in
+    the project once nothing was written to it for the quiet time.
 
     Returns:
         0 when the clone was deleted (or would be), 1 when it was refused or could not be
-        deleted, 2 when the path names no clone in an expired scratch entry.
+        deleted, 2 when the path names no clone that is past its time.
     """
     from claude_code_hooks_daemon.core.scratch_clone_removal import (
         CloneSeams,
@@ -7470,6 +7537,8 @@ def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
             print(f"  - {reason}", file=sys.stderr)
         return 1
     done = "Would delete" if args.dry_run else "Deleted"
+    for tree in verdict.worktrees:
+        print(f"{done} its worktree {tree}")
     print(f"{done} {verdict.clone}: every commit is held by {', '.join(verdict.holders)}")
     return 0
 
@@ -8387,6 +8456,50 @@ def cmd_branch_reject_extend(args: argparse.Namespace) -> int:
         completion_due(extended, max_age_days=days), tz=datetime.UTC
     )
     print(f"{args.branch}: completion keep extended once; due {due:%Y-%m-%d}. No further extension")
+    return 0
+
+
+def cmd_branch_reject_completed(args: argparse.Namespace) -> int:
+    """Name the commit that finished a kept branch's work elsewhere (GitHub #1137).
+
+    It opens the next vote at once and removes nothing.
+
+    Returns:
+        0 when recorded; 1 when there is no live record, or the commit is not proven to be
+        on its repository's default branch; 2 when the store cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core.branch_block import default_lookups
+    from claude_code_hooks_daemon.core.branch_reject_completed import complete_kept_branch
+    from claude_code_hooks_daemon.utils import git_sync
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    branches = _judged_branches(repo, args)
+    try:
+        completed = complete_kept_branch(
+            _kept_branch_store(repo, branches),
+            repo,
+            args.branch,
+            args.commit,
+            args.reason,
+            remote=branches.remote if args.remote_only else "",
+            default_refs=_kept_branch_default_refs(repo, branches),
+            lookups=default_lookups(repo, git_sync.resolve_default_branch(branches, repo)),
+            now=time.time(),
+            days=branch_reject.completion_days(branches),
+        )
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {args.branch}: {exc}", file=sys.stderr)
+        return 2
+    scope = " --remote-only" if args.remote_only else ""
+    print(
+        f"{args.branch}: recorded as finished by {completed.completed_by}. The branch stays "
+        f"until a new vote removes it: hooks-daemon branch-reject request {args.branch}{scope} "
+        "--reasons '<why>'"
+    )
     return 0
 
 
@@ -9880,19 +9993,31 @@ def cmd_issue_validity(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    workable_cache: Path | None = None
-    if args.list_eligible or args.park:
-        # The Stop gate reads this file instead of calling GitHub (Plan 00470 Phase 7).
-        from claude_code_hooks_daemon.daemon.work_queue_cli import untracked_dir_for
-        from claude_code_hooks_daemon.utils.workable_issues import WORKABLE_ISSUES_FILENAME
+    from claude_code_hooks_daemon.daemon.work_queue_cli import untracked_dir_for
+    from claude_code_hooks_daemon.utils.git_repo import main_checkout_of
+    from claude_code_hooks_daemon.utils.issue_claims import runner_name
+    from claude_code_hooks_daemon.utils.workable_issues import WORKABLE_ISSUES_FILENAME
 
-        try:
-            workable_cache = untracked_dir_for(project_root) / WORKABLE_ISSUES_FILENAME
-        except RuntimeError as exc:
-            print(f"warning: no workable-issues cache will be written: {exc}", file=sys.stderr)
+    workable_cache: Path | None = None
+    runner: str | None = None
+    try:
+        state = untracked_dir_for(project_root)
+        # The Stop gate reads this file instead of calling GitHub (Plan 00470 Phase 7).
+        workable_cache = state / WORKABLE_ISSUES_FILENAME
+        root = project_root.resolve()
+        # A linked worktree is the same runner as its main checkout (GitHub #1183).
+        runner = runner_name(main_checkout_of(root) / path_relative_to(state.resolve(), root))
+    except (RuntimeError, OSError, ValueError) as exc:
+        print(
+            "warning: the workable-issues cache or this runner's name is not available, so a "
+            f"claim names the login only: {exc}",
+            file=sys.stderr,
+        )
     return run_issue_validity(
         number=args.number,
         claim=args.claim,
+        take_over=args.take_over,
+        runner=runner,
         as_json=args.json,
         list_eligible=args.list_eligible,
         approved=approved,
@@ -14641,6 +14766,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_config_validate.set_defaults(func=cmd_config_validate)
 
+    parser_config_pin_check = subparsers.add_parser(
+        "config-pin-check",
+        help="Say whether the pinned release starts with the config (read-only)",
+    )
+    parser_config_pin_check.add_argument(
+        "config_path",
+        type=str,
+        nargs="?",
+        default=None,
+        help="Path to the config YAML (default: the project's .claude/hooks-daemon.yaml)",
+    )
+    parser_config_pin_check.set_defaults(func=cmd_config_pin_check)
+
     # optimise-checklist (Plan 00330) — the registry-derived checklist the
     # optimise skill step reads instead of a hardcoded handler list
     parser_optimise_checklist = subparsers.add_parser(
@@ -16164,6 +16302,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_on_remote(parser_reject_extend)
     parser_reject_extend.set_defaults(func=cmd_branch_reject_extend)
+    parser_reject_completed = reject_sub.add_parser(
+        "completed",
+        help="Name the commit that finished a kept branch's work without merging it, in this "
+        "or another repository: opens the next vote at once, removes nothing",
+    )
+    parser_reject_completed.add_argument("branch", help="The branch vote 3 kept for completion")
+    parser_reject_completed.add_argument(
+        "--commit",
+        required=True,
+        help="<owner>/<repo>@<full commit id>, on the default branch of that repository",
+    )
+    parser_reject_completed.add_argument(
+        "--reason", required=True, help="What the commit covers (one line)"
+    )
+    parser_reject_completed.add_argument(
+        "--remote-only",
+        dest="remote_only",
+        action="store_true",
+        help="The keep is of the remote copy (branches.remote)",
+    )
+    _add_on_remote(parser_reject_completed)
+    parser_reject_completed.set_defaults(func=cmd_branch_reject_completed)
 
     # branch-sweep command (Plan 00558 Task 2.2)
     from claude_code_hooks_daemon.core.branch_cleanup import BULK_BATCH_SIZE
@@ -16271,8 +16431,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
     parser_scratch_remove_clone = scratch_verbs.add_parser(
         "remove-clone",
-        help="Delete one git clone in an expired scratch entry, only when every commit is held "
-        "by a live remote or the main checkout, no file would be lost and nothing uses it",
+        help="Delete one finished git clone with its linked worktrees, in an expired scratch "
+        "entry or elsewhere in the project, only when every commit is held by a live remote or "
+        "the main checkout, no file would be lost and nothing uses it",
     )
     parser_scratch_remove_clone.add_argument("path", help="The clone's directory")
     parser_scratch_remove_clone.add_argument(
@@ -16547,6 +16708,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--claim",
         action="store_true",
         help="Assign an unassigned issue to the signed-in account (never a blocked one)",
+    )
+    parser_issue_validity.add_argument(
+        "--take-over",
+        action="store_true",
+        help="With --claim: replace the claim of another runner that uses the same login",
     )
     parser_issue_validity.add_argument(
         "--list-eligible",
