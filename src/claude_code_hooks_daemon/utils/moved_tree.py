@@ -132,6 +132,22 @@ _GIT_KEEPS_INDEX: Final[frozenset[str]] = frozenset(
 )  # fmt: skip
 
 
+_GIT_ADDS: Final[frozenset[str]] = frozenset({"add", "stage"})
+#: ``git add -f``, alone or in a cluster: the files git ignores are added too.
+_FORCED: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*f[A-Za-z]*|--fo[a-z]*")
+
+
+def git_adds_files(words: list[str]) -> bool | None:
+    """Does ``git add`` add ignored files too; None when ``words`` is no plain ``git add``."""
+    if words[:1] != [_GIT] or _git_subcommand(words) not in _GIT_ADDS:
+        return None
+    return any(_FORCED.fullmatch(word) for word in words)
+
+
+def _git_subcommand(words: list[str]) -> str | None:
+    return next((word for word in words[1:] if word not in _GIT_PLAIN_OPTIONS), None)
+
+
 def keeps_tracked_files(words: list[str], segment: str) -> bool:
     """Is git's list of tracked files surely the same after the statement ``words``?
 
@@ -140,8 +156,10 @@ def keeps_tracked_files(words: list[str], segment: str) -> bool:
     """
     if words[:1] != [_GIT]:
         return operands_written(words, segment) is not None
-    subcommand = next((word for word in words[1:] if word not in _GIT_PLAIN_OPTIONS), None)
-    return subcommand in _GIT_KEEPS_INDEX and _NOT_ONE_KNOWN_COMMAND.search(segment) is None
+    return (
+        _git_subcommand(words) in _GIT_KEEPS_INDEX
+        and _NOT_ONE_KNOWN_COMMAND.search(segment) is None
+    )
 
 
 def operands_written(words: list[str], segment: str) -> list[str] | None:

@@ -68,6 +68,7 @@ from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_throug
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.moved_tree import (
     climbs_after_a_name,
+    git_adds_files,
     keeps_tracked_files,
     links_unmoved,
     operands_written,
@@ -1864,8 +1865,11 @@ class _SearchCwds:
     startup_environment: bool = False
     # Aliases an earlier statement defined: a later command word may run one.
     aliases: dict[str, str] = field(default_factory=dict)
-    # An earlier statement may have changed which files git tracks (`git add -A`, a script).
-    tracked_files_changed: bool = False
+    # An earlier statement may have made git track any file (a script, a commit's hook).
+    may_track_any: bool = False
+    # What git tracks after the `git add` of the statements before: a plain one leaves out
+    # the files git ignores.
+    tracked: TreeView = TreeView.TRACKED
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
     # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH or to
@@ -2001,6 +2005,8 @@ class _SearchCwds:
         return tuple(dict.fromkeys((*matched, *stayed)))
 
 
+#: A loop whose own condition is the statement: what stands in its body runs before it again.
+_LOOP_HEAD: Final[re.Pattern[str]] = re.compile(r"\s*(?:while|until)\s")
 #: A statement that is one comment and nothing else: no newline, so no code after it.
 _COMMENT_LINE: Final[re.Pattern[str]] = re.compile(r"[ \t]*(?:#[^\n]*)?")
 
@@ -2059,8 +2065,7 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         ends_group = _ends_a_group(segment, opens, closes)
         previous = _GROUPED_OUTPUT if ends_group else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
-        if not keeps_tracked_files(_command_words(segment), raw):
-            tracker.tracked_files_changed = True
+        _note_added_files(_command_words(segment), raw, tracker)
         listed_so_far.update(dict.fromkeys(feeder or ()))
         if ends_group and feeder is not None:
             # `(find a; find b) | xargs cat`: a group hands on what each of its statements lists.
@@ -2076,6 +2081,22 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+def _note_added_files(words: list[str], raw: str, tracker: _SearchCwds) -> None:
+    """Note in ``tracker`` which files git may track once the statement ``words`` has run."""
+    if keeps_tracked_files(words, raw):
+        return
+    forced = git_adds_files(words)
+    if forced is None:
+        tracker.may_track_any = True
+        return
+    if forced:
+        tracker.tracked = TreeView.ALL
+    elif tracker.tracked is TreeView.TRACKED:
+        tracker.tracked = TreeView.UNIGNORED
+    if _LOOP_HEAD.match(raw):
+        tracker.may_track_any = True
 
 
 def _ends_a_group(segment: str, opens: int, closes: int) -> bool:
@@ -2177,13 +2198,21 @@ def _segment_state(
     ):
         # Another repository's list: what this one tracks does not say what is in it.
         listed = tuple(listed)
-    if isinstance(listed, _Listed) and tracker.tracked_files_changed:
+    if isinstance(listed, _Listed) and listed.rules.tracked_only:
         # The index as it is now does not say what it will list when the command gets there.
-        listed = _Listed(listed, replace(listed.rules, tracked_only=False))
+        listed = _Listed(listed, _rules_of_tracked(listed.rules, tracker))
     if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
         # The stage may change what it hands on: the roots stand, the names do not.
         listed = tuple(fed_by)
     return listed or fed_by, current
+
+
+def _rules_of_tracked(rules: _Rules, tracker: _SearchCwds) -> _Rules:
+    """``rules`` of a list of tracked files, made after the statements ``tracker`` has seen."""
+    if not tracker.may_track_any and tracker.tracked is TreeView.TRACKED:
+        return rules
+    unignored = not tracker.may_track_any and tracker.tracked is TreeView.UNIGNORED
+    return replace(rules, tracked_only=False, honour_ignore=unignored)
 
 
 def runs_a_program(words: list[str]) -> bool:
@@ -2520,7 +2549,7 @@ def _command_reads(
         inner_words = _xargs_command(words)
         if inner_words and _is_search(inner_words):
             for base in here or (None,):
-                yield from _search_reads(inner_words, base, piped_in=True)
+                yield from _search_reads(inner_words, base, piped_in=True, tracked=tracker.tracked)
         if _runs_a_reader(inner_words):
             # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
             # paths are unknown, so the tree it runs in is judged.
@@ -2535,6 +2564,7 @@ def _command_reads(
                 words,
                 base,
                 piped_in=piped_in,
+                tracked=tracker.tracked,
                 relocating_env=relocating_env,
                 # An `export` earlier in the command counts, wherever it stands.
                 redefined=git_pathspec.pathspecs_are_redefined(
@@ -3709,11 +3739,13 @@ def _search_reads(
     cwd: str | None,
     *,
     piped_in: bool,
+    tracked: TreeView = TreeView.TRACKED,
     relocating_env: tuple[str, ...] = (),
     redefined: bool = False,
 ) -> Iterator[Read]:
     """The trees one grep-family command reads, if it recurses.
 
+    ``tracked`` are the files git tracks by then (``git add -A && git grep x``).
     ``redefined`` says an option or a variable gives git's pathspecs another meaning.
     """
     # An earlier `-C` does not move what `~+` names, so it is the shell's directory itself.
@@ -3728,9 +3760,10 @@ def _search_reads(
     if not scan.recursive:
         return
     if tool == TOOL_GIT:
-        yield from _relocated_git_grep_reads(
+        for read in _relocated_git_grep_reads(
             words, start, scan, cwd, relocating_env, redefined=redefined
-        )
+        ):
+            yield replace(read, view=tracked) if read.view is TreeView.TRACKED else read
         return
     roots = tuple(scan.operands)
     if scan.default_root_possible and not (tool == TOOL_RG and piped_in):

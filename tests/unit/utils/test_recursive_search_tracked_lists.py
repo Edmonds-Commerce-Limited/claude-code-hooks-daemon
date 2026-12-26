@@ -113,12 +113,46 @@ def test_a_list_made_after_the_index_may_have_changed_is_judged_whole(
         "set -e; x=1; git ls-files | xargs cat && git add -A",
         "git ls-files | xargs wc -l; git ls-files | sort | head -3",
         "git add -A && git ls-files '*.txt' | xargs cat",
+        "./x.sh; git grep x",
+        "git commit -qm x && git grep x",
     ],
 )
 def test_a_command_that_leaves_the_index_alone_changes_nothing(
     untracked: Path, command: str
 ) -> None:
     assert _reach(command, untracked) is None
+
+
+_AFTER_AN_ADD = [
+    "git add -A && git grep x",
+    "git stage .; git grep x -- sub",
+    "bash -c 'git add -A' && git grep x",
+    "git add -A && git ls-files | xargs cat",
+    "while git add -A; do git grep x; done",
+]
+
+
+@pytest.mark.parametrize("command", _AFTER_AN_ADD)
+def test_git_add_makes_an_untracked_file_a_tracked_one(untracked: Path, command: str) -> None:
+    assert _reach(command, untracked) == PROTECTED_GLOB
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("git add -A && git grep x", None),
+        ("git --no-pager add . && git ls-files | xargs cat", None),
+        ("git add -Af . && git grep x", PROTECTED_GLOB),
+        ("git add --force . && git ls-files | xargs cat", PROTECTED_GLOB),
+        ("git add -f . && git add -A && git grep x", PROTECTED_GLOB),
+        ("git add -A && ./x.sh && git ls-files | xargs cat", PROTECTED_GLOB),
+    ],
+)
+def test_git_add_leaves_out_what_git_ignores_unless_forced(
+    untracked: Path, command: str, expected: str | None
+) -> None:
+    (untracked / ".gitignore").write_text(f"{PROTECTED_NAME}\n")
+    assert _reach(command, untracked) == expected
 
 
 def test_a_tracked_link_to_an_untracked_protected_file_is_reported(untracked: Path) -> None:
