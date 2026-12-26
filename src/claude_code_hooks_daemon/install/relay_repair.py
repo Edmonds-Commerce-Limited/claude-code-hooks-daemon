@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     missing_configured_relay_binary,
     relay_binary_defect,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.safe_signal import signal_own_session_child
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
@@ -195,9 +196,12 @@ def start_in_own_session(
 def wait_at_most(process: OwnSessionProcess, seconds: float) -> int | None:
     """Its exit status, or None when it still runs after ``seconds``."""
     try:
-        return process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        return None
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired as exc:
+        log_and_continue(
+            logger, exc, reason="no exit status says that it still runs", level=logging.DEBUG
+        )
+    return process.returncode
 
 
 def spawn_detached(argv: list[str], log: Path) -> int:
