@@ -42,6 +42,7 @@ from typing import Any
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import worktree_vote
 from claude_code_hooks_daemon.core.branch_block import BranchBlockError, Lookups
 from claude_code_hooks_daemon.core.branch_keep import (
     CITED_PLAN,
@@ -83,6 +84,7 @@ from claude_code_hooks_daemon.core.vote_listing import (
     listing_problem,
     numbers,
 )
+from claude_code_hooks_daemon.core.worktree_snapshot import SnapshotError
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
@@ -238,6 +240,8 @@ def subject_ref(branch: str, remote: str = "") -> str:
     name that is not one plain path component raises RejectError, since it becomes part
     of a ref and of the review records' paths.
     """
+    if worktree_vote.is_subject(branch):
+        raise RejectError(f"{branch} is a worktree's uncommitted state, which no ref holds")
     if not remote:
         return branch_ref(branch)
     if not _REMOTE_NAME.fullmatch(remote) or ".." in remote:
@@ -246,7 +250,16 @@ def subject_ref(branch: str, remote: str = "") -> str:
 
 
 def branch_tip(repo: Path, branch: str, *, remote: str = "") -> str:
-    """The branch's current commit in that scope; raises RejectError when it does not resolve."""
+    """The branch's current commit in that scope; raises RejectError when it does not resolve.
+
+    For a worktree (:mod:`worktree_vote`) it is the commit of its state as it is now, so a
+    verdict on an earlier state is a verdict on another tip.
+    """
+    if worktree_vote.is_subject(branch) and not remote:
+        try:
+            return worktree_vote.state_of(repo, branch).commit
+        except SnapshotError as exc:
+            raise RejectError(str(exc)) from exc
     return _resolve(repo, subject_ref(branch, remote))
 
 
@@ -1340,9 +1353,9 @@ def compute_inventory(
     """
     from claude_code_hooks_daemon.daemon import branch_safety
 
-    tip_ref = subject_ref(branch, remote)
+    tip = branch_tip(repo, branch, remote=remote)
+    tip_ref = tip if worktree_vote.is_subject(branch) else subject_ref(branch, remote)
     default = _full_ref(default_ref)
-    tip = _resolve(repo, tip_ref)
     base = _resolve(repo, default)
     if not base:
         raise RejectError(f"{default} does not resolve to a commit")
@@ -1599,7 +1612,10 @@ def _reviewer_problems(reviewer: Reviewer) -> list[str]:
 
 def _independence_problems(verdict: Verdict, repo: Path) -> list[str]:
     try:
-        identities = branch_identities(repo, verdict.branch)
+        branch: str | None = verdict.branch
+        if worktree_vote.is_subject(verdict.branch):
+            branch = worktree_vote.branch_of(repo, verdict.branch)
+        identities = branch_identities(repo, branch) if branch else frozenset()
     except RuntimeError as exc:
         return [f"the branch's creator and touch records are unreadable: {exc}"]
     if verdict.reviewer.identity in identities:
@@ -3177,6 +3193,8 @@ class _Subject:
     """The checked, quotable description of the work a vote judges."""
 
     described: str
+    #: What a removal deletes, as a sentence names it.
+    noun: str
     route_lines: tuple[str, ...]
     inventory_lines: tuple[str, ...]
 
@@ -3200,7 +3218,20 @@ def _subject(
     if remote and pr_number is None and not retire:
         raise RejectError("a remote-scope review prompt needs the closed pull request's number")
     described = f"branch `{branch}`"
+    noun = "branch"
     route_lines: list[str] = []
+    worktree = worktree_vote.name_of(branch)
+    if worktree is not None:
+        noun = "worktree"
+        described = f"worktree `{worktree}`, its uncommitted changes and untracked files included,"
+        route_lines = [
+            "",
+            f"No ref holds {tip}: it was made from the files as they were when this vote was "
+            "asked for, on top of the worktree's own commit. A file git ignores is not in it. "
+            "The whole of it, read-only: "
+            f"`git log --patch {default_sha}..{tip}`. Removing the worktree deletes these "
+            "changes, and the daemon keeps no copy of them.",
+        ]
     if remote:
         ref = subject_ref(branch, remote)
         carried = (
@@ -3240,13 +3271,13 @@ def _subject(
     else:
         _check_quotable("inventory file", str(listing.path))
         items = [
-            f"The branch has {len(commits)} commits not on {where} and {len(paths)} files whose "
+            f"The {noun} has {len(commits)} commits not on {where} and {len(paths)} files whose "
             f"content exists nowhere on {where}. They are listed, one numbered item per line, "
             f"in the file {listing.path} (sha256 {listing.sha256}). Read the whole file, in "
             "parts if it is long, before you answer.",
         ]
     inventory_lines = ["", *items, *_held_lines(held)]
-    return _Subject(described, tuple(route_lines), tuple(inventory_lines))
+    return _Subject(described, noun, tuple(route_lines), tuple(inventory_lines))
 
 
 def _held_lines(held: Sequence[UpstreamHold]) -> list[str]:
@@ -3373,7 +3404,7 @@ def compose_prompt(
         "",
         "Make the strongest honest case for keeping this work against those reasons. "
         "Answer `keep` for an item you can defend with evidence from its content, and "
-        "`concede` only for an item you cannot. If you concede every item, the branch is "
+        f"`concede` only for an item you cannot. If you concede every item, the {subject.noun} is "
         "deleted. Doubt means keep.",
         "",
         "Concede a test, plan or journal file, documentation or configuration only if you "
@@ -3563,10 +3594,12 @@ def _defence_lines(defence: Verdict) -> list[str]:
     ]
 
 
-def _removed_copy(remote: str) -> str:
+def _removed_copy(remote: str, noun: str) -> str:
     """What a removal deletes in the scope ``remote``: a vote covers one copy (GitHub #866)."""
     if remote:
         return "deletes the branch on the remote only, not a local copy"
+    if noun != "branch":
+        return f"deletes the {noun} with these changes"
     return "deletes the local branch only, not a copy on a remote"
 
 
@@ -3639,7 +3672,7 @@ def compose_decider_prompt(
         "",
         "Read the work itself and weigh both votes. Answer `complete` if the work holds "
         "value worth finishing and merging, and `remove` if it does not. Your decision is "
-        f"final for this tip: `remove` {_removed_copy(remote)}, and the "
+        f"final for this tip: `remove` {_removed_copy(remote, subject.noun)}, and the "
         "daemon keeps no copy; `complete` makes finishing it tracked work. Doubt means "
         "complete. A `complete` must cite where that work is tracked, on a `work` line: "
         "an existing plan (`Plan NNNNN Task X.Y`) or GitHub issue (`#N`); one that names "
@@ -4885,6 +4918,13 @@ def branch_still_at_tip(repo: Path, line: LedgerLine) -> bool:
     is the normal case and is False; any other git failure raises RejectError, so a
     failed lookup never reads as "removed".
     """
+    if worktree_vote.is_subject(line.branch):
+        try:
+            return worktree_vote.state_of(repo, line.branch).commit == line.tip
+        except worktree_vote.NoWorktreeError:
+            return False
+        except SnapshotError as exc:
+            raise RejectError(f"could not read {line.branch}: {exc}") from exc
     result = run_git(
         repo,
         "rev-parse",
