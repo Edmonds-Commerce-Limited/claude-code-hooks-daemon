@@ -2047,7 +2047,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     # What wrote the previous segment's stdin, for a stage that passes it on unchanged.
     previous_source: str | None = None
     evaluation = _current_evaluation()
-    for raw, piped_in in evaluation.statements(command):
+    statements = evaluation.statements(command)
+    for position, (raw, piped_in) in enumerate(statements):
         evaluation.check_deadline(raw)
         if _COMMENT_LINE.fullmatch(raw):
             # A whole-line comment (a script's are most of its lines) runs nothing.
@@ -2058,6 +2059,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         saved.extend([current] * opens)
         saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
+        if fed_by is not None and _takes_another_input(statements, position):
+            fed_by = None
         source = _stdin_source(previous, previous_source) if piped_in else None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
@@ -2087,6 +2090,70 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+#: One quoted text, escaped character, input redirect or parenthesis of a statement. A redirect
+#: of another descriptor (``3<f``) is found first, so that it is not taken for one of stdin.
+_SHELL_SIGNS: Final[re.Pattern[str]] = re.compile(
+    r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<!\S)0*[1-9]\d*<|(?P<input><(?!\())|(?P<paren>[()])",
+    re.DOTALL,
+)
+_GROUP_HEAD: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:!\s+|(?:then|do|else|elif)\s+)*"
+    r"(?P<opener>\(|(?:\{|if|while|until|for|select|case)(?=\s|$))"
+)
+_GROUP_CLOSERS: Final[dict[str, str]] = {
+    "{": "}",
+    "if": "fi",
+    "case": "esac",
+    **dict.fromkeys(("while", "until", "for", "select"), "done"),
+}
+
+
+def _takes_another_input(statements: Sequence[tuple[str, bool]], position: int) -> bool:
+    """Does the statement at ``position``, or a group it opens, read a redirect, not the pipe?"""
+    text = statements[position][0]
+    return _redirects_input(text) or any(
+        _redirects_input(_group_end(statements, position, opener))
+        for opener in dict.fromkeys(_opened_groups(text))
+    )
+
+
+def _redirects_input(text: str) -> bool:
+    return "<" in text and any(sign["input"] for sign in _SHELL_SIGNS.finditer(text))
+
+
+def _opened_groups(text: str) -> list[str]:
+    """The groups and compound commands ``text`` starts with, outermost first."""
+    openers: list[str] = []
+    opened = _GROUP_HEAD.match(text)
+    while opened is not None:
+        openers.append(opened["opener"])
+        opened = _GROUP_HEAD.match(text, opened.end())
+    return openers
+
+
+def _group_end(statements: Sequence[tuple[str, bool]], position: int, opener: str) -> str:
+    """Every statement that closes an ``opener``, up to the one that closes all of them."""
+    closer = _GROUP_CLOSERS.get(opener)
+    evaluation = _current_evaluation()
+    ends: list[str] = []
+    depth = 0
+    for text, _piped in statements[position:]:
+        evaluation.check_deadline(text)
+        if closer is None:
+            parens = [sign["paren"] for sign in _SHELL_SIGNS.finditer(text) if sign["paren"]]
+            closed = parens.count(")")
+            depth += len(parens) - 2 * closed
+        else:
+            depth += sum(_GROUP_CLOSERS.get(head) == closer for head in _opened_groups(text))
+            closed = int(re.match(rf"\s*{closer}(?![\w-])", text) is not None)
+            depth -= closed
+        if closed:
+            ends.append(text)
+        if depth <= 0:
+            break
+    return "\n".join(ends)
 
 
 def _note_added_files(words: list[str], raw: str, tracker: _SearchCwds) -> None:
@@ -4051,18 +4118,18 @@ _LINE_KEEPING_WORD: Final[re.Pattern[str]] = re.compile(r"-(?:[A-Zabd-z0-9]+|n\+
 
 #: ``xargs -a FILE``, alone or in a cluster of options without a value: the list is that file.
 _XARGS_LIST_FILE: Final[re.Pattern[str]] = re.compile(r"-[0rtpxo]*a.*|--arg-file(?:=.*)?")
-#: An input redirect as the shell writes it (``<``, ``0<``, ``<<<``), not ``<( … )``.
-_XARGS_INPUT: Final[re.Pattern[str]] = re.compile(r"0?<(?!\().*")
+#: ``xargs -I{} cat {}``: each line is put in place of the mark.
+_XARGS_PUT_IN: Final[str] = "-I"
 
 
 def _handed_by_xargs(xargs: list[str], fed_by: tuple[str, ...] | None) -> tuple[str, ...] | None:
     """What ``xargs`` hands its command of the paths a pipe feeds it; None when it is unknown.
 
-    A list file or a redirected input takes the place of the pipe. A typed path holds only while
+    A list file takes the place of the pipe. A typed path holds only while
     it is handed on as it is: ``-I{} cat lib/{}`` and a script make another name of it.
     """
     options = xargs[: len(xargs) - len(_xargs_command(xargs))]
-    if any(map(_XARGS_LIST_FILE.fullmatch, options)) or any(map(_XARGS_INPUT.fullmatch, xargs)):
+    if any(map(_XARGS_LIST_FILE.fullmatch, options)):
         return None
     if not isinstance(fed_by, _Listed) or _is_opened_as_listed(xargs):
         return fed_by
@@ -4074,12 +4141,21 @@ def _is_opened_as_listed(xargs: list[str]) -> bool:
     if any(word.startswith("<") for word in xargs):
         return False
     index = 1
+    mark = ""
     while index < len(xargs) and xargs[index].startswith("-"):
         if xargs[index] in _XARGS_PLAIN_COUNT:
             index += 1
+        elif xargs[index] == _XARGS_PUT_IN:
+            index += 1
+            mark = xargs[index] if index < len(xargs) else ""
+        elif xargs[index].startswith(_XARGS_PUT_IN):
+            mark = xargs[index].removeprefix(_XARGS_PUT_IN)
         elif not _XARGS_PLAIN_OPTION.fullmatch(xargs[index]):
             return False
         index += 1
+    if mark and any(mark in word and word != mark for word in xargs[index:]):
+        # `-I{} cat lib/{}` opens another path than the listed one.
+        return False
     # `(find . | xargs cat)`: the segment as written still holds the group's closer.
     return index < len(xargs) and xargs[index].rstrip(")}`") in _PLAIN_READERS
 
