@@ -9,6 +9,7 @@ Task 2.9), so no individual check has to know the exclusion exists.
 
 from claude_code_hooks_daemon.plan_qa.checks import all_checks
 from claude_code_hooks_daemon.plan_qa.types import CheckContext, CheckSpec, Finding, Stage
+from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
 from claude_code_hooks_daemon.utils.path_exclusion import is_path_excluded
 
 
@@ -54,6 +55,7 @@ def run_stage(
     findings: list[Finding] = []
     for spec in specs:
         if spec.stage == stage:
+            check_evaluation_deadline()
             findings.extend(spec.run(context))
     if not context.exclude_paths:
         return findings

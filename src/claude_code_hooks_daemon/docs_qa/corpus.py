@@ -54,6 +54,10 @@ from claude_code_hooks_daemon.utils.authored_paths import (
     contained_authored_path,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    check_evaluation_deadline,
+    evaluation_deadline_passed,
+)
 from claude_code_hooks_daemon.utils.git_repo import (
     git_visible_ancestor_dirs,
     git_visible_paths,
@@ -868,13 +872,23 @@ def build_and_save_corpus(
     Reuses a previous cache entry when a file's mtime+size are unchanged
     (skips re-parsing its links); re-parses anything new or modified;
     drops anything no longer on disk or no longer in scope. Called from
-    SessionStart/CLI only, never from a cheap per-edit path.
+    SessionStart/CLI and after a merge, never from a cheap per-edit path.
+
+    Raises:
+        EvaluationDeadlineError: The bound evaluation deadline passed; what was read is saved.
     """
     previous = load_cached_corpus(project_root, index_path)
     previous_documents = previous.documents if previous is not None else {}
 
     documents: dict[str, DocRecord] = {}
     for abs_path in iter_corpus_paths(project_root, policy):
+        if evaluation_deadline_passed():
+            # What was read is kept beside the old entries, so the next build gets further.
+            kept = {**previous_documents, **documents}
+            _save_corpus(
+                DocCorpus(project_root=project_root, documents=kept, cold=False), index_path
+            )
+        check_evaluation_deadline()
         rel_path = str(path_relative_to(abs_path, project_root))
         try:
             stat = abs_path.stat()
