@@ -9880,19 +9880,31 @@ def cmd_issue_validity(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    workable_cache: Path | None = None
-    if args.list_eligible or args.park:
-        # The Stop gate reads this file instead of calling GitHub (Plan 00470 Phase 7).
-        from claude_code_hooks_daemon.daemon.work_queue_cli import untracked_dir_for
-        from claude_code_hooks_daemon.utils.workable_issues import WORKABLE_ISSUES_FILENAME
+    from claude_code_hooks_daemon.daemon.work_queue_cli import untracked_dir_for
+    from claude_code_hooks_daemon.utils.git_repo import main_checkout_of
+    from claude_code_hooks_daemon.utils.issue_claims import runner_name
+    from claude_code_hooks_daemon.utils.workable_issues import WORKABLE_ISSUES_FILENAME
 
-        try:
-            workable_cache = untracked_dir_for(project_root) / WORKABLE_ISSUES_FILENAME
-        except RuntimeError as exc:
-            print(f"warning: no workable-issues cache will be written: {exc}", file=sys.stderr)
+    workable_cache: Path | None = None
+    runner: str | None = None
+    try:
+        state = untracked_dir_for(project_root)
+        # The Stop gate reads this file instead of calling GitHub (Plan 00470 Phase 7).
+        workable_cache = state / WORKABLE_ISSUES_FILENAME
+        root = project_root.resolve()
+        # A linked worktree is the same runner as its main checkout (GitHub #1183).
+        runner = runner_name(main_checkout_of(root) / state.resolve().relative_to(root))
+    except (RuntimeError, OSError, ValueError) as exc:
+        print(
+            "warning: the workable-issues cache or this runner's name is not available, so a "
+            f"claim names the login only: {exc}",
+            file=sys.stderr,
+        )
     return run_issue_validity(
         number=args.number,
         claim=args.claim,
+        take_over=args.take_over,
+        runner=runner,
         as_json=args.json,
         list_eligible=args.list_eligible,
         approved=approved,
@@ -16547,6 +16559,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--claim",
         action="store_true",
         help="Assign an unassigned issue to the signed-in account (never a blocked one)",
+    )
+    parser_issue_validity.add_argument(
+        "--take-over",
+        action="store_true",
+        help="With --claim: replace the claim of another runner that uses the same login",
     )
     parser_issue_validity.add_argument(
         "--list-eligible",
