@@ -22,6 +22,7 @@ scripts that open the file internally are NOT detectable at command-text
 level — see the plan's RESEARCH-read-routes.md class-(d) rows.
 """
 
+import bisect
 import contextlib
 import contextvars
 import errno
@@ -100,6 +101,7 @@ from claude_code_hooks_daemon.utils.quoted_groups import (
     with_known_values,
 )
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanError,
@@ -3301,18 +3303,32 @@ def _is_spaced_word(token: str) -> bool:
     return len(token.split()) > 1 and "/" not in token and "\\" not in token
 
 
-def _scan_shell_prefix(prefix: str) -> tuple[int, int | None]:
-    """``(segment_start, open_quote_index)`` for the end of ``prefix``.
+def _shell_state_at(command: str, end: int) -> tuple[int, int | None]:
+    """``(segment_start, open_quote_index)`` at ``command[end]``, from what stands before it.
 
     ``segment_start`` follows the last unquoted command separator;
-    ``open_quote_index`` is where the quote still open at the end began.
+    ``open_quote_index`` is where the quote still open there began.
     """
+    places, states = _shell_states(command)
+    return states[bisect.bisect_left(places, end)]
+
+
+@request_memoised()
+def _shell_states(command: str) -> tuple[tuple[int, ...], tuple[tuple[int, int | None], ...]]:
+    """Every place that changes the state :func:`_shell_state_at` reads, and the states.
+
+    ``states[0]`` holds up to ``places[0]``, ``states[n]`` from after ``places[n - 1]``. One
+    reading serves every name in the command.
+    """
+    places: list[int] = []
+    states: list[tuple[int, int | None]] = [(0, None)]
     segment_start = 0
     quote_index: int | None = None
     quote_char = ""
     index = 0
-    while index < len(prefix):
-        char = prefix[index]
+    while index < len(command):
+        char = command[index]
+        place = index
         if quote_index is not None:
             if char == "\\" and quote_char == '"':
                 index += 1
@@ -3325,7 +3341,10 @@ def _scan_shell_prefix(prefix: str) -> tuple[int, int | None]:
         elif char in _COMMAND_SEPARATOR_CHARS:
             segment_start = index + 1
         index += 1
-    return segment_start, quote_index
+        if (segment_start, quote_index) != states[-1]:
+            places.append(place)
+            states.append((segment_start, quote_index))
+    return tuple(places), tuple(states)
 
 
 #: git options whose value is a search string (a commit-message regex, a pickaxe
@@ -3475,7 +3494,7 @@ def _is_git_search_word(word: str, command: str) -> bool:
     occurrences = [m.start() for m in re.finditer(re.escape(word), command)]
     return bool(occurrences) and all(
         _git_search_value_prefix_before(
-            command, start + len(prefix), _scan_shell_prefix(command[:start])[0]
+            command, start + len(prefix), _shell_state_at(command, start)[0]
         )
         for start in occurrences
     )
@@ -3618,7 +3637,7 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     substitution, a redirect, a wrapper, an unreadable word or an option this
     reading cannot place leaves the word judged as a path.
     """
-    segment_start, _ = _scan_shell_prefix(command[:start])
+    segment_start, _ = _shell_state_at(command, start)
     if (
         segment_start > 0
         and command[segment_start - 1] in "(`"
@@ -3628,6 +3647,9 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     # GitHub #961: the tail is read from the segment's start, never from inside the word,
     # so a `|` quoted in the program is not taken for the end of the command.
     segment = command[segment_start : segment_start + len(_segment_tail(command, segment_start))]
+    unquoted = segment.translate(_WITHOUT_QUOTING)
+    if not any(host in unquoted for host in _JQ_PROGRAM_HOSTS):
+        return False
     spans = shell_word_spans(segment)
     if not spans or spans[-1][1] != len(segment.rstrip()):
         return False
@@ -3713,6 +3735,8 @@ _TIMEOUT_VALUELESS_OPTIONS: Final = frozenset(
 _TIMEOUT_ATTACHED_PREFIXES: Final = ("--signal=", "--kill-after=")
 _TIMEOUT_DURATION: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
+#: Drops the characters that can stand inside a word without being part of it (``j"q"``).
+_WITHOUT_QUOTING: Final = str.maketrans("", "", "'\"\\\n")
 #: ``$(`` opens a command substitution whose first word is a command like any other.
 _COMMAND_SUBSTITUTION_OPENER: Final = "$("
 #: Words that may stand before a command inside a compound command (``do jq ...``)
@@ -3920,7 +3944,7 @@ def _is_scoped_filter_value(
         before = command[:start]
         if not (before.endswith(_FILTER_VALUE_PREFIXES) or (start, value) in quoted):
             return False
-        segment_start = _scan_shell_prefix(command[:start])[0]
+        segment_start = _shell_state_at(command, start)[0]
         segment = _first_segment(command[segment_start:])
         try:
             words = linear_shlex.split(segment)
@@ -3997,7 +4021,7 @@ def _token_is_pattern_operand(
 
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` may be an opened file."""
-    segment_start, quote_index = _scan_shell_prefix(command[:start])
+    segment_start, quote_index = _shell_state_at(command, start)
     if quote_index is None:
         word_start, word_end = start, end
     else:
@@ -4059,7 +4083,7 @@ def name_read_after_a_move(command: str, names: Iterable[str]) -> str | None:
 
 def _may_be_operand(command: str, start: int, end: int) -> bool:
     """Whether the name at ``command[start:end]`` is a whole word of a command that may open it."""
-    segment_start, quote_index = _scan_shell_prefix(command[:start])
+    segment_start, quote_index = _shell_state_at(command, start)
     if quote_index is not None:
         if quote_index + 1 != start or command[end : end + 1] != command[quote_index]:
             return False
@@ -4108,7 +4132,7 @@ def _outside_substitutions(command: str, segment_start: int, segment: str) -> st
         outer_end = segment_start - 1
         if command[:outer_end].endswith("$"):
             outer_end -= 1
-        outer_start = _scan_shell_prefix(command[:outer_end])[0]
+        outer_start = _shell_state_at(command, outer_end)[0]
         segment = f"{command[outer_start:outer_end]} {_SUBSTITUTION_WORD} {segment[close + 1 :]}"
         segment_start = outer_start
     return segment
@@ -4117,7 +4141,7 @@ def _outside_substitutions(command: str, segment_start: int, segment: str) -> st
 def _segment_tail(command: str, word_end: int) -> str:
     """The text after ``word_end`` up to the next unquoted command separator."""
     rest = command[word_end:]
-    spans = split_unquoted_spans(rest, _SEGMENT_END_SEPARATORS)
+    spans = split_unquoted_spans(rest, _SEGMENT_END_SEPARATORS, first_only=True)
     return rest[: spans[0][1]] if spans else ""
 
 

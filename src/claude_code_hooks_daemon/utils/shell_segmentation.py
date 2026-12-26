@@ -841,10 +841,7 @@ _MESSAGE_BODY_PATTERN = re.compile(
     r"\"\$\(cat\s+<<-?\s*(?P<dq>['\"]?)(?P<delim>[^\s'\"\\;&|<>()]+)(?P=dq)"
     r"\s*\n.*?\n[ \t]*(?P=delim)[ \t]*\n?\s*\)\""
     # Single-quoted parts joined by apostrophes ('it'\''s') are one text nothing runs.
-    r"|'[^']*'(?:(?:\\'|\"'\")+'[^']*')+"
-    rf"|{QUOTED_SPAN_REGEX}"
-    r"|[^\s;&|<>()`]+"
-    r")",
+    r"|'[^']*'(?:(?:\\'|\"'\")+'[^']*')+" rf"|{QUOTED_SPAN_REGEX}" r"|[^\s;&|<>()`]+" r")",
     re.DOTALL,
 )
 
@@ -3427,7 +3424,11 @@ class _Nesting:
 
 @request_memoised(copy_list)
 def split_unquoted_spans(
-    text: str, separators: Sequence[str], *, comments_end_at_newline: bool = False
+    text: str,
+    separators: Sequence[str],
+    *,
+    comments_end_at_newline: bool = False,
+    first_only: bool = False,
 ) -> list[tuple[int, int]]:
     """:func:`split_unquoted` as ``(start, end)`` offsets into ``text``, for a
     caller that must map a segment back to where it sits.
@@ -3435,6 +3436,7 @@ def split_unquoted_spans(
     By default a comment's separators still split (the conservative reading for
     a caller that judges comment text). With ``comments_end_at_newline`` a
     comment runs to the end of its line and only the newline splits there.
+    ``first_only`` stops reading at the first separator and gives that one segment.
     """
     spans: list[tuple[int, int]] = []
     start = 0
@@ -3486,6 +3488,8 @@ def split_unquoted_spans(
             )
             if matched is not None:
                 spans.append((start, index))
+                if first_only:
+                    return spans
                 index += len(matched)
                 start = index
                 continue
@@ -3522,6 +3526,8 @@ def split_unquoted_spans(
             matched = next((sep for sep in separators if text.startswith(sep, index)), None)
             if matched is not None:
                 spans.append((start, index))
+                if first_only:
+                    return spans
                 index += len(matched)
                 start = index
                 continue
