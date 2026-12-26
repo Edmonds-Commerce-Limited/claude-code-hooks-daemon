@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,11 +41,11 @@ def _listings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     seen: list[tuple[str, ...]] = []
     plain, streamed = git_file_states.run_git, git_file_states.run_git_records
 
-    def spy(root: Path, *args: str, **options: object) -> object:
+    def spy(root: Path, *args: str, **options: Any) -> object:
         seen.append(args)
         return plain(root, *args, **options)
 
-    def stream_spy(root: Path, *args: str, **options: object) -> object:
+    def stream_spy(root: Path, *args: str, **options: Any) -> object:
         seen.append(("streamed", *args))
         return streamed(root, *args, **options)
 
@@ -108,7 +109,7 @@ def test_refreshes_do_not_overlap(repo: Path, monkeypatch: pytest.MonkeyPatch) -
     counter = threading.Lock()
     real = pfi.build_index
 
-    def counted(*args: object) -> ProtectedFileIndex | None:
+    def counted(*args: Any) -> ProtectedFileIndex | None:
         nonlocal running, most
         with counter:
             running += 1

@@ -38,6 +38,42 @@ def test_a_long_list_that_is_no_case_item_is_read_quickly() -> None:
     assert time.monotonic() - started < scaled_seconds(2.0)
 
 
+@pytest.mark.parametrize(
+    ("masked", "read"),
+    [
+        ("case x in a) b;; esac", "case x in a  b;; esac"),
+        ("case x in (a) b;; esac", "case x in  a  b;; esac"),
+        ("case x in ( a | b ) c;; esac", "case x in   a | b   c;; esac"),
+        (
+            "case x in a|b) c;;d) e;& f) g;;& h) i;; esac",
+            "case x in a|b  c;;d  e;& f  g;;& h  i;; esac",
+        ),
+        ("(case x in a) b;;esac)", "(case x in a  b;;esac)"),
+        (
+            "for i in 1 2; do case x in a) b;; esac; done",
+            "for i in 1 2; do case x in a  b;; esac; done",
+        ),
+        ("case x in x in|in a) b;; esac", "case x in x in|in a  b;; esac"),
+        ("case x in a b) c", "case x in a b) c"),
+        ("case x in a||b) c", "case x in a||b) c"),
+        ("case x in a (b) c", "case x in a (b) c"),
+        ("case x in a\n| b\n) c;; esac", "case x in a\n| b\n  c;; esac"),
+        ("case x in a\\|b) c;; esac", "case x in a\\|b  c;; esac"),
+        ("case x in", "case x in"),
+    ],
+)
+def test_the_parentheses_of_a_case_list_are_blanked(masked: str, read: str) -> None:
+    assert message_files._without_case_list_parentheses(masked) == read
+
+
+@pytest.mark.parametrize("piece", ["!\x00|", " a |", ";;a|", "in|", "in ", ";", ";;(", " "])
+def test_a_case_list_is_read_in_a_time_that_grows_with_its_length(piece: str) -> None:
+    text = "case x in " + piece * (60_000 // len(piece))
+    started = time.monotonic()
+    message_files._without_case_list_parentheses(text)
+    assert time.monotonic() - started < scaled_seconds(2.0)
+
+
 class TestWhichFlagsNameAFile:
     def test_it_reads_every_flag_both_handlers_recognised(self, tmp_path: Path) -> None:
         body = tmp_path / "msg.txt"
