@@ -34,6 +34,11 @@ The N3 ruling, from three stuck release worktrees:
   ``repair.lock`` and ``state.lock``, while no process holds either lock (a non-blocking
   ``flock`` attempt on each, released at once, is how that is checked).
 
+Named later, as the daemon makes each again by itself: ``branch-open-prs.json``,
+``scratch-migration.json``, ``scratch-sessions.json`` and ``spend-offsets/``, directly under
+``untracked/``. A record it cannot make again stays unnamed: ``cache-sidecar/`` (rows of the
+spend ledger) and ``scratch-disposal-events.jsonl`` (what the cleanup deleted).
+
 An entry is still kept, whatever its name, when it is a symlink, when it is a directory
 holding a git repository anywhere beneath it (its commits may exist nowhere else), when
 it is a socket a process still listens on, or when anything about it cannot be read.
@@ -81,6 +86,7 @@ _UNTRACKED_DIRS: Final[tuple[str, ...]] = (
     "logs",
     "branch-inventory",
     "sweep-cache",
+    "spend-offsets",
     "truth-changes",
 )
 #: File names directly under ``untracked/`` (ruling B, then N3).
@@ -102,6 +108,9 @@ _UNTRACKED_FILES: Final[tuple[str, ...]] = (
     "reference-repos.json",
     "forge-settings.json",
     "secret_file_absence_told.sha256",
+    "branch-open-prs.json",
+    "scratch-migration.json",
+    "scratch-sessions.json",
 )
 _SOCKET_GLOB: Final[str] = "*.sock"
 #: Lint and test caches at the worktree root (N3).

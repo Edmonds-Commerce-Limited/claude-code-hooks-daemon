@@ -216,6 +216,10 @@ _NAMED = [
     "untracked/reference-repos.json",
     "untracked/forge-settings.json",
     "untracked/secret_file_absence_told.sha256",
+    "untracked/branch-open-prs.json",
+    "untracked/scratch-migration.json",
+    "untracked/scratch-sessions.json",
+    "untracked/spend-offsets/",
 ]
 
 
@@ -306,6 +310,7 @@ class TestWhatTheWideningStillKeeps:
         [
             "untracked/cache-sidecar/",
             "untracked/spend-ledger/",
+            "untracked/scratch-disposal-events.jsonl",
             "untracked/agent-reports/",
             "untracked/tools/other-tool/",
             ".claude/notes.txt",
