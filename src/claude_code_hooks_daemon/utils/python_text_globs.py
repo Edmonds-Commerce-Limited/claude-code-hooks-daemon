@@ -14,6 +14,7 @@ import ast
 import io
 import re
 import tokenize
+from bisect import bisect
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from itertools import pairwise
@@ -126,6 +127,7 @@ _PROGRAM_ENDS: Final = re.compile(
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
 
+_LINE_END: Final = re.compile("\n")
 _QUOTES: Final = (re.compile("'"), re.compile(r'(?<!\\)"'))
 #: A here-document whatever reads it; its text is ``body``.
 _HERE_DOCUMENT: Final = re.compile(
@@ -160,11 +162,12 @@ def evident_code_offsets(command: str) -> Iterator[int]:
         offsets = _code_offsets(source)
         if offsets is None:
             continue
-        lines = [range(line, stop + 1) for line, stop in _bare_expressions(source)]
+        bare = {
+            line for first, last in _bare_expressions(source) for line in range(first, last + 1)
+        }
+        line_ends = [match.start() for match in _LINE_END.finditer(source)]
         for offset in offsets:
-            if source[offset] in _GLOB_CHARACTERS and not any(
-                source.count("\n", 0, offset) + 1 in bare for bare in lines
-            ):
+            if source[offset] in _GLOB_CHARACTERS and bisect(line_ends, offset) + 1 not in bare:
                 yield start + offset
 
 
