@@ -426,6 +426,17 @@ def registry_declaring_vendor_dirs(
 
 
 @pytest.fixture
+def tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path, None, None]:
+    """pytest's own ``tmp_path``, with the test's replacements undone before it is removed.
+
+    An autouse fixture here asks for ``monkeypatch`` first, so on its own pytest
+    would remove the folder while ``os.scandir`` or ``os.open`` is still replaced.
+    """
+    yield tmp_path
+    monkeypatch.undo()
+
+
+@pytest.fixture
 def tmp_git_repo(tmp_path: Path) -> Path:
     """A throwaway git repo with an identity and one committed file.
 

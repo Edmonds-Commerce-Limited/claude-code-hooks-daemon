@@ -122,6 +122,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# A passed test's temporary folder goes when the test ends: a full run leaves many
+# thousands of small files otherwise. A failed test's folder stays to be looked at.
+tmp_path_retention_policy = "failed"
 addopts = [
     "-ra",
     "--strict-markers",
