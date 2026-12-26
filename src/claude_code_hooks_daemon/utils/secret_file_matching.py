@@ -3806,9 +3806,9 @@ def _is_wildcard_filter_over_foreign_cwd(
     return any(not _is_inside(os.path.realpath(cwd), project) for cwd in cwds if cwd)
 
 
-#: A quoted part or an escaped character, passed over whole, or a bare separator.
+#: A quoted part, an escaped character or a redirect's sign, passed over whole, or a separator.
 _QUOTED_OR_SEPARATOR: Final[re.Pattern[str]] = re.compile(
-    r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(?P<separator>[;|&\n])", re.DOTALL
+    r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|>\||[<>]&|&>|(?P<separator>[;|&\n])", re.DOTALL
 )
 
 

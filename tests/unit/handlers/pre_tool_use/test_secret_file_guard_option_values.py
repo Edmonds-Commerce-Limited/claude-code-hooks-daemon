@@ -264,6 +264,12 @@ class TestGrepFilterValueIsScopedToSearchedPath:
             "grep -r 'a|b' --include=* . | wc -l",
             "grep -r -e a -e b deep --include=* sub",
             "grep -r -e 'a|b' --include=*",
+            # A redirect's sign ends no command: the operand behind it is searched too.
+            "grep -r -e x --include=* sub >|out deep",
+            "grep -r x --include=* sub >|out deep",
+            "grep -r x --include=* sub 2>&1 deep",
+            "grep -r x --include=* sub &>out deep",
+            "grep -r x --include=* sub <&0 deep",
             "grep -r 'a|b' --include=* sub; grep -r x --include=* deep",
             "grep -r x * --include=*",
             f"grep -r x deep --include=*.{_SUFFIX}",
