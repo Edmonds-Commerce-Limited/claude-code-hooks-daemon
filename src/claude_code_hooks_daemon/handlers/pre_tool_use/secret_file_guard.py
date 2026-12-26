@@ -1103,6 +1103,19 @@ def _python_call_string_literals(call: ast.Call, *, limit: int) -> list[str]:
     return literals[:limit]
 
 
+def _added_text_in_file(before: str, tool_input: dict[str, Any]) -> str:
+    """The text an Edit adds to the shell script ``before``, its comments as the file has them."""
+    old, new = str(tool_input[_FIELD_OLD_STRING]), str(tool_input[_FIELD_NEW_STRING])
+    plain = with_plain_comments(before.replace(old, new))
+    added: dict[str, None] = {}
+    at = 0
+    for kept in before.split(old)[:-1]:
+        at += len(kept)
+        added[plain[at : at + len(new)]] = None
+        at += len(new)
+    return "\n".join(added)
+
+
 def _parse_python_fragment(content: str) -> ast.Module | None:
     """Parse ``content`` as standalone Python, trying two recovery shapes
     before giving up (review 7, read-only finding): the Edit route only
@@ -2959,12 +2972,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if around is None:
             return found
         before, edited = around
+        shown = content
+        if found is not None and (is_shell_extension or is_shebang_shell):
+            # GitHub #1163: only the file shows whether an added line is a comment. Read there,
+            # a comment is clear whatever an older line elsewhere does.
+            shown = _added_text_in_file(before, tool_input)
+            found = judge(shown, is_whole=False, plain_comments=False) and found
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
             if not values:
                 return None
-            return judge(values + content, is_whole=False, plain_comments=False)
+            return judge(values + shown, is_whole=False, plain_comments=False)
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
