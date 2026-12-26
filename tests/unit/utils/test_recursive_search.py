@@ -183,12 +183,32 @@ def test_directory_readers_name_the_roots_they_read(
         "cp -r clean sub",
         "tar cf - clean",
         "git ls-files | xargs echo",
+        "git log --format=%H -S'x' -- a.py | xargs -r -n1 git describe --contains",
+        "git log --format=%H | xargs -n1 git name-rev",
+        "git log --format=%H | xargs git -C sub --no-pager merge-base --is-ancestor HEAD",
+        "find sub | xargs git check-ignore",
     ],
 )
 def test_content_free_or_unrelated_commands_reach_no_protected_file(
     tree: Path, command: str
 ) -> None:
     assert _reach(command, tree) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls | xargs git show",
+        "ls | xargs git diff --no-index a.py",
+        "ls | xargs git grep x",
+        "ls | xargs git commit -F",
+        "ls | xargs git -c core.pager=cat describe",
+        "ls | xargs git",
+        "ls | xargs cat",
+    ],
+)
+def test_names_handed_to_a_command_that_may_open_them_are_judged(tree: Path, command: str) -> None:
+    assert _reach(command, tree) == PROTECTED_GLOB
 
 
 def test_a_root_reached_through_a_link_and_dotdot_is_judged_physically(tree: Path) -> None:

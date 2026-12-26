@@ -4080,6 +4080,22 @@ _CONTENT_FREE_COMMANDS: Final[frozenset[str]] = frozenset(
         "mkdir",
     }
 )
+# The git commands that work on revisions and paths by name and open no file they are handed.
+_GIT_NAME_COMMANDS: Final[frozenset[str]] = frozenset(
+    {
+        "branch",
+        "check-ignore",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "merge-base",
+        "name-rev",
+        "rev-list",
+        "rev-parse",
+    }
+)
+# The global git options that may stand before one, with the words each takes up.
+_GIT_PLAIN_OPTIONS: Final[dict[str, int]] = {"-C": 2, "--no-pager": 1}
 _DIFF_COMMANDS: Final[frozenset[str]] = frozenset({"diff", "sdiff", "diff3", "colordiff"})
 _ARCHIVE_COMMANDS: Final[frozenset[str]] = frozenset({"zip", "7z", "7za", "7zr"})
 _TAR_COMMANDS: Final[frozenset[str]] = frozenset({"tar", "gtar", "bsdtar"})
@@ -4208,7 +4224,20 @@ def _runs_a_reader(command: list[str]) -> bool:
     _wrappers, start = peel_command_wrappers(command)
     if start >= len(command):
         return True
+    if command[start] == TOOL_GIT:
+        return not _git_opens_no_file(command[start + 1 :])
     return command[start] not in _CONTENT_FREE_COMMANDS
+
+
+def _git_opens_no_file(arguments: list[str]) -> bool:
+    """Does ``git`` with ``arguments`` take what it is handed as a name, never opening it?
+
+    Any global option but ``-C`` and ``--no-pager`` counts as unknown: it may name a program.
+    """
+    position = 0
+    while position < len(arguments) and arguments[position] in _GIT_PLAIN_OPTIONS:
+        position += _GIT_PLAIN_OPTIONS[arguments[position]]
+    return position < len(arguments) and arguments[position] in _GIT_NAME_COMMANDS
 
 
 def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
