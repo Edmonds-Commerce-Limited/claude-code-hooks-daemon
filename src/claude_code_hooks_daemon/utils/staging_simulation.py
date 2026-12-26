@@ -53,7 +53,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
     is_shell_resolved,
 )
 from claude_code_hooks_daemon.utils.git_facts import landing_directories
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import enclosing_checkout, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -361,9 +361,10 @@ def _apply_patches(
 
 
 def _is_repository(directory: Path, repo_root: Path) -> bool:
-    """Whether ``directory`` is a place inside the repository at ``repo_root``."""
+    """Whether ``directory`` is a place inside the checkout ``repo_root`` lies in."""
     result = run_git(directory, "rev-parse", "--show-toplevel")
-    return result.returncode == 0 and Path(result.stdout.strip()).resolve() == repo_root.resolve()
+    checkout = enclosing_checkout(repo_root)
+    return result.returncode == 0 and Path(result.stdout.strip()).resolve() == checkout.resolve()
 
 
 def _add(

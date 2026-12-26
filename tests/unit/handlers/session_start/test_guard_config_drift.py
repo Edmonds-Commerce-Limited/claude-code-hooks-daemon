@@ -16,7 +16,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from claude_code_hooks_daemon.core import Decision
+import pytest
+from tests.support.done_worktree import git, git_environment, write
+
+from claude_code_hooks_daemon.core import Decision, ProjectContext
 from claude_code_hooks_daemon.handlers.session_start.guard_config_drift import (
     GuardConfigDriftHandler,
 )
@@ -142,3 +145,21 @@ class TestTheHandlerIsWiredCorrectly:
         handler = GuardConfigDriftHandler()
 
         assert handler.matches(_session()) is True
+
+
+def test_a_project_in_a_folder_of_its_repository_is_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_environment(monkeypatch, tmp_path)
+    repository = tmp_path / "repository"
+    project = repository / "app"
+    config = "handlers:\n  pre_tool_use:\n    sed_blocker:\n      enabled: {}\n"
+    write(project / ".claude/hooks-daemon.yaml", config.format("true"))
+    git(repository, "init", "--quiet", "-b", "main")
+    git(repository, "add", ".")
+    git(repository, "commit", "--quiet", "-m", "first")
+    write(project / ".claude/hooks-daemon.yaml", config.format("false"))
+    monkeypatch.setattr(ProjectContext, "is_initialized", lambda: True)
+    monkeypatch.setattr(ProjectContext, "project_root", lambda: project)
+    result = GuardConfigDriftHandler().handle(_session())
+    assert "sed_blocker" in "\n".join(result.context)

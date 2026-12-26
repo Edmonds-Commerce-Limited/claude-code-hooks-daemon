@@ -11465,7 +11465,7 @@ Reported by a reviewer seat, 2026-12-26, for `expected_version_commit_gate`. `ut
 
 **Severity**: MEDIUM. The gates are inert for that layout and nothing says so.
 
-**Status**: ⬜ Open. Wanted, test first per gate: a project below the top of its repository is the same repository, and the paths a gate asks for are taken relative to the top.
+**Status**: ✅ Fixed. `enclosing_checkout` in `utils/git_repo.py` finds the repository a project lies in, `commit_location.py` compares that one, and `GitFactsBase` takes and gives every path relative to the project. `guard_config_commit_gate` and `guard_config_drift` read the project's own config the same way.
 
 ### N999 — the commit gates do not see a commit inside `bash -c '…'`
 
@@ -11474,3 +11474,11 @@ Reported by a reviewer seat, 2026-12-26. `bash -c 'git commit -am x'` is not rea
 **Severity**: LOW. The shape is rare, and the pre-commit checks of the repository still run.
 
 **Status**: ✅ Fixed. `runs_git_commit` in `utils/git_commit_parsing.py` decides for every commit gate, and `sensitive_content` reads the nested run too.
+
+### N1000 — a few reads of a committed file name it from the repository's top, not from the project
+
+Found while fixing N998, 2026-12-26. `git show HEAD:<path>` reads the path from the top of the repository. For a project in a folder of a larger repository these name another file or none: the uncommitted-block notice in `core/claude_md_injector.py` (`HEAD:CLAUDE.md`), the committed config for a new worktree in `utils/worktree_seed_apply.py`, and the committed removals ledger in `core/conceded_removals.py`. The branch and worktree modules take a whole checkout and are not part of this.
+
+**Severity**: LOW. The notice is missing or compares another CLAUDE.md, and a new worktree gets fewer links than it could; nothing is lost.
+
+**Status**: ⬜ Open. Wanted, test first per read: `HEAD:./<path>`, which git reads from where it runs.

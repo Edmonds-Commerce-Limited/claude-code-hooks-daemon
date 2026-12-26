@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Final, Protocol, TypeVar
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
+from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.realpath import realpath
 from claude_code_hooks_daemon.utils.safe_signal import (
     RefusedSignalTarget,
@@ -935,6 +936,18 @@ def path_is_git_ignored(checkout: Path, abs_path: Path) -> bool:
 _GIT_DIR_ENTRY: Final[str] = ".git"
 _GIT_FILE_GITDIR_PREFIX: Final[str] = "gitdir:"
 _WORKTREE_GITDIR_MARKER: Final[str] = "/worktrees/"
+
+
+def enclosing_checkout(path: Path) -> Path:
+    """The checkout ``path`` lies in: the nearest folder upwards that holds ``.git``.
+
+    ``path`` itself when none does. A project is usually the top of its repository,
+    but may be a folder of a larger one. A filesystem probe, never a subprocess.
+    """
+    for folder in (path, *path.parents):
+        if path_exists(folder / _GIT_DIR_ENTRY, unreadable_means=False):
+            return folder
+    return path
 
 
 def is_linked_worktree(checkout: Path) -> bool:
