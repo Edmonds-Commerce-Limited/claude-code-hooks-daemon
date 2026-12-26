@@ -1721,8 +1721,9 @@ def _checkout_note(
         if operation is not None:
             return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
                 f"Not detached: a {operation} is in progress there, and `git checkout` can end "
-                f"it without a word, so that the next commit no longer records it. Commit the "
-                f"{operation} first, or give it up with `git {operation} --abort`."
+                f"it without a word, so that the next commit no longer records it. First, in a "
+                f"call of its own, finish it with `git {operation} --continue` or give it up "
+                f"with `git {operation} --abort`."
             )
     loss = _checkout_command_loss(command, cwd, generated)
     if loss is None:

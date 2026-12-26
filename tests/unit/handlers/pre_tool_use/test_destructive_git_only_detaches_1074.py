@@ -99,7 +99,11 @@ def test_a_detach_during_an_operation_is_refused(
     command = command.format(repo=repo)
     assert _verdict(handler, command, repo) == (Decision.DENY, RuleID.GIT_CHECKOUT_DISCARD)
     event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
-    assert f"a {operation} is in progress" in (handler.handle(event).reason or "")
+    reason = handler.handle(event).reason or ""
+    assert f"a {operation} is in progress" in reason
+    assert "in a call of its own" in reason
+    assert f"`git {operation} --continue`" in reason
+    assert f"`git {operation} --abort`" in reason
 
 
 def test_a_detach_in_a_folder_only_the_shell_knows_is_allowed(
