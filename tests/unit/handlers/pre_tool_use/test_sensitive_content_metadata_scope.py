@@ -135,6 +135,43 @@ class TestOnlyTheMetadataCommandIsScanned:
         assert handler.matches(_input(command, tmp_path)) is True
         assert handler.handle(_input(command, tmp_path)).decision == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"bash -c 'grep {_TERM} f; git commit -m clean'",
+            f"bash -c 'cd {_TERM} && git commit -m clean'",
+            f"bash -c 'grep {_TERM} f; git switch -c fix'",
+            f"bash -c 'cd /x/{_TERM} && git tag v1.0.0'",
+            f"bash -lc 'cat {_TERM}; bash -c \"git commit -m clean\"'",
+            f"bash <<'EOF'\ngrep {_TERM} f\ngit commit -m clean\nEOF",
+        ],
+    )
+    def test_the_commands_of_a_nested_shell_are_judged_one_by_one(
+        self, handler: SensitiveContentHandler, tmp_path: Path, command: str
+    ) -> None:
+        assert handler.matches(_input(command, tmp_path)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"bash -c 'git commit -m {_TERM}'",
+            f"bash -c 'cd /x && git commit -m \"about {_TERM}\"'",
+            f"bash -c 'ls; git tag {_TERM}'",
+            f"bash -c 'ls; git switch -c fix/{_TERM}'",
+            f"bash -c 'ls; bash -c \"git commit -m {_TERM}\"'",
+            f"bash -c 'ls; gh issue comment 1 --body {_TERM}'",
+            f"bash -c 'git commit -m \"$0\"' {_TERM}",
+            f"MSG={_TERM} bash -c 'git commit -m \"$MSG\"'",
+            f"bash <<'EOF'\nls\ngit commit -m {_TERM}\nEOF",
+            f"MSG={_TERM} bash <<'EOF'\ngit commit -m \"$MSG\"\nEOF",
+        ],
+    )
+    def test_term_in_the_metadata_value_of_a_nested_command_is_denied(
+        self, handler: SensitiveContentHandler, tmp_path: Path, command: str
+    ) -> None:
+        assert handler.matches(_input(command, tmp_path)) is True
+        assert handler.handle(_input(command, tmp_path)).decision == Decision.DENY
+
     def test_a_flag_word_inside_a_message_does_not_exempt_the_commit(
         self, handler: SensitiveContentHandler, tmp_path: Path
     ) -> None:

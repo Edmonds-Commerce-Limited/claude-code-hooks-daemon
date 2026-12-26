@@ -1,0 +1,27 @@
+# Plan 00645: a config ahead of the release it pins is not committed.
+version: "3.86.0"
+date: "2026-12-26"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: handlers.pre_tool_use.expected_version_commit_gate
+      recommended: true
+      dormant: false
+      description: >-
+        Refuses a git commit that brings a key into hooks-daemon.yaml which the
+        release in daemon.expected_version does not start with. On by default;
+        a project without a pin is not judged. No options of its own.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            expected_version_commit_gate:
+              enabled: true
+              priority: 48
+      migration_note: >-
+        Nothing to do. When it fires, take the named keys out, or upgrade the
+        project's daemon and commit the new pin together with them.
+  renamed: []
+  removed: []
+  changed: []

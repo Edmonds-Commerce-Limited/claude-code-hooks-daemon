@@ -11,7 +11,12 @@ from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading
 from claude_code_hooks_daemon.utils.git_facts import commit_directory
-from claude_code_hooks_daemon.utils.git_repo import GitRepo, is_worktree_of_repo
+from claude_code_hooks_daemon.utils.git_repo import (
+    GitRepo,
+    enclosing_checkout,
+    is_worktree_of_repo,
+)
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 _LOG = logging.getLogger(__name__)
 
@@ -115,33 +120,34 @@ def commit_runs_in_foreign_repo(
     project. A ``cd`` that may not have taken effect leaves two places the
     commit could run, and it stands down only when BOTH are another repository.
     """
-    return project_root not in _checkouts(reading, cwd, project_root)
+    home = enclosing_checkout(project_root)
+    return home not in _checkouts(reading, cwd, home)
 
 
 def commit_checkout(
     reading: CommitReading, cwd: str | Path | None, project_root: Path
 ) -> Path | None:
-    """The checkout of the project whose index the commit records, or None for a foreign one.
+    """The project's folder in the checkout the commit records, or None for a foreign one.
 
-    ``project_root`` itself, or the linked worktree of the project the commit runs in
-    (GitHub #1088). A commit that may run in either is judged against ``project_root``.
+    ``project_root`` itself, or its place in the linked worktree of the project the commit
+    runs in (GitHub #1088). A commit that may run in either is judged against ``project_root``.
     Another repository is None: this project's rules are not its rules.
     """
-    roots = _checkouts(reading, cwd, project_root)
-    if project_root in roots:
+    home = enclosing_checkout(project_root)
+    roots = _checkouts(reading, cwd, home)
+    if home in roots:
         return project_root
-    return next((root for root in roots if is_worktree_of_repo(root, project_root)), None)
+    within = path_relative_to(project_root, home)
+    return next((root / within for root in roots if is_worktree_of_repo(root, home)), None)
 
 
-def _checkouts(
-    reading: CommitReading, cwd: str | Path | None, project_root: Path
-) -> tuple[Path, ...]:
-    """The root of each checkout the commit could run in; ``project_root`` for an unknown one."""
+def _checkouts(reading: CommitReading, cwd: str | Path | None, home: Path) -> tuple[Path, ...]:
+    """The root of each checkout the commit could run in; ``home`` for an unknown one."""
     if not cwd:
-        return (project_root,)
+        return (home,)
     moved = commit_directory(reading, cwd)
     places = [moved if moved is not None else Path(cwd)]
     if not reading.moves_certain:
         places.append(Path(cwd))
     repos = [GitRepo.resolve_for(place) for place in places]
-    return tuple(project_root if repo is None else repo.root for repo in repos)
+    return tuple(home if repo is None else repo.root for repo in repos)

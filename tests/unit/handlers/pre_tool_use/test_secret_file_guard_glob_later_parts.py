@@ -44,6 +44,9 @@ _PROTECTED = "id_" + "rsa"
 #: A computed directory change, assembled.
 _MOVE = "c" + 'd "$D"'
 _SHEBANG = "#!/usr/bin/env bash\n"
+#: What a Write's warning says of an expansion that stopped.
+_TOO_WIDE = "because a globbed word matches more than the guard follows"
+_UNREADABLE = "because a globbed word passes a directory or an entry that cannot be read"
 
 
 @dataclass(frozen=True)
@@ -139,7 +142,7 @@ def _assert_write_warns(content: str, cwd: Path, reason: str) -> None:
     assert result.rule is None
     text = " ".join(result.context or [])
     assert "could NOT fully judge" in text
-    assert f"because {reason}" in text
+    assert reason in text
     assert "not judged again when it runs" in text
 
 
@@ -256,9 +259,7 @@ class TestAnUnfinishedExpansion:
             (project.root / "many" / f"d{number}" / "x.txt").symlink_to(project.root / "r.md")
         with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 2):
             _assert_bash_warns("cat many/*/x.txt", project.root)
-            _assert_write_warns(
-                f"{_SHEBANG}cat many/*/x.txt\n", project.root, "placing its words raised an error"
-            )
+            _assert_write_warns(f"{_SHEBANG}cat many/*/x.txt\n", project.root, _TOO_WIDE)
         assert _both("cat many/*/x.txt", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
     def test_plain_matches_do_not_count_against_the_match_cap(self, project: Project) -> None:
@@ -302,9 +303,7 @@ class TestAnUnfinishedExpansion:
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_LISTING_CAP", 2):
             _assert_bash_warns("cat wide/*/*/x", project.root)
-            _assert_write_warns(
-                f"{_SHEBANG}cat wide/*/*/x\n", project.root, "placing its words raised an error"
-            )
+            _assert_write_warns(f"{_SHEBANG}cat wide/*/*/x\n", project.root, _TOO_WIDE)
         assert _both("cat wide/*/*/x", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
     def test_more_paths_in_one_step_than_the_frontier_cap_warns_on_both_routes(
@@ -314,9 +313,7 @@ class TestAnUnfinishedExpansion:
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_WORD_FRONTIER_CAP", 2):
             _assert_bash_warns("cat wide/*/x", project.root)
-            _assert_write_warns(
-                f"{_SHEBANG}cat wide/*/x\n", project.root, "placing its words raised an error"
-            )
+            _assert_write_warns(f"{_SHEBANG}cat wide/*/x\n", project.root, _TOO_WIDE)
 
     def test_a_directory_that_cannot_be_listed_is_denied(self, project: Project) -> None:
         real_scandir = os.scandir
@@ -435,9 +432,7 @@ class TestUnreadableIsADoubt:
 
         with patch.object(os, "scandir", side_effect=scandir):
             assert not sfm.expand_word_glob(str(project.root), "kit/bin/l*").complete
-            _assert_write_warns(
-                f"{_SHEBANG}cat kit/bin/l*\n", project.root, "placing its words raised an error"
-            )
+            _assert_write_warns(f"{_SHEBANG}cat kit/bin/l*\n", project.root, _UNREADABLE)
             with patch.object(SecretFileGuardHandler, "_index", return_value=None):
                 _assert_bash_warns("cat kit/bin/l*", project.root)
 
@@ -473,9 +468,7 @@ class TestUnreadableIsADoubt:
 
         with patch.object(os, "scandir", side_effect=scandir):
             assert not sfm.expand_word_glob(str(project.root), "kit/bin/n*").complete
-            _assert_write_warns(
-                f"{_SHEBANG}cat kit/bin/n*\n", project.root, "placing its words raised an error"
-            )
+            _assert_write_warns(f"{_SHEBANG}cat kit/bin/n*\n", project.root, _UNREADABLE)
 
     def test_an_unlistable_directory_stops_every_word_that_meets_it(self, project: Project) -> None:
         """A refusal is remembered as a refusal for the command, never as an empty listing."""

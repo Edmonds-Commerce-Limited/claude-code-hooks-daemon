@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 
 import pytest
 
 from claude_code_hooks_daemon.utils.expanded_variable_values import expanded_glob_words
-from tests.load_scaling import scaled_seconds
+from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, scaling_ratio
 
 #: ``(shell text, the glob words its variables expand to)``.
 CASES = {
@@ -193,19 +193,31 @@ class TestTooManyValues:
         assert "1*" + "${_}" * 7 in expanded_glob_words(text)
 
 
+def _chain(count: int) -> str:
+    """Each variable is the next one, down to the pattern."""
+    links = "".join(f'x{n + 1}="$x{n}"\n' for n in range(count))
+    return f"{links}x0='*'; cat $x{count}"
+
+
+def _cycle(count: int) -> str:
+    """Variables that name each other in circles."""
+    links = (f'x{n}="$x{(n + 1) % count}$x{(n + 7) % count}*"\n' for n in range(count))
+    return "".join(links) + "cat $x0"
+
+
 class TestCost:
     @pytest.mark.parametrize(
-        "text",
+        ("build", "small"),
         [
-            "x='*'; cat $x\n" * 20_000,
-            "x='*'; " + 'echo "$(' * 60_000 + "$x",
-            "x=(" + "'*' " * 60_000 + "); cat $x",
-            "".join(f'x{n + 1}="$x{n}"\n' for n in range(20_000)) + "x0='*'; cat $x20000",
-            "x+='*'\n" * 20_000 + "cat $x",
-            "x='*'; cat " + "${x:-" * 60_000,
-            "x='*'; cat " + "$x" * 60_000,
-            "x='*'\n" + "cat <<E\n$(cat $x)\nE\n" * 5_000,
-            "".join(f'x{n}="$x{(n + 1) % 60}$x{(n + 7) % 60}*"\n' for n in range(60)) + "cat $x0",
+            (lambda n: "x='*'; cat $x\n" * n, 500),
+            (lambda n: "x='*'; " + 'echo "$(' * n + "$x", 1500),
+            (lambda n: "x=(" + "'*' " * n + "); cat $x", 1500),
+            (_chain, 500),
+            (lambda n: "x+='*'\n" * n + "cat $x", 500),
+            (lambda n: "x='*'; cat " + "${x:-" * n, 1500),
+            (lambda n: "x='*'; cat " + "$x" * n, 1500),
+            (lambda n: "x='*'\n" + "cat <<E\n$(cat $x)\nE\n" * n, 150),
+            (_cycle, 10),
         ],
         ids=[
             "many",
@@ -219,7 +231,8 @@ class TestCost:
             "cycles",
         ],
     )
-    def test_a_long_text_is_read_in_linear_time(self, text: str) -> None:
-        started = time.monotonic()
-        expanded_glob_words(text)
-        assert time.monotonic() - started < scaled_seconds(10)
+    def test_the_cost_grows_with_the_length(self, build: Callable[[int], str], small: int) -> None:
+        ratio = scaling_ratio(
+            lambda n: expanded_glob_words(build(n)), small, build(SIZE_FACTOR * small)
+        )
+        assert ratio <= SUPERLINEAR_RATIO

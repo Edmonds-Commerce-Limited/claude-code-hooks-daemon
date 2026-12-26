@@ -145,6 +145,8 @@ from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE, 
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     blank_leading_cd_operand,
     command_word,
+    expand_known_variables,
+    known_variables,
 )
 
 logger = logging.getLogger(__name__)
@@ -868,6 +870,25 @@ class _WorktreeRemoval:
     forced: bool
 
 
+#: A variable's value that is one plain word wherever it is written in.
+_PLAIN_VALUE: Final[re.Pattern[str]] = re.compile(r"[\w./:@%+=,-]+")
+
+
+def _with_removal_values(command: str) -> str:
+    """``command``, when it removes a worktree, with the plain values it sets itself written in.
+
+    ``W=<path>; git worktree remove "$W"`` is then judged on the path. Any other
+    variable stays as it is written, which the judgement refuses. A command that
+    removes no worktree comes back unchanged.
+    """
+    if not names_worktree_prune_or_remove(command):
+        return command
+    known = known_variables(command)
+    return expand_known_variables(
+        command, {name: value for name, value in known.items() if _PLAIN_VALUE.fullmatch(value)}
+    )
+
+
 def _worktree_removals(command: str) -> list[_WorktreeRemoval]:
     """Every ``git worktree remove`` in ``command``.
 
@@ -1384,7 +1405,7 @@ def _force_removal_note(
         )
     judge = _ForceRemovalJudge(cwd, branches)
     try:
-        verdict = judge.judge(command)
+        verdict = judge.judge(_with_removal_values(command))
     except _Unverifiable as exc:
         return _RemovalVerdict(fallback_rule, _with_principle(_unverified(str(exc))))
     if verdict is None:
@@ -4327,7 +4348,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         except RuntimeError as exc:
             logger.warning("destructive_git: worktree sides not verified: %s", exc)
             return unverified_denial("the directory the command runs in is unknown")
-        return worktree_side_denial(command, cwd)
+        return worktree_side_denial(_with_removal_values(command), cwd)
 
     def _evacuation(self, command: str, hook_input: dict[str, Any]) -> EvacuationMatch | None:
         """The evacuate-then-destroy shape in ``command``, unless the mode turns it off."""
@@ -4345,6 +4366,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             )
         if cwd is None:
             return None
+        command = _with_removal_values(command)
         return evacuate_then_destroy(command, cwd) or self._same_turn(command, cwd, hook_input)
 
     def _same_turn(

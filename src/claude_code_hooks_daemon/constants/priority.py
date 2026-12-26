@@ -577,6 +577,9 @@ class Priority:
     # that can deny an Agent call (39, 40, 48); only advisories (60) follow it.
     BRANCH_REJECT_DISPATCH_GATE = 59
 
+    # Plan 00645: can deny, so it speaks before the guard-config report (49).
+    EXPECTED_VERSION_COMMIT_GATE = 48
+
     # Plan 00412 class 2a: the guard-config half of the commit gate. Shares the
     # band with the other staged-tree gates and sits last among them -- it only
     # ever adds context, so a gate that can DENY should have had its say first.

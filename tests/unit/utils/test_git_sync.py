@@ -21,6 +21,7 @@ import pytest
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils import git_sync
 from tests.support.git_fixtures import git_setup_timeout
+from tests.support.git_spawn import every_git_by_run as every_git_by_run
 
 _TIMEOUT = git_setup_timeout()
 
@@ -256,6 +257,7 @@ class TestWorkingTreeClean:
         assert git_sync.working_tree_clean(plain) is False
 
 
+@pytest.mark.usefixtures("every_git_by_run")
 class TestFetchAll:
     def test_fetch_updates_remote_tracking_ref(self, tmp_path: Path) -> None:
         remote, clone = _make_remote_and_clone(tmp_path)
@@ -321,6 +323,7 @@ class TestFetchAll:
         assert env.get("GIT_TERMINAL_PROMPT") == "0"
 
 
+@pytest.mark.usefixtures("every_git_by_run")
 class TestPullFfOnly:
     def test_fast_forward_success(self, tmp_path: Path) -> None:
         remote, clone = _make_remote_and_clone(tmp_path)
@@ -668,6 +671,7 @@ class TestGoneBranchesDefensive:
         assert git_sync.gone_branches(tmp_path) == []
 
 
+@pytest.mark.usefixtures("every_git_by_run")
 class TestForwardedAgentSocket:
     """fetch_all and pull_ff_only reach git with the forwarded socket and nothing else."""
 

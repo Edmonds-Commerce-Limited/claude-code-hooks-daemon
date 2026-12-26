@@ -1497,6 +1497,7 @@
        "docs_qa_commit_gate",
        "docs_qa_edit",
        "error_hiding_blocker",
+       "expected_version_commit_gate",
        "flaggable_content_channel_guard",
        "flaggable_work_advisor",
        "gh_issue_comments",

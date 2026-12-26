@@ -409,6 +409,7 @@ class ConfigTemplate:
             "    branch_reject_dispatch_gate: {enabled: true, priority: 59}  # Admit a branch-reject reviewer only on the daemon's exact prompt\n"
             "    docs_qa_edit: {enabled: true, priority: 47}      # Docs QA lint on documentation writes (fires only when documentation.enabled)\n"
             "    docs_qa_commit_gate: {enabled: true, priority: 47}  # STAGED docs QA gate on git commit (fires only when documentation.enabled; warn-first)\n"
+            "    expected_version_commit_gate: {enabled: true, priority: 48}  # Refuse a commit whose config is ahead of daemon.expected_version\n"
             "    guard_config_commit_gate: {enabled: true, priority: 49}  # Report a commit whose hooks-daemon.yaml weakens a guard; reports only, never denies\n"
             "    npm_command: {enabled: true, priority: 50}       # Restrict npm commands to approved list\n"
             "    validate_instruction_content: {enabled: true, priority: 50}  # Block ephemeral content in CLAUDE.md/README.md\n"

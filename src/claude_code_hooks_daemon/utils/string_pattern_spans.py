@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from collections.abc import Iterable
 from typing import Final
 
 from claude_code_hooks_daemon.utils.evaluation_clock import check_evaluation_deadline
@@ -105,7 +106,7 @@ class _Reader:
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self._only_bash = _ANOTHER_SHELL.search(text.translate(_QUOTING)) is None
+        self._only_bash = not another_shell_may_read(text)
         self.spans: list[tuple[int, int]] = []
         #: The text of closed arithmetic, without the quotes and expansions it holds.
         self.arithmetic: list[tuple[int, int]] = []
@@ -630,6 +631,31 @@ def marked_for_an_unknown_shell(text: str) -> str:
     ):
         return text
     return _UNKNOWN_SHELL_LINE + text
+
+
+def another_shell_may_read(text: str) -> bool:
+    """Whether ``text`` names a shell other than bash, or is given to one by its first line."""
+    return _ANOTHER_SHELL.search(text.translate(_QUOTING)) is not None
+
+
+def quoted_program_spans(text: str, quoted: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The offsets in ``text`` of what the shell texts in ``quoted`` compare or calculate with.
+
+    ``quoted`` holds the ``(open, close)`` offsets of quotes whose content is one whole shell
+    text (GitHub #1188): what reads it later treats it as :func:`string_pattern_spans` and
+    :func:`arithmetic_spans` say. The shell that does is one ``text`` allows for.
+    """
+    strict = another_shell_may_read(text)
+    spans: list[tuple[int, int]] = []
+    for opened, closed in quoted:
+        program = text[opened + 1 : closed]
+        judged = marked_for_an_unknown_shell(program) if strict else program
+        shift = opened + 1 + len(program) - len(judged)
+        spans.extend(
+            (start + shift, end + shift)
+            for start, end in (*string_pattern_spans(judged), *arithmetic_spans(judged))
+        )
+    return spans
 
 
 def string_pattern_spans(text: str) -> list[tuple[int, int]]:

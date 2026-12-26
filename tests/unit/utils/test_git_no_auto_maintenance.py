@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from claude_code_hooks_daemon.utils import scan_scope
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_NO_AUTO_MAINTENANCE_ARGS,
@@ -23,6 +25,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git_records,
 )
 from claude_code_hooks_daemon.utils.git_sync import fetch_all
+from tests.support.git_spawn import every_git_by_run as every_git_by_run
+
+pytestmark = pytest.mark.usefixtures("every_git_by_run")
 
 _SETTINGS = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
 

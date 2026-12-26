@@ -1504,7 +1504,7 @@ handlers:
 
 **Description:** Every scratch entry is `untracked/scratch/ttl-<limit>/<unix>-<name>`, where `<limit>` is `1m`, `5m`, `60m` or `24h` and `<unix>` is the ten-digit creation time; `bin/hooks-daemon scratch new <name> --ttl <limit>` makes one. A `Write`/`Edit` or Bash write (including `mkdir`) is refused when it would create a new entry outside those four folders, a new entry in one of them without a valid stamp, a new entry already past its limit, or a new entry in a worktree's own scratch when the main checkout's is the one in use. `scratch.sweep.unowned_entry` sets the answer: `block` (default; denies under `R-SCRATCH-UNOWNED-ENTRY`), `advise` (never denies) or `off`. A write inside an existing entry is never refused (it is advised when the entry is past its limit, or is an earlier day's session directory), and `.gitignore` never fires. A Bash command whose destination the scan cannot place is only advised.
 
-An entry that holds a git repository is never deleted by the cleanup. `hooks-daemon scratch remove-clone <path>` deletes one expired clone by name, and only when every commit is held by a live remote or the main checkout, no file would be lost and nothing uses it; `--dry-run` prints the verdict alone.
+An entry that holds a git repository is never deleted by the cleanup. `hooks-daemon scratch remove-clone <path>` deletes one expired clone by name (one directly in `untracked/scratch`, beside the time-limit folders, once nothing in it was written for 6 hours), and only when every commit is held by a live remote or the main checkout, no file would be lost and nothing uses it; `--dry-run` prints the verdict alone. It also takes a clone elsewhere in the project after the same 6 quiet hours, and removes the clone's linked worktrees with it once each passes the same checks.
 
 **Example trigger** (refused because `notes.txt` carries no `<unix>-` stamp):
 
@@ -3664,6 +3664,29 @@ handlers:
     remote_docs_commit_gate:
       enabled: true
       priority: 38
+```
+
+---
+
+#### expected_version_commit_gate
+
+| Property       | Value                          |
+| -------------- | ------------------------------ |
+| **Config key** | `expected_version_commit_gate` |
+| **Priority**   | 48                             |
+| **Type**       | Blocking                       |
+| **Event**      | PreToolUse                     |
+
+Denies a `git commit` that brings a key into `.claude/hooks-daemon.yaml` which the release in its own `daemon.expected_version` refuses (`R-CONFIG-AHEAD-OF-PIN`). Every other checkout installs that release, and its daemon does not start with such a key. The pin and the keys are read from the text the commit records, so a commit that carries an upgraded pin and the new key together passes.
+
+Allowed with a note: a key the config had ahead of its pin already, a handler the pinned release does not know (its daemon starts in degraded mode), a key it accepts without effect, a pin this daemon cannot judge, and a config that is not readable YAML. A project without `daemon.expected_version` is not judged.
+
+```yaml
+handlers:
+  pre_tool_use:
+    expected_version_commit_gate:
+      enabled: true
+      priority: 48
 ```
 
 ---

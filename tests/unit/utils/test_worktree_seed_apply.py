@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.worktree_seed import SeedEntry
 from claude_code_hooks_daemon.utils.worktree_seed_apply import (
     SEED_APPLY_VERB,
     SeedApplyRefused,
+    _committed_config,
     refuse_uncommitted_protected_links,
     seed_existing_worktree,
 )
@@ -461,3 +462,18 @@ class TestTheSharedCheckReadsTheMainCheckoutConfig:
     def test_a_fully_committed_list_needs_no_working_config(self, repo: Path) -> None:
         (repo / _CONFIG).write_text("handlers: [unclosed\n", encoding="utf-8")
         refuse_uncommitted_protected_links(repo, [SeedEntry(path=VAULT, mode="symlink")])
+
+
+def test_the_committed_config_of_a_project_in_a_folder_is_its_own(repo: Path) -> None:
+    project = repo / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "hooks-daemon.yaml").write_text(
+        'version: "2.0"\ndaemon:\n  idle_timeout_seconds: 77\n', encoding="utf-8"
+    )
+    _git(repo, "add", "project")
+    _git(repo, "commit", "-qm", "project")
+
+    config = _committed_config(project, "HEAD")
+
+    assert config is not None
+    assert config.daemon.idle_timeout_seconds == 77

@@ -251,6 +251,10 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "an outcome. Stays BLOCKING-only."
     ),
     "reference_repo_freshness": "Accuracy gate (a stale governed clone), not a dangerous action.",
+    "expected_version_commit_gate": (
+        "Plan 00645: a correctness gate on a config commit; a pin it cannot judge is allowed "
+        "with an advisory, because denying would also stop the upgrade that corrects it."
+    ),
     "remote_docs_commit_gate": "Provenance workflow gate on a remote-docs commit.",
     "remote_docs_provenance": "Provenance workflow gate on a remote-docs write.",
     "remote_docs_routing": "Workflow gate: use remote-docs add instead of hand-authoring.",

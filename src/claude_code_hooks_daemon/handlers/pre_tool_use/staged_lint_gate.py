@@ -85,6 +85,7 @@ from claude_code_hooks_daemon.utils.commit_location import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     read_commit_form,
+    runs_git_commit,
     with_plumbing_commit,
 )
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
@@ -226,7 +227,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         command = with_plumbing_commit(get_bash_command(hook_input) or "")
         if not command:
             return False
-        return _is_git_commit_command(command)
+        return _is_git_commit_command(command) or runs_git_commit(command)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Judge the commit from where it runs; add an advisory when it names another location."""

@@ -705,6 +705,14 @@ rm .claude/hooks-daemon/untracked/daemon-*.pid
 
 Fix the reported issues and try again. See [Configuration Issues](#9-configuration-issues) for common mistakes.
 
+**A key the installed release does not know** ("Unknown field ..."): the config may be ahead of the release the project pins in `daemon.expected_version`, for example after a commit from a checkout with a newer daemon. The message then says so. To see it without a start:
+
+```bash
+.claude/hooks-daemon/bin/hooks-daemon config-pin-check
+```
+
+It names each key the pinned daemon does not start with (exit code 1), and changes nothing. Take these keys out, or upgrade the project's daemon, which moves `expected_version`. The guard `expected_version_commit_gate` refuses a commit that brings such a key in.
+
 `stop` and `status` do not refuse an invalid config: they print it as a `WARNING:` and carry on, because they need only the project root.
 
 ---
@@ -889,6 +897,7 @@ came from it.
 | `handlers`          | List all registered handlers                                                                  |
 | `config`            | Show loaded configuration                                                                     |
 | `config-validate`   | Validate config against schema (alias `validate-config`; path defaults to the project config) |
+| `config-pin-check`  | Say whether the release in `daemon.expected_version` starts with the config (read-only)       |
 | `config-diff`       | Compare your config to default                                                                |
 | `config-merge`      | Merge new defaults into your config                                                           |
 | `init-config`       | Generate a configuration template                                                             |

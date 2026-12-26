@@ -48,8 +48,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00658: Architecture roadmap: plugins and a Rust core](00658-plugin-system-design/PLAN.md) - In Progress, Medium (the owner's single architecture roadmap, GitHub #457, folding in Plan 00659: Phase 1 measure first, Phase 2 first-party plugins on the Composer-model design (DESIGN.md v2), Phase 3 Rust pure functions that Python handlers offload to, Phase 4 a Rust core grown from the relay, Phase 5 Python leaves the core, plugins ship as Rust; awaits the owner's Q15 rulings on Tasks 2.1 and 2.5)
 
-- [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
-
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
 
 - [00632: unattended readiness, GO gate, expiring mode](00632-unattended-readiness-gate-and-expiring-mode/PLAN.md) - Not Started (child (b) of 00630: readiness command, GO gate on set-mode unattended, mode that expires; depends on 00631 and 00634; limit answering is Plan 00523)
@@ -250,6 +248,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at `23645e8c2` (PR 371) + the archiving commit (N805: worktrees judged from the side their path resolves on, so no wrong-side prune; one keep/remove/human verdict, removal by a re-read proof; a read-only `project-census`; follow-up N838)
 
+- [00645: config never ahead of expected version](Completed/00645-config-never-ahead-of-expected-version/PLAN.md) - Complete at `28ffbd32c` on `release/3.86.0`, shipped in v3.86.0, + the archiving commit (00474 N798: a config surface per release from that release's own models, a commit gate that denies keys the pinned release does not start with, pin-aware advice, `config-pin-check`, and an upgrade that never leaves the config ahead of the pin)
+
 - [00644: claude md compact rule list](Completed/00644-claude-md-compact-rule-list/PLAN.md) - Complete at merges of PR 319, 322 and 333 (`16bd56b4d`) + the archiving commit (the injected CLAUDE.md block is tiered, with a token budget and per-rule block-report; release notes 135, 136, 139; owner questions Q4 and Q5 left as journalled follow-ups)
 
 - [00641: release candidate branch lifecycle after release](Completed/00641-release-candidate-branch-lifecycle-after-release/PLAN.md) - Complete at merge `1d6acd844` (PR 261) + the archiving commit (a keep fetched by `branch-sweep` now lifts the stale mark that `branch-preflight` and the creation guard read, so the two agree; RELEASING.md Step 15.2 retires the released RC; release note 109)
@@ -281,8 +281,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00621: actions qa ci advisory and workflow lint on edit](Completed/00621-actions-qa-ci-advisory-and-workflow-lint-on-edit/PLAN.md) - Complete at merge `4f97728de` + the archiving commit, shipping in v3.76.0 (a `.github/workflows/` file is run through the optional `actions-qa` linter on edit and at commit, and a session-start advisory suggests the linter; release note 013 and a truth-change entry recorded)
 
 - [00619: branch pool graduated warnings](Completed/00619-branch-pool-graduated-warnings/PLAN.md) - Complete at merge `1dc7ca3e0` + the archiving commit (each branch pool warns at 60, 80 and 90 percent of the point where creation is refused; the 90 percent warning shows on every tool call and prompt until usage drops; session start and the stop report share the ladder; the block and every guard decision are unchanged; release note 001)
-
-- [00618: release 3 75 0 code review findings](Completed/00618-release-3-75-0-code-review-findings/PLAN.md) - Complete at tag `v3.75.0` (PR 209, `1e194b693`) + the archiving commit (the Step 10 review's 5 blocking findings and the re-run's S-1 fixed test-first; 17 non-blocking defects and 12 nits fixed; owner decisions D-1/D-2 yes, D-3 no, D-4 option A; release notes 089 to 095 shipped in v3.75.0; residuals ledgered N630 to N644 and N650 to N659, audit in CLOSEOUT-AUDIT.md)
 
   Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
@@ -340,9 +338,9 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - **Total Plans Created**: 671 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 557 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
+- **Completed**: 558 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
 
-- **Active**: 90 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 89 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 

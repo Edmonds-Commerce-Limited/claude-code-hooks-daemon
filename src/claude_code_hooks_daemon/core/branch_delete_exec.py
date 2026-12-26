@@ -15,6 +15,7 @@ A refused delete keeps the branch and is reported, never retried.
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import time
 from collections.abc import Mapping
@@ -22,6 +23,7 @@ from enum import Enum
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -31,6 +33,9 @@ logger = logging.getLogger(__name__)
 #: Waits before each new try while another git holds the config lock, in seconds.
 _CONFIG_LOCK_WAITS = (0.1, 0.2, 0.4, 0.8)
 _CONFIG_LOCKED = "could not lock config file"
+#: How git names a lock file that is already there.
+_LOCK_IN_THE_WAY = re.compile(r"Unable to create '(?P<path>[^\n]+\.lock)': File exists")
+_AGE_UNITS = ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second"))
 #: The wait, replaced by a test.
 _sleep = time.sleep
 
@@ -121,6 +126,28 @@ def _remove_branch_config(repo: Path, name: str) -> None:
     )
 
 
+def _refusal(what: str, detail: str) -> str:
+    """The refusal line; one over a lock file says how old it is and what to rule out first."""
+    found = _LOCK_IN_THE_WAY.search(detail)
+    if found is None:
+        return f"{what} was not deleted: {detail}"
+    lock = Path(found["path"])
+    try:
+        age = max(0, int(time.time() - lock.stat().st_mtime))
+    except OSError as exc:
+        log_and_continue(logger, exc, reason="the lock went or cannot be read, so it has no age")
+        return f"{what} was not deleted: the lock file {lock} was in the way. Run the command again"
+    size, unit = next(((s, u) for s, u in _AGE_UNITS if age >= s), _AGE_UNITS[-1])
+    count = age // size
+    return (
+        f"{what} was not deleted: the lock file {lock} is in the way, {count} "
+        f"{unit}{'' if count == 1 else 's'} old. A git that is still running may hold it, also "
+        "one in another container or on another host that shares the repository: rule that out "
+        "first. Only a lock that no running git holds is a leftover, and then removing that one "
+        "file lets this command through. The daemon never removes it"
+    )
+
+
 def delete_local_branch(repo: Path, name: str, proven_oid: str) -> str | None:
     """Delete ``refs/heads/<name>`` only while it is still ``proven_oid``.
 
@@ -144,7 +171,7 @@ def delete_local_branch(repo: Path, name: str, proven_oid: str) -> str | None:
         return held
     result = run_git(repo, "update-ref", "--no-deref", "-d", ref, proven_oid, timeout=_budget())
     if result.returncode != 0:
-        return f"{name} was not deleted: {result.stderr.strip() or 'no detail'}"
+        return _refusal(name, result.stderr.strip() or "no detail")
     _remove_branch_config(repo, name)
     return None
 
@@ -174,7 +201,7 @@ def delete_proven_ref(
     )
     result = run_git(repo, *args, timeout=_budget())
     if result.returncode != 0:
-        return f"{ref} was not deleted: {result.stderr.strip() or f'git {args[0]} failed'}"
+        return _refusal(ref, result.stderr.strip() or f"git {args[0]} failed")
     return None
 
 

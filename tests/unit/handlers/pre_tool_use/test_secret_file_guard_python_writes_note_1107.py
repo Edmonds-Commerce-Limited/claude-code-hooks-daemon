@@ -81,6 +81,11 @@ OTHER = [
         "set -euo pipefail; cd scripts && python3 - <<'E'\n{}\nE\ntail -90 n.md | head -40\n",
         "set -o pipefail -u && python3 -c '{}'",
         "head -3 n.md && python3 - <<'E'\n{}\nE\ngrep -n bold n.md && tail -2 n.md; stat n.md\n",
+        "python3 -I - <<'E'\n{}\nE\n",
+        "python3 -I -B -u - <<'E'\n{}\nE\n",
+        "python3 -IBq -c '{}'",
+        "python3 - <<'E' && grep -n 'a\\|b' n.md | cut -c1-90\n{}\nE\n",
+        "cd docs && python3 -E - <<'E'; wc -l n.md\n{}\nE\ntail -2 n.md\n",
     ],
 )
 def test_a_star_written_into_a_note_is_text(project: Path, program: str, shape: str) -> None:
@@ -124,8 +129,46 @@ def test_a_star_that_may_be_run_later_stays_refused(project: Path, program: str)
         "python3 - <<'E'\n{}\nE\nbash n.md\n",
         "python3 - <<'E'\n{}\nE\nwc -l n.md\n. ./n.md\n",
         "bash -c \"$(python3 -c '{}')\"",
+        "python3 - <<'E' && bash n.md\n{}\nE\n",
+        "python3 - <<'E' > run.sh\n{}\nE\n",
+        "python3 - <<'E' | sh\n{}\nE\n",
+        "python3 - <<'E' 2>&1 | sh\n{}\nE\n",
+        "python3 - <<'E' & bash n.md\n{}\nE\n",
+        "python3 - <<'E' && \\\nbash n.md\n{}\nE\n",
+        "python3 - <<'E' && wc -l n.md\n{}\nE\nbash n.md\n",
+        "python3 -i - <<'E'\n{}\nE\n",
+        "python3 -X importtime - <<'E'\n{}\nE\n",
     ],
 )
 def test_beside_a_command_that_may_run_the_note_it_stays_refused(project: Path, shape: str) -> None:
     program = 'open("n.md", "w").write("cat *")'
     assert _bash(project, shape.format(program)) is Decision.DENY
+
+
+def test_an_edit_of_a_note_by_helpers_is_text(project: Path) -> None:
+    """Two helpers change one text, and the opening line goes on with a look at the note."""
+    command = r"""python3 -I - <<'EOF' && grep -n 'one\|two' /srv/docs/n.md | cut -c1-90
+from pathlib import Path
+
+path = Path("/srv/docs/n.md")
+text = path.read_text(encoding="utf-8")
+
+
+def swap(old, new):
+    global text
+    if text.count(old) != 1:
+        raise SystemExit(f"{old!r} is there {text.count(old)} times")
+    text = text.replace(old, new)
+
+
+def add(after, line):
+    global text
+    swap(after, after + "\n" + line)
+
+
+swap("* one", "* **one** `a | b` <c>")
+add("## Two", "* two [x](y.md)")
+path.write_text(text, encoding="utf-8")
+EOF
+"""
+    assert _bash(project, command) is Decision.ALLOW

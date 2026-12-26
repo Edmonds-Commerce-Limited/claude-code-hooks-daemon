@@ -216,7 +216,8 @@ class TestTheRestoreStaysOff:
         """The real fast-path lines between the gate and the venv build run first."""
         project, daemon = _clone_on_target(tmp_path)
         fast = _slice(_LAYER2.read_text(encoding="utf-8"), _FAST_START, _FAST_END)
-        result = _run(project, daemon, f"run_pre_deploy_phase() {{ :; }}\n{fast}\nexit 1")
+        checks = "run_pre_deploy_phase() { :; }\nstop_if_the_pin_would_stay_behind() { :; }\n"
+        result = _run(project, daemon, f"{checks}{fast}\nexit 1")
         assert result.returncode == 1, result.stdout
         assert _head(daemon) == _commit(daemon, _TARGET), result.stdout
 

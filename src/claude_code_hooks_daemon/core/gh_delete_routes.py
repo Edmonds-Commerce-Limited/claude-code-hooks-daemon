@@ -131,6 +131,7 @@ _GRAPHQL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"(?:https?://[^/]+)?/?gr
 #: Receivers, besides the shared list, that read a heredoc body or a pipe as text and run nothing.
 _TEXT_RECEIVERS: Final[frozenset[str]] = frozenset({"teamchat"})
 _ALIAS: Final[str] = "alias"
+_FOR: Final[str] = "for"
 #: `timeout <duration>` may stand before a text receiver (`| timeout 28 teamchat say`).
 _TIMEOUT: Final[str] = "timeout"
 _DURATION: Final[re.Pattern[str]] = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
@@ -1301,7 +1302,7 @@ def _only_reads_graphql(text: str, words: Sequence[str], steps: Sequence[SimpleC
 
 def _loop_names(steps: Sequence[SimpleCommand]) -> set[str]:
     """The names the ``for`` loops of a command set."""
-    return {step.words[1] for step in steps if step.words[:1] == ("for",) and step.words[1:]}
+    return {step.words[1] for step in steps if step.words[:1] == (_FOR,) and step.words[1:]}
 
 
 def _is_timed_ref_free_gh(text: str, words: Sequence[str], steps: Sequence[SimpleCommand]) -> bool:
@@ -1459,7 +1460,7 @@ def _loop_bindings(
         return bindings
     for step in steps:
         words = step.words
-        if len(words) < 3 or words[0] != "for" or words[2] != "in":
+        if len(words) < 3 or words[0] != _FOR or words[2] != "in":
             continue
         name, items = words[1], words[3:]
         if (
@@ -1508,6 +1509,22 @@ def _is_data_only(statement: Sequence[str]) -> bool:
         and statement[0] in _DATA_ONLY_PROGRAMS
         and not _runs_its_arguments(statement[0], statement[1:])
     )
+
+
+def _loops_only_print(steps: Sequence[SimpleCommand]) -> bool:
+    """Whether every ``for`` loop lists plain text and nothing in the command could run it.
+
+    An item that is an expansion may run a command itself, and one that starts with a dash
+    could be an option that makes a data-only program run something.
+    """
+    for step in steps:
+        statement = _without_leading_keywords(step.words)
+        if statement[:1] == [_FOR]:
+            if any(item.startswith("-") or "$" in item or "`" in item for item in statement[3:]):
+                return False
+        elif statement and statement != ["done"] and not _is_data_only(statement):
+            return False
+    return True
 
 
 def _pipes_into_a_program(words: Sequence[str]) -> bool:
@@ -1718,9 +1735,10 @@ def _judge_statements(
     unquoted = _unquoted_expansions(text)
     bindings = _loop_bindings(steps, unquoted)
     loop_names = _loop_names(steps)
+    only_prints = _loops_only_print(steps)
     for step in steps:
         statement = _without_leading_keywords(step.words)
-        if not statement:
+        if not statement or (only_prints and statement[0] == _FOR):
             continue
         head = statement[0]
         if _is_data_only(statement) and not any(
@@ -1780,6 +1798,8 @@ def _judge_gh_step(
         if _api_ref_action(arguments) == "move":
             raise _non_canonical(_MOVE_REASON, _MOVE_KIND, "")
         return [_canonical_api(step, arguments)]
+    if _is_ref_free_gh([_GH, *arguments]):
+        return []  # what a read-only command searches for is text (GitHub #1185)
     unexplained = _unexplained_triggers(tokens, arguments)
     if unexplained:
         names = ", ".join(f"`{name}`" for name in sorted(unexplained))
@@ -1937,8 +1957,6 @@ def _unexplained_triggers(tokens: set[str], arguments: Sequence[str]) -> set[str
     remaining = tokens - {_SUBCOMMAND_TRIGGER}
     if arguments[:2] == [_PR, "create"]:
         remaining.discard("-d")
-    if _is_ref_free_gh([_GH, *arguments]) and _first_subcommand(arguments) == (0, _ALIAS):
-        remaining.discard(_ALIAS)  # `gh alias list` prints the config and writes nothing
     if arguments[:1] == [API] and any(_GRAPHQL_ENDPOINT.fullmatch(word) for word in arguments):
         remaining -= {"graphql", "POST", "--input", _EXPANSION_TRIGGER}
     return remaining

@@ -1,6 +1,6 @@
 # Plan 00645: config never ahead of expected version
 
-**Status**: In Progress
+**Status**: Complete (2026-12-26)
 **Created**: 2026-12-03
 **Owner**: dev
 **Priority**: High
@@ -10,7 +10,7 @@
 ## Overview
 
 Niggle N798
-([ledger](../00474-niggles-ledger-seventeen/NIGGLES.md)): a committed
+([ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md)): a committed
 `.claude/hooks-daemon.yaml` carried `branches.home` and `branches.home_commit`
 (new in v3.74.0) while `daemon.expected_version` pinned an older release. The
 pinned daemon refused its own config on restart (`Unknown field`). The daemon
@@ -122,32 +122,52 @@ code.
   Value types are not judged (pydantic's lax mode accepts `"7"` for an int);
   a union takes the option that fits the value's container kind with fewest
   findings. A malformed pin raises `ValueError`.
-- [ ] ⬜ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
+- [x] ✅ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
   `git commit`). It reuses `recorded_config_source`
   (`guard_config_commit_gate.py:83`) and takes the pin and the fields from the
   same staged blob. FATAL denies. IGNORED and UNJUDGEABLE allow with an
   advisory. It is inert with no pin. It stands down on unreadable YAML. Add a
   rule ID, `explain-rule` text, acceptance tests and a config-changes entry.
+  Shipped: `R-CONFIG-AHEAD-OF-PIN`. It reads what the commit records through
+  `commit_facts` and `simulated_staging` (as `remote_docs_commit_gate` does)
+  instead of `recorded_config_source`, which does not see a `git add` in the
+  same command. DEGRADED allows with an advisory. A FATAL key the config had
+  before the commit is mentioned, not denied, so that a config already ahead
+  can be corrected in steps.
 
 ### Phase 3: Writers
 
-- [ ] ⬜ **Task 3.1**: Pin-aware advisories. `claude_md_injector` and
+- [x] ✅ **Task 3.1**: Pin-aware advisories. `claude_md_injector` and
   `branch_sweep` (the `branches.home` advice), `check-config-migrations` and
   the post-upgrade autorun check each key they suggest against the pin. They
-  say "upgrade to vX.Y.Z first" where the pin does not know it.
-- [ ] ⬜ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
+  say "upgrade to vX.Y.Z first" where the pin does not know it. Shipped:
+  `config/pin_advice.py` `upgrade_first(pin, key, since=)`, used by the
+  migration advice (both texts and the JSON form, which the post-upgrade
+  report reads) and by the injector's notice, which `branch_sweep` carries.
+- [x] ✅ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
   when the merged config is ahead of the pin left on disk
   (`upgrade_version.sh:1251`, `:1862`) and likewise in `install_version.sh:651`
   (also a `print_warning` today). A branch install refuses to leave config
-  ahead of its unchanged pin, and says why.
+  ahead of its unchanged pin, and says why. Shipped:
+  `record_expected_version_or_refuse` in `scripts/install/expected_version.sh`,
+  on exit code 3 of `install/expected_version.py`. An upgrade through
+  `upgrade.sh` has no snapshot to roll back to, so there
+  `stop_if_the_pin_would_stay_behind` asks the same question before anything is
+  built and puts the checkout back; the other path rolls back. A branch install is TOLD,
+  not refused: the merge brings the branch's new default keys in, so a refusal
+  would stop every branch install once the branch models a new key. The commit
+  gate still keeps such a config out of the history.
 
 ### Phase 4: Configs already ahead, and release
 
-- [ ] ⬜ **Task 4.1**: Add the read-only `hooks-daemon config-pin-check`, a
+- [x] ✅ **Task 4.1**: Add the read-only `hooks-daemon config-pin-check`, a
   `version_check` session-start line, and a `diagnose` line for a working-tree
   config ahead of its pin. When `start` fails on an unknown field that the pin
-  does not know, its error names that cause and the recovery.
-- [ ] ⬜ **Task 4.2**: Pending-release holding area: a release note in
+  does not know, its error names that cause and the recovery. Shipped, with
+  the line in `hooks-daemon check` instead of `diagnose`: `diagnose` runs
+  without a venv, in shell, and cannot read a config surface. The wording is
+  `config/pin_report.py`, shared with the commit gate.
+- [x] ✅ **Task 4.2**: Pending-release holding area: a release note in
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the gate, the recovery for
   configs already ahead) and the `config-changes` entry for the new handler.
   Update `docs/guides/TROUBLESHOOTING.md`.
@@ -189,26 +209,26 @@ instruction; owner may overrule; see the journal).
 
 ## Success Criteria
 
-- [ ] The N798 shape (`branches.home` staged with a v3.73.x pin) is denied at
+- [x] The N798 shape (`branches.home` staged with a v3.73.x pin) is denied at
   commit, with a test reproducing it.
-- [ ] Raising the pin and adding the field in one commit passes.
-- [ ] No daemon advisory or upgrade path leaves config ahead of the pin, with a
-  test for each writer in Phase 3.
-- [ ] A config already ahead is named by session start, `diagnose` and
+- [x] Raising the pin and adding the field in one commit passes.
+- [x] No daemon advisory or upgrade path leaves config ahead of the pin, with a
+  test for each writer in Phase 3 (a branch install is told, see Task 3.2).
+- [x] A config already ahead is named by session start, `check` and
   `config-pin-check`.
-- [ ] Every release-bound consequence (release note, config-changes entry for
+- [x] Every release-bound consequence (release note, config-changes entry for
   `expected_version_commit_gate`, the `/release` surface step) is in the
   pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`.
-- [ ] N798's Status in the Plan 00474 ledger is updated to Fixed, with the
+- [x] N798's Status in the Plan 00474 ledger is updated to Fixed, with the
   delivering commits.
 
 ## Related plans
 
-- [00559](../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
+- [00559](../../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
   the same defect from the other side (clone behind the pin); cross-link only.
-- [00065](../Completed/00065-version-aware-config-migration/PLAN.md):
+- [00065](../00065-version-aware-config-migration/PLAN.md):
   manifests and `check-config-migrations`, prior art.
-- [00477](../Completed/00477-provision-a-fresh-clone/PLAN.md): the
+- [00477](../00477-provision-a-fresh-clone/PLAN.md): the
   `.claude/HOOKS-DAEMON.md` header pin record.
 - PR 318 / release note 134.
 

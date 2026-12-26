@@ -284,6 +284,10 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "the gate judges; knowing the formatter-disguised spelling is what lets a "
         "resolver look for it at that point"
     ),
+    "ExpectedVersionCommitGateHandler": (
+        "T2 the config key is written well before the commit that is denied for it; the "
+        "command that names what the pinned release refuses can be run at that point"
+    ),
     "PlanWorkflowHandler": "T2 the document shape is chosen before the write",
     "BashSafeModeHandler": "T2 the prelude must be written before the command runs",
     "VerificationResultGateHandler": "T2 the gating (&&/set -e) must be written before the command runs",
