@@ -356,6 +356,13 @@ _UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
 #: each names what was not judged and the one cause that fired.
 _UNPLACED_WORD_REASON: Final[str] = "where `{word}` leads, because {why}"
 _UNPLACED_READ_REASON: Final[str] = "what `{word}` reads, because {why}"
+#: Advisory text for a bare protected name after such a move (GitHub #1184).
+_NAME_AFTER_MOVE_REASON: Final[str] = (
+    "whether `{word}` is a protected file, because {why}. With the folder written out "
+    "in the command, it is judged"
+)
+_MOVE_COMPUTED: Final[str] = "it is read after a move only the running shell can place"
+_MOVE_IN_SCRIPT: Final[str] = "it is read after `{path}`, a script that changes directory"
 _UNPLACED_COMMAND_REASON: Final[str] = "where the words of this command lead, because {why}"
 _UNSEEN_STDIN_REASON: Final[str] = (
     "the text of `{path}`: the command runs text the guard did not see, because {why}"
@@ -367,6 +374,8 @@ _RUN_SCRIPT_REASON: Final[str] = (
 )
 #: The most a script run by path may hold to be judged: a new helper is small.
 _RUN_SCRIPT_MAX_CHARS: Final[int] = 64 * 1024
+#: Where a script is taken to start when only its own moves are asked for.
+_SCRIPT_START_FOLDER: Final[str] = "/"
 #: A command with none of these runs no script by path.
 _MAY_RUN_SCRIPT: Final[re.Pattern[str]] = re.compile(r"/|sh\b|\bsource\b|(?:^|[\s;&|(])\.\s")
 #: What `git ls-files --error-unmatch` exits with for a file it does not track.
@@ -2483,6 +2492,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # A glob is expanded against the index of protected files; with none
         # it goes unjudged, and the agent is told so (never a silent allow).
         glob_unjudged = index is None and sfm.has_name_agnostic_glob(command)
+        names_no_file: list[str] = []
         mention = sfm.find_protected_mention_detail(
             command,
             patterns,
@@ -2492,6 +2502,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             bash_tool_command=True,
             index=index,
             whole_command=True,
+            names_no_file=names_no_file,
         )
         if mention is None:
             interpreted = self._interpreted_input_mention(
@@ -2512,7 +2523,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 reached = self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
                 if reached is not None and reached[2] != _ADVISORY_ROUTE:
                     return reached
-                return interpreted or reached
+                return (
+                    interpreted
+                    or reached
+                    or self._name_after_move_warning(command, names_no_file, cwd)
+                )
             return (*one_liner_mention, "bash")
         # GitHub #842: quotes of the remote text hide from the local reading which words
         # are text. Each side must be free of any mention before it is judged as its own
@@ -2576,6 +2591,41 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline, cwd=cwd):
             return self._search_reach(as_written, patterns, cwd, glob_unjudged=glob_unjudged)
         return (mention[0], mention[1], "bash")
+
+    def _name_after_move_warning(
+        self, command: str, names: list[str], cwd: str | None
+    ) -> tuple[str, str, str] | None:
+        """A warning for a bare protected name read where the guard cannot tell the folder.
+
+        GitHub #1184. Never a deny: the same spelling is often a setting key, and a
+        move nobody can place is common.
+        """
+        if not names:
+            return None
+        # The text of a note is full of such words, and no command opens them.
+        without_bodies = split_heredocs(command)[0] if "<<" in command else command
+        name = sfm.name_read_after_a_move(without_bodies, names)
+        if name is None:
+            return None
+        cwds = sfm.effective_cwds(command, cwd)
+        why = _MOVE_COMPUTED if cwds.unplaced_move else None
+        if why is None:
+            for script in run_scripts(without_bodies):
+                if script.in_place and self._script_moves(script.path, cwds):
+                    why = _MOVE_IN_SCRIPT.format(path=_quoted(script.path))
+                    break
+        if why is None:
+            return None
+        reason = _NAME_AFTER_MOVE_REASON.format(word=_quoted(name), why=why)
+        return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+    def _script_moves(self, path: str, cwds: tuple[str, ...]) -> bool:
+        """Whether the small script at ``path`` holds a directory change of its own."""
+        text = self._read_stdin_file([str(Path(folder) / path) for folder in cwds])
+        if text is None or len(text) > _RUN_SCRIPT_MAX_CHARS:
+            return False
+        moved = sfm.effective_cwds(text, _SCRIPT_START_FOLDER)
+        return moved.unplaced_move or len(moved) > 1
 
     def _interpreted_input_mention(
         self,

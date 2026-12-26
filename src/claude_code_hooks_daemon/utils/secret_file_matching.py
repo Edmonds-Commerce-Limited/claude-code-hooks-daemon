@@ -1995,10 +1995,12 @@ def find_protected_mention_detail(
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
     index_unavailable: list[str] | None = None,
+    names_no_file: list[str] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, token)`` for the first protected mention, else ``None``.
 
-    ``present_index`` and ``index_unavailable`` -- see :func:`iter_protected_mentions`.
+    ``present_index``, ``index_unavailable`` and ``names_no_file`` -- see
+    :func:`iter_protected_mentions`.
 
     ``whole_command`` -- see :func:`iter_protected_mentions`.
 
@@ -2036,6 +2038,7 @@ def find_protected_mention_detail(
                 whole_command=whole_command,
                 present_index=present_index,
                 index_unavailable=index_unavailable,
+                names_no_file=names_no_file,
             ),
             None,
         )
@@ -3954,6 +3957,46 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     )
 
 
+#: Commands that take a bare dotted word as text, a setting or a pattern, never as a file.
+_NAME_IS_TEXT_COMMANDS: Final[frozenset[str]] = (
+    frozenset({"git", "gh", "teamchat", "echo", "printf", "export", "local", "declare"})
+    | _PATTERN_FIRST_COMMANDS
+)
+#: Where a command may change directory: ``cd``, ``pushd``, or a script read into the shell.
+_MOVE_WORD: Final[re.Pattern[str]] = re.compile(r"\b(?:cd|pushd|source)\b|(?:^|[\s;&|(])\.\s")
+
+
+def name_read_after_a_move(command: str, names: Iterable[str]) -> str | None:
+    """The first of ``names`` a command may open as a file after a directory change, or None.
+
+    GitHub #1184. For names :func:`iter_protected_mentions` let through because they
+    are no file where the command is seen to run. A name inside longer quoted text, or
+    given to a command that takes it as text, is none of these.
+    """
+    moved = _MOVE_WORD.search(command)
+    if moved is None:
+        return None
+    for name in names:
+        for found in re.finditer(re.escape(name), command):
+            if found.start() > moved.end() and _may_be_operand(command, *found.span()):
+                return name
+    return None
+
+
+def _may_be_operand(command: str, start: int, end: int) -> bool:
+    """Whether the name at ``command[start:end]`` is a whole word of a command that may open it."""
+    segment_start, quote_index = _scan_shell_prefix(command[:start])
+    if quote_index is not None:
+        if quote_index + 1 != start or command[end : end + 1] != command[quote_index]:
+            return False
+        start = quote_index
+    segment = _outside_substitutions(command, segment_start, command[segment_start:start])
+    if segment is None:
+        return True
+    chain = segment_command_chain(_PLAIN_LEADING_ASSIGNMENTS.sub(" ", segment)) or ()
+    return not any(word.rsplit("/", 1)[-1] in _NAME_IS_TEXT_COMMANDS for word in chain)
+
+
 def _unquoted_close_paren(text: str) -> int:
     """Index of the first ``)`` of ``text`` that sits outside quotes, else -1."""
     quote = ""
@@ -4224,6 +4267,7 @@ def iter_protected_mentions(
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
     index_unavailable: list[str] | None = None,
+    names_no_file: list[str] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """``(pattern, token)`` for EVERY protected mention in ``command``, in order.
 
@@ -4233,6 +4277,9 @@ def iter_protected_mentions(
     scanned file's directory, the cwd and the project root are checked for a file
     of that name, and each identifier exempted on that thinner check is appended
     to ``index_unavailable`` (when given) so the caller can say it was not fully judged.
+
+    Each bare dotted word that matched a pattern, and was let through because it
+    names no file here, is appended to ``names_no_file`` (when given).
 
     ``whole_command`` (PR 291 review) is True only when ``command`` is the WHOLE
     Bash tool command the guard judges. Never for authored Write/Edit content: an
@@ -4499,6 +4546,8 @@ def iter_protected_mentions(
                 project_root=project_root,
             )
         ):
+            if names_no_file is not None:
+                names_no_file.append(core)
             return None
         return found
 
@@ -7611,6 +7660,8 @@ class CwdSet(tuple[str, ...]):
     #: operand (the `..` of a walk-up loop, or any other directory) is a move, so it is no
     #: read even past the directory cap.
     moved_only: frozenset[str]
+    #: Some move leads to a place only the running shell knows (GitHub #1184).
+    unplaced_move: bool
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
     _listings: dict[str, dict[str, tuple[bool, bool]] | None]
@@ -7626,10 +7677,12 @@ class CwdSet(tuple[str, ...]):
         not_read: frozenset[str] = frozenset(),
         moved_only: frozenset[str] = frozenset(),
         unscanned_causes: Sequence[str] = (),
+        unplaced_move: bool = False,
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
         instance.moved_only = moved_only
+        instance.unplaced_move = unplaced_move
         instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
         # Past the scan cap the holding directories are judged by name, never one by
         # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
@@ -7857,6 +7910,8 @@ class _DirectoryWalk:
         self.cdpath = cdpath
         # A computed move's link scan did not finish: where it lands is not known.
         self.unscanned = False
+        # A move whose target is in the command's text in no form (GitHub #1184).
+        self.unplaced_move = False
         # Why it is unscanned, in order (GitHub #958: only time or size warns).
         self.unscanned_causes: dict[str, None] = {}
         # What a computed move's scan found: a deeper word may pass through one of them.
@@ -8016,6 +8071,7 @@ class _DirectoryWalk:
             or any(c in _COMPUTED_CHARACTERS for c in target)
             or any(opener in target for opener in EXTGLOB_OPENERS)
         ):
+            self.unplaced_move = True
             self.indeterminate()
             return
         if self.cdpath and not Path(target).is_absolute():
@@ -8065,6 +8121,7 @@ class _DirectoryWalk:
             list(self.existing),
             unscanned=self.unscanned,
             unscanned_causes=tuple(self.unscanned_causes),
+            unplaced_move=self.unplaced_move,
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
@@ -8867,6 +8924,9 @@ def _git_subcommand_index(words: list[str], start: int) -> int:
     return -1
 
 
+_FUNCTION_KEYWORD: Final[str] = "function"
+
+
 def _walk_words(
     words: list[str],
     walk: _DirectoryWalk,
@@ -8883,6 +8943,7 @@ def _walk_words(
     subcommand_at = -1
     revision_words: frozenset[int] = frozenset()
     after_operator = False
+    function_name = False
     operands: list[str] = []
     for index, word in enumerate(words):
         walk.check_deadline()
@@ -8983,7 +9044,12 @@ def _walk_words(
                     if inner_name in _CHDIR_OPTIONS and inner_name in COMMAND_WRAPPERS:
                         for move in chdir_wrapper_targets(inner_name, words, inner + 1):
                             walk.change(move)
-        if not (word in _COMMAND_START_WORDS or (at_start and _ASSIGNMENT_WORD.match(word))):
+        if function_name:
+            # `function NAME {`: the body starts a command, as after `NAME() {` (GitHub #1184).
+            function_name, at_start = False, True
+        elif at_start and word == _FUNCTION_KEYWORD:
+            function_name, at_start = True, False
+        elif not (word in _COMMAND_START_WORDS or (at_start and _ASSIGNMENT_WORD.match(word))):
             at_start = opened and not head
 
 
