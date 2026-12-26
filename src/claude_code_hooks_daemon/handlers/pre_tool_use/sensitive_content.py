@@ -78,10 +78,13 @@ from claude_code_hooks_daemon.utils.fake_values import (
 )
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     COMMIT_TREE,
+    MAX_EVAL_NESTING,
     CommitForm,
     CommitReading,
+    command_words,
     commit_tree_runs,
     commits_working_tree,
+    evaluated_string,
     git_invocations,
     read_commit_form,
     with_plumbing_commit,
@@ -1893,6 +1896,16 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         term through into a commit message — the one leak surface that cannot
         be undone without rewriting published history.
         """
+        # A string another shell runs (`bash -c 'git tag …'`) is one token of the line.
+        return SensitiveContentHandler._words_write_git_metadata(command) or any(
+            run.subcommand in _GIT_METADATA_WRITE_SUBCOMMANDS
+            and not _records_nothing(run.subcommand, list(run.arguments))
+            for run in git_invocations(command)
+        )
+
+    @staticmethod
+    def _words_write_git_metadata(command: str) -> bool:
+        """:meth:`_writes_git_metadata` for the words of the line itself, no nested string."""
         tokens = _shell_tokens(command)
         # A subshell opener glues to the word (`(git commit ...)`); the command
         # is still git.
@@ -1910,15 +1923,10 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             if _records_nothing(subcommand, tokens[subcommand_index + 1 :]):
                 continue
             return True
-        # A string another shell runs (`bash -c 'git tag …'`) is one token above.
-        return any(
-            run.subcommand in _GIT_METADATA_WRITE_SUBCOMMANDS
-            and not _records_nothing(run.subcommand, list(run.arguments))
-            for run in git_invocations(command)
-        )
+        return False
 
     @classmethod
-    def _metadata_commands(cls, command: str, cwd: str | None = None) -> list[str]:
+    def _metadata_commands(cls, command: str, cwd: str | None = None, depth: int = 0) -> list[str]:
         """The text of each command in ``command`` that records metadata.
 
         A metadata value is judged within its OWN command. Scanning the whole
@@ -1933,13 +1941,17 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         (``-F``/``--file``/``--body-file``) is kept too, with its heredoc body:
         the file does not exist yet at PreToolUse time, so its text is only
         visible in the segment that creates it.
+
+        The string a command gives another shell (``bash -c '…'``) is split into its
+        own commands the same way, ``depth`` counting the shells.
         """
         whole = normalise_line_continuations(command)
         without_bodies, heredocs = split_heredocs(whole)
         commands = [
-            piece.strip()
+            found
             for piece in split_unquoted(without_bodies, COMMAND_SEPARATORS)
             if cls._is_metadata_command(piece)
+            for found in cls._nested_metadata_commands(piece, cwd, depth) or [piece.strip()]
         ]
         writers = message_file_writers(command, commands, cwd)
         for heredoc in heredocs:
@@ -1947,6 +1959,18 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
             if any(opener in found or found in opener for found in commands):
                 commands.append(heredoc.body)
         return [*commands, *writers]
+
+    @classmethod
+    def _nested_metadata_commands(cls, piece: str, cwd: str | None, depth: int) -> list[str]:
+        """The metadata commands in the string ``piece`` has another shell run.
+
+        Empty when it runs none, or records metadata by its own words too: ``piece`` is
+        then judged whole.
+        """
+        if depth >= MAX_EVAL_NESTING or cls._words_write_git_metadata(piece):
+            return []
+        body = evaluated_string(command_words(piece))
+        return [] if body is None else cls._metadata_commands(body, cwd, depth + 1)
 
     @classmethod
     def _is_metadata_command(cls, command: str) -> bool:

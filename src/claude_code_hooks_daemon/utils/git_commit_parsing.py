@@ -1522,7 +1522,7 @@ def _walk(
             uncertain = True
         if pipeline_began is not None:
             directory, uncertain = stage_start = pipeline_began
-        body = _evaluated_string(segment) if depth < MAX_EVAL_NESTING else None
+        body = evaluated_string(segment) if depth < MAX_EVAL_NESTING else None
         if body is not None:
             found.extend(
                 _walk(
@@ -1570,7 +1570,7 @@ def _git_run(
     return None
 
 
-def _evaluated_string(segment: list[str]) -> str | None:
+def evaluated_string(segment: list[str]) -> str | None:
     """The string ``eval``/``sh -c`` runs as shell, or None when there is none."""
     for position, word in enumerate(segment):
         name = command_word(word)
