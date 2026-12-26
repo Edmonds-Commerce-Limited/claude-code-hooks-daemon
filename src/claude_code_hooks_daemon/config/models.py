@@ -655,10 +655,10 @@ class InputValidationConfig(BaseModel):
     Input validation catches malformed events and wrong field names (e.g., tool_output
     vs tool_response) at the server layer before dispatching to handlers.
 
-    Note: Fail-closed vs fail-open behavior is controlled by daemon.strict_mode.
-
     Attributes:
         enabled: Enable input schema validation
+        strict_mode: Refuse invalid input. ``daemon.strict_mode`` does so too, and
+            also makes every handler that raises deny; either one is enough.
         log_validation_errors: Log validation failures
     """
 
@@ -667,6 +667,10 @@ class InputValidationConfig(BaseModel):
     enabled: bool = Field(
         default=True,
         description="Enable input validation to catch wrong field names",
+    )
+    strict_mode: bool = Field(
+        default=False,
+        description="Refuse invalid input instead of logging it (daemon.strict_mode does so too)",
     )
     log_validation_errors: bool = Field(
         default=True,

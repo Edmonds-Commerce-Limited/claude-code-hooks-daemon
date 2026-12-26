@@ -736,6 +736,10 @@
        "log_validation_errors": {
         "kind": "scalar",
         "type": "bool"
+       },
+       "strict_mode": {
+        "kind": "scalar",
+        "type": "bool"
        }
       },
       "kind": "model",
