@@ -44,6 +44,9 @@ HARMLESS = [
     'for d in sub ./sub/; do (cd "$d" && wc -l *); done',
     'for d in sub\ndo\n  echo "== $d"; (cd "${d}" && wc -l *)\ndone',
     "for d in sub; do (cd $d && wc -l * && cd ..); done",
+    "D=sub; cd $D && wc -l *",
+    'D=sub && cd "$D" && wc -l *',
+    'D="sub"\nE=x\ncd "${D}"\nwc -l *',
 ]
 
 REACHING = [
@@ -96,6 +99,17 @@ REACHING = [
     "for d in *; do (cd $d && wc -l *); done",
     "for d in sub; do (d=.; cd $d && wc -l *); done",
     "for HOME in sub; do (cd && wc -l *); done",
+    "D=real; cd $D && wc -l *",
+    "D=sub; D=.; cd $D && wc -l *",
+    "D=sub; cd $E && wc -l *",
+    "D=sub wc -l *",
+    "D=sub; wc -l *",
+    "D=sub; cd '$D'; wc -l *",
+    "D='sub x'; cd $D; wc -l *",
+    "D=nowhere; cd $D; wc -l *",
+    "D=..; cd sub && cd $D && wc -l *",
+    "D=..; cd sub && wc -l $D/*",
+    "CDPATH=real; cd sub; wc -l *",
 ]
 
 

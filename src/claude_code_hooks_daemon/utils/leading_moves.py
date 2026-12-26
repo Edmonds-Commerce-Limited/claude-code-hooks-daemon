@@ -103,11 +103,50 @@ def _after_loop(loop: re.Match[str], cwd: str | None) -> tuple[str, str] | None:
     return first, "\n".join([turns[first], *(f"cd '{each}'\n{turns[each]}" for each in others)])
 
 
+#: ``D=sub;``, one written-out word, and the move to it: ``cd "$D"``.
+_SET_VALUE: Final = re.compile(
+    r"\s*(?P<name>[A-Za-z_]\w*)=(?P<quote>['\"]?)(?P<value>[\w./@%+,:][\w./@%+,:-]*)(?P=quote)"
+    + _SIGN
+)
+_MOVE_TO_VALUE: Final = re.compile(
+    r"\s*(?P<verb>cd|pushd)[ \t]+(?P<quote>\"?)\$(?:(?P<plain>\w+)|\{(?P<braced>\w+)\})(?P=quote)"
+    r"(?=[ \t]*(?:&&|;|\n|>))"
+)
+#: Names whose value changes where a move leads, or how a word is split.
+_NAMES_THAT_STEER: Final = frozenset({"CDPATH", "HOME", "IFS", "OLDPWD", "PWD"})
+
+
+def _with_first_value_put_in(command: str) -> str:
+    """``command`` from its first move on when it starts ``D=sub; cd $D``, or unchanged.
+
+    Unchanged too when the rest names the value again: what it stands for there is not judged.
+    """
+    values: dict[str, str] = {}
+    ahead = command
+    while (found := _SET_VALUE.match(ahead)) is not None:
+        values[found.group("name")] = found.group("value")
+        ahead = ahead[found.end() :]
+    if not values or _NAMES_THAT_STEER.intersection(values):
+        return command
+    move = _MOVE_TO_VALUE.match(ahead)
+    if move is not None:
+        name = move.group("plain") or move.group("braced")
+        if name not in values:
+            return command
+        ahead = f"{move.group('verb')} {values[name]}{ahead[move.end() :]}"
+    named_again = re.compile(rf"\b(?:{'|'.join(values)})\b")
+    first = _MOVE.match(ahead)
+    if first is None or named_again.search(ahead, first.end()) is not None:
+        return command
+    return ahead
+
+
 def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None:
     """The folder ``command`` is in once its first moves have run, and the text that follows.
 
     ``None`` when it starts with no ``cd`` that is certain to succeed, or may move back.
     """
+    command = _with_first_value_put_in(command)
     loop = _LOOP.fullmatch(command)
     if loop is not None:
         return _after_loop(loop, cwd)
