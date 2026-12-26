@@ -1,10 +1,10 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/settings
-fetched_at: '2026-12-25T17:25:08.246495+00:00'
+fetched_at: '2026-12-26T00:04:52.336978+00:00'
 fidelity: converted
 source_sha256: 0f94eb4bb232af7a56e53e1cdc85a41a3bb6ab0d2178c7e2c778029b9ade8720
 licence: unreviewed
-stale_after: '2027-03-25'
+stale_after: '2027-03-26'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
