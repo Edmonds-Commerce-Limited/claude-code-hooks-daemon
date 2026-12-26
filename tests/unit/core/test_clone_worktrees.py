@@ -244,6 +244,55 @@ class TestItsWorktrees:
         assert all(path.is_dir() for path in (place, *trees, place.parent / "third"))
 
 
+class TestAnOldPathTakenMeanwhile:
+    """What cannot go back is named with where it lies; the rest still goes back."""
+
+    def test_of_a_worktree(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        def take(moved: Path) -> None:
+            trees[0].write_text("taken", encoding="utf-8")
+            (moved / "late.txt").write_text("x", encoding="utf-8")
+
+        verdict = remove_clone(place, main=project, seams=replace(today, before_recheck_fn=take))
+        [aside] = place.parent.glob("wt-a.removing-*")
+        assert f"{trees[0]} could not be put back and now lies at {aside}" in verdict.reasons
+        assert _out(trees[1], "status", "--porcelain") == ""
+        assert _out(aside, "status", "--porcelain") == ""
+        assert str(aside) in _out(place, "worktree", "list")
+
+    def test_of_the_clone(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        def take(moved: Path) -> None:
+            place.write_text("taken", encoding="utf-8")
+            (moved / "late.txt").write_text("x", encoding="utf-8")
+
+        verdict = remove_clone(place, main=project, seams=replace(today, before_recheck_fn=take))
+        [aside] = place.parent.glob("tool.removing-*")
+        [stray] = [reason for reason in verdict.reasons if "could not be put back" in reason]
+        assert f"now lies at {aside}" in stray
+        assert "git worktree repair" in stray
+        assert sorted(path.name for path in place.parent.iterdir()) == ["tool", aside.name, "wt-a"]
+        run_git(aside, "worktree", "repair")
+        within = aside / "untracked" / "worktrees" / "wt-b"
+        for tree in (trees[0], within):
+            assert _out(tree, "status", "--porcelain") == ""
+
+    def test_an_error_names_it_too(
+        self, project: Path, place: Path, trees: tuple[Path, Path], today: CloneSeams
+    ) -> None:
+        def fail(_moved: Path) -> None:
+            trees[0].write_text("taken", encoding="utf-8")
+            raise PermissionError("no")
+
+        with pytest.raises(OSError, match=r"no; .*wt-a could not be put back") as caught:
+            remove_clone(place, main=project, seams=replace(today, before_recheck_fn=fail))
+        assert isinstance(caught.value.__cause__, PermissionError)
+        assert place.is_dir()
+        assert trees[1].is_dir()
+
+
 def _records(place: Path) -> list[Path]:
     return sorted((place / ".git" / "worktrees").glob("*/gitdir"))
 

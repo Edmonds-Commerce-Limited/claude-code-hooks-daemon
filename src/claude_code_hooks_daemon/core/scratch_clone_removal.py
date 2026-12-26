@@ -150,7 +150,12 @@ def remove_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
 
     The linked worktrees and then the clone are renamed and judged again under those names, so
     a process that opened one by its path in between finds nothing, and work that arrived in
-    between puts everything back. Only then is anything deleted.
+    between puts everything back. Only then is anything deleted. A folder whose old path was
+    taken meanwhile stays under its new name, and the reasons say where.
+
+    Raises:
+        NotAClonePathError: ``clone`` is not a full clone that is past its time.
+        OSError: Something could not be read, renamed or deleted.
     """
     first = judge_clone(clone, main=main, seams=seams)
     if not first.removable:
@@ -159,10 +164,8 @@ def remove_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
     entry = _entry_of(place, main)
     trees = linked_trees(place / ".git")
     # Git may write a worktree's new place into its record while it is renamed.
-    records = {record: record.read_bytes() for record in (t.admin / "gitdir" for t in trees)}
+    records = {t.place: (t.admin / "gitdir", (t.admin / "gitdir").read_bytes()) for t in trees}
     moved: list[tuple[Path, Path]] = []
-    verdict = first
-    gone = False
     try:
         apart = tuple(replace(tree, place=_set_aside(tree.place, moved)) for tree in trees)
         for tree in apart:
@@ -176,19 +179,17 @@ def remove_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
                 trees=tuple(tree.after_move(place, aside) for tree in apart),
                 known_as=place,
             )
-        gone = verdict.removable
-    finally:
-        if not gone:
-            for was, now in reversed(moved):
-                now.rename(was)
-            for record, text in records.items():
-                if record.read_bytes() != text:
-                    record.write_bytes(text)
-    if gone:
-        for _was, now in moved:
-            if now.exists():  # one inside the clone has moved on with it
-                shutil.rmtree(now)
-    return replace(verdict, clone=place, worktrees=first.worktrees)
+    except BaseException as exc:
+        if strays := _put_back(moved, records):
+            raise OSError("; ".join((str(exc), *strays))) from exc
+        raise
+    verdict = replace(verdict, clone=place, worktrees=first.worktrees)
+    if not verdict.removable:
+        return replace(verdict, reasons=(*verdict.reasons, *_put_back(moved, records)))
+    for _was, now in moved:
+        if now.exists():  # one inside the clone has moved on with it
+            shutil.rmtree(now)
+    return verdict
 
 
 def _set_aside(place: Path, moved: list[tuple[Path, Path]]) -> Path:
@@ -196,6 +197,42 @@ def _set_aside(place: Path, moved: list[tuple[Path, Path]]) -> Path:
     place.rename(aside)
     moved.append((place, aside))
     return aside
+
+
+def _put_back(moved: list[tuple[Path, Path]], records: dict[Path, tuple[Path, bytes]]) -> list[str]:
+    """Undo the renames, last first, each by itself; a line on every folder that stays moved.
+
+    ``records`` holds git's record of each worktree's place, with its text before the renames. A
+    worktree that stays moved is recorded where it lies, so that git goes on knowing it.
+    """
+    stayed: dict[Path, Path] = {}
+    strays: list[str] = []
+
+    def here(path: Path) -> Path:
+        for old, new in stayed.items():
+            if old in path.parents:
+                return new / path_relative_to(path, old)
+        return path
+
+    for was, now in reversed(moved):
+        try:
+            here(now).rename(here(was))
+        except OSError as exc:
+            log_and_continue(logger, exc, reason="the folder stays under its new name, reported")
+            stayed[was] = here(now)
+            line = f"{was} could not be put back and now lies at {stayed[was]}"
+            is_tree = was in records
+            strays.append(line if is_tree else f"{line}: run `git worktree repair` in it")
+    for place, (record, text) in records.items():
+        lies = stayed.get(place, here(place))
+        wanted = text if lies == place else os.fsencode(lies / ".git") + b"\n"
+        try:
+            if here(record).read_bytes() != wanted:
+                here(record).write_bytes(wanted)
+        except OSError as exc:
+            log_and_continue(logger, exc, reason="the worktree's record stays as it is, reported")
+            strays.append(f"git's record of its worktree {lies} could not be written back")
+    return strays
 
 
 # ---- which path -------------------------------------------------------------------------------
@@ -287,7 +324,8 @@ def _judge(
 
     ``trees`` are its linked worktrees where they were renamed to, and ``known_as`` its own path
     before its rename. After that one git answers in none of the worktrees any more, so what
-    changed in them since is told by the time of the change.
+    changed in them since is told by the time of the change: a file moved in with an old time
+    between the last two checks is not seen.
     """
     reasons = [*_in_use(clone, entry, seams), *_borrowers(known_as or clone, clone, main)]
     if seams.now_fn() - last_git_write(clone / ".git") < QUIET_HOURS * _SECONDS_PER_HOUR:
