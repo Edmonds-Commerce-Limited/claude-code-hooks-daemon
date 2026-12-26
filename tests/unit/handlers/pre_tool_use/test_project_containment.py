@@ -1568,6 +1568,7 @@ class TestARedirectIsJudgedWhereTheChainsCdLandsIt:
         [
             "cd sub && echo x > ../x",
             "cd sub && echo x | tee y",
+            "cd sub && echo x | tee ../y",
             "cd sub && curl -o ../z https://example.com",
             "cd sub && cd .. && echo x > out",
             "cd $PWD/sub && echo x > out",
@@ -1692,7 +1693,6 @@ class TestARedirectIsJudgedWhereTheChainsCdLandsIt:
             # `cd sub;` may fail and leave the command where it started, so
             # `../x` is also read from there.
             "cd sub; echo x > ../x",
-            "cd sub && echo x | tee ../y",
         ],
     )
     def test_a_target_that_lands_outside_the_repository_is_denied(
