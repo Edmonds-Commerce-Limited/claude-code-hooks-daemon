@@ -135,10 +135,14 @@ _READ_ONLY_COMMANDS: Final[frozenset[str]] = frozenset(
         "version",
     }
 )
-#: Words that make a command which can also write one that only reads.
-_READING_WORDS: Final[Mapping[str, frozenset[str]]] = {
+#: Options that make a command which can also write one that only reads.
+_READING_OPTIONS: Final[Mapping[str, frozenset[str]]] = {
     "branch": frozenset({"--list", "--show-current"}),
     "config": frozenset({"--get", "--get-all", "--get-regexp", "--list"}),
+}
+#: The same as a word, which only counts as the first one after the command's options: a
+#: later one is a value (``git worktree remove list``).
+_READING_WORDS: Final[Mapping[str, frozenset[str]]] = {
     "notes": frozenset({"list", "show"}),
     "reflog": frozenset({"show"}),
     "remote": frozenset({"get-url"}),
@@ -147,7 +151,8 @@ _READING_WORDS: Final[Mapping[str, frozenset[str]]] = {
 }
 #: Commands that read what one name holds, and write once they are given a value too or an
 #: option beyond :data:`_PLAIN_OPTIONS`.
-_READ_ONE_NAME: Final[frozenset[str]] = frozenset({"config", "remote", "symbolic-ref"})
+_READ_ONE_NAME: Final[frozenset[str]] = frozenset({"config", "symbolic-ref"})
+_REMOTE: Final[str] = "remote"  # lists the names when it is given no word
 _PLAIN_OPTIONS: Final[frozenset[str]] = frozenset({"--local", "--quiet", "--short", "-q", "-z"})
 #: How long a git that ran out of time gets to remove its lock before it is killed.
 _LOCK_RELEASE_SECONDS: Final[float] = 2.0
@@ -530,7 +535,12 @@ def _only_reads(args: Sequence[str]) -> bool:
     command, words = (args[0] if args else ""), args[1:]
     if command in _READ_ONLY_COMMANDS:
         return True
-    if not _READING_WORDS.get(command, frozenset()).isdisjoint(words):
+    if command == _REMOTE and not words:
+        return True
+    if not _READING_OPTIONS.get(command, frozenset()).isdisjoint(words):
+        return True
+    first = next((word for word in words if not word.startswith("-")), "")
+    if first in _READING_WORDS.get(command, frozenset()):
         return True
     named = [word for word in words if word not in _PLAIN_OPTIONS]
     return (
