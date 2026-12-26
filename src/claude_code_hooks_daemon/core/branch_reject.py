@@ -2194,7 +2194,7 @@ def _pending_decider_refusal(
             return (
                 f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it is "
                 "dispatched and its decider has not stopped: wait for its decision, then run "
-                "delete-branch. One decider decides a tip, so no second vote-3 request is issued "
+                f"{worktree_vote.removal_command(request.branch)}. One decider decides a tip, so no second vote-3 request is issued "
                 f"while one runs; if its decider is gone, the request lapses on {_utc(lapses)}, "
                 "and `branch-reject request` then opens a new one"
             )
@@ -2394,7 +2394,8 @@ def _next_vote(
         )
     if spent is None and any(v.overall == DECISION_REMOVE for v in decided):
         raise RejectRefusedError(
-            f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
+            f"vote 3 already answered remove on tip {tip[:12]}; run "
+            f"{worktree_vote.removal_command(branch)} for it"
         )
     closed = _withdrawn_decision_refusal(store, tip, remote=remote, since=since)
     if closed:
@@ -2581,7 +2582,7 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
     if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
         problems.append(
             f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
-            "decider's decision, then run delete-branch"
+            f"decider's decision, then run {worktree_vote.removal_command(request.branch)}"
         )
     elif dispatched is not None:
         problems.append(
@@ -4683,7 +4684,8 @@ def approve_removal(
         raise RejectDeferredError(
             f"the votes agreed, but the removal is deferred: {used.removals} removals in "
             f"{route.config.window_days} days reach refuse_after {limit}. "
-            f"The window reopens at {_utc(reopens)}; run delete-branch again then"
+            f"The window reopens at {_utc(reopens)}; run "
+            f"{worktree_vote.removal_command(branch)} again then"
         )
     return RemovalApproval(
         branch=branch,

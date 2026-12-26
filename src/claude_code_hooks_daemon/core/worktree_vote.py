@@ -44,6 +44,11 @@ def is_subject(name: str) -> bool:
     return name.startswith(_PREFIX)
 
 
+def removal_command(subject: str) -> str:
+    """The command that carries out an agreed removal of ``subject``."""
+    return "worktree-reap --reap --whole" if is_subject(subject) else "delete-branch"
+
+
 def state_of(repo: Path, subject: str) -> Snapshot:
     """The state of the worktree ``subject`` as it is now.
 

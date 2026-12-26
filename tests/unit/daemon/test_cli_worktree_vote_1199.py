@@ -22,6 +22,8 @@ from tests.unit.core.test_branch_reject import _items, _reviewer
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_reject import (
+    DECISION_REMOVE,
+    VOTE_DECIDE,
     DispatchRecord,
     RejectRequest,
     RejectStore,
@@ -227,6 +229,49 @@ def test_a_vote_to_keep_keeps_it(
     run_reap(repo)
     assert line_for(capsys.readouterr().out).startswith("KEEP")
     assert worktree.is_dir()
+
+
+def test_the_decider_can_let_it_go_after_a_keep(
+    repo: Path, worktree: Path, store: RejectStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _asked(repo, store, capsys)
+    _answer(store, first, "keep")
+    second = _asked(repo, store, capsys)
+    assert (second.vote, second.tip, second.answers) == (VOTE_DECIDE, first.tip, first.nonce)
+    reviewer = _reviewer("decider1")
+    store.write_dispatch(
+        DispatchRecord(
+            nonce=second.nonce,
+            session_id=reviewer.session_id,
+            tool_use_id="toolu_y",
+            agent_id=reviewer.agent_id,
+        )
+    )
+    store.write_verdict(
+        Verdict(
+            verdict_id=second.nonce,
+            nonce=second.nonce,
+            branch=second.branch,
+            tip=second.tip,
+            default_sha=second.default_sha,
+            inventory=second.inventory,
+            items=(),
+            overall=DECISION_REMOVE,
+            issued_at=time.time(),
+            reviewer=reviewer,
+            vote=VOTE_DECIDE,
+            reason="nothing in it is wanted",
+        )
+    )
+
+    assert _ask(repo) == 1
+    again = capsys.readouterr().err
+    assert "delete-branch" not in again
+    assert "worktree-reap --reap --whole" in again
+
+    run_reap(repo)
+    assert line_for(capsys.readouterr().out).startswith("REAPED")
+    assert not worktree.exists()
 
 
 def test_the_other_checks_still_keep_it(
