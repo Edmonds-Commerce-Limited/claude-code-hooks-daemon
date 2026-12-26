@@ -94,6 +94,7 @@ class TestNestedGoModule:
         result = _commit(repo)
 
         assert result.decision == "allow", result.reason
+        assert "not checked" not in "\n".join(result.context).lower()
 
     def test_a_real_vet_finding_is_denied_and_names_the_file(self, repo: Path) -> None:
         _stage_module(repo, _APP_BAD)
