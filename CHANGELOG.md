@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.85.0] - 2026-12-26
+
+_Minor release: an old clone in scratch (#1113) and a tag that holds nothing (#957) can be removed when it is proven that nothing is lost, a project can run its own cheap checks at push time (#1015), and the branch commands can judge a second remote (#955)._
+
+### Added
+
+- `hooks-daemon scratch remove-clone <path>` deletes one old clone in scratch when nothing would be lost, and the session start names such clones (#1113).
+
+- `hooks-daemon retire-tag <tag>` removes a local tag that holds nothing the default branch lacks (#957).
+
+- `branches.push_checks`: a project's own cheap checks, run by the git pre-push hook (#1015).
+
+- `--on-remote NAME` for `delete-branch`, `branch-sweep` and `branch-reject` judges a second remote (#955).
+
+- The secret guard warns when a command runs an untracked shell script that names a protected file (#1084).
+
+- The git pre-push hook warns when a push brings back a remote branch that a vote removed (#828).
+
+### Changed
+
+- `delete-branch --remote-only` prints the question that asks a human for a refused delete, with the words the answer has to use (#860).
+
+- A typed `git worktree remove` follows the committed settings of the package manager for rebuildable directories (#956).
+
+- The texts of the branch removal vote name the one copy a removal deletes (#866).
+
+- The report after a merge takes five seconds at most and says when it is incomplete. In a new installation it runs behind the other handlers of the event.
+
+- `init.sh`, `provision.sh` and `upgrade.sh` check that an answer from git is about the project's own repository (#1148).
+
+### Fixed
+
+- `git checkout --detach <commit>` is allowed beside other commands, with a variable, and in a worktree with changed files (#1074).
+
+- The secret guard allows a note that is read back through a pipe of commands that run no file, or that follows a line of shell options (#1107).
+
+- Text with a star may be written to a note by the note's absolute path (#842).
+
+- The pattern of `pgrep` and `pkill` is no longer read as a file pattern, and the options of a process search that take a value are known (#1181).
+
+- A recursive search with an include filter is judged by the searched folder with any pattern (#214).
+
+- `/hooks-daemon install` stops when one of its downloads does not succeed.
+
 ## [3.84.1] - 2026-12-26
 
 _Patch release: a message that quotes a refused git command may stand beside other commands (#830), a note that Python writes is refused less often (#1107), and a recursive copy in a large project is judged quickly (#1067)._
