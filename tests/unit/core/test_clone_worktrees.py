@@ -153,6 +153,7 @@ class TestItsWorktrees:
             (lambda tree: commit_content(tree, "work"), "1 commit"),
             (lambda tree: (tree / "new.txt").write_text("x", encoding="utf-8"), "new.txt"),
             (lambda tree: (tree / "kept.log").write_text("x", encoding="utf-8"), "kept.log"),
+            (lambda tree: run_git(tree, "init", "-q", "inner.log"), "inner.log"),
             (lambda tree: (tree / ".gitignore").write_text("", encoding="utf-8"), ".gitignore"),
             (lambda tree: run_git(tree, "worktree", "lock", str(tree)), "locked"),
         ],
