@@ -1271,7 +1271,7 @@ _HARMLESS_DUP_TARGETS: Final[frozenset[str]] = frozenset({"1", "2", "-"})
 #: - `export`: plain `NAME` or `NAME=value` operands only -- no option
 #:   (`-f` exports functions) and no subscript (`a[$(x)]=1`);
 #: - `mkdir`, `ls`, `cat`, `grep`, `head`, `tail`, `wc`, `stat`, `sleep`: create, list
-#:   or read files;
+#:   or read files; `cut`, `tr`: shorten or change the text they pass on;
 #: - Python (:data:`_PYTHON_INTERPRETER_RE`), which can do nothing the
 #:   exempted program cannot.
 #:
@@ -1300,6 +1300,8 @@ _INERT_HEADS: Final[frozenset[str]] = frozenset(
         "wc",
         "stat",
         "sleep",
+        "cut",
+        "tr",
     }
 )
 
