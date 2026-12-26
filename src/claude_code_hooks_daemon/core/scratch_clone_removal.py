@@ -142,13 +142,14 @@ def remove_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
     place = first.clone
     aside = place.with_name(f"{place.name}.removing-{os.getpid()}")
     place.rename(aside)
-    second: CloneVerdict | None = None
+    put_back = True
     try:
         seams.before_recheck_fn(aside)
         entry = aside if _is_entry(place, main) else _entry_of(place, main)
         second = _judge(aside, entry, main, seams, known_as=place)
+        put_back = not second.removable
     finally:
-        if second is None or not second.removable:
+        if put_back:
             aside.rename(place)
     if second.removable:
         shutil.rmtree(aside)
