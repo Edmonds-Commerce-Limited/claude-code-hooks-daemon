@@ -7980,7 +7980,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     if classification.tier != TIER_UNPROVEN:
         print(
             f"REFUSED: {name} is proven ({classification.tier}); nothing needs a review. "
-            f"Run: hooks-daemon delete-branch {name}",
+            "Run: " + " ".join(("hooks-daemon delete-branch", *branches.on_remote_args, name)),
             file=sys.stderr,
         )
         _print_remote_review_hint(repo, branches, name)
@@ -8019,10 +8019,13 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         _print_review_prompts(issued)
+        print(
+            "Then run: " + " ".join(("hooks-daemon delete-branch", *branches.on_remote_args, name))
+        )
     return 0
 
 
-def _print_local_copy_first(repo: Path, name: str, tip: str) -> None:
+def _print_local_copy_first(repo: Path, branches: BranchesConfig, name: str, tip: str) -> None:
     """Advise to delete the local branch at ``tip`` before its remote copy goes.
 
     While the remote holds the commits the local branch is proven and needs no vote.
@@ -8035,7 +8038,7 @@ def _print_local_copy_first(repo: Path, name: str, tip: str) -> None:
         print(
             f"The local branch {name} is at the same commit, and this vote does not cover it. "
             "Delete it before the remote copy, while it needs no vote: "
-            f"hooks-daemon delete-branch {name}",
+            + " ".join(("hooks-daemon delete-branch", *branches.on_remote_args, name)),
             file=sys.stderr,
         )
 
@@ -8073,11 +8076,13 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
             ),
             level=logging.INFO,
         )
+        delete = " ".join(
+            ("hooks-daemon delete-branch --remote-only", *branches.on_remote_args, name)
+        )
         notice = (
             f"{branches.remote}/{name} exists, but its remote copy cannot be reviewed here: "
-            f"{exc}. A merged copy is removed with: hooks-daemon delete-branch --remote-only "
-            f"{name}. An unmerged one needs a human's approval: hooks-daemon delete-branch "
-            f"--remote-only {name} --approval <event id> --approval-team <team>"
+            f"{exc}. A merged copy is removed with: {delete}. An unmerged one needs a "
+            f"human's approval: {delete} --approval <event id> --approval-team <team>"
         )
     print(notice, file=sys.stderr)
 
@@ -8163,7 +8168,7 @@ def _branch_reject_request_remote(
             "Then run: "
             + " ".join(("hooks-daemon delete-branch --remote-only", *branches.on_remote_args, name))
         )
-    _print_local_copy_first(repo, name, subject.tip)
+    _print_local_copy_first(repo, branches, name, subject.tip)
     return 0
 
 
@@ -8497,6 +8502,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             line_targets=line_targets,
             remote=branches.remote,
             reject_route=reject_route,
+            rerun_options=branches.on_remote_args,
             skip_refused=True,
             until_judged=True,
             progress=lambda line: print(line, file=sys.stderr, flush=True),
@@ -8580,10 +8586,11 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             print(f"  - {blocker}", file=sys.stderr)
         _print_deleted_lines(report, file=sys.stderr)
         if any(c.tier == TIER_UNPROVEN for c in report.classifications):
+            vote = " ".join((f"hooks-daemon {VOTE_REQUEST_LINE}", *branches.on_remote_args))
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
                 "this command only through the no-value route: an independent "
-                f"reviewer's verdict (`hooks-daemon {VOTE_REQUEST_LINE}`, "
+                f"reviewer's verdict (`{vote}`, "
                 "stating why it should go). Otherwise finish "
                 "the work (merge it) or park it with a reason.",
                 file=sys.stderr,
