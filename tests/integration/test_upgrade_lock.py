@@ -147,6 +147,26 @@ class TestLockPath:
         assert main == other
         assert Path(main).is_absolute()
 
+    def test_a_project_folder_of_a_repository_uses_that_repositorys(self, tmp_path: Path) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+        project = tmp_path / "proj"
+        project.mkdir()
+
+        result = _bash(f'_upgrade_lock_path "{project}"')
+
+        assert result.stdout.strip() == f"{tmp_path.resolve()}/.git/hooks-daemon-upgrade.lock"
+
+    def test_it_stays_in_a_project_whose_own_repository_git_cannot_use(
+        self, tmp_path: Path
+    ) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+        project = tmp_path / "proj"
+        (project / ".git").mkdir(parents=True)
+
+        result = _bash(f'_upgrade_lock_path "{project}"')
+
+        assert result.stdout.strip() == f"{project}/.claude/hooks-daemon-upgrade.lock"
+
     def test_a_directory_that_is_not_a_repository_falls_back_to_dot_claude(
         self, tmp_path: Path
     ) -> None:

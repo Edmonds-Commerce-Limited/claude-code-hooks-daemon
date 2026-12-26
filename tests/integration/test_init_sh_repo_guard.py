@@ -260,10 +260,25 @@ class TestAFailedGitIsNotAnAnswer:
         env = self._failing_git(tmp_path, "warning: something else", 0)
         fake = tmp_path / "bin" / "git"
         fake.write_text(
-            fake.read_text(encoding="utf-8").replace("exit 0", f"echo {_HOOKS_DAEMON_REMOTE}"),
+            fake.read_text(encoding="utf-8").replace(
+                "exit 0", f'case "$*" in *get-url*) echo {_HOOKS_DAEMON_REMOTE} ;; esac'
+            ),
             encoding="utf-8",
         )
 
         result = _source(project, env)
 
         assert _REPO_DETECTED_CODE in result.stdout + result.stderr
+
+
+def test_a_repository_git_cannot_use_is_not_judged_by_another(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "remote", "add", "origin", _HOOKS_DAEMON_REMOTE)
+    project = _throwaway_repo(tmp_path, _UNRELATED_REMOTE)
+    (project / ".git" / "HEAD").unlink()
+
+    result = _source(project)
+
+    said = result.stdout + result.stderr
+    assert _REPO_DETECTED_CODE not in said
+    assert f"git could not use {project}/.git" in said
