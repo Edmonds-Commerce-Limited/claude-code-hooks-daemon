@@ -16,7 +16,7 @@ import re
 import tokenize
 from bisect import bisect
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from itertools import pairwise
 from typing import Final
 
@@ -127,6 +127,20 @@ _PROGRAM_ENDS: Final = re.compile(
 #: ``print(..., file=f)`` writes.
 _FILE_KEYWORD: Final = "file"
 
+_RE: Final = "re"
+#: What of ``re`` takes a regular expression first and never hands it back.
+_TAKES_A_REGEX: Final = frozenset(
+    {"compile", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn"}
+)
+#: What a compiled expression hands its own text back as.
+_REGEX_TEXT: Final = "pattern"
+#: The line that writes a here-document, taken as written, into a Python program.
+_WRITES_PYTHON: Final = re.compile(
+    r"""^[ \t]*cat[ \t]*(?:>[ \t]*[\w./-]+\.py[ \t]*<<[ \t]*(['"])\w+\1"""
+    r"""|<<[ \t]*(['"])\w+\2[ \t]*>[ \t]*[\w./-]+\.py)[ \t]*\n""",
+    re.MULTILINE,
+)
+
 _LINE_END: Final = re.compile("\n")
 _QUOTES: Final = (re.compile("'"), re.compile(r'(?<!\\)"'))
 #: What opens a here-document, whatever reads it, and a line that may end one.
@@ -225,6 +239,106 @@ def literal_glob_offsets(command: str, *, whole_command: bool = False) -> Iterat
         for offset in found:
             if source[offset] in _GLOB_CHARACTERS:
                 yield start + offset
+
+
+def without_regular_expressions(command: str) -> str:
+    """``command`` with each literal that only Python's ``re`` reads blanked (GitHub #1195).
+
+    A regular expression names no file. It may still choose one, so a program counts only
+    when it names each file it opens itself, and does nothing else with its text.
+    Length and lines stay as they are.
+    """
+    if _RE not in command or "(" not in command:
+        return command
+    programs = [(start, end) for start, end, _writes in python_programs(command)]
+    written = {match.end() for match in _WRITES_PYTHON.finditer(command)}
+    if written:
+        programs.extend(span for span in _here_documents(command) if span[0] in written)
+    out = command
+    for start, end in programs:
+        for first, last in _regex_literals(command[start:end]):
+            text = command[start + first : start + last]
+            blank = "0" + "".join("\n" if char == "\n" else " " for char in text[1:])
+            out = out[: start + first] + blank + out[start + last :]
+    return out
+
+
+def _regex_literals(source: str) -> list[tuple[int, int]]:
+    """Where each literal expression given to ``re`` starts and ends in ``source``."""
+    if _code_offsets(source) is None or not _keeps_its_text(source):
+        return []
+    tree = ast.parse(source)
+    if not _names_each_file_itself(tree):
+        return []
+    nodes = list(ast.walk(tree))
+    modules = {
+        alias.asname or alias.name
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == _RE
+    }
+    lines = source.split("\n")
+    line_starts = [0]
+    for line in lines:
+        line_starts.append(line_starts[-1] + len(line) + 1)
+
+    def offset(line: int, column: int) -> int:
+        # ``ast`` counts a column in bytes.
+        return line_starts[line - 1] + len(lines[line - 1].encode()[:column].decode())
+
+    spans: list[tuple[int, int]] = []
+    for node in nodes:
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _TAKES_A_REGEX
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in modules
+            and node.args
+        ):
+            regex = node.args[0]
+            if _is_text(regex) and regex.end_lineno and regex.end_col_offset:
+                spans.append(
+                    (
+                        offset(regex.lineno, regex.col_offset),
+                        offset(regex.end_lineno, regex.end_col_offset),
+                    )
+                )
+    return spans
+
+
+def _names_each_file_itself(tree: ast.Module) -> bool:
+    """Whether each file the program opens is written out in it, none chosen by a match."""
+    names = _names_of(tree, _is_text)
+    opening = (_OPEN, _PATH)
+    opened: set[int] = set()
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        if isinstance(node, ast.Call) and _named(node.func) in opening:
+            if not node.args or not _is_text(node.args[0], names):
+                return False
+            if _named(node.func) == _PATH and len(node.args) != 1:
+                return False
+            opened.add(id(node.func))
+        elif (
+            _leads_elsewhere(node)
+            or (isinstance(node, ast.Attribute) and node.attr == _REGEX_TEXT)
+            or (isinstance(node, ast.alias) and node.name == _PATH and node.asname is not None)
+        ):
+            return False
+    return all(
+        id(node) in opened
+        for node in nodes
+        if isinstance(node, (ast.Name, ast.Attribute)) and _named(node) in opening
+    )
+
+
+def _is_text(node: ast.expr, names: frozenset[str] = frozenset()) -> bool:
+    """Whether ``node`` is a text written out, or a variable of ``names``."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
 def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
@@ -364,13 +478,18 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
 
 
 def _names_of_notes(tree: ast.Module) -> frozenset[str]:
-    """The variables that hold the name of a note wherever they are read: set once in the
-    whole program, by a statement of its own, to a literal text."""
+    """The variables that hold the name of a note wherever they are read."""
+    return _names_of(tree, _is_note_name)
+
+
+def _names_of(tree: ast.Module, holds: Callable[[ast.expr], bool]) -> frozenset[str]:
+    """The variables set once in the whole program, by a statement of its own, to a literal
+    text that ``holds`` accepts."""
     bound = Counter(name for node in ast.walk(tree) for name in _bound_by(node))
     return frozenset(
         target.id
         for statement in tree.body
-        if isinstance(statement, ast.Assign) and _is_note_name(statement.value)
+        if isinstance(statement, ast.Assign) and holds(statement.value)
         for target in statement.targets
         if isinstance(target, ast.Name) and bound[target.id] == 1
     )

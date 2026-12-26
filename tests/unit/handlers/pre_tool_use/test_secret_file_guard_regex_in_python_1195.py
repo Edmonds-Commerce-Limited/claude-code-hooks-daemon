@@ -1,0 +1,117 @@
+"""A regular expression that Python's ``re`` gets is no file name (GitHub #1195)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    _SUFFIX,
+    _bash,
+)
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    project as project,
+)
+
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.utils import python_text_globs
+
+
+def _script(body: str, opener: str = "python3 -") -> str:
+    return f"{opener} <<'PY'\nimport re\n{body}\nPY"
+
+
+#: ``NAME`` stands for the protected file in the root of the project.
+_MATCH = 'print(bool(re.fullmatch(r"^NAME_[a-z0-9_]+$", "x")))'
+
+A_REGEX = {
+    "anchored": _script(_MATCH),
+    "no-anchor": _script('print(re.search(r"NAME_[a-z]+", "x"))'),
+    "group": _script('print(re.search(r"NAME(_a|_b)", "x"))'),
+    "no-operator": _script('print(re.match("NAME", "x"))'),
+    "dash-c": f"python3 -c 'import re; {_MATCH}'",
+    "compiled": _script('form = re.compile(r"NAME_[a-z]+")\nprint(form.match("x"))'),
+    "alias": "python3 - <<'PY'\nimport re as r\nprint(r.match('NAME_[a-z]+', 'x'))\nPY",
+    "over-lines": _script('print(re.match(\n    r"NAME_"\n    r"[a-z]+", "x"))'),
+    "behind-other-letters": _script('print("\u00e4\u00f6", re.match(r"NAME_[a-z]+", "x"))'),
+    "lines-of-a-plain-file": _script(
+        'for line in open("notes.md"):\n    print(bool(re.match(r"NAME_[a-z]+", line)))'
+    ),
+    "named-once": _script(
+        'name = "notes.md"\ntext = open(name).read()\nprint(re.findall(r"NAME_[a-z]+", text))'
+    ),
+    "path": _script(
+        "from pathlib import Path\n"
+        'print(re.findall(r"NAME_[a-z]+", Path("notes.md").read_text()))'
+    ),
+    "written-to-a-program": _script(_MATCH, "cat > form.py"),
+    "written-the-other-way-round": f"cat <<'PY' > form.py\nimport re\n{_MATCH}\nPY",
+}
+
+A_FILE = {
+    "opened": _script('print(open("NAME").read())'),
+    "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
+    "subject": _script('print(re.match("a", open("NAME").read()))'),
+    "second-argument": _script('print(re.sub("a", "NAME", "a"))'),
+    "escaped": _script('print(open(re.escape("NAME")).read())'),
+    "pattern-read-back": _script('print(open(re.compile("NAME").pattern).read())'),
+    "chosen-from-a-folder": _script(
+        "from pathlib import Path\n"
+        'for p in Path(".").iterdir():\n'
+        '    if re.match("NAME", p.name):\n        print(p.read_text())'
+    ),
+    "chosen-with-os": _script(
+        "import os\n"
+        'for f in os.listdir("."):\n    if re.match("NAME", f):\n        print(open(f).read())'
+    ),
+    "chosen-from-input": (
+        "ls | python3 -c 'import re, sys\nfor f in sys.stdin:\n"
+        '    if re.match("NAME", f): print(open(f.strip()).read())\''
+    ),
+    "chosen-and-passed-on": (
+        "ls | python3 -c 'import re, sys\nfor f in sys.stdin:\n"
+        '    if re.match("NAME", f): print(f)\' | xargs cat'
+    ),
+    "chosen-into-a-file": (
+        "ls > l; python3 - <<'PY' > m\nimport re\nfor f in open(\"l\"):\n"
+        '    if re.match("NAME", f): print(f)\nPY\nxargs cat < m'
+    ),
+    "chosen-in-a-substitution": (
+        'ls > l; cat $(python3 -c \'import re\nfor f in open("l"):\n'
+        '    if re.match("NAME", f): print(f)\')'
+    ),
+    "named-twice": _script(
+        'name = "notes.md"\nname = input()\n'
+        'if re.match("NAME", name):\n    print(open(name).read())'
+    ),
+    "path-handed-on": _script(
+        "from pathlib import Path\nmake = Path\nname = input()\n"
+        'if re.match("NAME", name):\n    print(make(name).read_text())'
+    ),
+    "not-the-module": _script('re = open\nprint(re("NAME").read())'),
+    "a-shell-word": _script(_MATCH) + "\ncat NAME*",
+}
+
+
+def _named(command: str) -> str:
+    return command.replace("NAME", "y" + _SUFFIX)
+
+
+@pytest.mark.parametrize("command", A_REGEX.values(), ids=A_REGEX.keys())
+def test_a_regular_expression_is_allowed(project: Path, command: str) -> None:
+    assert _bash(project, _named(command)) == Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", A_FILE.values(), ids=A_FILE.keys())
+def test_what_may_name_the_file_is_refused(project: Path, command: str) -> None:
+    assert _bash(project, _named(command)) == Decision.DENY
+
+
+@pytest.mark.parametrize("command", [A_REGEX["over-lines"], A_REGEX["behind-other-letters"]])
+def test_the_command_keeps_its_length_and_lines(command: str) -> None:
+    blanked = python_text_globs.without_regular_expressions(command)
+
+    assert "NAME" not in blanked
+    assert len(blanked) == len(command)
+    assert blanked.count("\n") == command.count("\n")
+    assert blanked.endswith(', "x"))\nPY')

@@ -112,6 +112,7 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 )
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
+from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
@@ -2480,7 +2481,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # GitHub #842: what a search leaves out is no mention. The search itself is
         # judged on the command as written, where a masked value would narrow it.
         as_written = command
-        command = without_search_exclusions(command)
+        command = without_regular_expressions(without_search_exclusions(command))
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
