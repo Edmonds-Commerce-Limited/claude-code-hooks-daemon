@@ -33,6 +33,10 @@ ALLOWED: dict[str, str] = {
         "entry outside refs/reaped is refused, so it never deletes a branch (the reap's branch "
         "delete goes through delete_local_branch)"
     ),
+    "core/tag_retire.py": (
+        "removes a tag, only below refs/tags/ and only while it still names the object that "
+        "was proven to be held elsewhere; it never deletes a branch"
+    ),
 }
 
 _BRANCH_DELETE_FLAGS = frozenset({"-d", "-D", "--delete"})

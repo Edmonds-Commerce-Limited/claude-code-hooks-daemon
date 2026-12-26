@@ -23,7 +23,6 @@ import json
 import logging
 import posixpath
 import re
-import tomllib
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 
@@ -207,6 +206,9 @@ class ManifestPlace:
 
 def _cargo_outputs(place: ManifestPlace) -> tuple[str, ...]:
     """Cargo's ``build.target-dir`` from ``.cargo/config.toml``, default ``target``."""
+    # Python 3.11+ only, and `daemon/paths.py`, which must import on 3.10, loads this module.
+    import tomllib
+
     settings = ".cargo/config.toml"
     build = _parsed(place.text(settings), tomllib.loads, settings).get("build")
     named = build.get("target-dir") if isinstance(build, dict) else None
