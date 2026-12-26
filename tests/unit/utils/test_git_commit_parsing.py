@@ -537,6 +537,12 @@ class TestTheAddsBeforeTheLastCommitAreRead:
         assert staging.moves == ("sub",)
         assert staging.optional_moves == 1
 
+    def test_gits_other_name_for_add_is_an_add(self) -> None:
+        """``git stage`` is a synonym git documents for ``git add``."""
+        (staging,) = read_commit_form("git stage -f leak.txt && git commit -m x").stagings
+        assert staging.subcommand == "add"
+        assert staging.arguments == ("-f", "leak.txt")
+
     def test_a_command_with_no_commit_has_no_stagings(self) -> None:
         assert read_commit_form("git add leak.txt").stagings == ()
 

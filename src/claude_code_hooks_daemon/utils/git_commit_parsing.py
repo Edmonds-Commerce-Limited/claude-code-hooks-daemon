@@ -88,7 +88,14 @@ UPDATE_INDEX_TOKEN: Final[str] = "update-index"
 APPLY_TOKEN: Final[str] = "apply"
 _PIPE: Final[str] = "|"
 _INPUT_REDIRECT: Final[str] = "<"
-STAGING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({ADD_TOKEN, UPDATE_INDEX_TOKEN, APPLY_TOKEN})
+#: Each subcommand that stages, and the name its reading goes by: git documents
+#: ``stage`` as a synonym of ``add``.
+_STAGING_SUBCOMMANDS: Final[dict[str, str]] = {
+    ADD_TOKEN: ADD_TOKEN,
+    "stage": ADD_TOKEN,
+    UPDATE_INDEX_TOKEN: UPDATE_INDEX_TOKEN,
+    APPLY_TOKEN: APPLY_TOKEN,
+}
 
 #: The ``-a``/``--all`` flag, which makes a commit record the WORKING TREE
 #: rather than the index.
@@ -851,7 +858,7 @@ def _staging_runs(invocations: Sequence[GitInvocation], command: str) -> tuple[S
         (position for position, run in enumerate(invocations) if run.subcommand == _COMMIT_TOKEN),
         default=-1,
     )
-    staging = [run for run in invocations[:last_commit] if run.subcommand in STAGING_SUBCOMMANDS]
+    staging = [run for run in invocations[:last_commit] if run.subcommand in _STAGING_SUBCOMMANDS]
     if not staging:
         return ()
     piped = {step.position for step in simple_commands(command) if step.operator == _PIPE}
@@ -863,7 +870,7 @@ def _staging_runs(invocations: Sequence[GitInvocation], command: str) -> tuple[S
             moves=_commit_moves(run),
             optional_moves=_optional_moves(run),
             position=run.position,
-            subcommand=run.subcommand,
+            subcommand=_STAGING_SUBCOMMANDS[run.subcommand],
             stdin_fed=run.position in fed or run.position in piped,
             written_names=frozenset(written),
         )
