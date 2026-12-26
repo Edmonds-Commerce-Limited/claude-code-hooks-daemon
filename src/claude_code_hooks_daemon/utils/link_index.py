@@ -20,6 +20,9 @@ Trust:
   so a changed directory is listed again, as is a new one under it. A
   directory listed within :data:`RACY_SECONDS` of its ctime is listed again
   every time, because a change in the same clock tick leaves ctime unchanged.
+- **A part answers for itself.** :meth:`LinkIndex.verify_beneath` checks only the folders
+  asked for (GitHub #1001): what lies below a folder is told by it and its own folders, so
+  the rest of the project need not be read.
 - **Link kinds are never stored.** Each link is stat-ed again on every
   verification: its target can change with no change to the directory
   holding it.
@@ -42,6 +45,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -249,7 +253,30 @@ class LinkIndex:
                 return stopped(empty, self._released)
             return self._verify_locked(empty)
 
-    def _verify_locked(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
+    def verify_beneath(self, folders: tuple[str, ...]) -> Bounded[LinkScanResult]:
+        """What ``folders`` hold NOW, read without the rest of the project.
+
+        Each is a real directory of the project: no part of its path is a link.
+        """
+        empty = LinkScanResult((), ())
+        if self._overflowed:
+            return stopped(empty, _OVERFLOWED)
+        with self._lock:
+            if self._released is not None:
+                return stopped(empty, self._released)
+            return self._verify_locked(empty, folders)
+
+    def _forget(self, paths: Iterable[str]) -> None:
+        """Drop the listings of ``paths`` and of everything stored below them."""
+        gone = list(paths)
+        while gone:
+            listing = self._listings.pop(gone.pop(), None)
+            if listing is not None and listing.well_formed:
+                gone.extend(listing.children)
+
+    def _verify_locked(
+        self, empty: LinkScanResult, folders: tuple[str, ...] | None = None
+    ) -> Bounded[LinkScanResult]:
         deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
         racy_ns = int(RACY_SECONDS * _NANOSECONDS)
         if isinstance(_lstat(self.root), OSError):
@@ -261,7 +288,8 @@ class LinkIndex:
         unlisted: str | None = None
         relisted = 0
         seen: dict[str, _Listing] = {}
-        queue: deque[str] = deque([self.root])
+        queue: deque[str] = deque([self.root] if folders is None else folders)
+        vanished: list[str] = []
         # Bound once: this loop runs once per directory of the project (GitHub #1001).
         monotonic = time.monotonic
         stored_listing = self._listings.get
@@ -288,6 +316,7 @@ class LinkIndex:
                 now = None
             if now is None and stored is not None and not os.path.lexists(path):
                 # Gone since it was listed: a removal adds no link.
+                vanished.append(path)
                 continue
             current = stored
             if (
@@ -301,6 +330,8 @@ class LinkIndex:
                 if relisted > VERIFY_RELIST_CAP:
                     return stopped(empty, _STALE)
                 current = _list(path, now)
+                if stored is not None:
+                    vanished.extend(set(stored.children).difference(current.children))
             seen[path] = current
             if len(seen) > directory_cap:
                 self._overflowed = True
@@ -320,7 +351,11 @@ class LinkIndex:
                 elif kind is _LinkKind.DIRECTORY:
                     directory_links.append(link)
             queue.extend(current.children)
-        self._listings = seen
+        if folders is None:
+            self._listings = seen
+        else:
+            self._forget(vanished)
+            self._listings.update(seen)
         result = LinkScanResult(tuple(holding), tuple(directory_links), tuple(links))
         if unlisted is not None:
             return stopped(result, f"{_UNLISTED}: `{unlisted}`")
@@ -410,10 +445,40 @@ def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
     return _verified_scan(held, key)
 
 
+def links_beneath(root: str, folders: tuple[str, ...]) -> Bounded[LinkScanResult] | None:
+    """The verified links below ``folders`` of ``root``; None while there is no index.
+
+    ``folders`` are spelled as :meth:`LinkIndex.verify_beneath` takes them. Asked for the
+    project itself it is :func:`link_scan_for`.
+    """
+    key = os.path.normpath(root)
+    if key in folders:
+        return link_scan_for(root)
+    with _lock:
+        held = _indexes.get(key)
+        if held is not None:
+            _indexes.move_to_end(key)
+    if held is None:
+        _start_build(key)
+        return None
+    return _verified_part(held, key, folders)
+
+
 @request_memoised()
 def _verified_scan(held: LinkIndex, key: str) -> Bounded[LinkScanResult]:
     """``held`` checked against the filesystem; one that cannot recover is built again."""
-    result = held.verify()
+    return _rebuilt_when_lost(held, key, held.verify())
+
+
+@request_memoised()
+def _verified_part(held: LinkIndex, key: str, folders: tuple[str, ...]) -> Bounded[LinkScanResult]:
+    return _rebuilt_when_lost(held, key, held.verify_beneath(folders))
+
+
+def _rebuilt_when_lost(
+    held: LinkIndex, key: str, result: Bounded[LinkScanResult]
+) -> Bounded[LinkScanResult]:
+    """``result``, with a build started when ``held`` cannot answer the next question."""
     if not result.complete and result.reason in (_OVERFLOWED, _STALE, _DEADLINE, _CORRUPT):
         if result.reason in (_STALE, _CORRUPT):
             # Neither recovers on a later verify; a deadline miss may, so it keeps its listings.
