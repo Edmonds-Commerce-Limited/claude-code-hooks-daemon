@@ -1610,6 +1610,7 @@ class TestARedirectIsJudgedWhereTheChainsCdLandsIt:
             "(cd src-go && mkdir -p ../u && echo x > ../u/t1.txt)",
             "(cd src-go && mkdir -p ../u && echo x > ../u/t1.txt); echo rc=$?",
             "cd src-go && cd .. && mkdir -p u && echo x > u/t1.txt",
+            "cd src-go || exit 1; echo x > ../t1.txt",
         ],
     )
     def test_the_peer_shape_and_variants_land_inside_and_are_allowed(
@@ -1633,6 +1634,14 @@ class TestARedirectIsJudgedWhereTheChainsCdLandsIt:
             "cd src-go && mkdir -p ../u; echo x > ../u/t1.txt; echo rc=$?",
             "cd src-go; mkdir -p ../u && echo x > ../u/t1.txt",
             "cd src-go && true || echo x > ../u/t1.txt",
+            "cd src-go || echo no; echo x > ../t1.txt",
+            "cd src-go || exit 1; echo x > ../../t1.txt",
+            # The shell that reads or is given its commands still has redirections of its own.
+            "cd /srv && bash <<'EOF' > o.txt\nls\nEOF",
+            "cd /srv && bash > o.txt <<'EOF'\nls\nEOF",
+            "cd /srv && bash <<< 'ls' > o.txt",
+            "cd src-go && bash <<'EOF' > ../../o.txt\nls\nEOF",
+            "cd /srv && bash -c 'ls' > o.txt",
         ],
     )
     def test_a_relative_write_that_escapes_after_a_cd_stays_denied(

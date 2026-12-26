@@ -1015,3 +1015,52 @@ class TestTheInputOfAShell:
 
     def test_the_words_of_the_line_do_not_hold_it(self) -> None:
         assert "git" not in command_words("bash <<'EOF'\ngit commit -m x\nEOF")
+
+
+@pytest.mark.parametrize(
+    ("command", "certain"),
+    [
+        ("cd sub || exit 1; git push", True),
+        ("cd sub || exit\ngit push", True),
+        ("true && cd sub || exit 1; ls; ls | cat; git push", True),
+        ("(cd sub || exit 1; git push)", True),
+        ("cd sub || exit 1; for f in a; do ls; done; git push", True),
+        ("cd sub || exit 1; cd deep && git push", True),
+        ("cd sub || exit 1; cd deep; git push", False),
+        ("cd sub || exit 1 & git push", False),
+        ("cd sub || exit 1 | cat; git push", False),
+        ("cd sub || echo exit; git push", False),
+        ("cd sub || ls || exit 1; git push", False),
+        ("! cd sub || exit 1; git push", False),
+        ("false || cd sub || exit 1; git push", False),
+        ("if x; then cd sub || exit 1; fi; git push", False),
+        ("case x in a) cd sub || exit 1; ls;; b) git push;; esac", False),
+        ("(cd sub || exit 1; ls); cd sub; git push", False),
+        ("cd sub; git push", False),
+    ],
+)
+def test_a_move_the_line_ends_without_is_certain(command: str, certain: bool) -> None:
+    [run] = git_invocations(command)
+    assert run.directory[:1] == ("sub",)
+    assert run.moves_certain is certain
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd sub && bash -c 'cd deep && ls' > o.txt",
+        "cd sub && bash <<'EOF' > o.txt\ncd deep && ls\nEOF",
+        "cd sub && bash <<< 'cd deep && ls' > o.txt",
+    ],
+)
+def test_the_redirections_of_a_shell_stay_where_it_starts(command: str) -> None:
+    steps = simple_commands(command)
+    [writer] = [step for step in steps if step.redirects]
+    assert (writer.directory, writer.moves_certain) == (("sub",), True)
+    assert writer.redirects == ((">", "o.txt"),)
+    assert [step.directory for step in steps if step.words == ("ls",)] == [("sub", "deep")]
+
+
+def test_a_shell_behind_env_and_an_assignment_reads_its_input() -> None:
+    [run] = git_invocations("env A=1 sh -s <<'EOF'\ngit push\nEOF")
+    assert run.subcommand == "push"

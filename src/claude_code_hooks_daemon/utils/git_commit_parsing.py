@@ -356,6 +356,7 @@ _HEREDOC_OPERATOR: Final[re.Pattern[str]] = re.compile(
     r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([^\s;&|()<>'\"]+))"
 )
 _HEREDOC_STRIP_TABS: Final[str] = "-"
+_EXIT: Final[str] = "exit"
 #: A file-descriptor prefix on a redirection: ``2>``, ``10>&1``, ``{fd}>``.
 #: Only at the start of a word, which the scanner guarantees.
 _IO_NUMBER: Final[re.Pattern[str]] = re.compile(r"(?:\d+|\{[A-Za-z_]\w*\})(?=[<>])")
@@ -502,15 +503,23 @@ def _words_with_shell_input(command: str) -> list[str]:
     return command_words(command)
 
 
+def _from_command_word(words: list[str]) -> list[str]:
+    """``words`` less the assignments and reserved words that lead up to the command."""
+    start = 0
+    while start < len(words) and (
+        words[start] in _BEFORE_COMMAND_WORDS or is_assignment_word(words[start])
+    ):
+        start += 1
+    return words[start:]
+
+
 def _shell_input(segment: list[str], redirected: Sequence[str]) -> str | None:
     """The text a shell run by ``segment`` reads as its commands, or None.
 
     ``redirected`` is the same simple command with its redirections; bash takes the last.
     """
-    words = segment
-    while words and (words[0] in _BEFORE_COMMAND_WORDS or is_assignment_word(words[0])):
-        words = words[1:]
-    words = words[peel_command_wrappers(words)[1] :]
+    words = _from_command_word(segment)
+    words = _from_command_word(words[peel_command_wrappers(words)[1] :])
     if not words or command_word(words[0]) not in SHELL_NAMES:
         return None
     if not shell_runs_its_input(words[1:]):
@@ -1480,7 +1489,8 @@ def _walk(
     operator from the ``cd`` on is ``&&`` (or a ``|`` of a pipeline behind one),
     and the operator before it neither makes it optional (``||``) nor private (a pipeline stage). Anything else
     (``cd nosuch; git commit``, ``cd sub & git commit``, ``a || cd sub``) may
-    leave git running where it started, which ``uncertain`` records.
+    leave git running where it started, which ``uncertain`` records. ``cd sub || exit 1;``
+    leaves no doubt either: nothing after it runs unless the move took effect.
     """
     found: list[_Step] = []
     stack: list[_State] = []
@@ -1498,6 +1508,9 @@ def _walk(
     # when a closer returns the nesting to it. An operator deeper than that is
     # inside a compound last stage (`ls | { cd /tmp; cat > y; }`) and ends nothing.
     pipelines: list[_PipelineMark] = []
+    # Between the `||` and the end of a `cd … || exit;`, and the directory one has proven.
+    ends_without_move = False
+    proven: tuple[str | None, ...] | None = None
     index = 0
     while index < len(words):
         if is_operator(words[index]) and not is_redirection(words[index]):
@@ -1519,6 +1532,7 @@ def _walk(
                 elif char == _SUBSHELL_OPEN:
                     stack.append((directory, uncertain))
                 elif char == _SUBSHELL_CLOSE:
+                    proven = None
                     directory, uncertain = stack.pop() if stack else (directory, uncertain)
                     stage_start = (directory, uncertain)
                     began = _pipeline_ended_by_closer(pipelines, len(stack) + len(groups))
@@ -1550,8 +1564,13 @@ def _walk(
             # The next stage of a pipeline runs exactly when the pipeline does, so in
             # `cd sub && make | tee x` it has the certainty the pipeline began with.
             next_stage = previous_operator in _PIPE_OPERATORS and not in_case_pattern
+            if ends_without_move and not uncertain:
+                proven = directory
+            ends_without_move = not groups and _exits_without_move(last_segment, words, index)
             if (
                 directory
+                and directory != proven
+                and not ends_without_move
                 and previous_operator != _AND_OPERATOR
                 and not next_stage
                 and not in_unmoved_body
@@ -1600,8 +1619,9 @@ def _walk(
         defining = None
         last_segment = segment
         moved = _after_directory_change(_body_of_function_keyword(segment), directory)
-        if moved != directory and previous_operator in _MOVE_DOUBTING_PRECEDING_OPERATORS:
-            uncertain = True
+        if moved != directory:
+            proven = None
+            uncertain = uncertain or previous_operator in _MOVE_DOUBTING_PRECEDING_OPERATORS
         directory = moved
         if forgotten is not None:
             directory, uncertain = forgotten
@@ -1615,6 +1635,11 @@ def _walk(
             if body is None:
                 body = _shell_input(segment, words[index:end])
         if body is not None:
+            # The commands of ``body`` take the shell's place; what the shell itself is
+            # redirected to stays, as a step with no words, where the shell starts.
+            writes = _write_redirects(words, index, end)
+            if writes:
+                found.append(([], directory, uncertain, previous_operator, writes, False))
             found.extend(
                 _walk(
                     _words_with_shell_input(body),
@@ -1637,6 +1662,20 @@ def _walk(
             )
         index = end
     return found
+
+
+def _exits_without_move(segment: list[str], words: list[str], index: int) -> bool:
+    """Whether ``words[index]`` is the ``||`` of ``cd <directory> || exit [n];``.
+
+    ``segment`` is the simple command before it. Only a ``;`` (or a line break) may follow:
+    behind ``&`` or in a pipeline the ``exit`` ends a subshell, not the shell that goes on.
+    """
+    if segment[:1] not in (["cd"], ["pushd"]) or words[index : index + 2] != ["||", _EXIT]:
+        return False
+    end = index + 2
+    if end < len(words) and words[end].isdecimal():
+        end += 1
+    return words[end : end + 1] == [_STATEMENT_SEPARATOR.strip()]
 
 
 def _git_run(
