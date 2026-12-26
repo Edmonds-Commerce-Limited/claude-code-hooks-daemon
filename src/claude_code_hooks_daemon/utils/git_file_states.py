@@ -75,10 +75,28 @@ class GitFileStates:
         return list(cached)
 
 
+@dataclass(frozen=True)
+class WholeListings:
+    """The listings of one repository that are the same for every pattern set."""
+
+    tracked: frozenset[str]
+    visible: frozenset[str]
+    ignored_tracked: frozenset[str]
+    ignored_symlinks: frozenset[str]
+
+
+@dataclass
+class ListingShare:
+    """Hands the whole listings of one narrowed scan on to the scans that follow it."""
+
+    whole: WholeListings | None = None
+
+
 def scan_git_file_states(
     project_root: Path,
     timeout: float = Timeout.GIT_CONTEXT,
     pathspecs: tuple[str, ...] | None = None,
+    share: ListingShare | None = None,
 ) -> GitFileStates | None:
     """The file states of the repository at ``project_root``, or ``None``.
 
@@ -101,9 +119,16 @@ def scan_git_file_states(
     A pathspec matches a link by its own name, but a protected-file verdict
     follows the link to its target, so a second, streamed pass keeps every
     ignored untracked symlink whatever its name (review of PR 429).
+
+    ``share`` is for scans of one repository that follow each other with another
+    pattern set: a narrowed scan leaves its other listings there, and the next one
+    runs only its own narrowed listing (GitHub #1201).
     """
     if pathspecs is None:
         return _scan(project_root, timeout, None, None)
+    if share is not None and share.whole is not None:
+        ignored = _ignored_untracked(project_root, timeout, pathspecs)
+        return None if ignored is None else _states(share.whole, ignored)
     # The link pass is a second, streamed read of the ignored listing; it runs
     # beside the other listings (each is its own git process) so it costs their
     # slowest, not their sum.
@@ -120,7 +145,7 @@ def scan_git_file_states(
             stop,
         )
         try:
-            return _scan(project_root, timeout, pathspecs, links)
+            return _scan(project_root, timeout, pathspecs, links, share)
         finally:
             stop.set()
 
@@ -130,6 +155,7 @@ def _scan(
     timeout: float,
     pathspecs: tuple[str, ...] | None,
     links: Future[frozenset[str] | None] | None,
+    share: ListingShare | None = None,
 ) -> GitFileStates | None:
     """The four listings of :func:`scan_git_file_states`, plus the ``links`` pass if narrowed."""
     tracked = _git_paths(project_root, timeout, "--cached")
@@ -138,14 +164,7 @@ def _scan(
     visible = _git_paths(project_root, timeout, "--others", "--exclude-standard")
     if visible is None:
         return None
-    ignored_untracked = _git_paths(
-        project_root,
-        timeout,
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        pathspecs=None if pathspecs is None else (*pathspecs, _VENV_MARKER_PATHSPEC),
-    )
+    ignored_untracked = _ignored_untracked(project_root, timeout, pathspecs)
     if ignored_untracked is None:
         return None
     ignored_tracked = _git_paths(
@@ -153,19 +172,43 @@ def _scan(
     )
     if ignored_tracked is None:
         return None
-    if links is not None:
-        symlinks = links.result()
-        if symlinks is None:
-            return None
+    symlinks = frozenset[str]() if links is None else links.result()
+    if symlinks is None:
+        return None
+    whole = WholeListings(
+        tracked=tracked,
+        visible=visible,
+        ignored_tracked=ignored_tracked,
+        ignored_symlinks=symlinks,
+    )
+    if share is not None:
+        share.whole = whole
+    return _states(whole, ignored_untracked)
+
+
+def _states(whole: WholeListings, ignored_untracked: frozenset[str]) -> GitFileStates:
+    """The states of the whole listings with one listing of ignored files."""
+    return GitFileStates(
+        tracked=whole.tracked,
         # Merged before the foreign-tree rule so a link inside a virtualenv is
         # dropped by the marker the narrowed listing carries.
-        ignored_untracked |= symlinks
-    ignored_untracked = _without_foreign_trees(ignored_untracked)
-    return GitFileStates(
-        tracked=tracked,
-        ignored_untracked=ignored_untracked,
-        ignored_tracked=ignored_tracked,
-        visible=visible,
+        ignored_untracked=_without_foreign_trees(ignored_untracked | whole.ignored_symlinks),
+        ignored_tracked=whole.ignored_tracked,
+        visible=whole.visible,
+    )
+
+
+def _ignored_untracked(
+    project_root: Path, timeout: float, pathspecs: tuple[str, ...] | None
+) -> frozenset[str] | None:
+    """The untracked files an ignore rule matches, only those of ``pathspecs`` if given."""
+    return _git_paths(
+        project_root,
+        timeout,
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        pathspecs=None if pathspecs is None else (*pathspecs, _VENV_MARKER_PATHSPEC),
     )
 
 
