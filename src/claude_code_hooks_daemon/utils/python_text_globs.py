@@ -420,15 +420,33 @@ def literal_group_offsets(command: str, *, whole_command: bool = False) -> Itera
     """
     if _PYTHON not in command or GROUP_OPENING.search(command) is None:
         return
+    for start, end in _kept_programs(command, whole_command=whole_command):
+        for opening in GROUP_OPENING.finditer(command, start, end):
+            yield opening.start()
+
+
+def without_kept_programs(command: str, *, whole_command: bool = False) -> str:
+    """``command``, offsets kept, without the text of each program that keeps it (#1107).
+
+    A word such as ``at`` in a note is no command there. What the program prints is given on
+    by the command around it, which stays.
+    """
+    if _PYTHON not in command:
+        return command
+    for start, end in _kept_programs(command, whole_command=whole_command):
+        command = command[:start] + " " * (end - start) + command[end:]
+    return command
+
+
+def _kept_programs(command: str, *, whole_command: bool) -> Iterator[tuple[int, int]]:
+    """Where each program that expands, runs and writes none of its text starts and ends."""
     for start, end, writes_a_file in python_programs(command):
         source = command[start:end]
         if writes_a_file or _code_offsets(source) is None:
             continue
         unread = whole_command and _nothing_runs_a_note_beside(command, start, end)
-        if not _keeps_its_text(source, may_write_notes=unread):
-            continue
-        for opening in GROUP_OPENING.finditer(source):
-            yield start + opening.start()
+        if _keeps_its_text(source, may_write_notes=unread):
+            yield start, end
 
 
 def groups_are_code(source: str) -> bool:

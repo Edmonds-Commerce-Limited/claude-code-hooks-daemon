@@ -179,6 +179,36 @@ def test_beside_a_command_that_may_run_the_note_it_stays_refused(project: Path, 
     assert _bash(project, shape.format(program)) is Decision.DENY
 
 
+_WORDS = ["at", "script", "watch", "bash", "eval", "xargs", "su", "flock"]
+
+
+@pytest.mark.parametrize("word", _WORDS)
+@pytest.mark.parametrize("shape", ["python3 -c '{}'", "python3 - <<'E' && wc -l n.md\n{}\nE\n"])
+def test_a_command_named_in_the_text_runs_nothing(project: Path, shape: str, word: str) -> None:
+    text = f"**`b`** the {word} text, **(b)**"
+    note = f'open("n.md", "w").write("{text}")'
+    assert _bash(project, shape.format(note)) is Decision.ALLOW
+    assert _bash(project, shape.format(f'print("{text}")')) is Decision.ALLOW
+    script = f'open("n.sh", "w").write("{text}")'
+    assert _bash(project, shape.format(script)) is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "python3 -c '{}' | sh",
+        "python3 -c '{}' | xargs -0 bash -c",
+        "eval \"$(python3 -c '{}')\"",
+        "x=$(python3 -c '{}'); bash -c \"$x\"",
+        "python3 -c '{}' > n.sh; at -f n.sh now",
+        "bash -c 'cat *'; python3 -c '{}'",
+        "python3 - <<'E' | sh\n{}\nE\n",
+    ],
+)
+def test_a_command_beside_the_text_may_run_it(project: Path, shape: str) -> None:
+    assert _bash(project, shape.format('print("cat * # at bash")')) is Decision.DENY
+
+
 def test_an_edit_of_a_note_by_helpers_is_text(project: Path) -> None:
     """Two helpers change one text, and the opening line goes on with a look at the note."""
     command = r"""python3 -I - <<'EOF' && grep -n 'one\|two' /srv/docs/n.md | cut -c1-90

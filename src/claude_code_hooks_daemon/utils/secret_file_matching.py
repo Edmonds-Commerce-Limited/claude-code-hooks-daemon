@@ -95,6 +95,7 @@ from claude_code_hooks_daemon.utils.python_text_globs import (
     groups_are_code,
     literal_glob_offsets,
     literal_group_offsets,
+    without_kept_programs,
 )
 from claude_code_hooks_daemon.utils.quoted_groups import (
     letters_around,
@@ -2905,7 +2906,13 @@ class _GlobExpansionGate:
             return False
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
             if self._unquoted is None:
-                self._unquoted = set(self._tokenise(_text_a_shell_reads_unquoted(self._command)))
+                self._unquoted = set(
+                    self._tokenise(
+                        _text_a_shell_reads_unquoted(
+                            self._command, whole_command=self._whole_command
+                        )
+                    )
+                )
             if token not in self._unquoted:
                 return True
         if not self._globs_resolved:
@@ -2943,9 +2950,16 @@ _SECOND_SHELL: Final = re.compile(
 _SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
 
 
-def _names_a_second_shell(command: str) -> bool:
-    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
-    return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
+def _names_a_second_shell(command: str, *, whole_command: bool = False) -> bool:
+    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``).
+
+    A word in the text of a Python program that keeps its text names none (GitHub #1107); for
+    ``whole_command`` see :func:`unexpanded_globs_masked`.
+    """
+    if _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is None:
+        return False
+    outside = without_kept_programs(command, whole_command=whole_command)
+    return outside == command or _SECOND_SHELL.search(_SHEBANG_LINE.sub("", outside)) is not None
 
 
 #: How many shells deep a quoted text is read as a program (``bash -c "sh -c '…'"``).
@@ -2954,14 +2968,14 @@ _PROGRAM_DEPTH: Final = 3
 _PROGRAM_BREAKS: Final = frozenset(" \t\n<>;|&(`")
 
 
-def _text_a_shell_reads_unquoted(command: str) -> str:
+def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -> str:
     """``command`` with its quoted text masked, then each program a second shell may read.
 
     To a second shell a quoted text is a command with quotes of its own, so a pattern bare in
     it is expanded, wherever else the same word stands quoted (GitHub #1162).
     """
     unquoted = [mask_quoted(command, keep_double=False)]
-    if not _names_a_second_shell(command):
+    if not _names_a_second_shell(command, whole_command=whole_command):
         return unquoted[0]
     texts = [command]
     for _ in range(_PROGRAM_DEPTH):
@@ -3006,7 +3020,7 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
     program write its text into a note: a statement cut out of one does not show what runs it.
     """
     out = list(command)
-    if not _names_a_second_shell(command):
+    if not _names_a_second_shell(command, whole_command=whole_command):
         quoted: set[int] = set()
         for start, end in _quoted_spans(command):
             quoted.update(range(start, end + 1))
@@ -4505,7 +4519,7 @@ def iter_protected_mentions(
     # GitHub #1160: one a program hands to its own glob is expanded by the program.
     expanded_values = ""
     if context == "bash":
-        nested = _names_a_second_shell(command)
+        nested = _names_a_second_shell(command, whole_command=whole_command)
         run_text = strip_never_run_heredoc_bodies(command) if "<<" in command else command
         expanded_values = " ".join(
             [*expanded_glob_words(command, second_shell=nested), *program_glob_patterns(run_text)]
@@ -4673,7 +4687,7 @@ def iter_protected_mentions(
         Keyed by the assignment as the token stream spells it; None holds those that stand
         nowhere else in the command.
         """
-        if _names_a_second_shell(command):
+        if _names_a_second_shell(command, whole_command=whole_command):
             return {}
         quoted = quoted_groups(command)
         found: dict[str | None, list[str]] = {
@@ -4688,7 +4702,7 @@ def iter_protected_mentions(
     @functools.cache
     def words_beside_quoted_groups() -> frozenset[str] | None:
         """The words of the command without its quoted groups; None when it has none."""
-        if _names_a_second_shell(command):
+        if _names_a_second_shell(command, whole_command=whole_command):
             return None
         quoted = quoted_groups(command, computed=False)
         if not quoted:
@@ -4707,7 +4721,9 @@ def iter_protected_mentions(
     @functools.cache
     def python_programs_with_groups() -> frozenset[str]:
         """The programs only Python reads that hold a product spelled like a group (#842)."""
-        if _names_a_second_shell(command) or names_earlier_text(command):
+        if _names_a_second_shell(command, whole_command=whole_command) or names_earlier_text(
+            command
+        ):
             return frozenset()
         return frozenset(program for _, _, program in _python_programs_with_groups(command))
 
@@ -4884,7 +4900,7 @@ def _without_quoted_extglob_text(command: str, *, whole_command: bool = False) -
     """
     if "<<<" in command or names_earlier_text(command):
         return command
-    second_shell = _names_a_second_shell(command)
+    second_shell = _names_a_second_shell(command, whole_command=whole_command)
     if second_shell and _DEFINES_AWK.search(command) is not None:
         return command
     scan = scan_heredocs(command)

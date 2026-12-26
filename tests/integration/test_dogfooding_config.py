@@ -184,9 +184,9 @@ class TestDogfoodingConfiguration:
                 "\n❌ DOGFOODING FAILURE: This project is not using all its own handlers!",
                 "\nMissing or disabled handlers by event type:",
             ]
-            for event_type, handlers in sorted(missing_handlers.items()):
+            for event_type, missing in sorted(missing_handlers.items()):
                 error_msg.append(f"\n{event_type}:")
-                for handler in handlers:
+                for handler in missing:
                     error_msg.append(f"  - {handler}")
 
             error_msg.append(
