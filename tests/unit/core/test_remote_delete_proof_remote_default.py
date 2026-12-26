@@ -24,10 +24,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
-from claude_code_hooks_daemon.core.branch_inventory import (
-    CACHE_RELATIVE_PATH,
-    merge_proof_key,
-)
+from claude_code_hooks_daemon.core.branch_inventory import CACHE_RELATIVE_PATH
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
     DestructiveGitHandler,
@@ -357,8 +354,8 @@ class TestCacheIsNeverAProof:
         default_tip = _git(repo, "rev-parse", f"refs/remotes/origin/{_DEFAULT}")
         cache = repo / CACHE_RELATIVE_PATH
         cache.parent.mkdir(parents=True, exist_ok=True)
-        forged = {merge_proof_key(tip, [default_tip]): "content-preserved"}
-        cache.write_text(json.dumps({"version": 5, "proofs": forged}), encoding="utf-8")
+        forged = {f"v6:{tip}:{default_tip}": "content-preserved"}
+        cache.write_text(json.dumps({"version": 7, "proofs": forged}), encoding="utf-8")
         tips, problems, _evidence = _prove(repo, "open")
         assert tips == {}
         assert "open" in problems

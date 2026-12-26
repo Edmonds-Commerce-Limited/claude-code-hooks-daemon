@@ -49,9 +49,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     OwnerRule,
     Pool,
     is_work_branch,
-    merge_proof_key,
     pool_for_ref,
-    read_merge_proofs,
     worktrees_by_branch,
 )
 from claude_code_hooks_daemon.core.branch_keep import (
@@ -108,7 +106,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
 from claude_code_hooks_daemon.core.holder_refs import local_patterns
-from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches_any_glob
+from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import (
     WHOLE_REAP_DOES,
@@ -633,6 +631,7 @@ def _merged_refnames(
 ) -> set[str]:
     """Refs already in the default branch (remote copy or local) or a pushed line, in one git call.
 
+    Ancestry only: a squash or a rewrite is open work here as in every other count.
     Repeated ``--merged`` options OR together. A failed call returns the empty
     set, which leaves every branch in the pool its other facts decide: the
     guard then over-counts open work rather than under-counting it.
@@ -658,7 +657,7 @@ def _merged_refnames(
         return set()
     merged = {line for line in result.stdout.splitlines() if line}
     merged -= _unstarted_refnames(repo, config, refs, default, merged, reflogs or _Reflogs(repo))
-    return merged | _proven_refnames(repo, config, refs, targets, merged)
+    return merged
 
 
 class _Reflogs:
@@ -840,40 +839,6 @@ def _young_empty_started(
         kept_shas=kept,
     )
     return {local[name].refname for name in young}
-
-
-def _proven_refnames(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], targets: list[str], merged: set[str]
-) -> set[str]:
-    """Refs whose net-change proof is cached for this tip and default.
-
-    Creation READS cached proofs only and never computes one: it is read-only and
-    offline, so it runs no ``git diff``, ``ls-tree`` or ``cherry`` itself. The proof
-    is computed on the explicit commands (the remote delete proof, ``branch-sweep``)
-    and cached by algorithm version, tip and default sha. A squash-merged branch
-    therefore counts as open until one of those commands has proven it, which only
-    over-counts open work (the safe direction). An integration line is never read
-    this way: the proof is keyed by tip alone, so a line whose tip equals a proven
-    feature tip would otherwise be taken for merged, and a line is only ever merged
-    by ancestry.
-    """
-    # The writer (the remote-delete proof) keys by the REMOTE-tracking default's sha
-    # alone (Plan 00626), so only that target's sha can find its entries.
-    default_shas = [
-        ref.tip for ref in refs if ref.refname in targets and ref.refname.startswith(_REMOTES)
-    ]
-    if not default_shas:
-        return set()
-    proofs = read_merge_proofs(repo)
-    if not proofs:
-        return set()
-    return {
-        ref.refname
-        for ref in refs
-        if ref.refname not in merged
-        and not matches_any_glob(ref.name, config.integration_lines)
-        and proofs.get(merge_proof_key(ref.tip, default_shas), TIER_UNPROVEN) != TIER_UNPROVEN
-    }
 
 
 def _tip_label(ref: _Ref, labels: Labels) -> Mapping[str, str | None]:
