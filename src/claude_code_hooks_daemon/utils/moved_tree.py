@@ -119,6 +119,30 @@ _STARTS_A_PROGRAM: Final[dict[str, tuple[str, ...]]] = {
     "sort": ("--co",),
 }
 
+_GIT: Final[str] = "git"
+#: Options before the git command that take no value.
+_GIT_PLAIN_OPTIONS: Final[frozenset[str]] = frozenset({"--no-pager", "--no-optional-locks"})
+#: Git commands that add nothing to the list of files git tracks.
+_GIT_KEEPS_INDEX: Final[frozenset[str]] = frozenset(
+    {
+        "blame", "branch", "cat-file", "describe", "diff", "fetch", "for-each-ref", "grep", "log",
+        "ls-files", "ls-remote", "ls-tree", "merge-base", "remote", "rev-list", "rev-parse",
+        "shortlog", "show", "show-ref", "status",
+    }
+)  # fmt: skip
+
+
+def keeps_tracked_files(words: list[str], segment: str) -> bool:
+    """Is git's list of tracked files surely the same after the statement ``words``?
+
+    False for a program not known here, which may run ``git add`` itself, for a loop,
+    whose later statements run before its first one does again, and for a substitution.
+    """
+    if words[:1] != [_GIT]:
+        return operands_written(words, segment) is not None
+    subcommand = next((word for word in words[1:] if word not in _GIT_PLAIN_OPTIONS), None)
+    return subcommand in _GIT_KEEPS_INDEX and _NOT_ONE_KNOWN_COMMAND.search(segment) is None
+
 
 def operands_written(words: list[str], segment: str) -> list[str] | None:
     """The operands the statement ``words``, spelled ``segment``, may place a link under.

@@ -68,6 +68,7 @@ from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_throug
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.moved_tree import (
     climbs_after_a_name,
+    keeps_tracked_files,
     links_unmoved,
     operands_written,
 )
@@ -1863,6 +1864,8 @@ class _SearchCwds:
     startup_environment: bool = False
     # Aliases an earlier statement defined: a later command word may run one.
     aliases: dict[str, str] = field(default_factory=dict)
+    # An earlier statement may have changed which files git tracks (`git add -A`, a script).
+    tracked_files_changed: bool = False
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
     # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH or to
@@ -2056,6 +2059,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         ends_group = _ends_a_group(segment, opens, closes)
         previous = _GROUPED_OUTPUT if ends_group else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
+        if not keeps_tracked_files(_command_words(segment), raw):
+            tracker.tracked_files_changed = True
         listed_so_far.update(dict.fromkeys(feeder or ()))
         if ends_group and feeder is not None:
             # `(find a; find b) | xargs cat`: a group hands on what each of its statements lists.
@@ -2172,6 +2177,9 @@ def _segment_state(
     ):
         # Another repository's list: what this one tracks does not say what is in it.
         listed = tuple(listed)
+    if isinstance(listed, _Listed) and tracker.tracked_files_changed:
+        # The index as it is now does not say what it will list when the command gets there.
+        listed = _Listed(listed, replace(listed.rules, tracked_only=False))
     if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
         # The stage may change what it hands on: the roots stand, the names do not.
         listed = tuple(fed_by)

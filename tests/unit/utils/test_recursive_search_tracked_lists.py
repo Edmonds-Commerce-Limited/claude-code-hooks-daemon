@@ -72,6 +72,55 @@ def test_a_list_that_may_name_an_untracked_file_is_judged_whole(
     assert _reach(command, untracked) == PROTECTED_GLOB
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add -A && git ls-files | xargs cat",
+        "git add -A; git ls-files sub | xargs cat",
+        "git add -A\ngit ls-files | xargs cat",
+        "git add . && git diff --name-only --cached --diff-filter=d | xargs cat",
+        "git add -N . && git diff --name-only | xargs cat",
+        "git stage . && git ls-files | xargs cat",
+        "git -C . add -A && git ls-files | xargs cat",
+        "git update-index --add sub/x && git ls-files | xargs cat",
+        "bash -c 'git add -A' && git ls-files | xargs cat",
+        "bash -c 'git add -A && git ls-files | xargs cat'",
+        "(git add -A); git ls-files | xargs cat",
+        "if true; then git add -A; fi; git ls-files | xargs cat",
+        "x=$(git add -A) && git ls-files | xargs cat",
+        "echo $(git add -A) && git ls-files | xargs cat",
+        "for i in 1 2; do git ls-files | xargs cat; git add -A; done",
+        "while true; do git ls-files | xargs cat; git add -A; done",
+        "find . -type f | xargs git add; git ls-files | xargs cat",
+        "./stage.sh && git ls-files | xargs cat",
+        "make && git diff --name-only | xargs cat",
+        "git commit -m x && git ls-files | xargs cat",
+    ],
+)
+def test_a_list_made_after_the_index_may_have_changed_is_judged_whole(
+    untracked: Path, command: str
+) -> None:
+    assert _reach(command, untracked) == PROTECTED_GLOB
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status --short && git ls-files | xargs cat",
+        "git --no-pager log -1; git diff --name-only | xargs cat",
+        "git fetch -q && git ls-files | xargs cat",
+        "echo start; mkdir -p out; git ls-files | xargs cat",
+        "set -e; x=1; git ls-files | xargs cat && git add -A",
+        "git ls-files | xargs wc -l; git ls-files | sort | head -3",
+        "git add -A && git ls-files '*.txt' | xargs cat",
+    ],
+)
+def test_a_command_that_leaves_the_index_alone_changes_nothing(
+    untracked: Path, command: str
+) -> None:
+    assert _reach(command, untracked) is None
+
+
 def test_a_tracked_link_to_an_untracked_protected_file_is_reported(untracked: Path) -> None:
     (untracked / "led.txt").symlink_to(untracked / "sub" / PROTECTED_NAME)
     _git(untracked, "add", "led.txt")
