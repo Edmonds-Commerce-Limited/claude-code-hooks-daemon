@@ -31,6 +31,8 @@ from claude_code_hooks_daemon.core.branch_reject import (
     read_ledger,
 )
 from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
+from claude_code_hooks_daemon.core.branch_removal_request import VotedChanges
+from claude_code_hooks_daemon.core.whole_worktree_reap import WholeReap
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_branch_reject_request
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
@@ -329,3 +331,105 @@ def test_the_option_is_there() -> None:
         ["branch-reject", "request", "--worktree", NAME, "--reasons", "x"]
     )
     assert (args.worktree, args.branch) == (True, NAME)
+
+
+@pytest.mark.parametrize("change", [_edited, _added])
+def test_a_change_in_the_last_moment_keeps_it(
+    repo: Path,
+    worktree: Path,
+    store: RejectStore,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[Path], None],
+) -> None:
+    _answer(store, _asked(repo, store, capsys))
+    used = VotedChanges.use
+
+    def use_then_change(self: VotedChanges) -> None:
+        used(self)
+        change(worktree)
+
+    monkeypatch.setattr(VotedChanges, "use", use_then_change)
+    run_reap(repo)
+
+    out = capsys.readouterr().out
+    assert line_for(out).startswith("KEEP"), out
+    late = "work.txt" if change is _edited else "late.txt"
+    assert (worktree / late).read_text() in ("changed later\n", "late\n")
+
+
+def _late_at_the_removal(
+    monkeypatch: pytest.MonkeyPatch, worktree: Path, change: Callable[[Path], None]
+) -> None:
+    drop = WholeReap._drop_worktree
+
+    def change_then_drop(self: WholeReap, path: Path) -> str | None:
+        change(worktree)
+        return drop(self, path)
+
+    monkeypatch.setattr(WholeReap, "_drop_worktree", change_then_drop)
+
+
+@pytest.mark.parametrize("change", [_edited, _added])
+def test_git_itself_refuses_what_came_after_the_changes_went(
+    repo: Path,
+    worktree: Path,
+    store: RejectStore,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[Path], None],
+) -> None:
+    _answer(store, _asked(repo, store, capsys))
+    _late_at_the_removal(monkeypatch, worktree, change)
+
+    run_reap(repo)
+
+    out = capsys.readouterr().out
+    assert line_for(out).startswith("KEEP"), out
+    assert "modified or untracked" in line_for(out)
+    late = "work.txt" if change is _edited else "late.txt"
+    assert (worktree / late).read_text() in ("changed later\n", "late\n")
+
+
+def test_a_file_hidden_by_an_uncommitted_rule_is_shown_and_counted(
+    repo: Path, worktree: Path, store: RejectStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(worktree / ".gitignore", "untracked/\nhidden/\n")
+    (worktree / "hidden").mkdir()
+    write(worktree / "hidden" / "real.txt", "real\n")
+    request = _asked(repo, store, capsys)
+    assert "hidden/real.txt" in request.inventory.paths
+    _answer(store, request)
+
+    write(worktree / "hidden" / "late.txt", "late\n")
+    run_reap(repo)
+    assert line_for(capsys.readouterr().out).startswith("KEEP")
+    assert (worktree / "hidden" / "late.txt").exists()
+
+    (worktree / "hidden" / "late.txt").unlink()
+    run_reap(repo)
+    line = line_for(capsys.readouterr().out)
+    assert line.startswith("REAPED") and "0 ignored" in line, line
+    assert not worktree.exists()
+
+
+def test_a_removal_that_failed_is_finished_by_the_next_run(
+    repo: Path,
+    worktree: Path,
+    store: RejectStore,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _answer(store, _asked(repo, store, capsys))
+    with monkeypatch.context() as patched:
+        patched.setattr(WholeReap, "_drop_worktree", lambda _self, _path: "git said no")
+        run_reap(repo)
+    line = line_for(capsys.readouterr().out)
+    assert line.startswith("KEEP") and "git said no" in line, line
+    assert "half deleted" not in line
+
+    run_reap(repo)
+    line = line_for(capsys.readouterr().out)
+    assert line.startswith("REAPED"), line
+    assert not worktree.exists()
+    assert len(read_ledger(repo / BranchesConfig().reject.ledger_path)) == 1

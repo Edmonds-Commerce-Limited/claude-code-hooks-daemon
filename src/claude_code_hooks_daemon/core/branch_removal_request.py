@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     has_creator_record,
 )
 from claude_code_hooks_daemon.core.upstream_held import other_remotes
+from claude_code_hooks_daemon.core.worktree_snapshot import Snapshot, SnapshotError, put_back
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import branch_ref
@@ -294,6 +295,8 @@ class VotedChanges:
 
     approval: branch_reject.RemovalApproval
     route: branch_reject.RejectRoute
+    #: The changes the vote judged.
+    state: Snapshot
 
     def describe(self) -> str:
         """How a report names this proof."""
@@ -305,6 +308,10 @@ class VotedChanges:
     def use(self) -> None:
         """Record the removal, which uses the vote up; raises RejectError when it cannot."""
         branch_reject.record_removal(self.approval, self.route)
+
+    def put_back(self, worktree: Path) -> None:
+        """Take exactly the judged changes away; raises SnapshotError at any other content."""
+        put_back(worktree, self.state)
 
 
 def voted_changes(repo: Path, branches: BranchesConfig, name: str) -> VotedChanges:
@@ -325,10 +332,14 @@ def voted_changes(repo: Path, branches: BranchesConfig, name: str) -> VotedChang
     route, unavailable = reject_route(repo, branches, default)
     if route is None:
         raise branch_reject.RejectError(unavailable)
-    tip = branch_reject.branch_tip(repo, subject)
-    return VotedChanges(
-        branch_reject.approve_removal(repo, subject, tip, route, default_ref=default), route
+    try:
+        state = worktree_vote.state_of(repo, subject)
+    except SnapshotError as exc:
+        raise branch_reject.RejectError(str(exc)) from exc
+    approval = branch_reject.approve_removal(
+        repo, subject, state.commit, route, default_ref=default
     )
+    return VotedChanges(approval, route, state)
 
 
 def requester_refusal(repo: Path, name: str, *, session_id: str, seat: SeatContext) -> str | None:

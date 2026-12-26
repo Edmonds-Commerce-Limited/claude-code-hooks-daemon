@@ -81,6 +81,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     gone_unique_commit_reason,
     unique_commit_reason,
 )
+from claude_code_hooks_daemon.core.worktree_snapshot import SnapshotError
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
@@ -676,7 +677,8 @@ class WholeReap:
             self._seams.before_reread_fn(path)
         ignored = self._reread(item, judged.tip)
         finishing = self._half is not None
-        self._use_vote()
+        if self._voted is not None:
+            ignored = self._put_voted_back(path, self._voted)
         self._delete_judged(path, moved, ignored)
         return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
 
@@ -756,11 +758,7 @@ class WholeReap:
         It deletes the whole tree file by file, so its limit is the one sized for that.
         """
         limit = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
-        # git refuses a changed worktree; the vote covers its changes as they were just read.
-        force = ("--force",) if self._voted is not None else ()
-        result = self._seams.run_fn(
-            self._repo, "worktree", "remove", *force, str(path), timeout=limit
-        )
+        result = self._seams.run_fn(self._repo, "worktree", "remove", str(path), timeout=limit)
         if result.returncode == 0:
             return None
         if result.returncode == GIT_TIMED_OUT:
@@ -902,10 +900,13 @@ class WholeReap:
         scratch = self._walk_and_list(path)
         # Its scratch is moved, not deleted.
         prefix = f"{_SCRATCH.as_posix()}/"
+        judged_by_vote = frozenset(self._voted.state.paths if self._voted is not None else ())
         return _Judged(
             tip=tip,
             scratch=scratch,
-            ignored=sum(1 for name in ignored if not name.startswith(prefix)),
+            ignored=sum(
+                1 for name in ignored if not name.startswith(prefix) and name not in judged_by_vote
+            ),
             unreadable_fds=unreadable,
             conceded=conceded,
             top=top,
@@ -1078,16 +1079,29 @@ class WholeReap:
                 f"{work}; no vote covers its changes ({exc}), {ask} asks for one"
             ) from exc
 
-    def _use_vote(self) -> None:
-        """Record the removal the vote allows, before anything is deleted."""
+    def _put_voted_back(self, path: Path, voted: VotedChanges) -> tuple[str, ...]:
+        """Take the judged changes out of ``path``; the names of its ignored files after that.
+
+        The removal is recorded first, as for a branch. The worktree is then a clean one, so
+        git itself refuses to remove it when anything was written in the meantime.
+        """
         from claude_code_hooks_daemon.core.branch_reject import RejectError
 
-        if self._voted is None:
-            return
         try:
-            self._voted.use()
+            voted.use()
         except RejectError as exc:
             raise _Refusal(f"its vote could not be used ({exc})") from exc
+        held = f"commit {voted.state.commit[:_SHORT]} holds what was judged"
+        try:
+            voted.put_back(path)
+        except SnapshotError as exc:
+            raise _Refusal(f"changed while it was removed: {exc}; {held}", waits=True) from exc
+        try:
+            return self._refuse_changes(path)
+        except _Refusal as refusal:
+            raise _Refusal(
+                f"changed while it was removed: {refusal.reason}; {held}", waits=True
+            ) from refusal
 
     def _refuse_hidden_changes(self, path: Path) -> None:
         """Refuse an edit to a file whose index entry hides it from ``git status``."""
