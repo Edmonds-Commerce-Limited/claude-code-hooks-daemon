@@ -3,7 +3,9 @@
 The time-limit sweep never removes an entry with a repository in it, since commits may exist
 only there. Such an entry stays until somebody removes it, so a starting session is told how
 many there are. Read from names and two directory levels alone: no git runs, nothing is walked,
-so a repository further down is missed and the line says "at least". Linked worktrees get a line
+so a repository further down is missed and the line says "at least". An entry directly in scratch,
+from before the time-limit folders, is never moved into one while it holds a repository, so it
+counts too, by the newest write git left in the repository. Linked worktrees get a line
 of their own: their commits are in the main repository, and one goes by git's worktree removal.
 """
 
@@ -18,6 +20,7 @@ from typing import Final
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     holds_repository_here,
+    last_git_write,
     stamp_of,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -64,13 +67,32 @@ def _expired_entries(root: Path, now: float) -> Iterator[tuple[Path, float]]:
                 yield entry, now - stamp
 
 
+def _unsorted_clones(root: Path, now: float) -> Iterator[tuple[Path, float]]:
+    """``(entry, age)`` of each repository's entry directly in ``root``, a day after its last use."""
+    limit = TTL_FOLDERS["ttl-24h"] + SWEEP_MARGIN_SECONDS
+    for entry in _directories(root):
+        if entry.name in TTL_FOLDERS or not _holds_repository(entry):
+            continue
+        age = now - _last_use(entry)
+        if age > limit:
+            yield entry, age
+
+
+def _last_use(entry: Path) -> float:
+    """The newest time of ``entry`` and of the files git writes in a repository in it."""
+    places = (entry, *_directories(entry))
+    writes = (last_git_write(git_dir) for place in places for git_dir in (place, place / ".git"))
+    return max(entry.stat().st_mtime, *writes)
+
+
 def _oldest_first(found: Iterable[tuple[Path, float]]) -> tuple[tuple[Path, float], ...]:
     return tuple(sorted(found, key=lambda item: (-item[1], item[0])))
 
 
 def kept_clones(root: Path, *, now: float) -> tuple[tuple[Path, float], ...]:
     """``(entry, age in seconds)`` of each expired entry with a repository, oldest first."""
-    return _oldest_first(item for item in _expired_entries(root, now) if _holds_repository(item[0]))
+    expired = (item for item in _expired_entries(root, now) if _holds_repository(item[0]))
+    return _oldest_first((*expired, *_unsorted_clones(root, now)))
 
 
 def kept_worktrees(root: Path, *, now: float) -> tuple[tuple[Path, float], ...]:

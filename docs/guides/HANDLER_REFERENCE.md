@@ -1504,7 +1504,7 @@ handlers:
 
 **Description:** Every scratch entry is `untracked/scratch/ttl-<limit>/<unix>-<name>`, where `<limit>` is `1m`, `5m`, `60m` or `24h` and `<unix>` is the ten-digit creation time; `bin/hooks-daemon scratch new <name> --ttl <limit>` makes one. A `Write`/`Edit` or Bash write (including `mkdir`) is refused when it would create a new entry outside those four folders, a new entry in one of them without a valid stamp, a new entry already past its limit, or a new entry in a worktree's own scratch when the main checkout's is the one in use. `scratch.sweep.unowned_entry` sets the answer: `block` (default; denies under `R-SCRATCH-UNOWNED-ENTRY`), `advise` (never denies) or `off`. A write inside an existing entry is never refused (it is advised when the entry is past its limit, or is an earlier day's session directory), and `.gitignore` never fires. A Bash command whose destination the scan cannot place is only advised.
 
-An entry that holds a git repository is never deleted by the cleanup. `hooks-daemon scratch remove-clone <path>` deletes one expired clone by name, and only when every commit is held by a live remote or the main checkout, no file would be lost and nothing uses it; `--dry-run` prints the verdict alone.
+An entry that holds a git repository is never deleted by the cleanup. `hooks-daemon scratch remove-clone <path>` deletes one expired clone by name (one directly in `untracked/scratch`, beside the time-limit folders, once nothing in it was written for 6 hours), and only when every commit is held by a live remote or the main checkout, no file would be lost and nothing uses it; `--dry-run` prints the verdict alone.
 
 **Example trigger** (refused because `notes.txt` carries no `<unix>-` stamp):
 

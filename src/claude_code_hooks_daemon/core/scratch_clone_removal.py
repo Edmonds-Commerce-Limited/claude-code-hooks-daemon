@@ -10,6 +10,9 @@ with the user's own setup, never from inside the clone. A remote counts when it 
 host, or when it is the main checkout, whose branches ``delete-branch`` guards; any other folder
 may go tomorrow.
 
+An entry directly in scratch, from before the time-limit folders, has no time in its name. It
+counts as expired once nothing in the clone was written for the quiet time.
+
 Repositories that borrow the clone's objects are looked for in the main checkout and in scratch,
 to two directory levels in an entry; one elsewhere is not seen.
 """
@@ -33,6 +36,8 @@ from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading, re
 from claude_code_hooks_daemon.core.scratch_ttl import (
     TTL_FOLDERS,
     collect_mount_points,
+    is_dir_of_live_session,
+    last_git_write,
     linked_component,
     mount_within,
     session_of,
@@ -46,7 +51,8 @@ from claude_code_hooks_daemon.utils.remote_refs import RemoteRefs, list_remote_r
 
 logger = logging.getLogger(__name__)
 
-#: How long nothing in the clone's git directory was written before it may go.
+#: How long nothing in the clone's git directory was written before it may go, and nothing in
+#: the whole clone when its entry has no time in its name.
 QUIET_HOURS: Final[int] = 6
 _SECONDS_PER_HOUR: Final[int] = 3600
 _LISTED: Final[int] = 5
@@ -73,7 +79,6 @@ _UNTRUSTED_SETTING: Final[re.Pattern[str]] = re.compile(
     r"|status\.showuntrackedfiles",
     re.IGNORECASE,
 )
-_WRITTEN_BY_USE: Final[tuple[str, ...]] = ("HEAD", "index", "FETCH_HEAD", "logs/HEAD")
 _SHA: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _FILE_SCHEME: Final[str] = "file://"
 #: ``scheme://host`` or ``user@host:path``: an address on another host.
@@ -168,9 +173,10 @@ def _entry_of(clone: Path, main: Path) -> Path:
     if not path_is_relative_to(clone, scratch):
         raise NotAClonePathError(f"{clone} is not in {scratch}")
     parts = path_relative_to(clone, scratch).parts
-    if len(parts) < 2 or ".." in parts or parts[0] not in TTL_FOLDERS:
-        raise NotAClonePathError(f"{clone} is not an entry of a time-limit folder, nor in one")
-    return scratch / parts[0] / parts[1]
+    depth = 2 if parts[:1] and parts[0] in TTL_FOLDERS else 1
+    if len(parts) < depth or ".." in parts:
+        raise NotAClonePathError(f"{clone} is not an entry of scratch, nor in one")
+    return scratch.joinpath(*parts[:depth])
 
 
 def _is_entry(clone: Path, main: Path) -> bool:
@@ -193,10 +199,27 @@ def _expired_entry(given: Path, main: Path, now: float) -> Path:
         raise NotAClonePathError(f"{clone} is a bare repository, which is not judged")
     if not (clone / ".git").is_dir() or (clone / ".git").is_symlink():
         raise NotAClonePathError(f"{clone} is not a clone with a `.git` directory of its own")
+    if entry.parent == _scratch(main):
+        if now - _newest_write(clone) < QUIET_HOURS * _SECONDS_PER_HOUR:
+            raise NotAClonePathError(f"{clone} was written to in the last {QUIET_HOURS} hours")
+        return entry
     stamp = stamp_of(entry.name, now=now)
     if stamp is None or now - stamp <= TTL_FOLDERS[entry.parent.name]:
         raise NotAClonePathError(f"{entry} is not past its time limit")
     return entry
+
+
+def _newest_write(clone: Path) -> float:
+    """When something in ``clone`` was last written, by the newest time in it; no link is followed."""
+
+    def refuse(exc: OSError) -> None:
+        raise exc
+
+    newest = clone.lstat().st_mtime
+    for directory, folders, files in os.walk(clone, onerror=refuse):
+        for name in (*folders, *files):
+            newest = max(newest, (Path(directory) / name).lstat().st_mtime)
+    return newest
 
 
 # ---- the verdict ------------------------------------------------------------------------------
@@ -244,22 +267,15 @@ def _in_use(clone: Path, entry: Path, seams: CloneSeams) -> list[str]:
         f"process {pid} ({reading.names.get(pid, '?')}) could not be read, so it may work in it"
         for pid in reading.unreadable
     ]
-    if session_of(entry.name) in seams.live_sessions_fn():
+    live = seams.live_sessions_fn()
+    if session_of(entry.name) in live or is_dir_of_live_session(entry.name, live):
         reasons.append("it is in the directory of a session that was seen lately")
     mount = mount_within(clone, seams.mounts_fn())
     if mount is not None:
         reasons.append(f"a mount lies in it: {mount}")
-    newest = max(
-        (_written(clone / ".git" / name) for name in _WRITTEN_BY_USE),
-        default=0.0,
-    )
-    if seams.now_fn() - newest < QUIET_HOURS * _SECONDS_PER_HOUR:
+    if seams.now_fn() - last_git_write(clone / ".git") < QUIET_HOURS * _SECONDS_PER_HOUR:
         reasons.append(f"git wrote to it in the last {QUIET_HOURS} hours")
     return reasons
-
-
-def _written(path: Path) -> float:
-    return path.stat().st_mtime if path.exists() else 0.0
 
 
 def _borrowers(known_as: Path, clone: Path, main: Path) -> list[str]:
@@ -274,8 +290,10 @@ def _borrowers(known_as: Path, clone: Path, main: Path) -> list[str]:
 def _repositories(main: Path) -> Iterator[Path]:
     """The main checkout and every place in scratch that may be a repository."""
     yield main
-    for folder in TTL_FOLDERS:
-        level = _directories(_scratch(main) / folder)
+    scratch = _scratch(main)
+    unsorted = [place for place in _directories(scratch) if place.name not in TTL_FOLDERS]
+    for entries in (unsorted, *(_directories(scratch / folder) for folder in TTL_FOLDERS)):
+        level = entries
         for _depth in range(3):
             yield from level
             level = [

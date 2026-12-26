@@ -121,6 +121,91 @@ class TestAClonePathIsNamedExactly:
             judge_clone(clone.parent / "via" / "c", main=project, seams=seams)
 
 
+def _age(clone: Path, days: int) -> None:
+    """Make everything in ``clone`` ``days`` old."""
+    then = time.time() - days * _DAY
+    for path in (clone, *clone.rglob("*")):
+        os.utime(path, (then, then), follow_symlinks=False)
+
+
+class TestACloneDirectlyInScratch:
+    """An entry from before the time-limit folders, whose name holds no time."""
+
+    @pytest.fixture
+    def old(self, project: Path) -> Path:
+        place = project / "untracked" / "scratch" / "old"
+        place.parent.mkdir(parents=True, exist_ok=True)
+        run_git(project, "clone", "-q", str(project), str(place))
+        _identity(place)
+        _age(place, 3)
+        return place
+
+    @pytest.fixture
+    def today(self, seams: CloneSeams) -> CloneSeams:
+        return replace(seams, now_fn=time.time)
+
+    def test_it_goes_once_quiet_and_held_elsewhere(
+        self, project: Path, old: Path, today: CloneSeams
+    ) -> None:
+        verdict = remove_clone(old, main=project, seams=today)
+
+        assert verdict.reasons == ()
+        assert verdict.clone == old
+        assert list(old.parent.iterdir()) == []
+
+    def test_one_deeper_in_such_an_entry_goes_too(
+        self, project: Path, old: Path, today: CloneSeams
+    ) -> None:
+        holder = old.parent / "holder"
+        holder.mkdir()
+        moved = old.rename(holder / "c")
+
+        assert remove_clone(moved, main=project, seams=today).removable
+        assert list(holder.iterdir()) == []
+
+    def test_a_file_written_lately_keeps_it(
+        self, project: Path, old: Path, today: CloneSeams
+    ) -> None:
+        (old / "deep").mkdir()
+        (old / "deep" / "new.log").write_text("x", encoding="utf-8")
+
+        with pytest.raises(NotAClonePathError, match="written to in the last"):
+            remove_clone(old, main=project, seams=today)
+        assert old.is_dir()
+
+    def test_a_commit_that_is_only_there_keeps_it(
+        self, project: Path, old: Path, today: CloneSeams
+    ) -> None:
+        commit_content(old, "work")
+        _age(old, 3)
+
+        assert not remove_clone(old, main=project, seams=today).removable
+        assert old.is_dir()
+
+    def test_the_old_directory_of_a_live_session_keeps_it(
+        self, project: Path, old: Path, today: CloneSeams
+    ) -> None:
+        place = old.rename(old.parent / "s-20260101T000000Z-11111111")
+        live = replace(today, live_sessions_fn=lambda: frozenset({_SESSION}))
+
+        assert "session" in _reasons(place, project, live)
+
+    def test_a_clone_there_that_borrows_objects_keeps_the_lender(
+        self, project: Path, clone: Path, old: Path, seams: CloneSeams
+    ) -> None:
+        lent = old / ".git" / "objects" / "info" / "alternates"
+        lent.write_text(f"{clone / '.git' / 'objects'}\n", encoding="utf-8")
+
+        assert f"{old} borrows its objects" in _reasons(clone, project, seams)
+
+    @pytest.mark.parametrize("name", ["", "ttl-24h"])
+    def test_scratch_and_its_folders_are_no_entry(
+        self, project: Path, old: Path, today: CloneSeams, name: str
+    ) -> None:
+        with pytest.raises(NotAClonePathError, match="not an entry of scratch"):
+            judge_clone(old.parent / name, main=project, seams=today)
+
+
 class TestWhatIsHeld:
     def test_a_clean_clone_is_removable_and_names_the_holder(
         self, project: Path, clone: Path, seams: CloneSeams

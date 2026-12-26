@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -212,6 +212,24 @@ def session_of(name: str) -> str | None:
     """The id of the session whose own directory an entry named ``name`` is, or None."""
     match = _DAY_SESSION_DIR.fullmatch(name)
     return match.group(1) if match is not None else None
+
+
+#: What git writes in a repository's directory whenever the repository is used.
+_WRITTEN_BY_USE: Final[tuple[str, ...]] = ("HEAD", "index", "FETCH_HEAD", "logs/HEAD")
+
+
+def last_git_write(git_dir: Path) -> float:
+    """When git last wrote to the repository at ``git_dir``; 0.0 when it has none of its files."""
+    written = (git_dir / name for name in _WRITTEN_BY_USE)
+    return max((path.stat().st_mtime for path in written if path.exists()), default=0.0)
+
+
+def is_dir_of_live_session(name: str, live_session_ids: Iterable[str]) -> bool:
+    """Whether an entry directly in scratch, named ``s-<time>-<id>``, is a live session's own."""
+    session = _OLD_SESSION_DIR.fullmatch(name)
+    return session is not None and any(
+        live.startswith(session.group(1)) for live in live_session_ids
+    )
 
 
 class _Sweep:
@@ -647,8 +665,7 @@ def _why_not_migrated(
         if just_written(path):
             raise _JustWritten
 
-    session = _OLD_SESSION_DIR.fullmatch(entry.name)
-    if session and any(live.startswith(session.group(1)) for live in live_session_ids):
+    if is_dir_of_live_session(entry.name, live_session_ids):
         return "its session is still live: moved once it ends"
     try:
         is_dir = entry.is_dir() and not entry.is_symlink()

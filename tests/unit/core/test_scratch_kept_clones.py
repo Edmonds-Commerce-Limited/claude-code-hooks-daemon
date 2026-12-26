@@ -79,9 +79,29 @@ def test_what_the_sweep_has_not_come_to_yet_is_not_kept(tmp_path: Path) -> None:
     _entry(tmp_path, "ttl-24h", 9 * _DAY, "plain", None)
     (tmp_path / "ttl-24h" / "unstamped" / ".git").mkdir(parents=True)
     (tmp_path / "ttl-24h" / f"{int(_NOW - 9 * _DAY)}-file").write_text("x")
-    (tmp_path / "elsewhere" / ".git").mkdir(parents=True)
     assert kept_clones(tmp_path, now=_NOW) == ()
     assert kept_clones_line(tmp_path, now=_NOW) is None
+
+
+def _unsorted(root: Path, name: str, age: float, git: str = ".git") -> Path:
+    """An entry directly in scratch, last used ``age`` ago."""
+    entry = root / name
+    (entry / git).mkdir(parents=True)
+    head = entry / git / "HEAD"
+    head.write_text("ref: refs/heads/main\n")
+    for path in (head, entry):
+        os.utime(path, (_NOW - age, _NOW - age))
+    return entry
+
+
+def test_a_clone_directly_in_scratch_counts_by_its_last_use(tmp_path: Path) -> None:
+    old = _unsorted(tmp_path, "old", 9 * _DAY)
+    nested = _unsorted(tmp_path, "holder", 4 * _DAY, "c/.git")
+    _unsorted(tmp_path, "in-use", _DAY)
+    (tmp_path / "plain").mkdir()
+    os.utime(tmp_path / "plain", (_NOW - 9 * _DAY, _NOW - 9 * _DAY))
+    assert kept_clones(tmp_path, now=_NOW) == ((old, 9.0 * _DAY), (nested, 4.0 * _DAY))
+    assert str(old) in (kept_clones_line(tmp_path, now=_NOW) or "")
 
 
 def test_no_link_is_followed(tmp_path: Path) -> None:
