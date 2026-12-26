@@ -6,4 +6,4 @@
 
 **A linked worktree in scratch that is past its time limit now has a line of its own at the session start.** The cleanup never deletes a worktree, and only clones were named before.
 
-The line says how one of your own goes: merge its branch or send the branch to a vote, then run `git worktree remove <path>`.
+The line says how one of your own that is no longer needed goes: run `git worktree remove <path>`. Its branch stays, and the guard refuses when something would be lost.

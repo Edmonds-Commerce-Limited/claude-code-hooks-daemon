@@ -118,7 +118,7 @@ def kept_worktrees_line(root: Path, *, now: float) -> str | None:
     return (
         f"At least {len(found)} linked {worktrees} in scratch past the time limit but kept, the "
         f"oldest {_age_of_the_oldest(found)}: the cleanup never deletes a worktree "
-        f"({_named(found)}). For one of your own, merge its branch or send the branch to a vote "
-        f"(`{daemon_cli_command_for_docs('branch-reject', 'request')} <branch>`), then run "
-        "`git worktree remove <path>`."
+        f"({_named(found)}). For one of your own that is no longer needed, run "
+        "`git worktree remove <path>`: its branch stays, and the guard refuses when something "
+        "would be lost."
     )

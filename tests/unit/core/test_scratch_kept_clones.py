@@ -68,8 +68,8 @@ def test_the_worktree_line_says_how_one_goes(tmp_path: Path) -> None:
     assert "At least 1 linked worktree is in scratch past" in line
     assert "the oldest 2 days old" in line
     assert str(place) in line
-    assert "merge its branch" in line
-    assert "branch-reject request" in line
+    assert "its branch stays" in line
+    assert "vote" not in line
     assert "git worktree remove" in line
 
 
