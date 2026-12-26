@@ -159,6 +159,8 @@ class TestOnlyTheMetadataCommandIsScanned:
             f"bash -c 'ls; git switch -c fix/{_TERM}'",
             f"bash -c 'ls; bash -c \"git commit -m {_TERM}\"'",
             f"bash -c 'ls; gh issue comment 1 --body {_TERM}'",
+            f"bash -c 'git commit -m \"$0\"' {_TERM}",
+            f"MSG={_TERM} bash -c 'git commit -m \"$MSG\"'",
         ],
     )
     def test_term_in_the_metadata_value_of_a_nested_command_is_denied(

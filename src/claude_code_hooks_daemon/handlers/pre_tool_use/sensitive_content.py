@@ -1965,12 +1965,14 @@ class SensitiveContentHandler(PreToolUseHandlerBase):
         """The metadata commands in the string ``piece`` has another shell run.
 
         Empty when it runs none, or records metadata by its own words too: ``piece`` is
-        then judged whole.
+        then judged whole. So it is when one of them is given a parameter: the value may
+        stand beside the string (``MSG=… bash -c 'git commit -m "$MSG"'``).
         """
         if depth >= MAX_EVAL_NESTING or cls._words_write_git_metadata(piece):
             return []
         body = evaluated_string(command_words(piece))
-        return [] if body is None else cls._metadata_commands(body, cwd, depth + 1)
+        found = [] if body is None else cls._metadata_commands(body, cwd, depth + 1)
+        return [] if any("$" in command for command in found) else found
 
     @classmethod
     def _is_metadata_command(cls, command: str) -> bool:
