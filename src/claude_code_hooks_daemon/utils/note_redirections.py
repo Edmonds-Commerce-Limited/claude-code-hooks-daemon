@@ -15,15 +15,17 @@ from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
-_NOTE: Final = r"/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
+_NOTE: Final = r"/?(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.+-]*\.(?:txt|md|rst|log|csv)"
 _TARGET: Final = re.compile(
     rf"(?:(?P<bare>{_NOTE})|'(?P<single>{_NOTE})'|\"(?P<double>{_NOTE})\")(?=[\s;&|)]|$)"
 )
 #: The one text file that is a program: ``cmake`` runs it.
 _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
-#: ``>&1a.sh`` names a file.
-_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?=[\s;&|)]|\Z)")
+#: One output joined to the other, or thrown away. ``>&1a.sh`` names a file.
+_NO_FILE: Final = re.compile(
+    r"(?:[12]>&[12]|(?<![<>&0-9])(?:[12]|&)?>>?[ \t]*/dev/null)(?=[\s;&|)]|\Z)"
+)
 #: Commands that run no file, whatever their words are.
 _HARMLESS: Final = frozenset(
     {
@@ -81,8 +83,13 @@ _PIPE: Final = re.compile(r"(?<![|>])\|(?!\|)")
 
 
 def may_write_a_file(text: str) -> bool:
-    """Whether ``text`` holds a ``>`` that is more than one output joined to the other."""
-    return _REDIRECTION in _DESCRIPTOR_COPY.sub("", text)
+    """Whether ``text`` holds an unquoted ``>`` that may give a file what a command prints."""
+    return _REDIRECTION in _signs(text)
+
+
+def _signs(text: str) -> str:
+    """``text``, offsets kept, without its quoted text and the redirections into no file."""
+    return _NO_FILE.sub(lambda found: " " * len(found[0]), mask_quoted(text, keep_double=False))
 
 
 def is_note(name: str) -> bool:
@@ -138,7 +145,7 @@ def runs_no_file(text: str) -> bool:
     """Whether every command of ``text`` is known, by its first word as written, to run none."""
     if _COMPUTED.search(mask_quoted(text, keep_double=True)) is not None:
         return False
-    signs = _DESCRIPTOR_COPY.sub("    ", mask_quoted(text, keep_double=False))
+    signs = _signs(text)
     if _REDIRECTION in signs and _PIPE.search(signs) is not None:
         # What a reader hands on may end in a file that runs.
         return False

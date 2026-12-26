@@ -4680,7 +4680,7 @@ def iter_protected_mentions(
             f"{q.name}={command[q.start : q.end]}": _extglob_words(command[q.start - 1 : q.end + 1])
             for q in quoted
         }
-        shown = _without_quoted_extglob_text(command)
+        shown = _without_quoted_extglob_text(command, whole_command=whole_command)
         outside = _extglob_words(_blanked(shown, [(q.start, q.end) for q in quoted]))
         inside = [word for words in found.values() for word in words if word not in outside]
         return {**found, None: inside}
@@ -4762,7 +4762,9 @@ def iter_protected_mentions(
         # stream is judged before that limit, and an extglob word is too.
         extglob_words = _extglob_words(command)
         if extglob_words:
-            extglob_words = _extglob_words(_without_quoted_extglob_text(command))
+            extglob_words = _extglob_words(
+                _without_quoted_extglob_text(command, whole_command=whole_command)
+            )
         for word in extglob_words:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -4869,7 +4871,7 @@ _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
 _DEFINES_AWK: Final = re.compile(r"\b[gm]?awk[ \t]*\([ \t]*\)|\bfunction[ \t]+[gm]?awk\b|\balias\b")
 
 
-def _without_quoted_extglob_text(command: str) -> str:
+def _without_quoted_extglob_text(command: str, *, whole_command: bool = False) -> str:
     """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
@@ -4899,7 +4901,7 @@ def _without_quoted_extglob_text(command: str) -> str:
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
     if second_shell:
         return "".join(out)
-    for offset in literal_group_offsets(command):
+    for offset in literal_group_offsets(command, whole_command=whole_command):
         out[offset] = _UNEXPANDED_GLOB_STAND_IN
     for offset, word, _ in _python_programs_with_groups("".join(shown)):
         for opening in GROUP_OPENING.finditer(word):

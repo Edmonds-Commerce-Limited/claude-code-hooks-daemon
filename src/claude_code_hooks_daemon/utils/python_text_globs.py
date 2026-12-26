@@ -20,8 +20,10 @@ from collections.abc import Callable, Iterator, Mapping
 from itertools import pairwise
 from typing import Final
 
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.note_redirections import is_note, may_write_a_file, runs_no_file
 from claude_code_hooks_daemon.utils.shell_expansion import python_programs
+from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 _PYTHON: Final = "python"
@@ -89,6 +91,7 @@ _WRITE_MODES: Final = frozenset({"a", "at", "w", "wt", "x", "xt"})
 #: Methods that put text into a file ``open`` or ``Path`` has named.
 _WRITING_METHODS: Final = frozenset({"write", "write_text", "writelines"})
 _PATH: Final = "Path"
+_STREAMS: Final = frozenset({"stderr", "stdout"})
 #: What makes another path of a path, gives a file another name, or is no file of its own.
 _LEADS_ELSEWHERE: Final = frozenset(
     {
@@ -108,7 +111,7 @@ _LEADS_ELSEWHERE: Final = frozenset(
         "with_stem",
         "with_suffix",
     }
-    | {"stderr", "stdout"}
+    | _STREAMS
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
 #: How a program that is a command of its own begins and ends: what the shell reads before
@@ -116,9 +119,16 @@ _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
 #: here-document. The options before the program only narrow or quieten Python.
 _PROGRAM_BEGINS: Final = re.compile(
     r"""(?P<others>(?:[\s\S]*(?:&&|[;\n]))?\s*)"""
-    r"""python[0-9.]*(?:[ ]+-[BEISqsu]+)*[ ]+"""
+    r"""(?:/usr/(?:local/)?bin/)?python[0-9.]*(?:[ ]+-[BEIOPSbqsu]+)*[ ]+"""
     r"""(?:-c[ ]+['"]|-?[ ]*<<[ ]*(['"]?)\w+\2(?P<beside>(?:[ \t;&|][^\n]*(?<!\\))?)\n)"""
 )
+#: A variable set to one plain word, as a command of its own. The names that a program looks
+#: at are in capitals (``PATH``, ``GIT_PAGER``), so of those only a few are taken.
+_SETS_A_WORD: Final = re.compile(
+    r"""(?:(?<=[;\n])|(?<=&&)|\A)[ \t]*(?P<name>[a-z][a-z0-9_]*|[A-Z]|DOC|FILE|NOTE|PLAN)="""
+    r"""(?P<quote>['"]?)(?P<word>[\w./-]+)(?P=quote)(?=[ \t]*(?:[;\n]|&&|\Z))"""
+)
+_VARIABLE: Final = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
 #: Stands for the program where the rest of its line is judged: runs no file, takes any word.
 _PROGRAM_ITSELF: Final = "true"
 _PROGRAM_ENDS: Final = re.compile(
@@ -363,33 +373,59 @@ def _is_text(node: ast.expr, names: frozenset[str] = frozenset()) -> bool:
 
 def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
     """Whether every other command beside the program at ``start`` to ``end`` runs no file."""
+    for first, last in scan_heredocs(command).comments:
+        command = command[:first] + " " * (last - first) + command[last:]
     before = _PROGRAM_BEGINS.fullmatch(command, 0, start)
     behind = _PROGRAM_ENDS.fullmatch(command, end)
-    return (
-        before is not None
-        and behind is not None
-        and all(
-            # A redirection may put the note into a file that is run.
-            not may_write_a_file(others) and runs_no_file(others)
-            for others in (
-                before["others"],
-                _PROGRAM_ITSELF + (before["beside"] or ""),
-                behind["others"],
-            )
+    if before is None or behind is None:
+        return False
+    leading, words = _with_words_set(before["others"])
+
+    def as_run(others: str) -> str:
+        return _VARIABLE.sub(lambda name: words.get(name[1] or name[2], name[0]), others)
+
+    return all(
+        # A redirection may put the note into a file that is run.
+        not may_write_a_file(others) and runs_no_file(others)
+        for others in (
+            as_run(leading),
+            as_run(_PROGRAM_ITSELF + (before["beside"] or "")),
+            as_run(behind["others"]),
         )
     )
 
 
-def literal_group_offsets(command: str) -> Iterator[int]:
+def _with_words_set(others: str) -> tuple[str, dict[str, str]]:
+    """``others`` with each command that only sets a variable to a plain word taken out, and
+    the words. One set twice holds a word nobody can tell, so its commands stay."""
+    unquoted = mask_quoted(others, keep_double=False)
+    found = [
+        match
+        for match in _SETS_A_WORD.finditer(others)
+        if unquoted.startswith(f"{match['name']}=", match.start("name"))
+    ]
+    times = Counter(match["name"] for match in found)
+    words = {match["name"]: match["word"] for match in found if times[match["name"]] == 1}
+    for match in reversed(found):
+        if match["name"] in words:
+            others = others[: match.start()] + _PROGRAM_ITSELF + others[match.end() :]
+    return others, words
+
+
+def literal_group_offsets(command: str, *, whole_command: bool = False) -> Iterator[int]:
     """The offset in ``command`` of each group opener only Python reads, as no glob (#1107).
 
-    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is.
+    ``^[^#]*(?:a|b)`` given to ``re`` is text for the same reason a ``*`` in it is, and so is
+    ``**(b)`` written into a note.
     """
     if _PYTHON not in command or GROUP_OPENING.search(command) is None:
         return
     for start, end, writes_a_file in python_programs(command):
         source = command[start:end]
-        if writes_a_file or _code_offsets(source) is None or not _keeps_its_text(source):
+        if writes_a_file or _code_offsets(source) is None:
+            continue
+        unread = whole_command and _nothing_runs_a_note_beside(command, start, end)
+        if not _keeps_its_text(source, may_write_notes=unread):
             continue
         for opening in GROUP_OPENING.finditer(source):
             yield start + opening.start()
@@ -453,6 +489,7 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
         _WRITING_METHODS if may_write_notes and _writes_only_notes(tree, notes) else frozenset()
     )
     modules: dict[str, str] = {}
+    streams = _streams_printed_to(tree) if may_write_notes else frozenset()
     #: The names read as the base of an attribute, and ``open`` where it is called to read.
     placed: set[int] = set()
     nodes = list(ast.walk(tree))
@@ -482,7 +519,11 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
             _opens_to_read(node) or (writing and _opens_a_note(node, notes))
         ):
             placed.add(id(node.func))
-        elif isinstance(node, ast.keyword) and node.arg in (None, _FILE_KEYWORD):
+        elif (
+            isinstance(node, ast.keyword)
+            and node.arg in (None, _FILE_KEYWORD)
+            and id(node.value) not in streams
+        ):
             return False
     return not any(
         isinstance(node, ast.Name)
@@ -494,6 +535,21 @@ def _keeps_its_text(source: str, *, may_write_notes: bool = False) -> bool:
             or node.id.startswith("__")
         )
         for node in nodes
+    )
+
+
+def _streams_printed_to(tree: ast.Module) -> frozenset[int]:
+    """Each ``sys.stderr`` or ``sys.stdout`` that is only the ``file`` of a ``print``."""
+    return frozenset(
+        id(keyword.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _named(node.func) == "print"
+        for keyword in node.keywords
+        if keyword.arg == _FILE_KEYWORD
+        and isinstance(keyword.value, ast.Attribute)
+        and keyword.value.attr in _STREAMS
+        and isinstance(keyword.value.value, ast.Name)
+        and keyword.value.value.id == "sys"
     )
 
 
@@ -547,7 +603,10 @@ def _writes_only_notes(tree: ast.Module, notes: frozenset[str]) -> bool:
     so each one must be a note, and the class itself may not be handed on.
     """
     made: set[int] = set()
+    streams = _streams_printed_to(tree)
     for node in ast.walk(tree):
+        if id(node) in streams:
+            continue
         if isinstance(node, ast.Call) and _named(node.func) == _PATH:
             if len(node.args) != 1 or node.keywords or not _is_note_name(node.args[0], notes):
                 return False

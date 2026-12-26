@@ -40,6 +40,28 @@ EXPANDED = {
     "a-group-beside-the-program": f"python3 - <<'EOF' && cat !(x)\n{_PATTERN}\nEOF\n",
 }
 
+_BOLD = """from pathlib import Path
+path = Path("{}")
+text = path.read_text(encoding="utf-8")
+text = text.replace("a", "**`b`** x")
+text = text.replace("c", "**`f`**(b) and !(b)")
+path.write_text(text, encoding="utf-8")
+"""
+_INTO_A_NOTE = f"python3 -I - <<'EOF' && grep -n 'one' n.md\n{_BOLD.format('n.md')}EOF\n"
+KEPT_IN_A_COMMAND = {
+    "written-into-a-note": _INTO_A_NOTE,
+    "written-by-a-program-word": f"python3 -c '{_BOLD.format('n.md')}' && wc -l n.md",
+}
+EXPANDED |= {
+    "written-into-a-script": _INTO_A_NOTE.replace("n.md", "n.sh"),
+    "written-into-a-note-that-is-run": f"{_INTO_A_NOTE}bash -O extglob n.md\n",
+}
+
+
+@pytest.mark.parametrize("name", KEPT_IN_A_COMMAND)
+def test_a_group_written_into_a_note_names_no_file(project: Path, name: str) -> None:
+    assert _bash(project, KEPT_IN_A_COMMAND[name]) is Decision.ALLOW
+
 
 @pytest.mark.parametrize("name", KEPT)
 def test_a_regular_expression_names_no_file(project: Path, name: str) -> None:
