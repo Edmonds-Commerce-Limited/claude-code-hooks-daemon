@@ -1368,8 +1368,8 @@ def _walk(
     """The simple commands of ``words``: ``(segment, directory, uncertain, operator)``.
 
     A move is CERTAIN only when git cannot run unless it took effect: every
-    operator from the ``cd`` on is ``&&``, and the operator before it neither
-    makes it optional (``||``) nor private (a pipeline stage). Anything else
+    operator from the ``cd`` on is ``&&`` (or a ``|`` of a pipeline behind one),
+    and the operator before it neither makes it optional (``||``) nor private (a pipeline stage). Anything else
     (``cd nosuch; git commit``, ``cd sub & git commit``, ``a || cd sub``) may
     leave git running where it started, which ``uncertain`` records.
     """
@@ -1438,9 +1438,13 @@ def _walk(
             in_unmoved_body = bodies_follow_cd and any(
                 frames and frames[-1][0] == directory for frames in (stack, groups)
             )
+            # The next stage of a pipeline runs exactly when the pipeline does, so in
+            # `cd sub && make | tee x` it has the certainty the pipeline began with.
+            next_stage = previous_operator in _PIPE_OPERATORS and not in_case_pattern
             if (
                 directory
                 and previous_operator != _AND_OPERATOR
+                and not next_stage
                 and not in_unmoved_body
                 and not only_closes
             ):
