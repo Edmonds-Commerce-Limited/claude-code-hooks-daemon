@@ -3662,6 +3662,11 @@ def _iter_normalised_shell_words(
                     previous_word = decoded
                     continue
                 pipe_wrapper_name = None
+            if _ENV_ASSIGNMENT_RE.match(raw_word) is not None and not is_terminator_next:
+                # `| LC_ALL=C sort |`: the stage's command word is still to come.
+                pipe_stage_awaiting_head = True
+                previous_word = decoded
+                continue
             basename = _interpreter_basename(decoded)
             if basename in _PIPE_WRAPPER_BASENAMES:
                 pipe_wrapper_name = basename
