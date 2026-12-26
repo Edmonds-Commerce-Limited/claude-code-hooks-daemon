@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -85,11 +86,26 @@ class WholeListings:
     ignored_symlinks: frozenset[str]
 
 
+#: How long whole listings are handed on, from the moment their reading began. Well under
+#: the interval of the index refreshes, so rounds that overlap still read them anew.
+SHARE_MAX_AGE_SECONDS: Final[float] = 300.0
+
+
 @dataclass
 class ListingShare:
     """Hands the whole listings of one narrowed scan on to the scans that follow it."""
 
     whole: WholeListings | None = None
+    read_at: float = 0.0
+
+    def keep(self, whole: WholeListings, read_at: float) -> None:
+        """Hand ``whole`` on; its reading began at ``read_at``."""
+        self.whole, self.read_at = whole, read_at
+
+    def current(self) -> WholeListings | None:
+        """The listings, or None when there are none yet or they are too old to hand on."""
+        too_old = time.monotonic() - self.read_at > SHARE_MAX_AGE_SECONDS
+        return None if too_old else self.whole
 
 
 def scan_git_file_states(
@@ -126,9 +142,10 @@ def scan_git_file_states(
     """
     if pathspecs is None:
         return _scan(project_root, timeout, None, None)
-    if share is not None and share.whole is not None:
+    whole = None if share is None else share.current()
+    if whole is not None:
         ignored = _ignored_untracked(project_root, timeout, pathspecs)
-        return None if ignored is None else _states(share.whole, ignored)
+        return None if ignored is None else _states(whole, ignored)
     # The link pass is a second, streamed read of the ignored listing; it runs
     # beside the other listings (each is its own git process) so it costs their
     # slowest, not their sum.
@@ -158,6 +175,7 @@ def _scan(
     share: ListingShare | None = None,
 ) -> GitFileStates | None:
     """The four listings of :func:`scan_git_file_states`, plus the ``links`` pass if narrowed."""
+    started = time.monotonic()
     tracked = _git_paths(project_root, timeout, "--cached")
     if tracked is None:
         return None
@@ -182,7 +200,7 @@ def _scan(
         ignored_symlinks=symlinks,
     )
     if share is not None:
-        share.whole = whole
+        share.keep(whole, started)
     return _states(whole, ignored_untracked)
 
 

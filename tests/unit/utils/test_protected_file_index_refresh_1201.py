@@ -140,3 +140,40 @@ def test_a_build_logs_how_long_it_took(repo: Path, caplog: pytest.LogCaptureFixt
         index_for(repo, _FIRST)
         pfi.wait_for_builds(timeout=Timeout.INDEX_BUILD_WAIT)
     assert any("built in" in record.getMessage() for record in caplog.records)
+
+
+def test_a_refresh_that_joins_late_reads_the_listings_anew(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rounds that overlap must not hand the same listings on for ever."""
+    second_reads, second_may_end = threading.Event(), threading.Event()
+    real, clock = pfi.build_index, time.monotonic
+
+    def held(root: Path, patterns: tuple[str, ...], share: ListingShare) -> object:
+        built = real(root, patterns, share)
+        if patterns == _SECOND:
+            second_reads.set()
+            assert second_may_end.wait(Timeout.INDEX_BUILD_WAIT)
+        return built
+
+    monkeypatch.setattr(pfi, "build_index", held)
+    _hold_stale(repo, _FIRST)
+    _hold_stale(repo, _SECOND)
+    index_for(repo, _FIRST)
+    index_for(repo, _SECOND)
+    assert second_reads.wait(Timeout.INDEX_BUILD_WAIT)
+
+    third = ("*.p1201c",)
+    try:
+        (repo / "later.p1201c").write_text("x\n")
+        git(repo, "add", "-f", "later.p1201c")
+        monkeypatch.setattr(time, "monotonic", lambda: clock() + pfi.REFRESH_AFTER_SECONDS)
+        _hold_stale(repo, third)
+        index_for(repo, third)
+    finally:
+        second_may_end.set()
+    pfi.wait_for_builds(timeout=Timeout.INDEX_BUILD_WAIT)
+
+    index = pfi.cached_index(repo, third)
+    assert index is not None
+    assert [file.relpath for file in index.files] == ["later.p1201c"]
