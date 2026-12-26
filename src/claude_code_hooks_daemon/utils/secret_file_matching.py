@@ -64,6 +64,7 @@ from claude_code_hooks_daemon.utils.find_expression import (
     FIND_NAME_TESTS,
     find_regex_operand_indexes,
 )
+from claude_code_hooks_daemon.utils.go_test_patterns import GO_HEAD, go_test_pattern_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
     grammar_for,
@@ -2580,6 +2581,24 @@ def _process_pattern_spans(segment: str, head: str) -> list[tuple[int, int]]:
     return [spans[first + pattern]]
 
 
+def _go_test_pattern_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of each literal-quoted test name pattern of ``go test``.
+
+    It is compared with the names of tests and opens no file; any other word stays judged.
+    """
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    first = next(
+        (index + 1 for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == GO_HEAD),
+        len(words),
+    )
+    return [
+        spans[first + index]
+        for index in go_test_pattern_indexes(words[first:])
+        if _is_literal_quoted_word(words[first + index])
+    ]
+
+
 def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
@@ -2599,6 +2618,8 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         return head, [(offset + s, offset + e) for s, e in _find_regex_spans(segment)]
     if head in PROCESS_SEARCH_HEADS:
         return head, [(offset + s, offset + e) for s, e in _process_pattern_spans(segment, head)]
+    if head == GO_HEAD:
+        return head, [(offset + s, offset + e) for s, e in _go_test_pattern_spans(segment)]
     if head not in _TEXT_CONSUMER_HEADS:
         return head, []
     spans = shell_word_spans(segment)
