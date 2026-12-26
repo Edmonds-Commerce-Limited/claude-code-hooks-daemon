@@ -129,10 +129,9 @@ _FILE_KEYWORD: Final = "file"
 
 _LINE_END: Final = re.compile("\n")
 _QUOTES: Final = (re.compile("'"), re.compile(r'(?<!\\)"'))
-#: A here-document whatever reads it; its text is ``body``.
-_HERE_DOCUMENT: Final = re.compile(
-    r"""<<-?[ \t]*(['"]?)(?P<end>\w+)\1[^\n]*\n(?P<body>[\s\S]*?\n)[ \t]*(?P=end)(?=\s|\Z|[)"'])"""
-)
+#: What opens a here-document, whatever reads it, and a line that may end one.
+_HERE_OPENER: Final = re.compile(r"""<<-?[ \t]*(['"]?)(?P<end>\w+)\1[^\n]*\n""")
+_HERE_END: Final = re.compile(r"""^[ \t]*(\w+)(?=\s|\Z|[)"'])""", re.MULTILINE)
 #: A variable the shell puts into a text it expands, and a quote escaped in one.
 _PUT_IN_BY_SHELL: Final = re.compile(r'\$\w+|\$\{\w+\}|\\"')
 #: What a statement that is one expression is, when Python code has a use for it.
@@ -153,7 +152,7 @@ def evident_code_offsets(command: str) -> Iterator[int]:
     for quote in _QUOTES:
         found = [match.start() for match in quote.finditer(command)]
         texts.extend((start + 1, end) for start, end in pairwise(found))
-    texts.extend(match.span("body") for match in _HERE_DOCUMENT.finditer(command))
+    texts.extend(_here_documents(command))
     for start, end in texts:
         source = command[start:end]
         if _GLOB_CHARACTERS.isdisjoint(source):
@@ -169,6 +168,22 @@ def evident_code_offsets(command: str) -> Iterator[int]:
         for offset in offsets:
             if source[offset] in _GLOB_CHARACTERS and bisect(line_ends, offset) + 1 not in bare:
                 yield start + offset
+
+
+def _here_documents(command: str) -> Iterator[tuple[int, int]]:
+    """Where the text of each here-document of ``command`` starts and ends."""
+    ends: dict[str, list[int]] = {}
+    for line in _HERE_END.finditer(command):
+        ends.setdefault(line[1], []).append(line.start())
+    at = 0
+    while (opener := _HERE_OPENER.search(command, at)) is not None:
+        found = ends.get(opener["end"], [])
+        nearest = bisect(found, opener.end())
+        if nearest < len(found):
+            at = found[nearest]
+            yield opener.end(), at
+        else:
+            at = opener.end("end")
 
 
 def _as_python(put_in: re.Match[str]) -> str:
@@ -283,7 +298,7 @@ def _code_offsets(source: str) -> list[int] | range | None:
             if token.type == tokenize.OP:
                 begin = line_starts[token.start[0] - 1] + token.start[1]
                 offsets.extend(range(begin, begin + len(token.string)))
-    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
         offsets.clear()
         readable = False
     else:

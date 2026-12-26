@@ -1129,7 +1129,7 @@ def _parse_python_fragment(content: str) -> ast.Module | None:
     for attempt in (content, textwrap.dedent(content)):
         try:
             return ast.parse(attempt)
-        except (SyntaxError, ValueError) as exc:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             log_and_continue(
                 logger,
                 exc,
@@ -1141,7 +1141,7 @@ def _parse_python_fragment(content: str) -> ast.Module | None:
     tree: ast.Module | None = None
     try:
         tree = ast.parse(wrapped)
-    except (SyntaxError, ValueError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         log_and_continue(
             logger,
             exc,

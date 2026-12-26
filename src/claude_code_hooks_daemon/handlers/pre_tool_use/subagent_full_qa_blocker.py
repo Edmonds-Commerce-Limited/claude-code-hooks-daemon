@@ -3330,7 +3330,7 @@ def _python_strings_of(code: str, argv: Sequence[str]) -> _PythonStrings:
     try:
         tree, runs, maybe = _parsed_reach(code)
         return _python_strings(tree, runs, maybe, argv)
-    except (SyntaxError, ValueError, RecursionError) as error:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         logger.debug("Python judged by its quoted literals, unparsable (%s)", error)
         return _PythonStrings(_string_literals(code), [], [], [], over_budget=False)
 
@@ -4797,7 +4797,7 @@ def _passed_literals(code: str) -> tuple[list[str], list[str]]:
     """
     try:
         tree, runs, maybe = _parsed_reach(code)
-    except (SyntaxError, ValueError, RecursionError) as error:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         logger.debug("Python judged by its quoted literals, unparsable (%s)", error)
         return _string_literals(code), []
     literals = [
@@ -5203,7 +5203,7 @@ def _files_run_in_process(code: str) -> list[str]:
     """
     try:
         tree = _parsed_reach(code)[0]
-    except (SyntaxError, ValueError, RecursionError) as error:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         log_and_continue(
             logger,
             error,

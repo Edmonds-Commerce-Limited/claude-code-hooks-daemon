@@ -1672,7 +1672,14 @@ def python_program_streams(source: str) -> PythonProgramStreams | None:
         literals.extend(_constant_strings(tree))
         literals.extend(_f_string_sources(source, tree))
         literals.extend(_assembled_literals(tree))
-    except (SyntaxError, ValueError, RecursionError, LookupError, tokenize.TokenError) as error:
+    except (
+        SyntaxError,
+        ValueError,
+        RecursionError,
+        MemoryError,
+        LookupError,
+        tokenize.TokenError,
+    ) as error:
         logger.warning(
             "python3 program not readable as Python, so its text is enumerated whole: %s",
             error,
