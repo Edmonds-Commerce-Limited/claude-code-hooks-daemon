@@ -24,6 +24,9 @@ _SHOWN = {
     "printed with a format": _kept("a * b", "printf '%s\\n' \"$x\""),
     "kept in quotes": _kept("a * b", 'echo "$x"', quote='"'),
     "with a quote in it": _kept("it's a * b", 'echo "$x"'),
+    "a commit message": _kept("- a * b", 'git commit -q -m "$x" -- a.py'),
+    "a comment": _kept("- a * b", 'gh issue comment 5 --body "$x"'),
+    "counted": _kept("- a * b", 'echo "$x" | wc -c'),
     "two texts": _kept("a * b", _kept("c * d", 'echo "$x"')),
 }
 _USED = {
@@ -37,6 +40,9 @@ _USED = {
     "run in a function": 'f() { bash -c "$x"; }; f',
     "run by a program": "export x; bash -c 'eval \"$x\"'",
     "handed on": 'y="$x"; bash -c "$y"',
+    "a commit message that is run": 'git commit -m "$x"; bash -c "$(git log -1 --format=%B)"',
+    "the message file of a commit": "git commit -F $x",
+    "copied, then run": 'echo "$x" | tee f | bash',
     "run elsewhere": 'ssh h "$x"',
 }
 

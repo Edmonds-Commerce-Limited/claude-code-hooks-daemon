@@ -100,9 +100,10 @@ _COMPOUND_OPEN: Final[re.Pattern[str]] = re.compile(
 )
 _COMPOUND_CLOSE: Final[re.Pattern[str]] = re.compile(_COMMAND_START + r"(?P<word>fi|done|esac)\b")
 
-#: A `case` pattern list ends in a `)` that closes nothing.
+#: A `case` pattern list ends in a `)` that closes nothing. No name in it holds the `|`
+#: between two: a list that is no pattern would be tried in every split (GitHub #1198).
 _CASE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:\bin|;;&?|;&)\s*(?!esac\b)\(?\s*[^\s()]+(?:\s*\|\s*[^\s()]+)*\s*\)"
+    r"(?:\bin|;;&?|;&)\s*(?!esac\b)\(?\s*[^\s()|]+(?:\s*\|\s*[^\s()|]+)*\s*\)"
 )
 
 _CASE_WORD: Final[str] = "case"

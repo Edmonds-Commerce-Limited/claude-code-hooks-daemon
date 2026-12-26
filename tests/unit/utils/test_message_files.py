@@ -13,6 +13,7 @@ home and both callers reach it.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,8 +23,19 @@ from claude_code_hooks_daemon.utils import message_files
 from claude_code_hooks_daemon.utils.message_files import (
     MAX_MESSAGE_FILE_BYTES,
     MessageFile,
+    message_file_writers,
     read_message_files,
 )
+from tests.load_scaling import scaled_seconds
+
+
+def test_a_long_list_that_is_no_case_item_is_read_quickly() -> None:
+    listed = "|".join(["ab"] * 200)
+    recording = "git commit -F m.txt"
+    command = f"case $x in a) b;; {listed} esac; echo hi > m.txt; {recording}"
+    started = time.monotonic()
+    message_file_writers(command, [recording], None)
+    assert time.monotonic() - started < scaled_seconds(2.0)
 
 
 class TestWhichFlagsNameAFile:
