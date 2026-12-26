@@ -67,6 +67,12 @@ from claude_code_hooks_daemon.plan_qa.runner import run_stage as run_plan_stage
 from claude_code_hooks_daemon.plan_qa.types import Finding as PlanFinding
 from claude_code_hooks_daemon.plan_qa.types import Stage as PlanStage
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    EvaluationDeadlineError,
+    deadline_within,
+    evaluation_deadline,
+)
 from claude_code_hooks_daemon.utils.git_repo import GitRepo
 from claude_code_hooks_daemon.utils.merge_scope import (
     changed_path_is_or_is_under as _changed_path_is_or_is_under,
@@ -88,6 +94,14 @@ _MARKDOWN_SUFFIX: Final[str] = ".md"
 # whether the SessionStart sweep has run yet this session.
 _INDEX_DIR_NAME: Final[str] = "docs-qa"
 _INDEX_FILE_NAME: Final[str] = "index.json"
+
+#: How long the report may take. After a large merge the docs index is nearly cold, and
+#: reading every document anew takes longer than all handlers of the event together have.
+_REPORT_SECONDS: Final[float] = 5.0
+_INCOMPLETE: Final[str] = (
+    "This report is incomplete: it ran out of its time before every check had run. "
+    "Run the checks yourself:"
+)
 
 _HEADER: Final[str] = (
     "MERGE QA REPORT: this operation created a commit WITHOUT invoking "
@@ -208,8 +222,18 @@ class MergeQaReportHandler(PostToolUseHandlerBase):
             return BlockingResult(decision=Decision.ALLOW)
 
         sections: list[str] = []
-        sections.extend(self._plan_section(project_root, changed))
-        sections.extend(self._docs_section(project_root, changed))
+        try:
+            with evaluation_deadline(deadline_within(_REPORT_SECONDS)):
+                sections.extend(self._plan_section(project_root, changed))
+                sections.extend(self._docs_section(project_root, changed))
+        except EvaluationDeadlineError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the report says that it is incomplete and names the commands that check all",
+                level=logging.INFO,
+            )
+            sections.extend([_INCOMPLETE, _plan_qa_cli_hint(), _docs_qa_cli_hint()])
         if not sections:
             return BlockingResult(decision=Decision.ALLOW)
 

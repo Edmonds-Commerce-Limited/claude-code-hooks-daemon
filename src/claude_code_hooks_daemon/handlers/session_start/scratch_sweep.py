@@ -5,7 +5,7 @@ under the scratch root its checkout resolves to: the main checkout's when S1 pro
 it, else the checkout's own, with the reason said (DESIGN-scratch-ttl.md 8.02). This
 handler creates it (once per session id and UTC day, so resume and compact reuse it),
 announces it as "your scratch directory" with the ``scratch new <name> --ttl`` command,
-and names the migration date (8.07).
+names the migration date (8.07), and names the expired entries kept for a git repository.
 
 It fires on every source because a compaction drops the earlier announcement.
 It never raises and never blocks: a failure to create the directory is said in
@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.scratch_kept_clones import kept_clones_line
 from claude_code_hooks_daemon.core.scratch_ttl import (
     SessionError,
     check_session_id,
@@ -115,6 +116,7 @@ class ScratchSweepHandler(SessionStartHandlerBase):
         # The per-prompt step also remembers today's directory, so the first prompt announces nothing.
         session_scratch_step(root, session_id, now=now)
         schedule = schedule_line(read_or_announce(root.parent / RECORD_NAME, now), now)
+        kept = kept_clones_line(root, now=now)
         return AdvisoryResult(
             decision=Decision.ALLOW,
             context=[
@@ -124,6 +126,7 @@ class ScratchSweepHandler(SessionStartHandlerBase):
                 "limit is up. There is no keep: file anything worth keeping where git carries it.",
                 *([f"   Scratch is this checkout's own: {fallback}"] if fallback else []),
                 *([f"   {schedule}"] if schedule else []),
+                *([f"   {kept}"] if kept else []),
             ],
         )
 

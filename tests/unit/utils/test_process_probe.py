@@ -110,6 +110,13 @@ class TestPgrepFullMatch:
             "pgrep -lf run_02",
             # An option that takes a value must not be mistaken for the pattern.
             "pgrep -u root -f run_02",
+            "pgrep -O 5 -f run_02",
+            "pgrep --older 5 -f run_02",
+            "pgrep -r S -f run_02",
+            "pgrep --runstates S -f run_02",
+            "pgrep --cgroup app -f run_02",
+            "pkill -q 1 -f run_02",
+            "pkill --queue 1 -f run_02",
             # A redirect is not an operand.
             "pgrep -f run_02 > /dev/null",
             "pgrep -f run_02 >/dev/null 2>&1",

@@ -53,7 +53,7 @@ From your **project root** (the directory containing `.claude/` and `.git/`):
 # (the daemon is not installed yet, so make its scratch entry by hand)
 dir="untracked/scratch/ttl-60m/$(date +%s)-install"
 mkdir -p "$dir"
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
 
 # Inspect it (good security practice)
 cat "$dir/hooks-daemon-install.sh"
@@ -77,7 +77,7 @@ This installer will:
 ```bash
 dir="untracked/scratch/ttl-60m/$(date +%s)-install"
 mkdir -p "$dir"
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$dir/hooks-daemon-install.sh"
 DAEMON_BRANCH=v2.7.0 bash "$dir/hooks-daemon-install.sh"
 ```
 

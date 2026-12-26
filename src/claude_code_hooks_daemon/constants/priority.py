@@ -350,16 +350,14 @@ class Priority:
     # branch-reject dispatch record's agent id. It never denies.
     BRANCH_REJECT_AGENT_BINDER = 33
 
-    # Merge QA report (Priority: 34 - PostToolUse advisory; Plan 00373 Phase
-    # 3, next free slot in the PostToolUse advisory band after
-    # model_downgrade_recorder. Shares 34 with the PreToolUse
-    # verification_result_gate the way staged_lint_gate/plan_qa_commit_gate
-    # share 43-44 -- disjoint events, so the slot never collides in practice)
-    MERGE_QA_REPORT = 34
+    # Merge QA report (Priority: 45 - PostToolUse advisory; Plan 00373 Phase 3).
+    # The last PostToolUse handler: it reads whole document trees, and no handler
+    # that acts on the same merge may wait for it.
+    MERGE_QA_REPORT = 45
 
-    # Daemon sync after merge (Priority: 35 - PostToolUse advisory; Plan 00389,
-    # the next free slot after merge_qa_report and deliberately adjacent to it:
-    # both fire on the same merge/pull/rebase and share utils/merge_scope, so a
+    # Daemon sync after merge (Priority: 35 - PostToolUse advisory; Plan 00389).
+    # It fires on the same merge/pull/rebase as merge_qa_report and shares
+    # utils/merge_scope with it, so a
     # reader finding one should find the other. merge_qa_report reports what the
     # operation did to the PLAN/DOCS trees; this reports what it did to the
     # daemon's own config and version.

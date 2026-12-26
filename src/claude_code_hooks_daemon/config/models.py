@@ -6,6 +6,7 @@ validation, serialisation, and sensible defaults.
 
 import logging
 import re
+import shlex
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
@@ -48,6 +49,7 @@ from claude_code_hooks_daemon.core.handler_scope import (
     HandlerScope,
     validate_scope_for_event,
 )
+from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname, hostname_matches
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.regenerable_paths import (
@@ -2592,6 +2594,40 @@ class BranchCleanupAfterMergeConfig(BaseModel):
         return value
 
 
+class BranchPushCheckConfig(BaseModel):
+    """One entry of ``branches.push_checks``: a cheap command for pushes that touch a path.
+
+    The git pre-push hook runs ``command`` from the checkout's root, without a shell, when a
+    commit pushed to a branch touches one of ``paths``. Only a command that ran and failed
+    refuses the push (:mod:`core.push_checks`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, description="What the refusal calls the check")
+    paths: list[str] = Field(
+        min_length=1, description="Path globs, in the dialect of ``exclude_paths``"
+    )
+    command: str = Field(description="The command and its arguments, split as a shell would")
+    timeout_seconds: int = Field(
+        default=60, ge=1, description="Past this the push goes ahead with a warning"
+    )
+
+    @field_validator("paths")
+    @classmethod
+    def _paths_are_named(cls, value: list[str]) -> list[str]:
+        if any(not entry.strip() for entry in value):
+            raise ValueError("push_checks: a path glob must not be blank")
+        return value
+
+    @field_validator("command")
+    @classmethod
+    def _command_can_be_split(cls, value: str) -> str:
+        if not linear_shlex.split(value):
+            raise ValueError("push_checks: a command must not be blank")
+        return value
+
+
 class BranchSweepConfig(BaseModel):
     """``branches.sweep``: the inventory pass's budget and the behind-default warning line."""
 
@@ -2762,6 +2798,8 @@ class BranchesConfig(BaseModel):
         ephemeral_ttl_hours: In ``single-branch`` mode, how long a sub-agent
             worktree branch made by the daemon may live before it must have
             landed on the default branch
+        push_checks: Cheap commands the git pre-push hook runs when a pushed commit
+            touches a declared path; a red one refuses the push. None by default
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2800,9 +2838,12 @@ class BranchesConfig(BaseModel):
     reject: BranchRejectConfig = Field(default_factory=BranchRejectConfig)
     rescue: BranchRescueConfig = Field(default_factory=BranchRescueConfig)
     delete: BranchDeleteConfig = Field(default_factory=BranchDeleteConfig)
+    push_checks: list[BranchPushCheckConfig] = Field(default_factory=list)
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+    #: Set on a copy whose ``remote`` one command run was told to judge (``--on-remote``).
+    _on_remote: bool = PrivateAttr(default=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -2877,6 +2918,28 @@ class BranchesConfig(BaseModel):
                 "CLAUDE.md (Plan 00660). Remove it from .claude/hooks-daemon.yaml."
             )
         return self
+
+    def for_remote(self, remote: str, *, own_default: str | None) -> "BranchesConfig":
+        """A copy that judges ``remote`` for one run, against that remote's own default.
+
+        ``default`` names the configured remote's branch, so the copy reads the other
+        remote's; the project's own default stays protected.
+        """
+        keep = [own_default] if own_default and own_default not in self.protected_names else []
+        copy = self.model_copy(
+            update={
+                "remote": remote,
+                "default": BRANCH_DEFAULT_AUTO,
+                "protected_names": [*self.protected_names, *keep],
+            }
+        )
+        copy._on_remote = True
+        return copy
+
+    @property
+    def on_remote_args(self) -> tuple[str, ...]:
+        """The words a printed command needs to judge the same remote as this run."""
+        return ("--on-remote", shlex.quote(self.remote)) if self._on_remote else ()
 
     @property
     def single_branch(self) -> bool:

@@ -245,8 +245,8 @@ _DEDUPE_MD5: Final[str] = "3b732f40fe276a8d6ac65ebba2d3f615"
 _OPUS_SECURITY_MD5: Final[str] = "63f8d6aac7a46a6bbbf2fab643d9df6e"
 _DOCS_QA_MD5: Final[str] = "30a36b6ce0ce8bbe856dd3f4966a2b5d"
 _FACT_CHECKER_MD5: Final[str] = "c577ce77caa72314df4b6724b673ed46"
-_BRANCH_REJECT_REVIEWER_MD5: Final[str] = "348cdf56abd0577b3dae54bace17cfaa"
-_BRANCH_REJECT_DECIDER_MD5: Final[str] = "ff0f0df91cabdb2bac536583059856b5"
+_BRANCH_REJECT_REVIEWER_MD5: Final[str] = "2f3500780e9b8203373e7602aac45052"
+_BRANCH_REJECT_DECIDER_MD5: Final[str] = "15244dd1d172988c9bb1d1e85c58c91b"
 
 #: v1.0.0 told the reviewer its verdict came with a recovery bundle the daemon writes
 #: and verifies; the bundles were removed (Plan 00637 Phase 4). Ledgered so a pristine
@@ -257,6 +257,7 @@ _BRANCH_REJECT_REVIEWER_HISTORIC_VERSIONS: Final[tuple[tuple[str, str], ...]] = 
     ("1.1.0", "7c1297abf71795ae45b5d6a2d83a0ed4"),
     ("shipped-2c9ad55f6", "fb8858cbcb36b5b799dc858b03318221"),
     ("1.2.1", "7dd8e35d8ae7097b098e095b5360954a"),
+    ("1.2.1", "348cdf56abd0577b3dae54bace17cfaa"),
 )
 
 #: The decider revision shipped before the bundle and two-reviewer wording was removed.
@@ -264,6 +265,7 @@ _BRANCH_REJECT_DECIDER_HISTORIC_VERSIONS: Final[tuple[tuple[str, str], ...]] = (
     ("shipped-123c75d05", "4f319067219be507b048c55d8be1061a"),
     ("1.0.1", "d259f49b3ad3f2f6415288482398066b"),
     ("shipped-e77be81c2", "f7a991116dbe027c3e9c20e95c82f713"),
+    ("1.1.0", "ff0f0df91cabdb2bac536583059856b5"),
 )
 
 #: v1.0.0 told a project to copy the agent to a name of its own, but the feed
@@ -307,7 +309,7 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
     ),
     AgentAssetSpec(
         name=BRANCH_REJECT_REVIEWER_AGENT_NAME,
-        version="1.2.1",
+        version="1.2.2",
         md5=_BRANCH_REJECT_REVIEWER_MD5,
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,
@@ -315,7 +317,7 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
     ),
     AgentAssetSpec(
         name=BRANCH_REJECT_DECIDER_AGENT_NAME,
-        version="1.1.0",
+        version="1.1.1",
         md5=_BRANCH_REJECT_DECIDER_MD5,
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,

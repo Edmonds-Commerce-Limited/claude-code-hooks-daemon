@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -434,16 +434,19 @@ def _tracking_tip(top: Path, ref: str) -> str | None:
     raise RejectError(f"could not resolve {ref}: {result.stderr.strip() or 'no detail'}")
 
 
-def _worktree_problem(top: Path, name: str) -> str | None:
-    """Why a worktree holds ``name``; an unreadable worktree list raises RejectError."""
+def _worktree_problem(top: Path, name: str, on_remote: Sequence[str]) -> str | None:
+    """Why a worktree holds ``name``; an unreadable worktree list raises RejectError.
+
+    ``on_remote`` is the option the named commands need to judge the same remote.
+    """
     listing = run_git(top, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         raise RejectError(f"git worktree list failed: {listing.stderr.strip() or 'no detail'}")
     for index, record in enumerate(parse_worktree_porcelain(listing.stdout)):
         if record.branch == name:
             quoted = shlex.quote(name)
-            vote = daemon_cli_command_for_docs("branch-reject", "request", quoted)
-            delete = daemon_cli_command_for_docs("delete-branch", quoted)
+            vote = daemon_cli_command_for_docs("branch-reject", "request", *on_remote, quoted)
+            delete = daemon_cli_command_for_docs("delete-branch", *on_remote, quoted)
             # The first record is the main checkout, which no delete detaches.
             first = "switch that checkout to another branch, then " if index == 0 else ""
             return (
@@ -487,7 +490,8 @@ def check_subject(
         known = f"`{remote_default}`" if remote_default else "unknown here"
         raise RejectRefusedError(
             f"`{default}` is not confirmed as {remote}'s default branch ({known}); run "
-            f"`git remote set-head {remote} --auto` or set `branches.default`"
+            f"`git remote set-head {remote} --auto`"
+            + ("" if branches.on_remote_args else " or set `branches.default`")
         )
     tip = _tracking_tip(top, ref)
     if tip is None:
@@ -499,7 +503,7 @@ def check_subject(
     default_sha = _tracking_tip(top, default_ref)
     if default_sha is None:
         raise RejectRefusedError(f"{default_ref} does not exist; run `git fetch {remote}`")
-    held = _worktree_problem(top, name)
+    held = _worktree_problem(top, name, branches.on_remote_args)
     if held is not None:
         raise RejectRefusedError(held)
     unmerged = unmerged_line_problem(top, remote, name, tip, default, branches)
@@ -509,7 +513,8 @@ def check_subject(
     if name in proof.tips:
         raise RejectRefusedError(
             f"`{remote}/{name}` is proven ({proof.evidence.get(name, 'merged')}); nothing needs "
-            f"a review. Run: hooks-daemon delete-branch --remote-only {name}"
+            "a review. Run: "
+            + " ".join(("hooks-daemon delete-branch --remote-only", *branches.on_remote_args, name))
         )
     live = live_refs_problem(top, remote, {name: tip, default: default_sha})
     if live is not None:

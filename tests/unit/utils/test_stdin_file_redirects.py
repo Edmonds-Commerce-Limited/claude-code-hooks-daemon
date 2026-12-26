@@ -6,6 +6,8 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
     interpret_escapes,
+    is_shell_script,
+    run_scripts,
     stdin_file_redirects,
     stdin_is_judged,
 )
@@ -13,6 +15,43 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
 
 def _pairs(command: str) -> list[tuple[str, str | None]]:
     return [(item.receiver, item.path) for item in stdin_file_redirects(command)]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("bash a.sh one", [("a.sh", True)]),
+        ("bash -eu -o pipefail a.sh", [("a.sh", True)]),
+        ("bash -euo pipefail a.sh", [("a.sh", True)]),
+        ("bash --norc -- a.sh", [("a.sh", True)]),
+        ("FOO=1 timeout 5 sh a.sh && ./b.sh", [("a.sh", True), ("./b.sh", False)]),
+        ("source x/env; . y/env", [("x/env", True), ("y/env", True)]),
+        ("bash -c 'x' a.sh", []),
+        ("bash -s < a.sh", []),
+        ("bash -n a.sh", []),
+        ("bash", []),
+        ("cat a.sh | wc -l", []),
+        ("a.sh", []),
+        ("", []),
+    ],
+)
+def test_run_scripts(command: str, expected: list[tuple[str, bool]]) -> None:
+    assert [tuple(script) for script in run_scripts(command)] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("#!/bin/bash\n", True),
+        ("#!/usr/bin/env bash", True),
+        ("#! /bin/sh -e\n", True),
+        ("#!/usr/bin/env python3\n# bash\n", False),
+        ("echo bash\n", False),
+        ("", False),
+    ],
+)
+def test_a_shebang_names_a_shell(text: str, expected: bool) -> None:
+    assert is_shell_script(text) is expected
 
 
 class TestStdinFileRedirects:

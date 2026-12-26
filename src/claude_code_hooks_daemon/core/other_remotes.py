@@ -2,9 +2,9 @@
 
 Report only. A second remote (upstream, a fork) leaves refs/remotes/<other>/*
 in the clone; the pools and hygiene never see them, so nothing reminds anyone
-to land or retire them. This lists them for the branch sweep report. It reads
-local refs only: it never fetches, never counts a branch in a pool and never
-deletes one.
+to land or retire them. The listing for the branch sweep report reads local refs
+only: it never fetches, never counts a branch in a pool and never deletes one.
+:func:`judge_on_remote` is how a command judges such a remote for one run.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _REMOTES_PREFIX = "refs/remotes/"
@@ -23,6 +24,28 @@ _FIELD_COUNT = 3
 
 #: Unmerged branches the text report lists per remote before "and N more" (--all lifts it).
 OTHER_REMOTES_LIST_LIMIT = 10
+
+
+class UnknownRemoteError(ValueError):
+    """``--on-remote`` named a remote no run can judge; the message says why and what to do."""
+
+
+def judge_on_remote(repo: Path, config: BranchesConfig, remote: str) -> BranchesConfig:
+    """The branch settings for a run that judges ``remote`` (GitHub #955)."""
+    if remote == config.remote:
+        return config
+    known = git_sync.remotes(repo)
+    if remote not in known:
+        raise UnknownRemoteError(
+            f"`{remote}` is not a remote of this repository ({', '.join(known) or 'it has none'})"
+        )
+    judged = config.for_remote(remote, own_default=git_sync.resolve_default_branch(config, repo))
+    if git_sync.resolve_remote_default_branch(judged, repo) is None:
+        raise UnknownRemoteError(
+            f"the default branch of `{remote}` is not known here, so nothing can be judged "
+            f"against it; run `git remote set-head {remote} --auto`, then this command again"
+        )
+    return judged
 
 
 @dataclass(frozen=True)

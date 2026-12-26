@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import Final
 
-from claude_code_hooks_daemon.utils.note_redirections import is_note, runs_no_file
+from claude_code_hooks_daemon.utils.note_redirections import is_note, may_write_a_file, runs_no_file
 from claude_code_hooks_daemon.utils.shell_expansion import python_programs
 
 _GLOB_CHARACTERS: Final = frozenset("*?[")
@@ -109,8 +109,6 @@ _LEADS_ELSEWHERE: Final = frozenset(
     | {"stderr", "stdout"}
 )
 _TEXT_KEYWORDS: Final = frozenset({"encoding", "errors", "newline"})
-#: A redirection beside the program may put the note into a file that is run.
-_REDIRECTION: Final = ">"
 #: How a program that is a command of its own begins and ends: what the shell reads before
 #: it and behind it is ``others``.
 _PROGRAM_BEGINS: Final = re.compile(
@@ -149,7 +147,8 @@ def _nothing_runs_a_note_beside(command: str, start: int, end: int) -> bool:
         before is not None
         and behind is not None
         and all(
-            _REDIRECTION not in others and runs_no_file(others)
+            # A redirection may put the note into a file that is run.
+            not may_write_a_file(others) and runs_no_file(others)
             for others in (before["others"], behind["others"])
         )
     )

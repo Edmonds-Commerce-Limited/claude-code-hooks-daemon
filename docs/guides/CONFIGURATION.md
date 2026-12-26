@@ -495,7 +495,7 @@ branches:
 | `cleanup_after_merge.mode`     | `act` (default), `advise`, `off` | After a merge lands: delete the branch when it is proven merged, or (`advise`) print the delete command; `regenerable` lists the ignored globs that may be discarded                                                                                                     |
 | `sweep.budget_ms`              | `3000` / integer milliseconds    | Wall-clock budget for the per-branch inventory steps (`branch-sweep --budget-ms N` overrides it for one run); `behind_threshold` (default 50) is the commits-behind-default count that earns a warning                                                                   |
 
-**Regenerable stores.** In a self-install checkout the daemon's own `untracked/screen-build/` (the screen binary, rebuilt by `screen/build.sh`) and `untracked/contract_staleness_cache.json` are discarded without blocking; in a client project those names are the project's own and still block. Besides the `regenerable` globs, an ignored directory is discarded without blocking when it sits beside a manifest and lock file that are both committed at that location (`composer.json` + `composer.lock` for `vendor/` and its bin dir, `package.json` + a lock for `node_modules/`, `Gemfile`, `Cargo.toml` and `pyproject.toml` pairs likewise), at any depth. A directory holding a committed file, or lacking a committed lock, still blocks; `untracked/scratch/` never qualifies. The pairs are the `LOCK_REGENERATED_RULES` table in `utils/regenerable_paths.py`.
+**Regenerable stores.** In a self-install checkout the daemon's own `untracked/screen-build/` (the screen binary, rebuilt by `screen/build.sh`) and `untracked/contract_staleness_cache.json` are discarded without blocking; in a client project those names are the project's own and still block. Besides the `regenerable` globs, an ignored directory is discarded without blocking when it sits beside a manifest and lock file that are both committed at that location (`composer.json` + `composer.lock` for `vendor/` and its bin dir, `package.json` + a lock for `node_modules/`, `Gemfile`, `Cargo.toml` and `pyproject.toml` pairs likewise), at any depth. Where the manager's own committed settings move that directory, they are followed: `config.vendor-dir` and `bin-dir` in `composer.json`, `build.target-dir` in `.cargo/config.toml`, `BUNDLE_PATH` in `.bundle/config`, and the `node_modules/` of each workspace member named in `package.json` or `pnpm-workspace.yaml`. For anything else, name the directory in `regenerable`. A directory holding a committed file, or lacking a committed lock, still blocks; `untracked/scratch/` never qualifies. The pairs are the `LOCK_REGENERATED_RULES` table in `utils/regenerable_paths.py`.
 
 Every deny from these guards ends with the same principle text: the limit exists so work finishes, never so it disappears. `bin/hooks-daemon branch-sweep` reports every branch by state; `branch-sweep --clean` previews the provably merged ones and deletes nothing; `branch-sweep --clean --apply` deletes them in batches, printing a restore line per deleted branch. An interrupted or refused run stops cleanly and prints the command to resume. The same two commands are the `branch-sweep` (report) and `branch-sweep-clean` (held) steps of `/hooks-daemon housekeeping`.
 
@@ -511,11 +511,32 @@ The remote copy of an unmerged branch takes the same route with `bin/hooks-daemo
 
 Every removal, every attempt git refused and every keep verdict is listed by `bin/hooks-daemon branch-reject digest` (`--format json` for the records) until it is marked read with `--mark-read`, which marks exactly what was printed. Marking read hides an entry from the digest only; it unlocks no delete. A removal whose branch still exists at its recorded tip is flagged. Each session start prints a one-line count of what is not yet marked read, or says when the ledger cannot be read.
 
-While git tracks the ledger, new records wait in an untracked file beside it, so a removal never changes a tracked file. `bin/hooks-daemon branch-reject fold` appends them to the ledger (`--into <worktree>` to the copy in a linked worktree) and leaves the commit to you.
+While git tracks the ledger, new records wait in an untracked file beside it, so a removal never changes a tracked file. `bin/hooks-daemon branch-reject fold` appends them to the ledger (`--into <worktree>` to the copy in a linked worktree) and leaves the commit to you. A clone that has the ledger is warned by the pre-push hook when a push creates a remote branch at a commit at which a vote removed it; the push goes ahead.
 
 `branch-sweep --clean --remote --apply` also deletes merged branches on `branches.remote`, so one command clears local and remote alike (without `--apply` it only previews). It deletes only what the remote-delete guard would let an agent delete: the branch's tip is an ancestor of the live default branch, and `git ls-remote` confirms the remote's live tip is that same commit. Any other remote branch (squash-merged, rebased or patch-equivalent included) is listed as skipped, not deleted. An agent deletes a proven remote branch with `bin/hooks-daemon delete-branch --remote-only <name>`, which leases the proven tip and prints the `git push <remote> <sha>:refs/heads/<name>` restore line (a typed `git push <remote> --delete <name>` is always refused and pointed at that command). It first fetches the keep notes from the remote, so a keep made in another clone protects the branch; if that fetch fails, the remote half is refused and only local branches are cleaned. Each delete carries a lease on its proven tip, and each remote delete prints a `git push <remote> <tip>:refs/heads/<name>` restore line. `--dry-run` is the default and is accepted for clarity; it cannot be combined with `--apply`. The flag contacts the remote; plain `--clean` never does.
 
+**More than one remote.** The branch commands judge `branches.remote`. `--on-remote NAME` on `delete-branch`, `branch-sweep` and `branch-reject request`, `cite` and `extend` judges another remote for that one run: against that remote's own default branch (its `HEAD`; `git remote set-head NAME --auto` records it) and the `integration_lines`. The project's own default branch stays protected. `delete-branch --remote-only` deletes that remote's copy alone; without it the named local branch goes, when that remote holds its commits at that moment. `branch-sweep --clean` with `--on-remote` cleans that remote only and leaves every local branch. Votes and the `reject.refuse_after` count are kept per remote. A plain `branch-sweep` lists the branches of the other remotes and never deletes there.
+
 `branch-sweep --clean` leaves a live agent's worktree and branch alone, locally and on the remote, and prints `Skipped <name>: ...` with the reason. Three signals mark one: a `running` work-queue record naming the branch or worktree, a worktree under `.claude/worktrees/` (Claude Code creates and cleans those itself), and a worktree git reports `locked`. `worktree-reap` honours the work-queue and lock signals too.
+
+### Cheap checks at push time (`branches.push_checks`)
+
+A list of commands the git `pre-push` hook runs when a commit pushed to a branch touches a declared path. Empty by default. Use it for a check of a few seconds on lines your CI does not cover.
+
+```yaml
+branches:
+  push_checks:
+    - name: release notes
+      paths: ["docs/notes/**"]
+      command: "python3 -m pytest -q tests/test_notes.py"
+      timeout_seconds: 60
+```
+
+- The command runs from the checkout's root, without a shell. A failing exit refuses the push, names the check and shows the end of its output.
+- It judges the files in the work tree. When the pushed commit is not the one checked out, the check is not run; a warning says so. Uncommitted changes are named too.
+- A command that cannot start, is killed, or runs past `timeout_seconds` (default 60) gives a warning and lets the push through. At the limit it is stopped with everything it started.
+- The limits of all checks of one push add up. Keep the sum below the time limit of whatever runs `git push`, or the push ends before the warning.
+- `paths` uses the glob dialect of `exclude_paths`.
 
 ## Rule tiers in the CLAUDE.md block (`claude_md.rules_format`, `claude_md.hot_rules`)
 

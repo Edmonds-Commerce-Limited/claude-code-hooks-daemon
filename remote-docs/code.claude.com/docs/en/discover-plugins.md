@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/discover-plugins.md
-fetched_at: '2026-12-26T00:04:38.223524+00:00'
+fetched_at: '2026-12-26T04:37:21.733299+00:00'
 fidelity: converted
 source_sha256: 320a3181ee46f00b286f4a110bcb6c4bee383d3e7eebcc18c9a7888d2dc62b7f
 licence: unreviewed

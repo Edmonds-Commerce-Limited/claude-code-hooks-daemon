@@ -82,6 +82,10 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
+from claude_code_hooks_daemon.utils.process_search_pattern import (
+    PROCESS_SEARCH_HEADS,
+    process_pattern_index,
+)
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
@@ -2053,11 +2057,11 @@ _TEXT_CONSUMER_HEADS: Final[frozenset[str]] = (
 #: An assignment in front of a command that changes only how it compares and prints text;
 #: any other (``PATH=``) may change which program its name is.
 _LOCALE_ASSIGNMENT: Final = re.compile(r"\s*(?:LC_[A-Z]+|LANG|LANGUAGE)=[\w.@-]*\s+")
-#: Text consumers whose quoted operand never reaches their output (it is the
-#: matched content of the files read), the only ones relaxed inside a
+#: Text consumers whose quoted operand never reaches their output (it is the matched
+#: content of the files read, or the processes found), the only ones relaxed inside a
 #: substitution. Not ``rg`` (``-r`` prints its replacement text). ``awk`` prints its
 #: string literals, so only :func:`_is_silent_awk_program` relaxes its program.
-_SEARCH_HEADS: Final[frozenset[str]] = _GREP_HEADS
+_SEARCH_HEADS: Final[frozenset[str]] = _GREP_HEADS | PROCESS_SEARCH_HEADS
 #: ``gh`` flags whose value is prose published as written.
 _GH_TEXT_FLAGS: Final[frozenset[str]] = frozenset(
     {"--body", "-b", "--title", "-t", "--notes", "-n"}
@@ -2555,6 +2559,23 @@ def _git_search_value_spans(segment: str) -> list[tuple[int, int]]:
     return found
 
 
+def _process_pattern_spans(segment: str, head: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of the literal-quoted pattern of ``pgrep``/``pkill``.
+
+    It is compared with processes and opens no file; any other word stays judged (GitHub #1181).
+    """
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    first = next(
+        (index + 1 for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == head),
+        len(words),
+    )
+    pattern = process_pattern_index(words[first:])
+    if pattern is None or not _is_literal_quoted_word(words[first + pattern]):
+        return []
+    return [spans[first + pattern]]
+
+
 def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
@@ -2572,6 +2593,8 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         return (_GIT_GREP_SUBCOMMAND, [(offset + s, offset + e) for s, e in git_grep_spans])
     if head == _FIND_HEAD:
         return head, [(offset + s, offset + e) for s, e in _find_regex_spans(segment)]
+    if head in PROCESS_SEARCH_HEADS:
+        return head, [(offset + s, offset + e) for s, e in _process_pattern_spans(segment, head)]
     if head not in _TEXT_CONSUMER_HEADS:
         return head, []
     spans = shell_word_spans(segment)
@@ -3669,14 +3692,15 @@ def _searched_paths_hold_no_protected_file(
         return False
     rest = segment_words[command + 1 :]
     parsed = parse_arguments(grammar_for(names[command], rg_config=rg_config), rest)
-    if parsed.uncertain or parsed.pattern_supplied or _END_OF_OPTIONS in rest:
-        # An option the grammar cannot place, a pattern given by option (or none at
-        # all), or ``--`` (a dash-led path after it): the first operand may be a
-        # searched path too, so never skip it and judge nothing clean.
+    if parsed.uncertain or _END_OF_OPTIONS in rest:
+        # An option the grammar cannot place, or ``--`` (a dash-led path after it):
+        # which operands are searched paths is not known, so judge nothing clean.
         return False
     if any(_follows_links(word, names[command]) for word in rest):
         return False
-    paths = [rest[position] for position in parsed.operands[1:]]
+    # With the pattern given by option (or none at all) the first operand is a path too.
+    searched = parsed.operands if parsed.pattern_supplied else parsed.operands[1:]
+    paths = [rest[position] for position in searched]
     if not paths or any(char in _WORD_EXPANDING_CHARACTERS for p in paths for char in p):
         return False
     bases = [cwd for cwd in cwds if cwd]
@@ -3782,6 +3806,20 @@ def _is_wildcard_filter_over_foreign_cwd(
     return any(not _is_inside(os.path.realpath(cwd), project) for cwd in cwds if cwd)
 
 
+#: A quoted part, an escaped character or a redirect's sign, passed over whole, or a separator.
+_QUOTED_OR_SEPARATOR: Final[re.Pattern[str]] = re.compile(
+    r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|>\||[<>]&|&>|(?P<separator>[;|&\n])", re.DOTALL
+)
+
+
+def _first_segment(text: str) -> str:
+    """``text`` up to its first command separator that is neither quoted nor escaped."""
+    for match in _QUOTED_OR_SEPARATOR.finditer(text):
+        if match.group("separator"):
+            return text[: match.start()]
+    return text
+
+
 def _is_scoped_filter_value(
     word: str, command: str, index: "ProtectedFileIndex | None", cwds: tuple[str, ...]
 ) -> bool:
@@ -3806,7 +3844,7 @@ def _is_scoped_filter_value(
         if not (before.endswith(_FILTER_VALUE_PREFIXES) or (start, value) in quoted):
             return False
         segment_start = _scan_shell_prefix(command[:start])[0]
-        segment = _COMMAND_SEGMENT_SEPARATORS.split(command[segment_start:])[0]
+        segment = _first_segment(command[segment_start:])
         try:
             words = linear_shlex.split(segment)
         except ValueError:

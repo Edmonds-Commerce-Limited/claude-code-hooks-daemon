@@ -1764,6 +1764,39 @@ def _regenerations(p: Provisioning) -> list[str]:
     return [c for c in p.box.relay_calls() if c.startswith("forwarder_generator")]
 
 
+def _state_of_the_hooks(project: Path) -> str:
+    """What ``provision.sh`` compares before and after the relay step."""
+    text = PROVISION_SH.read_text(encoding="utf-8")
+    functions = [
+        text[text.index(f"\n{name}() {{") :].split("\n}\n", 1)[0] + "\n}\n"
+        for name in ("_git_answers_for_another", "_provision_hooks_state")
+    ]
+    script = f'PROJECT_PATH="{project}"\n{"".join(functions)}\n_provision_hooks_state'
+    return subprocess.run(
+        [BASH, "-c", script], capture_output=True, text=True, check=True, timeout=TIMEOUT_SECONDS
+    ).stdout
+
+
+@pytest.mark.parametrize("own_repository", ["usable", "unusable"])
+def test_a_rewritten_forwarder_is_seen(tmp_path: Path, own_repository: str) -> None:
+    _git(tmp_path, "init", "-q")
+    project = tmp_path / "project"
+    forwarder = project / ".claude" / "hooks" / "stop"
+    forwarder.parent.mkdir(parents=True)
+    forwarder.write_text("one\n", encoding="utf-8")
+    _git(project, "init", "-q")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "base")
+    if own_repository == "unusable":
+        (project / ".git" / "HEAD").unlink()
+    before = _state_of_the_hooks(project)
+    assert _state_of_the_hooks(project) == before
+
+    forwarder.write_text("two\n", encoding="utf-8")
+
+    assert _state_of_the_hooks(project) != before
+
+
 class TestAFreshProvisionProvisionsTheRelay:
     """Plan 00608: the relay binary is put in place as install and upgrade do."""
 

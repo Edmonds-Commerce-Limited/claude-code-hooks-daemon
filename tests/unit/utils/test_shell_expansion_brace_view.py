@@ -519,6 +519,8 @@ class TestOnlyHeadsKnownToBeInertMayShareTheLine:
             "cat README.md",
             "grep -rn x .",
             "sleep 1",
+            "grep x a.md | cut -c1-9",
+            "cat a.md | tr a-z A-Z",
             "export FOO=1",
             "export FOO BAR=2",
             "python3 other.py",

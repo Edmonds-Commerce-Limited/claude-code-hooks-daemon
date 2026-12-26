@@ -738,9 +738,8 @@ class _OptionSpec:
     short_values: frozenset[str]
 
 
-#: `pgrep`/`pkill`. Missing one would read a uid or a terminal name as the
-#: pattern. Also the default for commands with no table of their own.
-_PGREP_OPTIONS: Final = _OptionSpec(
+#: The default for commands with no table of their own.
+_DEFAULT_OPTIONS: Final = _OptionSpec(
     long_values=frozenset(
         {
             "--delimiter",
@@ -758,6 +757,13 @@ _PGREP_OPTIONS: Final = _OptionSpec(
         }
     ),
     short_values=frozenset("dgGPstuUF"),
+)
+
+#: `pgrep`/`pkill`. Missing one would read a uid or a terminal name as the pattern.
+#: Not the default: ``-r`` takes no value in ``xargs -r kill``.
+_PGREP_OPTIONS: Final = _OptionSpec(
+    long_values=_DEFAULT_OPTIONS.long_values | {"--older", "--runstates", "--cgroup", "--queue"},
+    short_values=_DEFAULT_OPTIONS.short_values | frozenset("Orq"),
 )
 
 #: GNU grep. ``-e``/``-f`` carry the PATTERN, which then is not an operand.
@@ -814,11 +820,11 @@ _INTERPRETER_OPTIONS: Final = _OptionSpec(
     short_values=frozenset("oO"),
 )
 
-#: Each command's own grammar. Anything unlisted keeps the pgrep table, which
-#: is what every command was read with before the tables were split.
+#: Each command's own grammar.
 _OPTION_SPECS: Final[dict[str, _OptionSpec]] = {
     **dict.fromkeys(_GREP_FAMILY, _GREP_OPTIONS),
     **dict.fromkeys(_INTERPRETERS, _INTERPRETER_OPTIONS),
+    **dict.fromkeys((_PGREP, _PKILL), _PGREP_OPTIONS),
     _PS: _PS_OPTIONS,
 }
 
@@ -1048,7 +1054,7 @@ def _resolve(span: _Span) -> tuple[list[_Word], _Invocation] | None:
         return None
 
     name = _basename(words[0].text)
-    spec = _OPTION_SPECS.get(name, _PGREP_OPTIONS)
+    spec = _OPTION_SPECS.get(name, _DEFAULT_OPTIONS)
     flags: list[str] = []
     options: list[_Option] = []
     operand_words: list[_Word] = []

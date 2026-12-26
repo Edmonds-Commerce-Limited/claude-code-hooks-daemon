@@ -65,7 +65,7 @@ fi
 # made, so the sweep removes the download once its 60 minutes are up.
 mkdir -p untracked/scratch/ttl-60m
 INSTALLER="untracked/scratch/ttl-60m/$(date +%s)-hooks-daemon-install.sh"
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
 
 # Inspect it (good security practice)
 cat "$INSTALLER"
@@ -122,7 +122,7 @@ This will:
 # Install specific version
 mkdir -p untracked/scratch/ttl-60m
 INSTALLER="untracked/scratch/ttl-60m/$(date +%s)-hooks-daemon-install.sh"
-curl -sSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/install.sh -o "$INSTALLER"
 DAEMON_BRANCH=v2.5.0 bash "$INSTALLER"
 
 # Force reinstall

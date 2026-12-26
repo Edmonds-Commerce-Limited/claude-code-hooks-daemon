@@ -1,0 +1,123 @@
+"""Expired scratch entries the sweep leaves for a git repository are named to a session (#1113)."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.scratch_kept_clones import (
+    MAX_NAMED,
+    kept_clones,
+    kept_clones_line,
+)
+from claude_code_hooks_daemon.handlers.session_start.scratch_sweep import ScratchSweepHandler
+
+_NOW = 1_800_000_000.0
+_HOUR = 3600
+_DAY = 24 * _HOUR
+
+
+def _entry(root: Path, folder: str, age: float, name: str, git: str | None = ".git") -> Path:
+    entry = root / folder / f"{int(_NOW - age)}-{name}"
+    entry.mkdir(parents=True)
+    if git is not None:
+        (entry / git).mkdir(parents=True)
+    return entry
+
+
+def test_an_expired_entry_with_a_repository_is_found(tmp_path: Path) -> None:
+    old = _entry(tmp_path, "ttl-24h", 5 * _DAY, "old")
+    nested = _entry(tmp_path, "ttl-1m", 2 * _HOUR, "nested", "c/.git")
+    assert kept_clones(tmp_path, now=_NOW) == ((old, 5.0 * _DAY), (nested, 2.0 * _HOUR))
+
+
+def test_a_bare_repository_is_found(tmp_path: Path) -> None:
+    entry = _entry(tmp_path, "ttl-24h", 2 * _DAY, "bare", None)
+    for name in ("HEAD", "objects", "refs"):
+        (entry / "r.git" / name).mkdir(parents=True)
+    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [entry]
+
+
+def test_a_linked_worktree_is_left_out(tmp_path: Path) -> None:
+    entry = _entry(tmp_path, "ttl-24h", 2 * _DAY, "tree", None)
+    (entry / ".git").write_text("gitdir: gone\n")
+    assert kept_clones(tmp_path, now=_NOW) == ()
+
+
+def test_what_the_sweep_has_not_come_to_yet_is_not_kept(tmp_path: Path) -> None:
+    _entry(tmp_path, "ttl-24h", _DAY - 5, "within")
+    _entry(tmp_path, "ttl-24h", _DAY + _HOUR - 5, "just-past")
+    _entry(tmp_path, "ttl-24h", 9 * _DAY, "plain", None)
+    (tmp_path / "ttl-24h" / "unstamped" / ".git").mkdir(parents=True)
+    (tmp_path / "ttl-24h" / f"{int(_NOW - 9 * _DAY)}-file").write_text("x")
+    (tmp_path / "elsewhere" / ".git").mkdir(parents=True)
+    assert kept_clones(tmp_path, now=_NOW) == ()
+    assert kept_clones_line(tmp_path, now=_NOW) is None
+
+
+def test_no_link_is_followed(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    (target / ".git").mkdir(parents=True)
+    folder = tmp_path / "root" / "ttl-24h"
+    folder.mkdir(parents=True)
+    (folder / f"{int(_NOW - 9 * _DAY)}-link").symlink_to(target)
+    holder = folder / f"{int(_NOW - 9 * _DAY)}-holder"
+    holder.mkdir()
+    (holder / "c").symlink_to(target)
+    assert kept_clones(tmp_path / "root", now=_NOW) == ()
+
+
+def test_no_scratch_at_all(tmp_path: Path) -> None:
+    assert kept_clones(tmp_path / "none", now=_NOW) == ()
+
+
+def test_an_unreadable_entry_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = _entry(tmp_path, "ttl-24h", 5 * _DAY, "closed", "c/.git")
+    readable = _entry(tmp_path, "ttl-24h", 4 * _DAY, "open", "c/.git")
+    scandir = os.scandir
+
+    def refusing(directory: Path) -> object:
+        if Path(directory) == closed:
+            raise PermissionError(13, "Permission denied", str(directory))
+        return scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", refusing)
+    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [readable]
+
+
+def test_the_line_says_how_many_how_old_and_what_to_do(tmp_path: Path) -> None:
+    old = _entry(tmp_path, "ttl-24h", 5 * _DAY, "old")
+    _entry(tmp_path, "ttl-24h", 2 * _DAY, "newer")
+    line = kept_clones_line(tmp_path, now=_NOW) or ""
+    assert "At least 2 scratch entries are past" in line
+    assert "the oldest 5 days old" in line
+    assert str(old) in line
+    assert "git repository" in line
+    assert "scratch remove-clone" in line
+
+
+def test_one_young_entry_reads_well(tmp_path: Path) -> None:
+    _entry(tmp_path, "ttl-1m", 2 * _HOUR, "one")
+    line = kept_clones_line(tmp_path, now=_NOW) or ""
+    assert "At least 1 scratch entry is past" in line
+    assert "less than a day old" in line
+
+
+def test_a_long_list_is_cut(tmp_path: Path) -> None:
+    for number in range(MAX_NAMED + 2):
+        _entry(tmp_path, "ttl-24h", (3 + number) * _DAY, f"n{number}")
+    line = kept_clones_line(tmp_path, now=_NOW) or ""
+    assert line.count(str(tmp_path)) == MAX_NAMED
+    assert "and 2 more" in line
+
+
+def test_the_session_start_names_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler = ScratchSweepHandler()
+    monkeypatch.setattr(handler, "_get_project_root", lambda: tmp_path)
+    start = {"session_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "cwd": str(tmp_path)}
+    assert "git repository" not in "\n".join(handler.handle(start).context)
+    clone = tmp_path / "untracked" / "scratch" / "ttl-24h" / "1750000000-clone"
+    (clone / ".git").mkdir(parents=True)
+    assert str(clone) in "\n".join(handler.handle(start).context)

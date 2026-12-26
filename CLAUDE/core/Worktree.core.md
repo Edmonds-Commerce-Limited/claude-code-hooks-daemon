@@ -85,10 +85,11 @@ This is the one home for these habits; other documents point here.
   work nothing else clears is removed by three votes, never by a human running
   a pasted command: vote 1 is your reasons (`.claude/hooks-daemon/bin/hooks-daemon branch-reject request <branch> --reasons '<why>'`);
   vote 2 is an Opus-or-above defender who argues for keeping it or concedes
-  (a concession deletes the branch, local and remote, on any seat); vote 3 is
+  (a concession deletes the branch, on any seat); vote 3 is
   an Opus-or-above decider, final, who answers `remove` or `complete` when the
-  defender argued keep or review threads are unresolved. No recovery bundle is
-  written: the ledger and the daily report line (branch, tip, each vote and
+  defender argued keep or review threads are unresolved. The votes cover one
+  copy of the branch, the local one or with `--remote-only` the one on the
+  remote; the other copy stays. No recovery bundle is written: the ledger and the daily report line (branch, tip, each vote and
   the reasons) are the record, so a removal is not undone. A tag is left in
   place; the route never deletes one. A `complete` is a KEEP: finishing and
   merging the work is tracked work (`.claude/hooks-daemon/bin/hooks-daemon branch-reject cite <branch> --work 'Plan NNNNN Task X.Y'`

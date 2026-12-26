@@ -15,20 +15,22 @@ from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
-_NOTE: Final = r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
+_NOTE: Final = r"/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:txt|md|rst|log|csv)"
 _TARGET: Final = re.compile(
     rf"(?:(?P<bare>{_NOTE})|'(?P<single>{_NOTE})'|\"(?P<double>{_NOTE})\")(?=[\s;&|)]|$)"
 )
 #: The one text file that is a program: ``cmake`` runs it.
 _PROGRAM: Final = "cmakelists.txt"
 _OPERATOR: Final = re.compile(r"(?<![<>&0-9])[12]?>>?(?![>&|(])[ \t]*")
-_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?![0-9])")
+#: ``>&1a.sh`` names a file.
+_DESCRIPTOR_COPY: Final = re.compile(r"[12]>&[12](?=[\s;&|)]|\Z)")
 #: Commands that run no file, whatever their words are.
 _HARMLESS: Final = frozenset(
     {
         "[",
         "cat",
         "cd",
+        "cut",
         "date",
         "echo",
         "false",
@@ -44,6 +46,7 @@ _HARMLESS: Final = frozenset(
         "tail",
         "test",
         "touch",
+        "tr",
         "true",
         "wc",
     }
@@ -58,18 +61,28 @@ _HARMLESS_BELOW: Final = {
 _GIT_FOLDER: Final = re.compile(r"(?<=\Agit)[ \t]+-C[ \t]+[A-Za-z0-9_./~-]+(?=[ \t])")
 #: Whole git commands. ``push`` and ``fetch`` can be given a program by an option, which git
 #: also takes shortened, or by an ``ext::`` address, so only these words may follow them.
+#: ``set`` with option letters alone gives no words to a file read later.
 _HARMLESS_WHOLE: Final = re.compile(
-    r"git[ \t]+(?:branch[ \t]+--show-current|(?:push|fetch)(?:[ \t]+(?:"
+    r"set(?:[ \t]+(?:-[A-Za-z]+|pipefail))+"
+    r"|git[ \t]+(?:branch[ \t]+--show-current|(?:push|fetch)(?:[ \t]+(?:"
     r"-[nquv]|--(?:all|dry-run|prune|quiet|set-upstream|tags|verbose)"
     r"|(?![^\s]*::)[A-Za-z0-9_./@][A-Za-z0-9_./@:-]*))*)"
 )
 #: A note given to a command as its input, at the end of it.
 _FED_NOTE: Final = re.compile(rf"(?<![<0-9])<[ \t]*(?:{_NOTE}|'{_NOTE}'|\"{_NOTE}\")\s*\Z")
-_SEPARATOR: Final = re.compile(r"&&|\|\||[;\n]")
-#: Unquoted, each may start a command the split does not see: a pipe or background job, a
-#: group or function, a read file, a comment whose quotes are none.
+#: Between two commands. ``>|`` is a redirection.
+_SEPARATOR: Final = re.compile(r"&&|\|\||(?<!>)\|&?|[;\n]")
+_REDIRECTION: Final = ">"
+#: Unquoted, each may start a command the split does not see: a background job, a group or
+#: function, a read file, a comment whose quotes are none.
 _OTHER_SIGN: Final = re.compile(r"[|&(){}<#]")
 _COMPUTED: Final = re.compile(r"[$`]")
+_PIPE: Final = re.compile(r"(?<![|>])\|(?!\|)")
+
+
+def may_write_a_file(text: str) -> bool:
+    """Whether ``text`` holds a ``>`` that is more than one output joined to the other."""
+    return _REDIRECTION in _DESCRIPTOR_COPY.sub("", text)
 
 
 def is_note(name: str) -> bool:
@@ -126,6 +139,9 @@ def runs_no_file(text: str) -> bool:
     if _COMPUTED.search(mask_quoted(text, keep_double=True)) is not None:
         return False
     signs = _DESCRIPTOR_COPY.sub("    ", mask_quoted(text, keep_double=False))
+    if _REDIRECTION in signs and _PIPE.search(signs) is not None:
+        # What a reader hands on may end in a file that runs.
+        return False
     start = 0
     for end, following in [
         *(found.span() for found in _SEPARATOR.finditer(signs)),

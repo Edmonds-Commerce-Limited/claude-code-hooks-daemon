@@ -226,10 +226,10 @@ def remote_agent_orphans(repo: Path, inventory: BranchInventory) -> tuple[Branch
     return tuple(found)
 
 
-def orphan_line(name: str) -> str:
+def orphan_line(name: str, on_remote: Sequence[str] = ()) -> str:
     """One orphan, with the runnable no-value vote that starts its removal (no push, no delete)."""
     vote = daemon_cli_command_for_docs(
-        "branch-reject", "request", shlex.quote(name), "--remote-only", REASONS_ARGUMENT
+        "branch-reject", "request", shlex.quote(name), "--remote-only", *on_remote, REASONS_ARGUMENT
     )
     return (
         f"{name}: agent branch held only on the remote, no local copy or creator record, "
@@ -523,15 +523,15 @@ def delete_action(
             if record.name in remote_proven:
                 return (
                     "remote only: "
-                    f"{daemon_cli_command_for_docs('delete-branch', '--remote-only', shlex.quote(record.name))}"
+                    f"{daemon_cli_command_for_docs('delete-branch', '--remote-only', *config.on_remote_args, shlex.quote(record.name))}"
                 )
             return (
                 f"remote only: the remote-delete guard cannot prove {config.remote}/{record.name} "
-                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', REASONS_ARGUMENT)}` "
+                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', *config.on_remote_args, REASONS_ARGUMENT)}` "
                 "sends it for a reviewer's verdict"
             )
         return f"remote only, proven by the unpushed {proven}: push {proven} first"
-    command = f"{delete_command()} {record.name}"
+    command = " ".join((delete_command(), *config.on_remote_args, record.name))
     if record.merged_into is not None and record.merged_into != inventory.default_branch:
         command += f" --protected-ref {proven or record.merged_into}"
     return command
@@ -718,7 +718,7 @@ def _other_remotes_section(
             lines.append(f"    and {hidden} more ({sweep_command()} --all lists every one)")
     return _section(
         "On other remotes (not branches.remote: in no pool, never cleaned or fetched; "
-        "listed so they are not forgotten; land or retire them there):",
+        f"listed so they are not forgotten; `{sweep_command()} --on-remote <name>` judges one):",
         lines,
     )
 
@@ -727,9 +727,9 @@ def _section(title: str, lines: list[str]) -> list[str]:
     return [title, *lines, ""] if lines else []
 
 
-def _with_clean_line(lines: list[str], *, remote: bool) -> list[str]:
+def _with_clean_line(lines: list[str], *, remote: bool, on_remote: Sequence[str] = ()) -> list[str]:
     """``lines`` plus the one-step ``branch-sweep --clean`` fix, when there are any."""
-    return [*lines, f"  {sweep_clean_line(remote=remote)}"] if lines else []
+    return [*lines, f"  {sweep_clean_line(remote=remote, on_remote=on_remote)}"] if lines else []
 
 
 def _hand_over_bottoms(
@@ -823,6 +823,7 @@ def render_report(
         _with_clean_line(
             [_done_line(r, inventory, config, remote_proven) for r in groups.merged],
             remote=any(r.remote_tip is not None for r in groups.merged),
+            on_remote=config.on_remote_args,
         ),
     )
     # A patch-equivalent branch is a label only: it is not an ancestor of the default,
@@ -837,7 +838,7 @@ def render_report(
     )
     out += _section(
         "Remote-only agent branches with no local copy or creator record (orphans):",
-        [f"  {orphan_line(r.name)}" for r in orphans],
+        [f"  {orphan_line(r.name, config.on_remote_args)}" for r in orphans],
     )
     out += _section("Dormant:", _dormant_section(groups.dormant))
     if ownership_hints and (

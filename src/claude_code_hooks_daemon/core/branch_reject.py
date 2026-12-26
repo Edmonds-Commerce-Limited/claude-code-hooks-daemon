@@ -3529,6 +3529,13 @@ def _defence_lines(defence: Verdict) -> list[str]:
     ]
 
 
+def _removed_copy(remote: str) -> str:
+    """What a removal deletes in the scope ``remote``: a vote covers one copy (GitHub #866)."""
+    if remote:
+        return "deletes the branch on the remote only, not a local copy"
+    return "deletes the local branch only, not a copy on a remote"
+
+
 def compose_decider_prompt(
     *,
     nonce: str,
@@ -3598,7 +3605,7 @@ def compose_decider_prompt(
         "",
         "Read the work itself and weigh both votes. Answer `complete` if the work holds "
         "value worth finishing and merging, and `remove` if it does not. Your decision is "
-        "final for this tip: `remove` deletes the branch, local and remote, and the "
+        f"final for this tip: `remove` {_removed_copy(remote)}, and the "
         "daemon keeps no copy; `complete` makes finishing it tracked work. Doubt means "
         "complete. A `complete` must cite where that work is tracked, on a `work` line: "
         "an existing plan (`Plan NNNNN Task X.Y`) or GitHub issue (`#N`); one that names "

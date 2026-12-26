@@ -374,7 +374,14 @@ would always refuse regardless.
 hooks-daemon delete-branch --dry-run <name>   # classify only
 hooks-daemon delete-branch <name>             # deletes only if provably safe
 hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
+hooks-daemon delete-branch --on-remote <remote> <name>  # judge another remote than branches.remote
 ```
+
+**To retire a local tag that holds a commit, run `hooks-daemon retire-tag <tag>...`.** It
+removes the tag only when the default branch or a declared integration line has the commit,
+or when merging it, and each commit the default branch lacks, changes nothing there. It
+prints the restore line, which works until git cleans up unreachable objects. A
+tag that still holds work, or that is published, stays. `--dry-run` only reports.
 
 **Example trigger:**
 
@@ -1497,6 +1504,8 @@ handlers:
 
 **Description:** Every scratch entry is `untracked/scratch/ttl-<limit>/<unix>-<name>`, where `<limit>` is `1m`, `5m`, `60m` or `24h` and `<unix>` is the ten-digit creation time; `bin/hooks-daemon scratch new <name> --ttl <limit>` makes one. A `Write`/`Edit` or Bash write (including `mkdir`) is refused when it would create a new entry outside those four folders, a new entry in one of them without a valid stamp, a new entry already past its limit, or a new entry in a worktree's own scratch when the main checkout's is the one in use. `scratch.sweep.unowned_entry` sets the answer: `block` (default; denies under `R-SCRATCH-UNOWNED-ENTRY`), `advise` (never denies) or `off`. A write inside an existing entry is never refused (it is advised when the entry is past its limit, or is an earlier day's session directory), and `.gitignore` never fires. A Bash command whose destination the scan cannot place is only advised.
 
+An entry that holds a git repository is never deleted by the cleanup. `hooks-daemon scratch remove-clone <path>` deletes one expired clone by name, and only when every commit is held by a live remote or the main checkout, no file would be lost and nothing uses it; `--dry-run` prints the verdict alone.
+
 **Example trigger** (refused because `notes.txt` carries no `<unix>-` stamp):
 
 ```
@@ -2329,6 +2338,11 @@ in it must be encrypted. Commands that could decrypt it (`ansible*`, `git diff|l
 Decrypted in place, the file is fully protected again. YAML with only
 inline `!vault` values and SOPS files stay protected. The full rules are in
 the handler's guidance (`bin/hooks-daemon explain-handler secret_file_guard`).
+
+**A new script is read when it runs.** A command that runs a shell script
+(`bash f`, `source f`, `./f`) which git does not track, of at most 64 KiB, brings
+a warning when the script's text names a protected path. It is never denied for
+that. A tracked script is not read, and one that could not be judged says nothing.
 
 **No agent escape hatch** (same doctrine as `artifact_publish_blocker`): a
 human edits this config block to lift protection. Honest limits: this is

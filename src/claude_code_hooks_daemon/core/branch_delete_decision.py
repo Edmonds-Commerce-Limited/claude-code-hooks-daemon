@@ -715,7 +715,7 @@ def _other_remotes(repo: Path, prefix: str) -> dict[str, str]:
 
 def _one_remote_note(name: str, tip: str | None, remote: str, elsewhere: Mapping[str, str]) -> str:
     """That only ``remote`` was asked, and who holds ``tip`` on another one (GitHub #955)."""
-    asked = f"only the remote {remote} was asked (branches.remote)"
+    asked = f"only the remote {remote} was asked (--on-remote NAME asks another)"
     same = sorted(
         ref for ref, sha in elsewhere.items() if sha == tip and not ref.endswith(f"/{name}")
     )
