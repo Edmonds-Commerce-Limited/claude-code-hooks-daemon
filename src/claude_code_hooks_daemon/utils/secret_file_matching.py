@@ -134,6 +134,7 @@ from claude_code_hooks_daemon.utils.shell_snapshot import (
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import (
     arithmetic_spans,
+    heredoc_program_spans,
     quoted_program_spans,
     string_pattern_spans,
 )
@@ -3034,6 +3035,7 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         *string_pattern_spans(command),
         *arithmetic_spans(command),
         *quoted_program_spans(command, _quoted_whole_programs(command)),
+        *heredoc_program_spans(command),
     ):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
