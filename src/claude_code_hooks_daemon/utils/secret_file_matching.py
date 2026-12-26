@@ -7310,9 +7310,8 @@ def _shell_glob_regex(pattern: str) -> str:
     keeps its glob meaning, which covers both readings. The two readings of a
     bracket with a backslash in it or right before it can close in different
     places, so from there to the last ``]`` anything matches; what follows holds
-    no bracket and is read as usual (GitHub #842). A bracket holding a POSIX
-    class, equivalence class or collating symbol makes the whole component
-    anything; any other bracket is read exactly by :func:`_bracket_regex`, and
+    no bracket and is read as usual (GitHub #842). A bracket holding a collating
+    symbol makes the whole component anything; any other bracket is read exactly by :func:`_bracket_regex`, and
     one that does not close is a literal ``[``.
     """
     parts: list[str] = []
@@ -7342,6 +7341,10 @@ def _shell_glob_regex(pattern: str) -> str:
 _GLOB_CHARACTER_REGEX: Final[dict[str, str]] = {"*": ".*", "?": ".", "\\": "\\\\?"}
 #: Openers of a POSIX class (``[:alpha:]``), equivalence class or collating symbol in a bracket.
 _BRACKET_CLASS_KINDS: Final[str] = ":=."
+#: The class kind that may stand for more than one character (``[.ch.]``).
+_BRACKET_COLLATING: Final[str] = "."
+#: What a bracket is read as when its members are not told apart: any one character.
+_ANY_CHARACTER_REGEX: Final[str] = "[^/]"
 #: Characters that negate a bracket when they come first: bash takes ``^`` as well as ``!``.
 _BRACKET_NEGATORS: Final[str] = "!^"
 #: Characters :func:`_extglob_regex` does not translate beside a group.
@@ -7353,7 +7356,9 @@ def _bracket_regex(pattern: str, start: int) -> tuple[str, int] | None:
 
     Read as bash reads it: ``!`` or ``^`` negates only right after the opening
     ``[``; a ``]`` right after that (or after the negator) is a member; a ``[``
-    inside is a member; ``a-z`` is a range. A class of any kind answers
+    inside is a member; ``a-z`` is a range. A reversed range, which the locale's order
+    may fill, and a named class (``[:alpha:]``) make it any ONE character (GitHub #1192).
+    A collating symbol, or a class that does not close, answers
     :data:`_ANY_NAME_REGEX` for the whole component. None when the bracket does
     not close: bash reads its ``[`` literally.
     """
@@ -7363,19 +7368,28 @@ def _bracket_regex(pattern: str, start: int) -> tuple[str, int] | None:
         index += 1
     members: list[str] = []
     first = True
+    any_character = False
     while index < len(pattern):
         char = pattern[index]
         if char == "]" and not first:
+            if any_character:
+                return _ANY_CHARACTER_REGEX, index + 1
             prefix = "^" if negated else ""
             return f"[{prefix}{''.join(members)}]", index + 1
         first = False
         following = pattern[index + 1] if index + 1 < len(pattern) else ""
         if char == "[" and following and following in _BRACKET_CLASS_KINDS:
-            return _ANY_NAME_REGEX, len(pattern)
+            closed = pattern.find(f"{following}]", index + 2)
+            if following == _BRACKET_COLLATING or closed < 0:
+                return _ANY_NAME_REGEX, len(pattern)
+            any_character = True
+            index = closed + 2
+            continue
         if following == "-" and index + 2 < len(pattern) and pattern[index + 2] != "]":
             if pattern[index + 2] < char:
-                # A reversed range the regex engine refuses: anything (N720, fail closed).
-                return _ANY_NAME_REGEX, len(pattern)
+                any_character = True
+                index += 3
+                continue
             members.append(f"{re.escape(char)}-{re.escape(pattern[index + 2])}")
             index += 3
             continue
