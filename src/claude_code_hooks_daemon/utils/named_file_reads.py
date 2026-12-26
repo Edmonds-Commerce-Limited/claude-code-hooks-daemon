@@ -39,10 +39,25 @@ from claude_code_hooks_daemon.utils.simple_commands import (
 #: Verbs that name a file without printing its content. ``mv`` and ``git mv`` are absent: a
 #: rename defeats a guard keyed on the name. A pipe, a substitution or a shell downstream
 #: can still turn the NAME into a read (``echo FILE | xargs cat``), which is why the
-#: exemption also needs a stdout that goes nowhere (``read_segment``'s ``output_escapes``).
+#: exemption also needs a stdout that goes nowhere (``read_segment``'s ``output_escapes``)
+#: or into programs that only filter text (:func:`only_filters_text`).
 NO_CONTENT_VERBS: Final[frozenset[str]] = frozenset(
-    {"ls", "stat", "test", "[", "[[", "mkdir", "touch", "rm", "rmdir", "echo", "printf", "cd"}
+    {
+        *("ls", "stat", "readlink", "test", "[", "[[", "echo", "printf"),
+        *("mkdir", "touch", "rm", "rmdir", "cd"),
+    }
 )
+#: Programs that treat their stdin as text: none opens or runs what a line of it names.
+_TEXT_FILTERS: Final[frozenset[str]] = frozenset(
+    {"cat", "cut", "egrep", "fgrep", "grep", "head", "nl", "rev", "sort", "tac", "tail", "tr"}
+    | {"uniq", "wc"}
+)
+#: ``--files0-from`` reads the files stdin names, ``--compress-program`` runs a program;
+#: GNU takes any shortened spelling of either.
+_FILTER_OPTIONS_BEYOND_TEXT: Final[re.Pattern[str]] = re.compile(
+    r"--(?:f(?:$|=|il)|fi(?:$|=)|co(?:$|=|m))"
+)
+_SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("$(", "`", "<(", ">(")
 #: ``git`` subcommands that name a path without printing it.
 _NO_CONTENT_GIT_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"add", "rm"})
 _GIT: Final[str] = "git"
@@ -151,6 +166,24 @@ def read_segment(
         spelled=_JOIN.join(_spelling(word) for word in named),
         interactive_add=any(_is_interactive_add(command) for command in commands),
         stdin_code=stdin_code,
+    )
+
+
+def only_filters_text(segment: str) -> bool:
+    """Whether ``segment``, a stage behind a pipe, does no more than filter its stdin as text.
+
+    Its first word must be the program itself: a wrapper, a group, a loop or a variable in
+    that place may do anything with the lines. Files named in its own words are the caller's
+    to judge, as in any segment.
+    """
+    if any(opener in segment for opener in _SUBSTITUTION_OPENERS):
+        return False
+    words = list(iter_shell_words(segment))
+    if not words or None in words:
+        return False
+    spelled = [_spelling(word) for word in words if word is not None]
+    return spelled[0] in _TEXT_FILTERS and not any(
+        _FILTER_OPTIONS_BEYOND_TEXT.match(word) for word in spelled[1:]
     )
 
 
