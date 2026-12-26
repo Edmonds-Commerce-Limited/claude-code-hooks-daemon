@@ -122,6 +122,8 @@ _STARTS_A_PROGRAM: Final[dict[str, tuple[str, ...]]] = {
 _GIT: Final[str] = "git"
 #: Options before the git command that take no value.
 _GIT_PLAIN_OPTIONS: Final[frozenset[str]] = frozenset({"--no-pager", "--no-optional-locks"})
+#: Options before the git command whose value is the next word.
+_GIT_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
 #: Git commands that add nothing to the list of files git tracks.
 _GIT_KEEPS_INDEX: Final[frozenset[str]] = frozenset(
     {
@@ -137,6 +139,18 @@ _GIT_ADDS: Final[frozenset[str]] = frozenset({"add", "stage"})
 _FORCED: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*f[A-Za-z]*|--fo[a-z]*")
 
 
+#: The files that say what git ignores.
+_IGNORE_RULES: Final[re.Pattern[str]] = re.compile(r"\.gitignore|info/exclude|excludesfile", re.I)
+_CHANGES_FILES: Final[re.Pattern[str]] = re.compile(r"(?:rm|mv|cp|ln|tee|dd|truncate|sed|perl)")
+
+
+def changes_ignore_rules(words: list[str], segment: str) -> bool:
+    """May the statement ``words`` change which files git ignores (``rm .gitignore``)?"""
+    if _IGNORE_RULES.search(segment) is None:
+        return False
+    return ">" in segment or any(_CHANGES_FILES.fullmatch(word) for word in words[:3])
+
+
 def git_adds_files(words: list[str]) -> bool | None:
     """Does ``git add`` add ignored files too; None when ``words`` is no plain ``git add``."""
     if words[:1] != [_GIT] or _git_subcommand(words) not in _GIT_ADDS:
@@ -145,7 +159,15 @@ def git_adds_files(words: list[str]) -> bool | None:
 
 
 def _git_subcommand(words: list[str]) -> str | None:
-    return next((word for word in words[1:] if word not in _GIT_PLAIN_OPTIONS), None)
+    index = 1
+    while index < len(words):
+        if words[index] in _GIT_VALUE_OPTIONS:
+            index += 2
+        elif words[index] in _GIT_PLAIN_OPTIONS or "=" in words[index]:
+            index += 1
+        else:
+            return words[index]
+    return None
 
 
 def keeps_tracked_files(words: list[str], segment: str) -> bool:

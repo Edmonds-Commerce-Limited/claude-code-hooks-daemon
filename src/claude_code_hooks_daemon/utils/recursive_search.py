@@ -67,6 +67,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.moved_tree import (
+    changes_ignore_rules,
     climbs_after_a_name,
     git_adds_files,
     keeps_tracked_files,
@@ -1870,6 +1871,8 @@ class _SearchCwds:
     # What git tracks after the `git add` of the statements before: a plain one leaves out
     # the files git ignores.
     tracked: TreeView = TreeView.TRACKED
+    # A statement before may have changed what git ignores (`rm .gitignore`).
+    ignore_rules_changed: bool = False
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
     # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH or to
@@ -2085,13 +2088,17 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
 
 def _note_added_files(words: list[str], raw: str, tracker: _SearchCwds) -> None:
     """Note in ``tracker`` which files git may track once the statement ``words`` has run."""
+    if words and posixpath.basename(words[0]) == _XARGS:
+        # Bare, it echoes what it is handed.
+        words = _xargs_command(words) or [_ECHO]
+    tracker.ignore_rules_changed |= changes_ignore_rules(words, raw)
     if keeps_tracked_files(words, raw):
         return
     forced = git_adds_files(words)
     if forced is None:
         tracker.may_track_any = True
         return
-    if forced:
+    if forced or tracker.ignore_rules_changed:
         tracker.tracked = TreeView.ALL
     elif tracker.tracked is TreeView.TRACKED:
         tracker.tracked = TreeView.UNIGNORED
