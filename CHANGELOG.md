@@ -25,6 +25,8 @@ _Minor release: lists of files are judged by the files they name, Python code be
 
 - Only configured remotes are asked for their branches (#803), and a removal refused because a remote could not be read says so (#795).
 
+- The branch guard counts open work by ancestry only, and its lookup of recorded merge proofs, which nothing ever filled, is gone (#1057). No count changes.
+
 - Four more files the daemon makes again by itself do not keep a finished checkout of its own repository.
 
 - `CLAUDE/core/Worktree.core.md` describes one daemon, the main checkout's (#1030).
@@ -52,10 +54,6 @@ _Minor release: lists of files are judged by the files they name, Python code be
 - The plan helper can be reviewed and staged while the open pool is full (#1058).
 
 - Python text nested past the parser's limit counts as unreadable.
-
-### Removed
-
-- The lookup of recorded merge proofs in the branch guard, which nothing ever filled (#1057). No count changes.
 
 ## [3.86.0] - 2026-12-26
 
