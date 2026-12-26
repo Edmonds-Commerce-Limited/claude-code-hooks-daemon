@@ -32,6 +32,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
@@ -40,7 +41,7 @@ from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git, yielding_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.resolution_failure import (
@@ -956,9 +957,14 @@ def _refresh(key: _Key, project_root: Path, patterns: tuple[str, ...], share: Li
 
     Each guard has a pattern set of its own, and their indexes fall due together. Side by
     side they walk the ignored files once each and more (GitHub #1201).
+
+    Its git runs at low priority, except after a refresh that failed: on a loaded host the
+    low priority itself can use up the time a listing has.
     """
+    with _lock:
+        failed_before = key in _failed_at
     try:
-        with _refresh_turn:
+        with _refresh_turn, nullcontext() if failed_before else yielding_git():
             _build_and_remember(key, project_root, patterns, share)
     finally:
         with _lock:
