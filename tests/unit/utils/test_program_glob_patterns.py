@@ -64,5 +64,5 @@ def test_what_names_no_file_is_not(command: str) -> None:
 )
 def test_a_long_text_is_read_in_linear_time(piece: str) -> None:
     started = time.monotonic()
-    program_glob_patterns("python3 -c " + piece * 40_000)
+    program_glob_patterns("python3 -c " + piece * (200_000 // len(piece)))
     assert time.monotonic() - started < scaled_cpu_seconds(2)
