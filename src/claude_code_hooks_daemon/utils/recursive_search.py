@@ -42,7 +42,7 @@ import re
 import shlex
 import stat
 import time
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
@@ -217,6 +217,17 @@ _GIT_LS_FILES_OPTIONS: Final[frozenset[str]] = frozenset(
     {"-z", "-c", "-d", "-m", "-o", "--cached", "--deleted", "--modified", "--others"}
     | {"--exclude-standard", "--deduplicate"}
 )
+#: Those that list files git does not track.
+_GIT_LS_FILES_UNTRACKED: Final[frozenset[str]] = frozenset({"-o", "--others"})
+#: ``git ls-files '*.py'``: a pattern every listed path ends with.
+_GIT_NAME_ENDING: Final[re.Pattern[str]] = re.compile(r"\*[\w.+@%,~-]+")
+_GIT_DIFF: Final[str] = "diff"
+_GIT_NAME_ONLY: Final[str] = "--name-only"
+#: ``git diff`` options that leave ``--name-only`` a list of the files that differ.
+_GIT_DIFF_LIST_OPTIONS: Final[frozenset[str]] = frozenset({_GIT_NAME_ONLY, "-z"})
+#: Comparisons that also name a file git no longer tracks, unless deletions are filtered out.
+_GIT_DIFF_WITH_DELETED: Final[frozenset[str]] = frozenset({"--cached", "--staged", "HEAD"})
+_GIT_DIFF_NO_DELETED: Final[re.Pattern[str]] = re.compile(r"--diff-filter=(?:[ACMRT]+|d)")
 _XARGS_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
     {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J"}
 )
@@ -575,7 +586,8 @@ class _Rules:
 
     ``listed_names`` are the name globs a listed path must match one of (``find -name``):
     a file is left out when neither it nor a folder above it matches, since a reader that
-    is handed a matching folder may open all of it.
+    is handed a matching folder may open all of it. ``tracked_only`` is a list git made of
+    the files it tracks (``git ls-files``).
     """
 
     skip_hidden: bool = False
@@ -585,6 +597,7 @@ class _Rules:
     negated_globs: tuple[str, ...] = ()
     only_files: tuple[str, ...] = ()
     listed_names: tuple[str, ...] = ()
+    tracked_only: bool = False
 
     def predicate(self, root: str) -> Callable[[str, bool], bool] | None:
         """The ``skip(path, is_dir)`` hook for a walk of ``root``, or None to read it all."""
@@ -2153,6 +2166,12 @@ def _segment_state(
     if head in _FIND_COMMANDS:
         return _find_lists(words), current
     listed = _listed_roots(words)
+    if isinstance(listed, _Listed) and any(
+        word.partition("=")[0] in RELOCATING_VARIABLES
+        for word in _leading_assignments(segment, words)
+    ):
+        # Another repository's list: what this one tracks does not say what is in it.
+        listed = tuple(listed)
     if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
         # The stage may change what it hands on: the roots stand, the names do not.
         listed = tuple(fed_by)
@@ -3943,7 +3962,12 @@ def _exists(operand: str, cwd: str | None) -> bool:
 class _Listed(tuple[str, ...]):
     """The roots a producer lists files below, and which of those files it can list."""
 
-    rules: _Rules = _NO_RULES
+    rules: _Rules
+
+    def __new__(cls, roots: Iterable[str], rules: _Rules = _NO_RULES) -> "_Listed":
+        listed = super().__new__(cls, roots)
+        listed.rules = rules
+        return listed
 
 
 #: Commands that open what they are handed and nothing beside it.
@@ -4002,7 +4026,7 @@ def _find_lists(words: list[str]) -> _Listed:
         and not any(_UNPLACEABLE_ROOT.search(root) for root in listed)
         and not any(fnmatch.fnmatchcase(start, glob) for start in starts for glob in names)
     ):
-        listed.rules = _Rules(listed_names=names)
+        return _Listed(listed, _Rules(listed_names=names))
     return listed
 
 
@@ -4055,15 +4079,30 @@ def _listed_roots(words: list[str]) -> tuple[str, ...] | None:
     return tuple(roots) or None
 
 
-def _git_listed_roots(words: list[str]) -> tuple[str, ...] | None:
-    """The folders ``git ls-files`` lists the files of (``git ls-files src``), else None.
+def _git_diff_lists(words: list[str]) -> _Listed | None:
+    """The tracked files ``git diff --name-only`` lists, else None when it may name others."""
+    deletions_out = any(_GIT_DIFF_NO_DELETED.fullmatch(word) for word in words)
+    known = _GIT_DIFF_LIST_OPTIONS | (_GIT_DIFF_WITH_DELETED if deletions_out else frozenset())
+    if _GIT_NAME_ONLY not in words or not all(
+        word in known or _GIT_DIFF_NO_DELETED.fullmatch(word) for word in words
+    ):
+        return None
+    return _Listed((".",), _Rules(tracked_only=True))
 
-    None for a moved ``git``, an option not known to keep the list below its folders, a
-    pathspec matched by git's own rules, or no folder at all.
+
+def _git_listed_roots(words: list[str]) -> tuple[str, ...] | None:
+    """The folders git lists the files of (``git ls-files src``), else None.
+
+    None for a moved ``git``, an option not known to keep the list below its folders, or a
+    pathspec matched by git's own rules, but for ``*.py``: every path it lists ends so.
     """
+    if words[:2] == [TOOL_GIT, _GIT_DIFF]:
+        return _git_diff_lists(words[2:])
     if words[:2] != [TOOL_GIT, _GIT_LS_FILES]:
         return None
     roots: list[str] = []
+    names: list[str] = []
+    tracked = _GIT_LS_FILES_UNTRACKED.isdisjoint(words)
     options_over = False
     for word in words[2:]:
         if not options_over and word == _END_OF_OPTIONS:
@@ -4071,11 +4110,15 @@ def _git_listed_roots(words: list[str]) -> tuple[str, ...] | None:
         elif not options_over and word.startswith("-"):
             if word not in _GIT_LS_FILES_OPTIONS:
                 return None
+        elif _GIT_NAME_ENDING.fullmatch(word):
+            names.append(word.lower())
         elif _GIT_MATCHED_PATHSPEC.search(word):
             return None
         else:
             roots.append(word)
-    return tuple(roots) or None
+    if roots and names:
+        return None
+    return _Listed(roots or (".",), _Rules(listed_names=tuple(names), tracked_only=tracked))
 
 
 def _find_execs_a_reader(words: list[str]) -> bool:
@@ -5030,6 +5073,8 @@ def _place_directory_glob(root: str, cwd: str | None) -> str | None:
 
 
 def _view_for(rules: _Rules) -> TreeView:
+    if rules.tracked_only:
+        return TreeView.TRACKED
     return TreeView.UNIGNORED if rules.honour_ignore else TreeView.ALL
 
 
