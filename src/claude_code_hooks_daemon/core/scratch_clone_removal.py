@@ -41,7 +41,7 @@ from claude_code_hooks_daemon.core.scratch_ttl import (
 from claude_code_hooks_daemon.pre_push_guard import is_daemon_hook
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.remote_refs import RemoteRefs, list_remote_refs
 
 logger = logging.getLogger(__name__)
@@ -167,7 +167,7 @@ def _entry_of(clone: Path, main: Path) -> Path:
     scratch = _scratch(main)
     if not path_is_relative_to(clone, scratch):
         raise NotAClonePathError(f"{clone} is not in {scratch}")
-    parts = clone.relative_to(scratch).parts
+    parts = path_relative_to(clone, scratch).parts
     if len(parts) < 2 or ".." in parts or parts[0] not in TTL_FOLDERS:
         raise NotAClonePathError(f"{clone} is not an entry of a time-limit folder, nor in one")
     return scratch / parts[0] / parts[1]
@@ -475,7 +475,7 @@ def _reflog_shas(logs: Path, live: _LiveRemotes) -> set[str]:
     for directory, _below, names in os.walk(logs):
         for name in names:
             log = Path(directory) / name
-            if live.tracks(log.relative_to(logs).as_posix()):
+            if live.tracks(path_relative_to(log, logs).as_posix()):
                 continue
             text = log.read_text(encoding="utf-8", errors="replace")
             for line in text.splitlines():

@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 import signal
-import subprocess
 import tempfile
 import threading
 from collections.abc import Iterator, Sequence
@@ -23,6 +22,11 @@ from typing import IO, Final
 
 from claude_code_hooks_daemon.config.models import BranchPushCheckConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.install.relay_repair import (
+    OwnSessionProcess,
+    start_in_own_session,
+    wait_at_most,
+)
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, RELOCATING_VARIABLES, run_git
@@ -103,7 +107,7 @@ def _touched_paths(repo: Path, tip: str, remote_tip: str) -> list[str] | None:
     return sorted({path.strip("\n") for path in listed.stdout.split("\0")} - {""})
 
 
-def _stop(process: subprocess.Popen[bytes]) -> None:
+def _stop(process: OwnSessionProcess) -> None:
     """Kill the check with everything it started, and reap it."""
     try:
         signal_own_session_group(process, signal.SIGKILL)
@@ -143,24 +147,17 @@ def _exit_of(repo: Path, check: BranchPushCheckConfig, output: IO[bytes]) -> int
     """
     environment = {k: v for k, v in os.environ.items() if k not in RELOCATING_VARIABLES}
     with _ending_signals_raise():
-        process = subprocess.Popen(
-            linear_shlex.split(check.command),
-            cwd=repo,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
+        process = start_in_own_session(
+            linear_shlex.split(check.command), output, cwd=repo, env=environment
         )
         try:
-            return process.wait(check.timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            log_and_continue(logger, exc, reason="a check out of time is stopped and said so")
-            _stop(process)
-            return None
+            status = wait_at_most(process, check.timeout_seconds)
         except BaseException:
             _stop(process)
             raise
+        if status is None:
+            _stop(process)
+        return status
 
 
 def _no_verdict(status: int | None, check: BranchPushCheckConfig) -> str | None:

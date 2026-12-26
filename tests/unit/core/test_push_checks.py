@@ -164,6 +164,7 @@ def test_a_check_that_gives_no_verdict_never_blocks(
     assert said in " ".join(result.notes)
 
 
+_ONE_SECOND = 1
 _LEAVES_A_CHILD = "sh -c '(sleep 3; echo late > ../late) & echo $$ > ../pid; wait'"
 
 
@@ -179,7 +180,9 @@ def _gone_with_its_children(repo: Path) -> None:
 def test_out_of_time_stops_what_the_check_started_too(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
     tip = _commit(repo, "notes/a.md")
-    result = run_push_checks(repo, [_line(tip, base)], [_check(_LEAVES_A_CHILD, timeout=1)])
+    result = run_push_checks(
+        repo, [_line(tip, base)], [_check(_LEAVES_A_CHILD, timeout=_ONE_SECOND)]
+    )
     assert "did not finish" in " ".join(result.notes)
     _gone_with_its_children(repo)
 

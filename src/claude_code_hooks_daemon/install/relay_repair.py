@@ -34,11 +34,11 @@ import subprocess  # nosec B404 - argv list, no shell
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import IO, TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.install.background_sync import (
@@ -162,6 +162,44 @@ def _reap(child: subprocess.Popen[bytes]) -> None:
     logger.info("relay repair child %d exited (%d)", child.pid, child.wait())
 
 
+#: A process :func:`start_in_own_session` started, for callers that only name the type.
+OwnSessionProcess = subprocess.Popen[bytes]
+
+
+def start_in_own_session(
+    argv: list[str],
+    output: int | IO[bytes],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> OwnSessionProcess:
+    """Start ``argv`` in a new session, stdin from /dev/null, all it prints to ``output``.
+
+    No shell. The caller stops and reaps it. Raises OSError when it cannot be started.
+
+    ``start_new_session`` rather than ``os.posix_spawn(setsid=True)``: uv-managed
+    CPython builds lack ``POSIX_SPAWN_SETSID`` and raise NotImplementedError
+    (ledger 00474 N541).
+    """
+    return subprocess.Popen(  # nosec B603 - argv list, no shell
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+
+def wait_at_most(process: OwnSessionProcess, seconds: float) -> int | None:
+    """Its exit status, or None when it still runs after ``seconds``."""
+    try:
+        return process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def spawn_detached(argv: list[str], log: Path) -> int:
     """Start ``argv`` in a new session, stdin from /dev/null, stdout and stderr to ``log``.
 
@@ -169,20 +207,10 @@ def spawn_detached(argv: list[str], log: Path) -> int:
     wait; a daemon thread reaps the child, which otherwise stays a zombie for the
     caller's lifetime and still answers ``kill(pid, 0)``. Raises OSError when the
     program cannot be started.
-
-    ``start_new_session`` rather than ``os.posix_spawn(setsid=True)``: uv-managed
-    CPython builds lack ``POSIX_SPAWN_SETSID`` and raise NotImplementedError
-    (ledger 00474 N541).
     """
     log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, _FILE_MODE)
     try:
-        child = subprocess.Popen(  # nosec B603 - argv list, no shell
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=log_fd,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        child = start_in_own_session(argv, log_fd)
     finally:
         os.close(log_fd)
     threading.Thread(
@@ -228,13 +256,7 @@ def spawn_owned(argv: list[str], log: Path) -> int:
             raise OwnedSpawnRefusedError("the daemon is stopping; no new repair is started")
         log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, _FILE_MODE)
         try:
-            child = subprocess.Popen(  # nosec B603 - argv list, no shell
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=log_fd,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            child = start_in_own_session(argv, log_fd)
         finally:
             os.close(log_fd)
         _owned.append(_OwnedRepair(child, state))
@@ -268,9 +290,7 @@ def _end_groups(children: list[subprocess.Popen[bytes]], sig: int, grace: float)
     deadline = time.monotonic() + grace
     survivors: list[int] = []
     for child in children:
-        try:
-            child.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
+        if wait_at_most(child, max(0.0, deadline - time.monotonic())) is None:
             survivors.append(child.pid)
     return survivors
 
