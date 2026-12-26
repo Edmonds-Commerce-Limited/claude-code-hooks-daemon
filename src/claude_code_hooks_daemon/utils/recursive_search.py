@@ -2568,9 +2568,9 @@ def _command_reads(
         if _runs_a_reader(inner_words):
             # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
             # paths are unknown, so the tree it runs in is judged.
-            known = isinstance(fed_by, _Listed) and _is_opened_as_listed(words)
-            rules = fed_by.rules if isinstance(fed_by, _Listed) and known else _NO_RULES
-            yield from _reads_from_each(fed_by or (".",), here, rules=rules)
+            opened = _handed_by_xargs(words, fed_by)
+            rules = opened.rules if isinstance(opened, _Listed) else _NO_RULES
+            yield from _reads_from_each(opened or (".",), here, rules=rules)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
@@ -4047,6 +4047,26 @@ _XARGS_PLAIN_COUNT: Final[frozenset[str]] = frozenset({"-n", "-L", "-P"})
 #: Stages that hand on lines they were given and add none, when given no operand.
 _LINE_KEEPERS: Final[frozenset[str]] = frozenset({"sort", "uniq", "head", "tail", "tac", "shuf"})
 _LINE_KEEPING_WORD: Final[re.Pattern[str]] = re.compile(r"-(?:[A-Zabd-z0-9]+|n\+?\d+)|\+?\d+")
+
+
+#: ``xargs -a FILE``, alone or in a cluster of options without a value: the list is that file.
+_XARGS_LIST_FILE: Final[re.Pattern[str]] = re.compile(r"-[0rtpxo]*a.*|--arg-file(?:=.*)?")
+#: An input redirect as the shell writes it (``<``, ``0<``, ``<<<``), not ``<( … )``.
+_XARGS_INPUT: Final[re.Pattern[str]] = re.compile(r"0?<(?!\().*")
+
+
+def _handed_by_xargs(xargs: list[str], fed_by: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """What ``xargs`` hands its command of the paths a pipe feeds it; None when it is unknown.
+
+    A list file or a redirected input takes the place of the pipe. A typed path holds only while
+    it is handed on as it is: ``-I{} cat lib/{}`` and a script make another name of it.
+    """
+    options = xargs[: len(xargs) - len(_xargs_command(xargs))]
+    if any(map(_XARGS_LIST_FILE.fullmatch, options)) or any(map(_XARGS_INPUT.fullmatch, xargs)):
+        return None
+    if not isinstance(fed_by, _Listed) or _is_opened_as_listed(xargs):
+        return fed_by
+    return None if fed_by.typed else tuple(fed_by)
 
 
 def _is_opened_as_listed(xargs: list[str]) -> bool:
