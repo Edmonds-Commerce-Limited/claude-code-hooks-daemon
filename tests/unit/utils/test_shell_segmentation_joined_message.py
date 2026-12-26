@@ -13,7 +13,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 _CREATE = "gh issue create --title 'x' --body "
 
 #: How an apostrophe is written between two single-quoted parts.
-_APOSTROPHES = ["\\'", "\"'\"", "\\'\\'"]
+_APOSTROPHES = ["\\'", '"\'"', "\\'\\'"]
 
 
 @pytest.mark.parametrize("apostrophe", _APOSTROPHES)
@@ -41,7 +41,7 @@ def test_a_commit_message_is_read_alike() -> None:
         "'it'\\''s'\"$(foo)\"",
         "'it'\\''s' `foo`",
         "'it'\\'`foo`",
-        "\"it's $(foo)\"",
+        '"it\'s $(foo)"',
     ],
 )
 def test_a_part_the_shell_runs_stays_visible(live: str) -> None:
@@ -49,5 +49,5 @@ def test_a_part_the_shell_runs_stays_visible(live: str) -> None:
 
 
 def test_a_long_value_is_read_in_time() -> None:
-    command = "git commit -m " + "'a'\\''b'" * 20000 + "\""
+    command = "git commit -m " + "'a'\\''b'" * 20000 + '"'
     assert strip_message_bodies(command).startswith("git commit -m ")
