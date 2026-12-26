@@ -31,10 +31,17 @@ def test_an_expired_entry_with_a_repository_is_found(tmp_path: Path) -> None:
     assert kept_clones(tmp_path, now=_NOW) == ((old, 5.0 * _DAY), (nested, 2.0 * _HOUR))
 
 
-def test_a_linked_worktree_counts_by_its_git_file(tmp_path: Path) -> None:
+def test_a_bare_repository_is_found(tmp_path: Path) -> None:
+    entry = _entry(tmp_path, "ttl-24h", 2 * _DAY, "bare", None)
+    for name in ("HEAD", "objects", "refs"):
+        (entry / "r.git" / name).mkdir(parents=True)
+    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [entry]
+
+
+def test_a_linked_worktree_is_left_out(tmp_path: Path) -> None:
     entry = _entry(tmp_path, "ttl-24h", 2 * _DAY, "tree", None)
     (entry / ".git").write_text("gitdir: gone\n")
-    assert [path for path, _age in kept_clones(tmp_path, now=_NOW)] == [entry]
+    assert kept_clones(tmp_path, now=_NOW) == ()
 
 
 def test_what_the_sweep_has_not_come_to_yet_is_not_kept(tmp_path: Path) -> None:
@@ -78,17 +85,17 @@ def test_the_line_says_how_many_how_old_and_what_to_do(tmp_path: Path) -> None:
     old = _entry(tmp_path, "ttl-24h", 5 * _DAY, "old")
     _entry(tmp_path, "ttl-24h", 2 * _DAY, "newer")
     line = kept_clones_line(tmp_path, now=_NOW) or ""
-    assert "2 scratch entries" in line
+    assert "At least 2 scratch entries are past" in line
     assert "the oldest 5 days old" in line
     assert str(old) in line
     assert "git repository" in line
-    assert "--not --remotes" in line
+    assert line.index("fetch --prune") < line.index("--ignored") < line.index("--not --remotes")
 
 
 def test_one_young_entry_reads_well(tmp_path: Path) -> None:
     _entry(tmp_path, "ttl-1m", 2 * _HOUR, "one")
     line = kept_clones_line(tmp_path, now=_NOW) or ""
-    assert "1 scratch entry past its time limit was kept" in line
+    assert "At least 1 scratch entry is past" in line
     assert "less than a day old" in line
 
 

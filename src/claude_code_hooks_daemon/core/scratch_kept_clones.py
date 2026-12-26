@@ -2,7 +2,9 @@
 
 The time-limit sweep never removes an entry with a repository in it, since commits may exist
 only there. Such an entry stays until somebody removes it, so a starting session is told how
-many there are. Read from names and two directory levels alone: no git runs, nothing is walked.
+many there are. Read from names and two directory levels alone: no git runs, nothing is walked,
+so a repository further down is missed and the line says "at least". A linked worktree is left
+out: its commits are in the main repository, and it goes by git's worktree removal, not by rm.
 """
 
 from __future__ import annotations
@@ -13,7 +15,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.core.scratch_ttl import TTL_FOLDERS, stamp_of
+from claude_code_hooks_daemon.core.scratch_ttl import (
+    TTL_FOLDERS,
+    holds_repository_here,
+    stamp_of,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
@@ -40,8 +46,11 @@ def _directories(directory: Path) -> Iterator[Path]:
 
 
 def _holds_repository(entry: Path) -> bool:
-    """Whether ``<entry>/.git`` or ``<entry>/<dir>/.git`` exists."""
-    return any(os.path.lexists(place / ".git") for place in (entry, *_directories(entry)))
+    """Whether ``entry`` or a directory in it is a clone or a bare repository."""
+    return any(
+        os.path.isdir(place / ".git") or holds_repository_here(place)
+        for place in (entry, *_directories(entry))
+    )
 
 
 def kept_clones(root: Path, *, now: float) -> tuple[tuple[Path, float], ...]:
@@ -62,18 +71,15 @@ def kept_clones_line(root: Path, *, now: float) -> str | None:
     found = kept_clones(root, now=now)
     if not found:
         return None
-    count = (
-        "1 scratch entry past its time limit was kept"
-        if len(found) == 1
-        else f"{len(found)} scratch entries past their time limit were kept"
-    )
+    entries = "entry is" if len(found) == 1 else "entries are"
     days = int(found[0][1] // _DAY_SECONDS)
     age = "less than a day old" if days == 0 else f"{days} day{'' if days == 1 else 's'} old"
     named = ", ".join(str(path) for path, _age in found[:MAX_NAMED])
     more = f" and {len(found) - MAX_NAMED} more" if len(found) > MAX_NAMED else ""
     return (
-        f"{count}, the oldest {age}: each holds a git repository, which the cleanup never "
-        f"deletes ({named}{more}). Remove your own once nothing exists only there: "
-        "`git -C <clone> status`, `git -C <clone> stash list` and "
+        f"At least {len(found)} scratch {entries} past the time limit but kept, the oldest {age}: "
+        f"each holds a git repository, which the cleanup never deletes ({named}{more}). Remove "
+        "your own once nothing exists only there: after `git -C <clone> fetch --prune`, "
+        "`git -C <clone> status --ignored`, `git -C <clone> stash list` and "
         "`git -C <clone> log HEAD --branches --tags --not --remotes` all show nothing."
     )
