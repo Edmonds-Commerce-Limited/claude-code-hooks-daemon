@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.handler_scope import (
     HandlerScope,
     validate_scope_for_event,
 )
+from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname, hostname_matches
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.regenerable_paths import (
@@ -2622,7 +2623,7 @@ class BranchPushCheckConfig(BaseModel):
     @field_validator("command")
     @classmethod
     def _command_can_be_split(cls, value: str) -> str:
-        if not shlex.split(value):
+        if not linear_shlex.split(value):
             raise ValueError("push_checks: a command must not be blank")
         return value
 
