@@ -8454,6 +8454,50 @@ def cmd_branch_reject_extend(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_branch_reject_completed(args: argparse.Namespace) -> int:
+    """Name the commit that finished a kept branch's work elsewhere (GitHub #1137).
+
+    It opens the next vote at once and removes nothing.
+
+    Returns:
+        0 when recorded; 1 when there is no live record, or the commit is not proven to be
+        on its repository's default branch; 2 when the store cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core.branch_block import default_lookups
+    from claude_code_hooks_daemon.core.branch_reject_completed import complete_kept_branch
+    from claude_code_hooks_daemon.utils import git_sync
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    branches = _judged_branches(repo, args)
+    try:
+        completed = complete_kept_branch(
+            _kept_branch_store(repo, branches),
+            repo,
+            args.branch,
+            args.commit,
+            args.reason,
+            remote=branches.remote if args.remote_only else "",
+            default_refs=_kept_branch_default_refs(repo, branches),
+            lookups=default_lookups(repo, git_sync.resolve_default_branch(branches, repo)),
+            now=time.time(),
+            days=branch_reject.completion_days(branches),
+        )
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {args.branch}: {exc}", file=sys.stderr)
+        return 2
+    scope = " --remote-only" if args.remote_only else ""
+    print(
+        f"{args.branch}: recorded as finished by {completed.completed_by}. The branch stays "
+        f"until a new vote removes it: hooks-daemon branch-reject request {args.branch}{scope} "
+        "--reasons '<why>'"
+    )
+    return 0
+
+
 def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     """The daily-report lines: each remote branch the route retired (Plan 00637 Task 3.1).
 
@@ -16253,6 +16297,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_on_remote(parser_reject_extend)
     parser_reject_extend.set_defaults(func=cmd_branch_reject_extend)
+    parser_reject_completed = reject_sub.add_parser(
+        "completed",
+        help="Name the commit that finished a kept branch's work without merging it, in this "
+        "or another repository: opens the next vote at once, removes nothing",
+    )
+    parser_reject_completed.add_argument("branch", help="The branch vote 3 kept for completion")
+    parser_reject_completed.add_argument(
+        "--commit",
+        required=True,
+        help="<owner>/<repo>@<full commit id>, on the default branch of that repository",
+    )
+    parser_reject_completed.add_argument(
+        "--reason", required=True, help="What the commit covers (one line)"
+    )
+    parser_reject_completed.add_argument(
+        "--remote-only",
+        dest="remote_only",
+        action="store_true",
+        help="The keep is of the remote copy (branches.remote)",
+    )
+    _add_on_remote(parser_reject_completed)
+    parser_reject_completed.set_defaults(func=cmd_branch_reject_completed)
 
     # branch-sweep command (Plan 00558 Task 2.2)
     from claude_code_hooks_daemon.core.branch_cleanup import BULK_BATCH_SIZE

@@ -502,6 +502,11 @@ class CompletionKeep:
     #: When the one extension was granted, and why; None while unextended.
     extended_at: float | None = None
     extension_reason: str = ""
+    #: When the work was reported finished in another commit (GitHub #1137), which commit
+    #: (``owner/repo@sha``), and what it covers; None while it was not.
+    completed_at: float | None = None
+    completed_by: str = ""
+    completed_reason: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -514,6 +519,9 @@ class CompletionKeep:
             "citation": self.citation,
             "extended_at": self.extended_at,
             "extension_reason": self.extension_reason,
+            "completed_at": self.completed_at,
+            "completed_by": self.completed_by,
+            "completed_reason": self.completed_reason,
         }
 
     @classmethod
@@ -536,6 +544,7 @@ class CompletionKeep:
         if not isinstance(commits, list) or not all(isinstance(c, str) for c in commits):
             raise BranchKeepError("completion record field 'commits' is not a list of strings")
         extended = None if data.get("extended_at") is None else stamp("extended_at")
+        completed = None if data.get("completed_at") is None else stamp("completed_at")
         return cls(
             verdict_id=text("verdict_id"),
             branch=text("branch"),
@@ -546,11 +555,19 @@ class CompletionKeep:
             citation=text("citation"),
             extended_at=extended,
             extension_reason=text("extension_reason"),
+            completed_at=completed,
+            completed_by="" if completed is None else text("completed_by"),
+            completed_reason="" if completed is None else text("completed_reason"),
         )
 
 
 def completion_due(keep: CompletionKeep, *, max_age_days: int) -> float:
-    """When the completion work is due: the keep age from the record, or from its extension."""
+    """When the completion work is due: the keep age from the record, or from its extension.
+
+    Work reported finished elsewhere (:func:`mark_completed`) is due from that moment.
+    """
+    if keep.completed_at is not None:
+        return keep.completed_at
     start = keep.recorded_at if keep.extended_at is None else keep.extended_at
     return start + max_age_days * _SECONDS_PER_DAY
 
@@ -726,6 +743,24 @@ def extend_completion(
             "and merge it, or lodge a `branch-reject request`"
         )
     return replace(keep, extended_at=now, extension_reason=stripped)
+
+
+def mark_completed(
+    keep: CompletionKeep, *, commit: str, reason: str, now: float, max_age_days: int
+) -> CompletionKeep:
+    """The record naming the ``commit`` that finished the work, due from ``now``.
+
+    Checks no commit; the caller does.
+
+    Raises:
+        BranchKeepError: The record is overdue already, so the vote is open as it is.
+    """
+    if completion_lapsed(keep, now=now, max_age_days=max_age_days):
+        raise BranchKeepError(
+            "this completion keep is past its date, so the branch has returned to the vote: "
+            "lodge a `branch-reject request` and name the commit in its reasons"
+        )
+    return replace(keep, completed_at=now, completed_by=commit, completed_reason=reason)
 
 
 # --- kept work: what the creation guard and the inventory count as open (D7) ---------
