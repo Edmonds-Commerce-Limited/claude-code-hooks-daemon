@@ -2679,6 +2679,13 @@ _PIPE_WRAPPER_BASENAMES: Final[frozenset[str]] = frozenset(
 #: passthrough treatment does not distinguish (fails toward recursing into
 #: MORE text, never less).
 _PIPE_PASSTHROUGH_BASENAMES: Final[frozenset[str]] = frozenset({"tee", "cat"})
+#: Filters that pick or order whole lines: what they hand on was all in the text they were
+#: given, so that text is judged as it stands (GitHub #1107).
+_PIPE_LINE_FILTER_BASENAMES: Final[frozenset[str]] = frozenset(
+    {"grep", "egrep", "fgrep", "head", "tail", "sort", "uniq", "tac"}
+)
+#: The options with which such a filter hands on parts of lines (`grep -o`, `head -c 5`).
+_TAKES_LINES_APART: Final = re.compile(r"-(?:[A-Za-z0-9]*[oc]|-[ob])")
 
 # Review 7 MAJOR-3: a pipe-wrapper's OWN option words were previously
 # invisible -- `echo … | sudo -u root bash` treated `-u` as neither a
@@ -3490,6 +3497,7 @@ def _iter_normalised_shell_words(
     pipe_content: str | None = None
     pipe_stage_awaiting_head = False
     pipe_stage_passthrough = False  # inside a `tee` stage; content survives it
+    pipe_stage_filters_lines = False  # that stage is a line filter such as `grep`
     # Review 7 follow-up (gd6_shell2 residual): `pipe_content` passed
     # through an UNRECOGNISED stage (`base64 -d`, `openssl enc -d`, any
     # command that is not a known wrapper/shell/passthrough) -- the
@@ -3605,6 +3613,8 @@ def _iter_normalised_shell_words(
         #     mistakes tee's own trailing argument for the stage head that
         #     update was arming.
         entering_pipe_stage_awaiting_head = pipe_stage_awaiting_head
+        if pipe_stage_passthrough and pipe_stage_filters_lines:
+            pipe_content_opaque |= _TAKES_LINES_APART.match(decoded) is not None
         if pipe_stage_passthrough and is_terminator_next:
             pipe_stage_passthrough = False
             pipe_stage_awaiting_head = stop_char == _PIPE_OPERATOR
@@ -3685,8 +3695,9 @@ def _iter_normalised_shell_words(
                 # bash -c '…'`.
                 scanning_interpreter_options = True
                 scanning_tolerant = False
-            elif basename in _PIPE_PASSTHROUGH_BASENAMES:
+            elif basename in _PIPE_PASSTHROUGH_BASENAMES or basename in _PIPE_LINE_FILTER_BASENAMES:
                 pipe_stage_passthrough = True
+                pipe_stage_filters_lines = basename in _PIPE_LINE_FILTER_BASENAMES
                 # Review 7 MAJOR-3 (`| cat | bash`, no trailing argument):
                 # 0b only ends a passthrough stage on a LATER word (a
                 # trailing argument such as `tee`'s file), because it runs
