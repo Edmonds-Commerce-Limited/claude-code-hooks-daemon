@@ -1098,6 +1098,9 @@ committed head:
    `contracts/` or the Claude Code version record, also run
    `tests/unit/docs_qa/test_instructions_contract.py` and the `unit-tooling`
    shard (`scripts/qa/run_test_matrix.py --shard unit-tooling`).
+5. **The tests that scan the whole source tree.** A rule about all modules has
+   no link to the module that breaks it, so step 3 does not pick it: run the
+   files `git grep -lE "rglob\(|ast\.parse" -- tests/integration` names.
 
 These are targeted runs, not the full local suite: the release pull request's
 CI remains the full gate.

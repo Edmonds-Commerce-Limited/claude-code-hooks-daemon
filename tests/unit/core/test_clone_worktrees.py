@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core.clone_worktrees import LinkedTree
 from claude_code_hooks_daemon.core.scratch_clone_removal import (
     CloneSeams,
     NotAClonePathError,
@@ -355,3 +356,15 @@ def test_an_entry_of_its_own_in_scratch_can_be_the_worktree(
     run_git(clone, "worktree", "add", "-q", "--detach", str(tree))
     live = replace(seams, live_sessions_fn=lambda: frozenset({session}))
     assert "session" in _kept(clone, project, live)
+
+
+@pytest.mark.parametrize(("name", "inside"), [("tree", True), (".", False)])
+def test_the_project_folder_itself_is_never_a_worktree_to_remove(
+    tmp_path: Path, name: str, inside: bool
+) -> None:
+    place, admin = (tmp_path / "p" / name).resolve(), tmp_path / "admin"
+    place.mkdir(parents=True)
+    admin.mkdir()
+    (place / ".git").write_text(f"gitdir: {admin}\n")
+    problem = LinkedTree(place=place, admin=admin).problem(tmp_path / "p")
+    assert problem == (None if inside else "lies outside the project or behind a link")
