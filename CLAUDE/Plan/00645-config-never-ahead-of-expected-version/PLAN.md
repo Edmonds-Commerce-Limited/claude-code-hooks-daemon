@@ -150,7 +150,10 @@ code.
   (also a `print_warning` today). A branch install refuses to leave config
   ahead of its unchanged pin, and says why. Shipped:
   `record_expected_version_or_refuse` in `scripts/install/expected_version.sh`,
-  on exit code 3 of `install/expected_version.py`. A branch install is TOLD,
+  on exit code 3 of `install/expected_version.py`. An upgrade through
+  `upgrade.sh` has no snapshot to roll back to, so there
+  `stop_if_the_pin_would_stay_behind` asks the same question before anything is
+  built and puts the checkout back; the other path rolls back. A branch install is TOLD,
   not refused: the merge brings the branch's new default keys in, so a refusal
   would stop every branch install once the branch models a new key. The commit
   gate still keeps such a config out of the history.

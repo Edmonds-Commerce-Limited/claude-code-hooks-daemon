@@ -12,6 +12,6 @@ To look at any time, run `hooks-daemon config-pin-check`: it names each key the 
 
 The daemon's own advice respects the pin too: `check-config-migrations` and the notice about `branches.home` say "Upgrade the project's daemon first" for a key the pinned release does not know.
 
-An install or upgrade that cannot record the new version, and would leave the config ahead of the old one, now stops, and an upgrade is rolled back. So far it only warned.
+An install or upgrade that cannot record the new version, and would leave the config ahead of the old one, now stops. An upgrade asks before it deploys anything and leaves the installed version in place. So far it only warned.
 
 A project without `daemon.expected_version` is not judged. A pin this daemon knows nothing about is allowed with a note.

@@ -255,6 +255,54 @@ class TestMain:
         assert main(["--project-root", str(tmp_path)]) == 1
         assert "read-only" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("refuses", [UnicodeDecodeError("utf-8", b"x", 0, 1, "bad"), None])
+    def test_a_config_that_cannot_be_read_is_named_without_a_traceback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        refuses: UnicodeDecodeError | None,
+    ) -> None:
+        path = _config(tmp_path, "daemon:\n  log_level: INFO\n")
+        if refuses is None:
+            path.write_bytes(b"daemon:\n  log_level: \xff\n")
+        else:
+
+            def refuse(*_args: object, **_kwargs: object) -> str:
+                raise PermissionError("no read access")
+
+            monkeypatch.setattr(Path, "read_text", refuse)
+
+        assert main(["--project-root", str(tmp_path)]) == 1
+        assert capsys.readouterr().err.startswith("expected_version: ")
+
+    @pytest.mark.parametrize(
+        ("text", "status"),
+        [
+            ("daemon:\n  log_level: INFO\n", 0),
+            ("daemon: {log_level: INFO}\n", 1),
+            ('daemon: {expected_version: "3.73.1"}\nbranches:\n  home: main\n', EXIT_LEFT_AHEAD),
+        ],
+    )
+    def test_check_answers_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, status: int
+    ) -> None:
+        """The record of the install before this one does not count."""
+        path = _config(tmp_path, text)
+        monkeypatch.setattr(expected_version_module, "is_branch_install", lambda: True)
+
+        assert main(["--project-root", str(tmp_path), "--check"]) == status
+        assert path.read_text() == text
+
+    def test_check_sees_a_config_that_is_not_writable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _config(tmp_path, 'daemon:\n  expected_version: "3.73.1"\nbranches:\n  home: main\n')
+        monkeypatch.setattr(expected_version_module.os, "access", lambda _path, _mode: False)
+
+        assert main(["--project-root", str(tmp_path), "--check"]) == EXIT_LEFT_AHEAD
+        assert "not writable" in capsys.readouterr().err
+
     def test_a_branch_install_ahead_of_its_pin_is_told(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

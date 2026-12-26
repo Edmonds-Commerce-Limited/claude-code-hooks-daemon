@@ -661,6 +661,25 @@ run_pre_deploy_phase() {
     esac
 }
 
+# stop_if_the_pin_would_stay_behind() - Stop with nothing deployed when the new
+# version cannot be recorded in the config and the config is ahead of the one
+# still named there, because no other checkout's daemon would start (Plan 00645).
+# Only the path with no snapshot needs it: the other one rolls back. It runs
+# before ensure_venv, where the checkout is all there is to undo, so on the venv
+# there is; without one, or when that venv cannot run the target's code, the
+# question is left to the recording itself. A branch install records nothing.
+stop_if_the_pin_would_stay_behind() {
+    if [ "$BRANCH_INSTALL_STATE" = "armed" ] || ! venv_python_usable "$VENV_PYTHON"; then
+        return 0
+    fi
+    local status=0
+    "$VENV_PYTHON" -m claude_code_hooks_daemon.install.expected_version \
+        --project-root "$PROJECT_ROOT" --check || status=$?
+    if [ "$status" -eq "$EXPECTED_VERSION_LEFT_AHEAD" ]; then
+        abort_before_deploy 1 "stopped: daemon.expected_version cannot be recorded, and the config is ahead of the version it names (see above). Correct .claude/hooks-daemon.yaml, then upgrade again"
+    fi
+}
+
 # run_config_compatibility_check() - Report whether the project's config names
 # handlers the target removed or renamed (Plan 00376 Task 1.1). Needs the
 # target's venv, so it runs after verify_venv and before the first deploy.
@@ -1233,6 +1252,7 @@ if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ] || { [ -n "$TARGET_COMMIT" ] && [ "$T
     # runs now, before ensure_venv touches anything, so a stop leaves only the
     # checkout to restore.
     run_pre_deploy_phase
+    stop_if_the_pin_would_stay_behind
 
     # From the venv build on, a failure no longer leaves only the checkout to
     # undo, so the EXIT trap stops restoring it.
@@ -1401,7 +1421,8 @@ FASTPATH_CCY_PY
     warn_if_claude_md_block_not_refreshed "$VENV_PYTHON" "$PROJECT_ROOT"
 
     # Plan 00477: the tracked config names the version a fresh clone provisions.
-    # A refusal here ends in the EXIT trap, which rolls a started upgrade back.
+    # stop_if_the_pin_would_stay_behind asked before the first deploy; a refusal
+    # here means the config changed since, and leaves the new version installed.
     record_expected_version_or_refuse "$VENV_PYTHON" "$PROJECT_ROOT" || exit 1
 
     print_success "$(upgrade_transition_summary "$INSTALLED_VERSION" "$INSTALL_STAMP")"
