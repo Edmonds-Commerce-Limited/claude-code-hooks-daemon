@@ -402,6 +402,62 @@ def stdin_is_judged(argv: tuple[str, ...], wrapped: bool = False) -> bool:
     return name in _FORWARDERS and any(_names_program_reader(word) for word in args)
 
 
+#: A shell's one-letter options with which it reads no script file, or runs none of it.
+_NO_SCRIPT_LETTERS: Final[frozenset[str]] = frozenset("csn")
+
+
+class RunScript(NamedTuple):
+    """A script file a command runs; `by_shell` when a shell is named to run it."""
+
+    path: str
+    by_shell: bool
+
+
+def run_scripts(command: str) -> list[RunScript]:
+    """The files `command` runs as scripts: `bash f`, `source f`, `. f` and `./f`.
+
+    Heredoc bodies must be removed first. A name looked up on PATH is not a file here.
+    """
+    found: list[RunScript] = []
+    for stage in command_stages(command):
+        argv = stage.argv[_command_start(list(stage.argv)) :]
+        if not argv:
+            continue
+        name = command_word(argv[0])
+        if name in ("source", "."):
+            found.extend(RunScript(path, True) for path in argv[1:2])
+        elif _SHELL_NAME.fullmatch(name):
+            operand = _shell_script_operand(argv[1:])
+            if operand is not None:
+                found.append(RunScript(operand, True))
+        elif "/" in argv[0]:
+            found.append(RunScript(argv[0], False))
+    return found
+
+
+def _shell_script_operand(args: tuple[str, ...]) -> str | None:
+    """The script file a shell given `args` runs, or None."""
+    index = 0
+    while index < len(args) and len(args[index]) > 1 and args[index][0] in "-+":
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            break
+        if not arg.startswith("--") and arg[0] == "-" and _NO_SCRIPT_LETTERS & set(arg[1:]):
+            return None
+        takes_value = arg in _SHELL_VALUE_OPTIONS or (arg[0] == "-" and arg.endswith("o"))
+        index += 2 if takes_value else 1
+    return args[index] if index < len(args) else None
+
+
+def is_shell_script(text: str) -> bool:
+    """Whether the first line of `text` names a shell to run it."""
+    first = text.split("\n", 1)[0]
+    if not first.startswith("#!"):
+        return False
+    return any(_SHELL_NAME.fullmatch(command_word(word)) for word in first[2:].split())
+
+
 _ESCAPE: Final[re.Pattern[str]] = re.compile(
     r"\\(?:(?P<octal>0?[0-7]{1,3})|x(?P<hex>[0-9A-Fa-f]{1,2})"
     r"|u(?P<u4>[0-9A-Fa-f]{1,4})|U(?P<u8>[0-9A-Fa-f]{1,8})|(?P<char>.))",

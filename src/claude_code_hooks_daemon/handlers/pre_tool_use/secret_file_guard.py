@@ -97,6 +97,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
@@ -136,6 +137,8 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
+    is_shell_script,
+    run_scripts,
     stdin_file_redirects,
     stdin_is_judged,
 )
@@ -357,6 +360,17 @@ _UNPLACED_COMMAND_REASON: Final[str] = "where the words of this command lead, be
 _UNSEEN_STDIN_REASON: Final[str] = (
     "the text of `{path}`: the command runs text the guard did not see, because {why}"
 )
+#: What is said of a new script whose text names a protected path (GitHub #1084).
+_RUN_SCRIPT_REASON: Final[str] = (
+    "whether `{path}` should run: git does not track this script, and its text holds `{token}`, "
+    "which this guard refuses in a command"
+)
+#: The most a script run by path may hold to be judged: a new helper is small.
+_RUN_SCRIPT_MAX_CHARS: Final[int] = 64 * 1024
+#: A command with none of these runs no script by path.
+_MAY_RUN_SCRIPT: Final[re.Pattern[str]] = re.compile(r"/|sh\b|\bsource\b|(?:^|[\s;&|(])\.\s")
+#: What `git ls-files --error-unmatch` exits with for a file it does not track.
+_GIT_UNTRACKED: Final[int] = 1
 #: How long the scan of one script fed to an interpreter may take, inside the guard's budget.
 REDIRECTED_SCRIPT_DEADLINE_SECONDS: Final[float] = sfm.SCAN_DEADLINE_SECONDS / 2
 _NO_INDEX_REASON: Final[str] = (
@@ -372,6 +386,13 @@ def _unseen_stdin(path: str, why: str) -> tuple[str, str, str]:
     """The advisory for a script fed to an interpreter that was not judged in full."""
     reason = _UNSEEN_STDIN_REASON.format(path=_quoted(path), why=why)
     return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+
+def _is_untracked(path: str) -> bool:
+    """Whether git says it does not track the file at ``path`` (no repository says nothing)."""
+    folder, name = os.path.split(path)
+    listed = run_git(Path(folder), "--literal-pathspecs", "ls-files", "--error-unmatch", "--", name)
+    return listed.returncode == _GIT_UNTRACKED
 
 
 def _reach_finding(reached: recursive_search.Reach) -> tuple[str, str, str]:
@@ -2360,7 +2381,36 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
             if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
                 return in_view
-        return found
+        return found or self._run_script_warning(command, patterns, cwd)
+
+    def _run_script_warning(
+        self, command: str, patterns: tuple[str, ...], cwd: str | None
+    ) -> tuple[str, str, str] | None:
+        """A warning for a new script the command runs whose text this guard would refuse.
+
+        GitHub #1084: a refused command's text moved into a file passes unseen. Never a
+        deny, and only a firm finding in a script git does not track: a warning on every
+        script that could not be judged would come with most ordinary runs.
+        """
+        if not _MAY_RUN_SCRIPT.search(command):
+            return None
+        without_bodies = split_heredocs(command)[0] if "<<" in command else command
+        cwds = sfm.effective_cwds(command, cwd)
+        for script in run_scripts(without_bodies):
+            for path in dict.fromkeys(str(Path(d) / script.path) for d in cwds):
+                text = self._read_stdin_file([path])
+                if text is None or len(text) > _RUN_SCRIPT_MAX_CHARS:
+                    continue
+                if not (script.by_shell or is_shell_script(text)) or not _is_untracked(path):
+                    continue
+                fed = StdinFileRedirect("bash", path)
+                found = self._stdin_file_finding(fed, patterns, cwd, cwds, stdin_depth=0)
+                if found is not None and found[2] != _ADVISORY_ROUTE:
+                    reason = _RUN_SCRIPT_REASON.format(
+                        path=_quoted(script.path), token=_quoted(found[1])
+                    )
+                    return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+        return None
 
     def _judge_bash_with_views(
         self,
@@ -3309,7 +3359,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "denied** (the write-then-execute route). Markdown/prose naming a "
             "protected file stays writable. A script the guard cannot place "
             '(`cd "$R"`, `tar -C "${R}"` with an unfinished link scan) is DENIED, '
-            "because the content of a script is not judged again when it is run. The denial "
+            "because running a script is never denied for its content: a new script git does "
+            "not track that names a protected path only brings a warning. The denial "
             "names the directory change and the first word it could not place, "
             "with its line and column. Write the script with literal "
             "directories, or run the commands directly where the Bash route can "
