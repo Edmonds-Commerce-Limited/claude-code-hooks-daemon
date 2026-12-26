@@ -164,6 +164,11 @@ class TestShlexReadsTheLineAsBashDoes:
             ("echo a#b > /opt/o.md", ["/opt/o.md"]),
             ("curl http://x/#frag > /opt/f", ["/opt/f"]),
             ("echo x#y; echo z > /opt/o.md", ["/opt/o.md"]),
+            ("echo a\\ #b > /opt/o.md", ["/opt/o.md"]),
+            ("echo a\\;#b > /opt/o.md", ["/opt/o.md"]),
+            ("echo $(date)#b > /opt/o.md", ["/opt/o.md"]),
+            ("echo $((1 + 2))#b > /opt/o.md", ["/opt/o.md"]),
+            ("cat <(date)#b > /opt/o.md", ["/opt/o.md"]),
             ("echo $'it\\'s' > /opt/x \\'", ["/opt/x"]),
             ("echo $'it\\'s' > /opt/x", ["/opt/x"]),
             ("echo $'it\\'s' && echo '## 14:05' >> /opt/j.md", ["/opt/j.md"]),
@@ -186,6 +191,8 @@ class TestShlexReadsTheLineAsBashDoes:
         [
             "echo x # > /opt/o.md",
             "echo x;# > /opt/o.md",
+            "(true)# > /opt/o.md",
+            "((1))# > /opt/o.md",
             "# echo x > /opt/o.md",
         ],
     )

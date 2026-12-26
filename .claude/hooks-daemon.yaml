@@ -1734,10 +1734,6 @@ branches:
     cap: 1  # Owner ruling: parked work is WIP; one parked branch blocks new branches
   stop_guard:
     unpushed_subagent: block  # Owner ruling on Plan 00558 Q5: sub-agents push their work branch before stopping
-  reject:
-    # Owner ruling Q47 (2026-12-22): the removal-pacing brake only adds calendar-day
-    # delays to branch clean-up here; 1000 turns it off until a real off switch ships.
-    refuse_after: 1000
 
 # Project layout truths (Plan 00288): which dirs are source/test. Read only
 # through the ProjectLayout facade, which composes this with

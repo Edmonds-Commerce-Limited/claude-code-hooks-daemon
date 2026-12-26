@@ -58,6 +58,9 @@ logger = logging.getLogger(__name__)
 NOT_JUDGED_IN_TIME_PREFIX = "chain: not judged in time"
 #: Most handler names an overrun deny lists as "not started"; the rest are "+N more".
 _NOT_STARTED_NAME_CAP = 5
+#: How many finished handlers an overrun deny names, and the seconds one must have taken.
+_SLOWEST_NAME_CAP = 3
+_SLOWEST_MIN_SECONDS = 0.5
 
 # Events whose chain is allowed, not denied, when it overruns its budget (#800).
 _NEVER_HELD_ON_OVERRUN_EVENTS: frozenset[str | None] = frozenset({"Stop", "SubagentStop"})
@@ -447,6 +450,8 @@ class _ChainProgress:
     # chain clock). ONE field, assigned in one statement and read once, so a
     # reader never pairs one handler's index with the next one's start time.
     current: tuple[int, float] = (0, 0.0)
+    # When each handler began, on the chain clock: the next one's start is its end.
+    began: list[float] = field(default_factory=list)
     # True once the handler loop has exited (ran out of handlers, or broke at a
     # terminal one). From then on no handler is running or waiting to run, so a
     # budget that expires afterwards (in the commit) cut short nobody's output.
@@ -487,10 +492,26 @@ class _ChainProgress:
             running = (
                 f"running: {handlers[entered - 1].name} ({max(now - entered_at, 0.0):.2f}s so far)"
             )
+        clause = f"{running}{self._slowest_clause(handlers)}"
         waiting = [h.name for h in handlers[entered:] if HandlerTag.BLOCKING in h.tags]
         if not waiting:
-            return running
-        return f"{running}; not started: {capped_names(waiting, _NOT_STARTED_NAME_CAP)}"
+            return clause
+        return f"{clause}; not started: {capped_names(waiting, _NOT_STARTED_NAME_CAP)}"
+
+    def _slowest_clause(self, handlers: "list[Handler]") -> str:
+        """The finished handlers that used the most time, slowest first; empty when all were quick.
+
+        The one still running is often not the one that used up the budget (#1067).
+        """
+        began = list(self.began)
+        took = [
+            (end - start, handler.name)
+            for handler, start, end in zip(handlers, began, began[1:], strict=False)
+            if end - start >= _SLOWEST_MIN_SECONDS
+        ]
+        took.sort(key=lambda item: item[0], reverse=True)
+        named = ", ".join(f"{name} ({seconds:.2f}s)" for seconds, name in took[:_SLOWEST_NAME_CAP])
+        return f"; slowest finished: {named}" if named else ""
 
     def snapshot(self) -> "_ChainProgress":
         """A copy the caller can read and mutate while the run's thread keeps going.
@@ -512,6 +533,7 @@ class _ChainProgress:
             denials=denials,
             advisories=advisories,
             current=self.current,
+            began=list(self.began),
             loop_exited=self.loop_exited,
         )
 
@@ -1281,7 +1303,9 @@ class HandlerChain:
 
         only_handler = probe_only_handler(hook_input)
         for index, handler in enumerate(self.handlers):
-            progress.current = (index + 1, time.perf_counter())
+            handler_began = time.perf_counter()
+            progress.began.append(handler_began)
+            progress.current = (index + 1, handler_began)
             if (
                 deadline_seconds is not None
                 and (time.perf_counter() - deadline_clock_start) >= deadline_seconds

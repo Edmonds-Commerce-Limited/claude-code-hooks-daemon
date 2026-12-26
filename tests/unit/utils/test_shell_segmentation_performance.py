@@ -92,6 +92,21 @@ class TestManyQuotedHeredocsAreLinear:
         assert "\nx\n" not in result
         _assert_grows_linearly(strip_quoted_heredoc_bodies, _quoted_heredocs, 5_000)
 
+    @pytest.mark.parametrize("text_readers_only", [False, True])
+    def test_a_message_among_5000_heredocs_costs_one_look_at_the_command(
+        self, text_readers_only: bool
+    ) -> None:
+        """Whether `teamchat` is rebound is a question about the whole command (#830)."""
+
+        def build(count: int) -> str:
+            return _quoted_heredocs(count) + "teamchat say --to a --team t <<'EOF'\nx\nEOF\n"
+
+        def strip(command: str) -> str:
+            return strip_quoted_heredoc_bodies(command, text_readers_only=text_readers_only)
+
+        assert strip(build(5_000)).endswith("HEREDOC_BODY\nEOF\n")
+        _assert_grows_linearly(strip, build, 5_000)
+
     def test_a_protected_string_in_the_last_of_5000_heredoc_bodies_is_still_blanked(
         self,
     ) -> None:

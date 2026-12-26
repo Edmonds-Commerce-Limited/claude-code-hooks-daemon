@@ -64,6 +64,19 @@ class _SlowHandler(MockHandler):
         return self._result
 
 
+class _TakesSeconds(MockHandler):
+    """Spends ``seconds`` of the manual clock and returns."""
+
+    def __init__(self, name: str, clock: _ManualClock, seconds: float, priority: int) -> None:
+        super().__init__(name, priority=priority, tags=_BLOCKING)
+        self._clock = clock
+        self._seconds = seconds
+
+    def handle(self, hook_input: dict[str, Any]) -> HookResult:
+        self._clock.advance(self._seconds)
+        return super().handle(hook_input)
+
+
 class _GiveUpWhenStarted(BoundedDispatcher[object]):
     """Runs the chain on a thread and times out once the slow handler is running."""
 
@@ -85,7 +98,9 @@ class _GiveUpWhenStarted(BoundedDispatcher[object]):
             self._worker.join(timeout=DispatchTestTimeout.GENEROUS)
 
 
-def _overrun(clock: _ManualClock, handlers: list[MockHandler | None]) -> HookResult:
+def _overrun(
+    clock: _ManualClock, handlers: list[MockHandler | None], budget: float = _BUDGET
+) -> HookResult:
     """Run a PreToolUse chain whose ``slow`` handler is where the budget ends.
 
     ``None`` in ``handlers`` marks where the slow handler sits.
@@ -104,7 +119,7 @@ def _overrun(clock: _ManualClock, handlers: list[MockHandler | None]) -> HookRes
         )
     try:
         outcome = chain.execute(
-            {"tool_name": "Bash"}, deadline_seconds=_BUDGET, dispatcher=dispatcher
+            {"tool_name": "Bash"}, deadline_seconds=budget, dispatcher=dispatcher
         )
     finally:
         dispatcher.finish()
@@ -169,6 +184,31 @@ class TestOverrunNamesTheLateHandler:
         assert "later-0, later-1, later-2, later-3, later-4" in match.group(1)
         assert "later-5" not in result.reason
         assert "+3 more" in match.group(1)
+
+    def test_the_slowest_finished_handlers_are_named_slowest_first(
+        self, clock: _ManualClock
+    ) -> None:
+        """The one still running is often not the one that used up the time."""
+        spent = {"a": 1.0, "b": 9.0, "c": 0.01, "d": 3.0, "e": 2.0}
+        early: list[MockHandler | None] = [
+            _TakesSeconds(f"early-{name}", clock, seconds, priority)
+            for priority, (name, seconds) in enumerate(spent.items(), start=1)
+        ]
+
+        result = _overrun(clock, [*early, None], budget=60.0)
+
+        assert result.reason is not None
+        assert "running: slow-guard (0.50s so far)" in result.reason
+        assert (
+            "slowest finished: early-b (9.00s), early-d (3.00s), early-e (2.00s)" in result.reason
+        )
+        assert "early-a" not in result.reason
+
+    def test_quick_finished_handlers_are_not_named(self, clock: _ManualClock) -> None:
+        result = _overrun(clock, [_TakesSeconds("quick", clock, 0.01, 1), None], budget=60.0)
+
+        assert result.reason is not None
+        assert "slowest finished" not in result.reason
 
     def test_the_decision_is_unchanged(self, clock: _ManualClock) -> None:
         result = _overrun(clock, [None])

@@ -94,7 +94,7 @@ def without_note_redirections(text: str) -> str:
         if name.lower() != _PROGRAM:
             out[operator.start() : target.end()] = " " * (target.end() - operator.start())
     left = _without_posted_notes("".join(out))
-    return left if left != text and _runs_no_file(left) else text
+    return left if left != text and runs_no_file(left) else text
 
 
 def _without_posted_notes(text: str) -> str:
@@ -121,7 +121,7 @@ def _is_harmless(stage: str) -> bool:
     return _HARMLESS_WHOLE.fullmatch(stage) is not None
 
 
-def _runs_no_file(text: str) -> bool:
+def runs_no_file(text: str) -> bool:
     """Whether every command of ``text`` is known, by its first word as written, to run none."""
     if _COMPUTED.search(mask_quoted(text, keep_double=True)) is not None:
         return False
