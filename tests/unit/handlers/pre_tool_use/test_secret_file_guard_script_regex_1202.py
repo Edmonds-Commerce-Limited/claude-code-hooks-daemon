@@ -79,3 +79,51 @@ def test_a_compared_expression_is_allowed(tmp_path: Path, body: str) -> None:
 @pytest.mark.parametrize("body", _READ.values(), ids=_READ.keys())
 def test_an_expression_that_may_name_a_file_is_refused(tmp_path: Path, body: str) -> None:
     assert _is_denied(tmp_path, body)
+
+
+_SEARCHED_IN_A_PROGRAM = {
+    "single-quotes": "on_host 'bootlist -v | grep -E \".*abc[.]efi\"'\n",
+    "double-quotes": "on_host \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
+    "captured": "x=$(on_host 'bootlist -v | grep -E \".*abc[.]efi\"')\n",
+    "quiet": "on_host 'bootlist -v | grep -q \".*abc\"' || exit 1\n",
+    "with-an-option-for-the-pattern": "on_host \"grep -e '.*abc' log\"\n",
+    "for-bash": "bash -c \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
+}
+_READ_IN_A_PROGRAM = {
+    "cat": "on_host 'cat .*abc'\n",
+    "cat-behind-the-grep": "on_host \"grep -q '.*abc' log && cat .*abc\"\n",
+    "file-of-the-grep": "on_host 'grep x .*abc'\n",
+    "quoted-file-of-the-grep": "on_host \"grep x '.*abc'\"\n",
+    "file-of-the-grep-behind-its-pattern": "on_host \"grep '.*abc' .*abc\"\n",
+    "unquoted-pattern": "on_host 'grep .*abc log'\n",
+    "joined-from-parts": "on_host 'bootlist | grep '\".*abc\"\n",
+    "joined-behind": "on_host \"bootlist | grep '.*abc'\"' .*abc'\n",
+    "joined-by-eval": "eval cat \"x | grep '.*abc'\"\n",
+    "a-shell-in-the-program": "on_host \"echo x | sh -c 'cat .*abc'\"\n",
+    "a-shell-behind-the-grep": "on_host \"grep '.*abc' list | sh\"\n",
+    "a-grep-of-its-own": "on_host \"grep() { cat .*abc; }; grep '.*abc'\"\n",
+}
+
+
+def _is_denied_as_a_command(tmp_path: Path, command: str) -> bool:
+    handler = SecretFileGuardHandler()
+    handler._workspace_root = tmp_path
+    hook_input = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(tmp_path),
+    }
+    return handler.matches(hook_input) and handler.handle(hook_input).decision == Decision.DENY
+
+
+@pytest.mark.parametrize("body", _SEARCHED_IN_A_PROGRAM.values(), ids=_SEARCHED_IN_A_PROGRAM.keys())
+def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path, body: str) -> None:
+    assert not _is_denied(tmp_path, body)
+    assert not _is_denied_as_a_command(tmp_path, body)
+
+
+@pytest.mark.parametrize("body", _READ_IN_A_PROGRAM.values(), ids=_READ_IN_A_PROGRAM.keys())
+def test_what_a_quoted_program_may_read_is_refused(tmp_path: Path, body: str) -> None:
+    assert _is_denied(tmp_path, body)
+    assert _is_denied_as_a_command(tmp_path, body)

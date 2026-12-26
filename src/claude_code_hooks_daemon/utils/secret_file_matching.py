@@ -53,7 +53,10 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_transparent_reserved_words,
 )
-from claude_code_hooks_daemon.utils.compared_text import unrunnable_text_spans
+from claude_code_hooks_daemon.utils.compared_text import (
+    searched_text_spans,
+    unrunnable_text_spans,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     check_evaluation_deadline,
@@ -2177,6 +2180,27 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
     return head in _GREP_HEADS
 
 
+#: A quoted text without a blank, a glob or a command in it, and a ``.*`` glued behind it.
+_NAME_BEFORE_A_GLOB: Final = re.compile(
+    r"(?<![^\s;|&(=])\"(?P<name>(?:[\w./-]|\$\w+|\$\{\w+\})+)\"(?=\.\*)"
+)
+_PLAIN_EXPANSION: Final = re.compile(r"\$\w+|\$\{\w+\}")
+
+
+def _begun_names_unquoted(text: str) -> str:
+    """``text`` with ``"$d/a$n".*`` written as ``$d/a$n.*``, the same word (GitHub #1203).
+
+    The crude split ends a word at a quote, so ``.*`` would be read as a name of its own, which
+    reaches any hidden file. Only where the quoted text begins the name with a plain character.
+    """
+
+    def unquoted(found: re.Match[str]) -> str:
+        begun = _PLAIN_EXPANSION.sub("", found["name"].rpartition("/")[2])
+        return found["name"] if begun and not begun.startswith(".") else found[0]
+
+    return _NAME_BEFORE_A_GLOB.sub(unquoted, text)
+
+
 def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     """``command`` with every quoted operand of a pure text consumer replaced
     by a placeholder: a ``grep``/``rg``/``awk`` pattern, ``echo``/``printf``
@@ -2208,7 +2232,7 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     masked = stripped.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
     text = stripped if MESSAGE_BODY_PLACEHOLDER in command else masked
     operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
-        unrunnable_text_spans(text, _quoted_spans(text))
+        unrunnable_text_spans(text, _quoted_spans(text)), _searched_in_quoted_programs(text)
     )
     pieces: list[str] = []
     copied_to = 0
@@ -2219,7 +2243,7 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
         pieces.append(_TEXT_OPERAND_PLACEHOLDER)
         copied_to = operand_end
     pieces.append(text[copied_to:])
-    return "".join(pieces)
+    return _begun_names_unquoted("".join(pieces))
 
 
 def _awk_hands_text_on(command: str) -> bool:
@@ -3061,7 +3085,8 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
     for start, end in (
         *string_pattern_spans(command),
         *arithmetic_spans(command),
-        *quoted_program_spans(command, _quoted_whole_programs(command)),
+        *quoted_program_spans(command, _quoted_whole_programs(command, _STRING_PATTERN_OPENERS)),
+        *_searched_in_quoted_programs(command),
         *heredoc_program_spans(command),
     ):
         for position in range(start, end):
@@ -3110,6 +3135,8 @@ def _quoted_spans(command: str) -> list[tuple[int, int]]:
 
 #: What a quoted shell text must hold to be asked for the patterns in it.
 _STRING_PATTERN_OPENERS: Final = ("[[", "case", "((")
+#: The same for what a search in it looks for.
+_SEARCH_OPENERS: Final = ("grep",)
 #: ``bash -c`` reads its operand as one program, so no other word is joined to it.
 _BASH_PROGRAM_OPTION: Final = re.compile(
     r"(?:^|(?<=[\s;|&(]))(?:/[^\s;|&()]*/)?bash(?:[ \t]+-\w+)*[ \t]+-\w*c(?=\s)"
@@ -3118,14 +3145,30 @@ _BASH_PROGRAM_OPTION: Final = re.compile(
 _PIPE_AT_LINE_END: Final = re.compile(r"\|[ \t]*\n")
 
 
-def _quoted_whole_programs(command: str) -> list[tuple[int, int]]:
+def _searched_in_quoted_programs(command: str) -> list[tuple[int, int]]:
+    """What each ``grep`` in a quoted program of ``command`` searches for (GitHub #1202).
+
+    The shell that reads the program sees that text quoted, so it expands no glob in it. Not in
+    a program that names a further shell, which may read the text once more.
+    """
+    return [
+        (opened + 1 + start, opened + 1 + end)
+        for opened, closed in _quoted_whole_programs(command, _SEARCH_OPENERS)
+        if not _names_a_second_shell(command[opened + 1 : closed])
+        for start, end in searched_text_spans(command[opened + 1 : closed])
+    ]
+
+
+def _quoted_whole_programs(command: str, openers: tuple[str, ...]) -> list[tuple[int, int]]:
     """The quotes in ``command`` whose content reaches any shell only as one whole text.
+
+    Only those that hold one of ``openers``.
 
     That is a word, or the value of an assignment, that is one quote and nothing else, on a
     line where no second shell joins it with other words (``eval cat '…'``, ``ssh``). In
     double quotes the text is the shell's own only without an escape or a backtick.
     """
-    if not any(opener in command for opener in _STRING_PATTERN_OPENERS):
+    if not any(opener in command for opener in openers):
         return []
     lines = _PIPE_AT_LINE_END.sub(
         lambda pipe: " " * len(pipe[0]), mask_quoted(command, keep_double=False)
@@ -3135,7 +3178,7 @@ def _quoted_whole_programs(command: str) -> list[tuple[int, int]]:
     for start, end in _quoted_spans(command):
         text = command[start + 1 : end]
         if (
-            not any(opener in text for opener in _STRING_PATTERN_OPENERS)
+            not any(opener in text for opener in openers)
             or (command[start] == '"' and (_BACKSLASH in text or "`" in text))
             or command[end + 1 : end + 2] not in _AROUND_A_WORD
             or command[max(0, start - 1) : start] not in _BEFORE_A_VALUE

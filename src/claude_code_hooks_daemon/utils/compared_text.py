@@ -194,12 +194,20 @@ def _is_inside(spans: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(opened < end and start < closed for opened, closed in spans)
 
 
-def _searched_for(script: str) -> list[tuple[int, int]]:
+def searched_text_spans(program: str) -> list[tuple[int, int]]:
+    """The quoted pattern of each plain ``grep`` in ``program``: no shell reading it expands one.
+
+    Wherever the output goes, so this says only that a ``*`` in it is no glob.
+    """
+    return _searched_for(program, only_a_glob=True)
+
+
+def _searched_for(script: str, *, only_a_glob: bool = False) -> list[tuple[int, int]]:
     """The pattern of each plain ``grep`` command."""
     if _GREP not in script or _RENAMES_GREP.search(script) is not None:
         return []
     code = _code_of(script)
-    read_again = _output_is_read_again(code)
+    read_again = not only_a_glob and _output_is_read_again(code)
     arrays = _array_spans(code)
     found: list[tuple[int, int]] = []
     for start, end in split_unquoted_spans(script, _SEPARATORS):

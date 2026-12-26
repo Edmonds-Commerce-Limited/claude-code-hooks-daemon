@@ -65,6 +65,7 @@ import re
 import shlex
 import textwrap
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,6 +99,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
@@ -134,6 +136,7 @@ from claude_code_hooks_daemon.utils.script_own_directory import (
 )
 from claude_code_hooks_daemon.utils.search_exclusions import without_search_exclusions
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    mask_quoted,
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
 )
@@ -510,9 +513,33 @@ _ADVISORY_CLOSING: Final[str] = (
 )
 
 
+_NOT_A_BREAK: Final = re.compile(r"[^\n]")
+
+
 def _is_authored_write(hook_input: dict[str, Any]) -> bool:
     """True for a Write or Edit: a call the guard warns about, never denies, when it gives up."""
     return hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT)
+
+
+def _lines_of(script: str) -> Counter[tuple[str, str]]:
+    """How often each line of ``script`` stands in it, without the blanks around it.
+
+    With each line goes what of it stands in no quoted text and no here-document, so a line
+    that moves out of such a text, and is a command from then on, is another line.
+    """
+    code = script
+    for heredoc in scan_heredocs(script).heredocs:
+        start, body = heredoc.body_start, heredoc.body(script)
+        code = code[:start] + _NOT_A_BREAK.sub(" ", body) + code[start + len(body) :]
+    code = mask_quoted(code, keep_double=False)
+    lines: Counter[tuple[str, str]] = Counter()
+    start = 0
+    for line in script.split("\n"):
+        end = start + len(line)
+        if line.strip():
+            lines[line.strip(), code[start:end].strip()] += 1
+        start = end + 1
+    return lines
 
 
 def _script_not_judged(reason: str) -> str:
@@ -2989,8 +3016,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
-            cleared = judge(edited, is_whole=True, plain_comments=True) is None
-            return None if cleared else found
+            after = judge(edited, is_whole=True, plain_comments=True)
+            if after is None:
+                return None
+            # GitHub #1203: lines that only move or go add no read to a file that was refused
+            # for the same mention already.
+            only_moved = not _lines_of(edited) - _lines_of(before)
+            if only_moved and judge(before, is_whole=True, plain_comments=True) == after:
+                return None
+            return found
         except Exception as exc:
             log_and_continue(
                 logger,
