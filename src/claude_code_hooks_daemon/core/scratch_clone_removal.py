@@ -15,7 +15,7 @@ counts as expired once nothing in the clone was written for the quiet time. So d
 elsewhere in the project (GitHub #1135), but for the installed daemon and what the project tracks.
 
 The clone's linked worktrees go with it: each is judged like the clone, one that has to stay
-keeps everything, and they are removed first.
+keeps everything.
 
 Repositories that borrow the clone's objects are looked for in the main checkout, beside the
 clone, and in scratch, to two directory levels in an entry; one elsewhere is not seen.
@@ -115,7 +115,7 @@ class CloneSeams:
     #: The sessions seen lately; an entry of one of them is in use.
     live_sessions_fn: Callable[[], frozenset[str]] = frozenset
     before_recheck_fn: Callable[[Path], None] = _nothing
-    #: Runs just before each linked worktree is judged again and removed.
+    #: Runs for each linked worktree once all are renamed, before they are judged again.
     before_worktree_fn: Callable[[Path], None] = _nothing
 
 
@@ -126,7 +126,7 @@ class CloneVerdict:
     clone: Path
     reasons: tuple[str, ...] = ()
     holders: tuple[str, ...] = ()
-    #: Its linked worktrees: those that would go with it, or after a removal those that went.
+    #: Its linked worktrees, which go or stay with it.
     worktrees: tuple[Path, ...] = ()
 
     @property
@@ -142,62 +142,60 @@ def judge_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
         NotAClonePathError: ``clone`` is not a full clone that is past its time.
     """
     entry = _expired_entry(clone, main, seams.now_fn())
-    return _judge(clone.absolute(), entry, main, seams, known_as=clone.absolute())
+    return _judge(clone.absolute(), entry, main, seams)
 
 
 def remove_clone(clone: Path, *, main: Path, seams: CloneSeams) -> CloneVerdict:
     """Delete the clone when its verdict allows it; the verdict is returned either way.
 
-    The clone is renamed first and judged again under that name, so a process that opened it by
-    its path in between finds nothing, and work that arrived in between puts it back. Its
-    linked worktrees go before that, each judged once more, so a clone that has to be put back
-    can have lost worktrees that held nothing; ``worktrees`` names them.
+    The linked worktrees and then the clone are renamed and judged again under those names, so
+    a process that opened one by its path in between finds nothing, and work that arrived in
+    between puts everything back. Only then is anything deleted.
     """
     first = judge_clone(clone, main=main, seams=seams)
     if not first.removable:
         return first
     place = first.clone
-    gone, kept = _remove_worktrees(place, main, seams)
-    if kept:
-        return replace(first, reasons=kept, worktrees=gone)
+    entry = _entry_of(place, main)
+    trees = linked_trees(place / ".git")
+    # Git may write a worktree's new place into its record while it is renamed.
+    records = {record: record.read_bytes() for record in (t.admin / "gitdir" for t in trees)}
+    moved: list[tuple[Path, Path]] = []
+    verdict = first
+    gone = False
+    try:
+        apart = tuple(replace(tree, place=_set_aside(tree.place, moved)) for tree in trees)
+        for tree in apart:
+            seams.before_worktree_fn(tree.place)
+        verdict = _judge(place, entry, main, seams, trees=apart)
+        if verdict.removable:
+            aside = _set_aside(place, moved)
+            seams.before_recheck_fn(aside)
+            verdict = _judge(
+                *(aside, aside if entry == place else entry, main, seams),
+                trees=tuple(tree.after_move(place, aside) for tree in apart),
+                known_as=place,
+            )
+        gone = verdict.removable
+    finally:
+        if not gone:
+            for was, now in reversed(moved):
+                now.rename(was)
+            for record, text in records.items():
+                if record.read_bytes() != text:
+                    record.write_bytes(text)
+    if gone:
+        for _was, now in moved:
+            if now.exists():  # one inside the clone has moved on with it
+                shutil.rmtree(now)
+    return replace(verdict, clone=place, worktrees=first.worktrees)
+
+
+def _set_aside(place: Path, moved: list[tuple[Path, Path]]) -> Path:
     aside = place.with_name(f"{place.name}.removing-{os.getpid()}")
     place.rename(aside)
-    put_back = True
-    try:
-        seams.before_recheck_fn(aside)
-        entry = _entry_of(place, main)
-        entry = aside if entry == place else entry
-        second = _judge(aside, entry, main, seams, known_as=place)
-        put_back = not second.removable
-    finally:
-        if put_back:
-            aside.rename(place)
-    if second.removable:
-        shutil.rmtree(aside)
-    return replace(second, clone=place, worktrees=gone)
-
-
-def _remove_worktrees(
-    clone: Path, main: Path, seams: CloneSeams
-) -> tuple[tuple[Path, ...], tuple[str, ...]]:
-    """Remove the clone's linked worktrees; those that went, and why the next one did not."""
-    gone: list[Path] = []
-    for tree in linked_trees(clone / ".git"):
-        seams.before_worktree_fn(tree.place)
-        reasons = _tree_reasons(tree, main, seams)
-        if not reasons:
-            # Without --force: git itself keeps one with a change or an untracked file.
-            result = run_git(
-                clone,
-                *("worktree", "remove", str(tree.place)),
-                timeout=Timeout.GIT_WORKTREE_STATUS_RETRY,
-            )
-            if result.returncode != 0:
-                reasons = [f"its linked worktree {tree.place}: git did not remove it"]
-        if reasons:
-            return tuple(gone), tuple(reasons)
-        gone.append(tree.place)
-    return tuple(gone), ()
+    moved.append((place, aside))
+    return aside
 
 
 # ---- which path -------------------------------------------------------------------------------
@@ -213,7 +211,7 @@ def _entry_of(clone: Path, main: Path) -> Path | None:
     if ".." in clone.parts or main not in clone.parents:
         raise NotAClonePathError(f"{clone} is not in the project {main}")
     if not path_is_relative_to(clone, scratch):
-        if path_relative_to(clone, main).parts[0] in _NOT_JUDGED:
+        if not _NOT_JUDGED.isdisjoint(path_relative_to(clone, main).parts):
             raise NotAClonePathError(f"{clone} is not judged: git or the daemon needs it")
         return None
     parts = path_relative_to(clone, scratch).parts
@@ -277,10 +275,21 @@ def _newest_write(clone: Path) -> float:
 
 
 def _judge(
-    clone: Path, entry: Path | None, main: Path, seams: CloneSeams, *, known_as: Path
+    clone: Path,
+    entry: Path | None,
+    main: Path,
+    seams: CloneSeams,
+    *,
+    trees: tuple[LinkedTree, ...] | None = None,
+    known_as: Path | None = None,
 ) -> CloneVerdict:
-    """Every reason to keep ``clone``; ``known_as`` is its path before the rename."""
-    reasons = [*_in_use(clone, entry, seams), *_borrowers(known_as, clone, main)]
+    """Every reason to keep ``clone``.
+
+    ``trees`` are its linked worktrees where they were renamed to, and ``known_as`` its own path
+    before its rename. After that one git answers in none of the worktrees any more, so what
+    changed in them since is told by the time of the change.
+    """
+    reasons = [*_in_use(clone, entry, seams), *_borrowers(known_as or clone, clone, main)]
     if seams.now_fn() - last_git_write(clone / ".git") < QUIET_HOURS * _SECONDS_PER_HOUR:
         reasons.append(f"git wrote to it in the last {QUIET_HOURS} hours")
     holders: tuple[str, ...] = ()
@@ -288,34 +297,49 @@ def _judge(
     if untrusted:
         # With one of these git may run the clone's own programs or see too little.
         return CloneVerdict(clone, (*reasons, *untrusted))
-    trees = linked_trees(clone / ".git")
+    listed = linked_trees(clone / ".git")
+    trees = listed if trees is None else trees
     places = tuple(tree.place for tree in trees)
+    if {tree.admin for tree in listed} != {tree.admin for tree in trees}:
+        reasons.append("its linked worktrees changed")
     try:
-        in_trees = [reason for tree in trees for reason in _tree_reasons(tree, main, seams)]
+        in_trees = [
+            f"its linked worktree {tree.place}{reason}"
+            for tree in trees
+            for reason in _tree_reasons(tree, main, seams, git_answers=known_as is None)
+        ]
         reasons += in_trees
         reasons += _files(clone, places)
         live = _live_remotes(clone, main, seams)
         holders = live.holders
         reasons += live.unread
         if holders and not in_trees:
-            reasons += _unheld(clone, places, main, live)
+            reasons += _unheld(clone, trees, main, live)
     except _UnreadableError as exc:
         reasons.append(str(exc))
     return CloneVerdict(clone, tuple(reasons), holders, places)
 
 
-def _tree_reasons(tree: LinkedTree, main: Path, seams: CloneSeams) -> list[str]:
+def _tree_reasons(
+    tree: LinkedTree, main: Path, seams: CloneSeams, *, git_answers: bool
+) -> list[str]:
     """Every reason to keep the linked worktree ``tree``, its commits aside."""
-    problem = tree.problem(main)
+    problem = tree.problem(main) if git_answers else None
     if problem is not None:
-        return [f"its linked worktree {tree.place} {problem}"]
+        return [f" {problem}"]
     scratch = _scratch(main)
     in_scratch = path_is_relative_to(tree.place, scratch) and tree.place != scratch
     reasons = _in_use(tree.place, _entry_of(tree.place, main) if in_scratch else None, seams)
     if seams.now_fn() - _newest_write(tree.place) < QUIET_HOURS * _SECONDS_PER_HOUR:
         reasons.append(f"it was written to in the last {QUIET_HOURS} hours")
-    reasons += [*_own_state(tree.admin), *_files(tree.place)]
-    return [f"its linked worktree {tree.place}: {reason}" for reason in reasons]
+    if seams.now_fn() - last_git_write(tree.admin) < QUIET_HOURS * _SECONDS_PER_HOUR:
+        reasons.append(f"git wrote to it in the last {QUIET_HOURS} hours")
+    if any(names for _directory, _below, names in os.walk(tree.admin / "refs")):
+        reasons.append("it has refs of its own, which are not judged")
+    reasons += _own_state(tree.admin)
+    if git_answers:
+        reasons += _files(tree.place)
+    return [f": {reason}" for reason in reasons]
 
 
 def _git(place: Path, *args: str, stdin: str | None = None, lend: Path | None = None) -> str:
@@ -531,19 +555,22 @@ def _is_main(clone: Path, url: str, main: Path) -> bool:
     return real in (top, top / ".git")
 
 
-def _unheld(clone: Path, trees: tuple[Path, ...], main: Path, live: _LiveRemotes) -> list[str]:
+def _unheld(
+    clone: Path, trees: tuple[LinkedTree, ...], main: Path, live: _LiveRemotes
+) -> list[str]:
     """The commits and tags of the clone and its linked worktrees that no live ref holds."""
     reasons: list[str] = []
     tips = live.tips
-    starts = _reflog_shas(clone / ".git/logs", live)
-    for tree in linked_trees(clone / ".git"):
+    starts = {_git(clone, "rev-parse", "HEAD").strip(), *_reflog_shas(clone / ".git/logs", live)}
+    for tree in trees:
         starts |= _reflog_shas(tree.admin / "logs", live)
-    listed: dict[str, None] = {}
-    for place in (clone, *trees):
-        starts.add(_git(place, "rev-parse", "HEAD").strip())
-        shown = "--format=%(refname) %(objectname) %(objecttype) %(*objecttype)"
-        listed.update(dict.fromkeys(_git(place, "for-each-ref", shown).splitlines()))
-    for line in listed:
+        head = (tree.admin / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref: "):  # a branch is among the refs of the clone
+            starts.add(head)
+    listed = _git(
+        clone, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(*objecttype)"
+    )
+    for line in listed.splitlines():
         ref, sha, kind, *peeled = line.split()
         if live.tracks(ref):
             continue

@@ -7535,9 +7535,6 @@ def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
         print(f"Kept {verdict.clone}:", file=sys.stderr)
         for reason in verdict.reasons:
             print(f"  - {reason}", file=sys.stderr)
-        for tree in () if args.dry_run else verdict.worktrees:
-            if not tree.exists():
-                print(f"  Its worktree {tree} held nothing and was removed", file=sys.stderr)
         return 1
     done = "Would delete" if args.dry_run else "Deleted"
     for tree in verdict.worktrees:
