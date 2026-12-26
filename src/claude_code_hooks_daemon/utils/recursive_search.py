@@ -188,6 +188,11 @@ _GLOB_OPTIONS: Final[frozenset[str]] = frozenset({"-g", "--glob", "--iglob"})
 _DIRECTORIES_OPTIONS: Final[frozenset[str]] = frozenset({"-d", "--directories"})
 _EXCLUDE_DIR_OPTION: Final[str] = "--exclude-dir"
 _EXCLUDE_OPTION: Final[str] = "--exclude"
+_INCLUDE_OPTION: Final[str] = "--include"
+#: A file-name glob every tool and this module read alike: no bracket, brace, escape or ``/``.
+_PLAIN_NAME_GLOB: Final[re.Pattern[str]] = re.compile(r"[\w.*?+@%,~-]+")
+#: The ``grep`` spellings whose ``--include`` leaves every other file unread.
+_INCLUDING_GREPS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep"})
 _NEGATION: Final[str] = "!"
 _END_OF_OPTIONS: Final[str] = "--"
 
@@ -281,6 +286,7 @@ class SearchArguments:
     operands: list[str] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
     excludes: list[str] = field(default_factory=list)
+    includes: list[str] = field(default_factory=list)
     globs: list[str] = field(default_factory=list)
     pattern_given: bool = False
     uncertain: bool = False
@@ -293,6 +299,8 @@ class SearchArguments:
             self.exclude_dirs.append(value)
         elif option == _EXCLUDE_OPTION:
             self.excludes.append(value)
+        elif option == _INCLUDE_OPTION:
+            self.includes.append(value)
         elif option in _GLOB_OPTIONS:
             self.globs.append(value)
         elif option in _DIRECTORIES_OPTIONS and value == "recurse":
@@ -541,7 +549,7 @@ def scan_options(
     operands = [arguments[position] for position in parsed.operands]
     if parsed.uncertain:
         scan.operands = operands
-        scan.exclude_dirs, scan.excludes, scan.globs = [], [], []
+        scan.exclude_dirs, scan.excludes, scan.includes, scan.globs = [], [], [], []
         scan.default_root_possible = len(operands) <= 1 + parsed.maybe_consumed
         return scan
     scan.operands = operands if parsed.pattern_supplied else operands[1:]
@@ -556,6 +564,10 @@ class _Rules:
     ``negated_globs`` are ``rg -g '!glob'`` exclusions, kept only while EVERY
     glob given is negated: one positive glob could re-include what a negation
     removed, so none is tolerated.
+
+    ``only_files`` are the name globs a file must match one of to be read at all
+    (``grep --include=*.py``, ``rg -g '*.py'``); ``rg`` then reads a matching file even
+    when it is hidden or ignored. Case is ignored, which only keeps more files read.
     """
 
     skip_hidden: bool = False
@@ -563,14 +575,19 @@ class _Rules:
     exclude_dirs: tuple[str, ...] = ()
     exclude_files: tuple[str, ...] = ()
     negated_globs: tuple[str, ...] = ()
+    only_files: tuple[str, ...] = ()
 
     def predicate(self, root: str) -> Callable[[str, bool], bool] | None:
         """The ``skip(path, is_dir)`` hook for a walk of ``root``, or None to read it all."""
-        if not (self.skip_hidden or self.exclude_dirs or self.exclude_files or self.negated_globs):
+        named = self.exclude_dirs or self.exclude_files or self.negated_globs or self.only_files
+        if not (self.skip_hidden or named):
             return None
 
         def skip(path: str, is_dir: bool) -> bool:
             name = posixpath.basename(path)
+            if self.only_files and not is_dir:
+                lowered = name.lower()
+                return not any(fnmatch.fnmatchcase(lowered, glob) for glob in self.only_files)
             if self.skip_hidden and name.startswith("."):
                 return True
             names = self.exclude_dirs if is_dir else self.exclude_files
@@ -605,6 +622,13 @@ def _glob_excludes(glob: str, relative: str, is_dir: bool) -> bool:
     )
 
 
+def _only_files(globs: Sequence[str]) -> tuple[str, ...]:
+    """``globs`` as the only file names read, or none when one of them is read some other way."""
+    if not all(_PLAIN_NAME_GLOB.fullmatch(glob) for glob in globs):
+        return ()
+    return tuple(glob.lower() for glob in globs)
+
+
 def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rules:
     """The rules of the grep-family tool ``name`` for these ``arguments``.
 
@@ -622,7 +646,13 @@ def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rule
             if globs and all(glob.startswith(_NEGATION) for glob in globs)
             else ()
         )
-        return _Rules(skip_hidden=hidden, honour_ignore=ignore, negated_globs=negated)
+        only = _only_files([glob for glob in globs if not glob.startswith(_NEGATION)])
+        return _Rules(
+            skip_hidden=hidden,
+            honour_ignore=ignore and not only,
+            negated_globs=negated,
+            only_files=only,
+        )
     if name == "ag":
         unrestricted = any(word in ("-u", "--unrestricted") for word in arguments)
         return _Rules(
@@ -634,6 +664,10 @@ def _tool_rules(name: str, arguments: list[str], scan: SearchArguments) -> _Rule
         return _Rules(
             exclude_dirs=tuple(glob.rstrip("/") for glob in scan.exclude_dirs),
             exclude_files=tuple(scan.excludes),
+            # Beside an --exclude, the order decides whether an unnamed file is read.
+            only_files=(
+                _only_files(scan.includes) if name in _INCLUDING_GREPS and not scan.excludes else ()
+            ),
         )
     return _NO_RULES
 
