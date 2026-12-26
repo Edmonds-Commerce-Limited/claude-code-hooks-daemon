@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterator
+from functools import cached_property
 from itertools import pairwise
 
 from claude_code_hooks_daemon.utils.command_evasion import (
@@ -43,7 +45,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.message_sink import (
     MESSAGE_SINK_HEAD,
-    is_message_sink_stage,
+    is_posting_stage,
 )
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_options import shell_code_position
@@ -396,7 +398,7 @@ def command_position_view(
     left as written.
 
     ``message_receivers`` (Plan 00651 P1, opt-in) also counts a bare teamchat
-    message verb (:func:`message_sink.is_message_sink_stage`) as a pipeline
+    message verb (:func:`message_sink.is_posting_stage`) as a pipeline
     stage that runs nothing, so `printf '...' | teamchat reply ...` is data, and so
     are the verb's own words (#830).
     """
@@ -405,7 +407,7 @@ def command_position_view(
     command = _without_published_assignments(command)
     stripped = strip_inert_spans(command)
     spans = _segment_spans(stripped)
-    segments = [stripped[start:end] for start, end in spans]
+    segments = _Segments(stripped[start:end] for start, end in spans)
     expanded = _expanded_names(command)
     posts_words = message_receivers and teamchat_is_unshadowed(command)
     pieces: list[str] = []
@@ -701,7 +703,7 @@ def command_position_argument_segments(
     awk_dollar_is_data = awk_dollar_is_data and not runs_written_script(command)
     view = command_position_view(command, message_receivers=message_receivers)
     spans = _segment_spans(view)
-    segments = [view[start:end] for start, end in spans]
+    segments = _Segments(view[start:end] for start, end in spans)
     return [
         (
             segment
@@ -800,7 +802,7 @@ def _expanded_names(command: str) -> frozenset[str]:
     """Every variable name ``command`` expands (`$n`, `${n}`, `${!n}`, `${#n}`)
     outside a print-only segment whose output nothing may run."""
     spans = _segment_spans(command)
-    segments = [command[start:end] for start, end in spans]
+    segments = _Segments(command[start:end] for start, end in spans)
     names: set[str] = set()
     for index, segment in enumerate(segments):
         found = set(_VARIABLE_REFERENCE.findall(segment))
@@ -987,7 +989,100 @@ def _head(segment: str) -> str | None:
     return None if chain is None else chain[-1].rstrip(")").rsplit("/", 1)[-1]
 
 
+#: The words that open and that close a group, a branch or a loop.
+_GROUP_OPENERS: frozenset[str] = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_GROUP_CLOSERS: frozenset[str] = frozenset({"}", "fi", "done", "esac"})
+#: The words that may stand between them and the next command.
+_GROUP_WORDS: frozenset[str] = frozenset({"then", "do", "else", "elif", "!", "time"})
+
+
+def _group_words(segment: str) -> Iterator[str]:
+    """The group words ``segment`` starts with, past a `case` pattern, a function's name
+    and an opening bracket, up to the command itself."""
+    words = segment.replace("()", " () ").split()
+    at = 0
+    while at < len(words):
+        word = words[at].lstrip("(")
+        at += 1
+        if word in _GROUP_OPENERS:
+            yield word
+            if word in ("for", "select"):
+                return
+            if word == "case":
+                at += 2  # its subject and `in`; the pattern after them ends in a bracket
+        elif word.rstrip(")") in _GROUP_CLOSERS:
+            yield word.rstrip(")")
+            return
+        elif word == "function" or words[at : at + 1] == ["()"]:
+            at += 1
+        elif word and word not in _GROUP_WORDS and not word.endswith(")"):
+            return
+
+
+class _Segments(list[str]):
+    """The segments of a text, and which groups, loops and branches each stands in."""
+
+    @cached_property
+    def _innermost_ends(self) -> list[int | None]:
+        """For each segment, the one that closes the innermost group it stands in."""
+        ends: list[int | None] = [None] * len(self)
+        open_groups: list[list[int]] = []
+        for at, segment in enumerate(self):
+            for word in _group_words(segment):
+                if word in _GROUP_OPENERS:
+                    open_groups.append([])
+                else:
+                    for inside in open_groups.pop() if open_groups else ():
+                        ends[inside] = at
+            if open_groups:
+                open_groups[-1].append(at)
+        return ends
+
+    def enclosing_ends(self, index: int) -> Iterator[int]:
+        """The segments that close the groups ``index`` stands in, innermost first.
+
+        `{ echo a; echo b; } | sh`: the text of each command in the group is what `sh` reads.
+        """
+        end = self._innermost_ends[index]
+        while end is not None:
+            yield end
+            end = self._innermost_ends[end]
+
+
 def _pipeline_may_run_output(
+    text: str,
+    spans: list[tuple[int, int]],
+    segments: _Segments,
+    index: int,
+    *,
+    message_receivers: bool = False,
+) -> bool:
+    """Whether what ``index`` prints, itself or as part of a group, loop or branch, goes
+    to anything but a known inert sink (:func:`_stage_output_may_run`)."""
+    return any(
+        _stage_output_may_run(text, spans, segments, at, message_receivers=message_receivers)
+        for at in (index, *segments.enclosing_ends(index))
+    )
+
+
+def _output_is_written(
+    text: str, spans: list[tuple[int, int]], segments: _Segments, index: int
+) -> bool:
+    """Whether what ``index`` prints is kept in a file: a group, loop or branch it stands in
+    ends with a redirect to one, or `tee` stands in a pipeline that takes the output."""
+    ends = tuple(segments.enclosing_ends(index))
+    if any(">" in _FD_OR_NULL_REDIRECT.sub("", segments[at]) for at in ends):
+        return True
+    for at in (index, *ends):
+        for follower in range(at + 1, len(spans)):
+            if text[spans[follower - 1][1] : spans[follower][0]] != _PIPE:
+                break
+            if _head(segments[follower]) == _TEE:
+                return True
+    return False
+
+
+def _stage_output_may_run(
     text: str,
     spans: list[tuple[int, int]],
     segments: list[str],
@@ -1002,15 +1097,13 @@ def _pipeline_may_run_output(
     unlisted, or reads its input through a process substitution may run what it
     is given, so a missing entry costs a false positive, never a guard. With
     ``message_receivers`` a bare teamchat message verb
-    (:func:`is_message_sink_stage`) is on the list too.
+    (:func:`is_posting_stage`) is on the list too.
     """
     for follower in range(index + 1, len(spans)):
         if text[spans[follower - 1][1] : spans[follower][0]] != _PIPE:
             return False
         stage = segments[follower]
-        if not (
-            is_inert_pipeline_stage(stage) or (message_receivers and is_message_sink_stage(stage))
-        ):
+        if not (is_inert_pipeline_stage(stage) or (message_receivers and is_posting_stage(stage))):
             return True
     return False
 
@@ -1287,7 +1380,47 @@ def _posts_its_words(segment: str) -> bool:
     double quotes, one variable each: teamchat posts them and runs none (#830)."""
     if MESSAGE_SINK_HEAD not in segment:
         return False
-    return is_message_sink_stage(_QUOTED_REFERENCE.sub(_DATA_PLACEHOLDER, segment))
+    return is_posting_stage(segment)
+
+
+#: What may take a printed text somewhere the pipeline does not show: a substitution, a
+#: subshell, a function, or a command that redirects the whole shell or renames a word.
+_PRINTS_ELSEWHERE = re.compile(
+    r"\$\(|`|[<>]\(|^\s*\(|\(\s*\)|\b(?:exec|coproc|alias|function|enable|source)\b"
+)
+_PRINTERS: frozenset[str] = frozenset({"echo", "printf"})
+_TEE = "tee"
+#: A redirect that writes no file: `2>&1`, `>/dev/null`.
+_FD_OR_NULL_REDIRECT = re.compile(r"[0-9]?>&[0-9]|(?:[0-9]|&)?>>?\s*/dev/null(?=\s|$)")
+
+
+def _printed_names(segment: str) -> list[str]:
+    """The variables an `echo` or `printf` of whole quoted words prints, else none."""
+    text = strip_reserved_word_prefix(segment)
+    spans = shell_word_spans(text)
+    between = list(text)
+    for start, end in spans:
+        between[start:end] = " " * (end - start)
+    raw = [text[start:end] for start, end in spans]
+    if not raw or raw[0] not in _PRINTERS or "".join(between).strip():
+        return []
+    names: list[str] = []
+    for word in raw[1:]:
+        found = _QUOTED_REFERENCE.fullmatch(f" {word}", 1)
+        if found is not None:
+            names.append(found.group("name"))
+        elif word.startswith("-") or not is_plain_data_word(word, is_printf=True):
+            return []
+    return names
+
+
+#: One assignment whose value is what one command prints: `url=$(gh issue create ...)`.
+_KEPT_RECEIPT = re.compile(
+    r"\s*[A-Za-z_][A-Za-z0-9_]*=(?P<q>\"?)\$\("
+    r"(?P<inner>\s*gh\s+(?:issue|pr|release)\s+(?:create|edit|comment|close)\s[^`]*)"
+    r"\)(?P=q)\s*",
+    re.DOTALL,
+)
 
 
 def _published_names(segment: str) -> list[str]:
@@ -1295,6 +1428,10 @@ def _published_names(segment: str) -> list[str]:
     a teamchat message verb, that is one variable."""
     if _posts_its_words(segment):
         return [match.group("name") for match in _QUOTED_REFERENCE.finditer(segment)]
+    kept = _KEPT_RECEIPT.fullmatch(segment) if _GH in segment else None
+    if kept is not None and "$(" not in kept["inner"]:
+        # `gh` prints an address there, never the text it was given.
+        segment = kept["inner"]
     if not _runs_gh(segment):
         return []
     raw = [segment[start:end] for start, end in shell_word_spans(segment)]
@@ -1319,13 +1456,23 @@ def _without_published_assignments(command: str) -> str:
     reads what the publishing command prints (`teamchat say "$T" | bash`).
     """
     posts = MESSAGE_SINK_HEAD in command and teamchat_is_unshadowed(command)
-    if _INDIRECT_EXPANSION in command or not (_GH in command or posts):
+    prints = any(printer in command for printer in _PRINTERS)
+    if _INDIRECT_EXPANSION in command or not (_GH in command or posts or prints):
         return command
     spans = _segment_spans(command)
-    segments = [command[start:end] for start, end in spans]
+    segments = _Segments(command[start:end] for start, end in spans)
+    prints = prints and not any(
+        _PRINTS_ELSEWHERE.search(segment)
+        for segment in segments
+        if _ASSIGNMENT_WORD.match(segment.lstrip()) is None or len(shell_word_spans(segment)) != 1
+    )
     published: Counter[str] = Counter()
     for index, segment in enumerate(segments):
-        names = _published_names(segment)
+        names = _published_names(segment) or (
+            _printed_names(segment)
+            if prints and not _output_is_written(command, spans, segments, index)
+            else []
+        )
         if names and not _pipeline_may_run_output(
             command, spans, segments, index, message_receivers=posts
         ):

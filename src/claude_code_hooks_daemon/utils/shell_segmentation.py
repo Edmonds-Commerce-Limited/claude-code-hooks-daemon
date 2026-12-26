@@ -2051,9 +2051,9 @@ def _stage_is_inert_sink(
     if word == _TEAMCHAT_COMMAND and _TEAMCHAT_COMMAND not in extra_sinks:
         # A teamchat message verb posts its stdin; the closed grammar of the
         # message sink decides, so `teamchat run` and any odd flag keep the body judged.
-        from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
+        from claude_code_hooks_daemon.utils.message_sink import is_posting_stage
 
-        return message_sink and is_message_sink_stage(stage)
+        return message_sink and is_posting_stage(stage)
     if word == _GH_COMMAND and (prose_sinks or not text_readers_only):
         return _gh_reads_body_as_data(stage, fds_may_run)
     if word is None or (word not in DATA_SINKS and word not in extra_sinks):
