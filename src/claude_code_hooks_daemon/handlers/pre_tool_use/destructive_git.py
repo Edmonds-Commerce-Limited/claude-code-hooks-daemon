@@ -2431,9 +2431,10 @@ _UNPATTERNED_RULES: Final[dict[str, str]] = {
 }
 
 
+_DETACH: Final[str] = "--detach"
 #: The words of a checkout that names nothing. Not `-b`/`-B`: they take a branch name.
 _NAMELESS_CHECKOUT_WORDS: Final[frozenset[str]] = frozenset(
-    {"-q", "--quiet", "--detach", "--progress", "--no-progress"}
+    {"-q", "--quiet", _DETACH, "--progress", "--no-progress"}
 )
 
 
@@ -2469,6 +2470,19 @@ def _switch_operands(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
                 if letter not in _SWITCH_SHORT_LETTERS:
                     return None
     return tuple(operands)
+
+
+def _only_detaches(run: GitInvocation) -> bool:
+    """Whether ``run`` is a ``git checkout --detach`` with no option that forces it (#1074).
+
+    Such a run takes no path, and git refuses it where it would write over a changed file,
+    so it discards nothing, whatever its operand names and in whatever state the tree is.
+    """
+    options = iter(run.global_options)
+    if any(option != _DASH_C or next(options, None) is None for option in options):
+        return False
+    given = {word for word in run.arguments if word.startswith("-")}
+    return _DETACH in given and given <= _NAMELESS_CHECKOUT_WORDS
 
 
 def _names_nothing(run: GitInvocation) -> bool:
@@ -4124,6 +4138,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 if run.subcommand == _RESTORE:
                     if refused and _restores_worktree(run.arguments):
                         found.add(rule)
+                    continue
+                if not refused and _only_detaches(run):
                     continue
                 if not refused and is_stale and not _names_nothing(run):
                     refused = unsettled.get(id(step), unsettled[_ANY_STATEMENT])

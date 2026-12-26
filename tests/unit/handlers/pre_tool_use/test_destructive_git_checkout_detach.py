@@ -1,9 +1,10 @@
 """`git checkout [--detach] <commit>` in a clean linked worktree discards nothing.
 
 Switching a clean detached read-only worktree to another commit is how bisecting is
-done. It is allowed only when the tree holds no modified or staged tracked file, the
-operand names no path, and no `-f`/`--force`/`--merge` is given. Untracked files are
-not lost either: git itself refuses a checkout that would overwrite one.
+done. Without `--detach` it is allowed only when the tree holds no modified or staged
+tracked file, the operand names no path, and no `-f`/`--force`/`--merge` is given.
+Untracked files are not lost either: git itself refuses a checkout that would overwrite
+one. The form with `--detach` is judged in `test_destructive_git_only_detaches_1074.py`.
 """
 
 import subprocess
@@ -126,7 +127,7 @@ class TestACleanDetachedWorktreeMayBeSwitched:
         _git(main, "add", "new.txt")
         _git(main, "commit", "-q", "-m", "new")
         (worktree / "new.txt").write_text("my local work\n")
-        _denied(handler, "git checkout --detach main", worktree)
+        _denied(handler, "git checkout main", worktree)
 
 
 class TestCleanlinessIsJudgedWhereTheCommandRuns:
@@ -167,9 +168,9 @@ class TestCleanlinessIsJudgedWhereTheCommandRuns:
     @pytest.mark.parametrize(
         "template",
         [
-            "cd {wt} && git checkout -q --detach {sha}",
-            "cd {wt} && git status --porcelain | head -n 3; git checkout -q --detach {sha} && true",
-            "git -C {wt} checkout --detach {sha}",
+            "cd {wt} && git checkout -q {sha}",
+            "cd {wt} && git status --porcelain | head -n 3; git checkout -q {sha} && true",
+            "git -C {wt} checkout {sha}",
         ],
     )
     def test_a_dirty_target_is_denied_from_a_clean_cwd(
@@ -189,10 +190,10 @@ class TestCleanlinessIsJudgedWhereTheCommandRuns:
     @pytest.mark.parametrize(
         "template",
         [
-            "cd {wt} && git checkout -q --detach {sha} | make",
-            "cd {wt} && git checkout -q --detach {sha} & make",
-            "cd {wt} && (git checkout -q --detach {sha}; true) | make",
-            "cd {wt} && make | git checkout -q --detach {sha}",
+            "cd {wt} && git checkout -q {sha} | make",
+            "cd {wt} && git checkout -q {sha} & make",
+            "cd {wt} && (git checkout -q {sha}; true) | make",
+            "cd {wt} && make | git checkout -q {sha}",
         ],
     )
     def test_a_statement_that_runs_beside_the_switch_keeps_it_denied(
@@ -205,9 +206,7 @@ class TestCleanlinessIsJudgedWhereTheCommandRuns:
     def test_a_commit_chosen_at_run_time_stays_denied(
         self, handler: DestructiveGitHandler, worktree: Path, dirty_main: Path
     ) -> None:
-        command = (
-            f"cd {worktree} && for c in $(git rev-list main); do git checkout -q --detach $c; done"
-        )
+        command = f"cd {worktree} && for c in $(git rev-list main); do git checkout -q $c; done"
         decision, _ = _verdict(handler, command, dirty_main)
         assert decision == Decision.DENY
 
@@ -217,14 +216,14 @@ class TestLocalStateStaysDenied:
         self, handler: DestructiveGitHandler, worktree: Path
     ) -> None:
         (worktree / "f.txt").write_text("my unsaved edit\n")
-        _denied(handler, "git checkout --detach main", worktree)
+        _denied(handler, "git checkout main", worktree)
 
     def test_a_staged_change_is_denied(
         self, handler: DestructiveGitHandler, worktree: Path
     ) -> None:
         (worktree / "f.txt").write_text("my staged edit\n")
         _git(worktree, "add", "f.txt")
-        _denied(handler, "git checkout --detach main", worktree)
+        _denied(handler, "git checkout main", worktree)
 
     @pytest.mark.parametrize("flag", ["-f", "--force"])
     def test_a_forcing_flag_is_denied(
@@ -240,4 +239,4 @@ class TestLocalStateStaysDenied:
     def test_a_commit_the_guard_cannot_read_is_denied(
         self, handler: DestructiveGitHandler, worktree: Path
     ) -> None:
-        _denied(handler, "git checkout --detach $(git rev-parse main)", worktree)
+        _denied(handler, "git checkout $(git rev-parse main)", worktree)

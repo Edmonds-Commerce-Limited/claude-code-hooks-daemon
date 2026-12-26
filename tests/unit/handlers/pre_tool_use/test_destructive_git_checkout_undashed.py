@@ -279,7 +279,6 @@ class TestOptionsThatMakeAPathCheckoutAreDenied:
             "git checkout --conflict=diff3 a.txt",
             "git checkout --ignore-skip-worktree-bits a.txt",
             f"git checkout -q {_OLD} a.txt",
-            f"git checkout --detach {_OLD} a.txt",
         ],
     )
     def test_the_command_is_denied(
