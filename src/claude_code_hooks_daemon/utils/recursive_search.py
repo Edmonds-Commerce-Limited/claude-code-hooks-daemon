@@ -2071,7 +2071,7 @@ def _segment_state(
             tracker.unplaceable = None
         return fed_by, _directory_change(words, 1, current, tracker)
     if head == _EVAL:
-        for statement in _plain_statements(" ".join(words[1:])) or ():
+        for statement in _plain_statements(_evaluated_once(words[1:])) or ():
             _fed, current = _segment_state(statement, None, current, tracker)
         return fed_by, current
     if head == _ALIAS:
@@ -3122,6 +3122,10 @@ def _reads_from_each(
         yield from _reads_of_roots(roots, base, follows=follows, single_files=single_files)
 
 
+#: Text the shell reads to the same words however often it reads it.
+_PLAIN_SHELL_TEXT: Final[re.Pattern[str]] = re.compile(r"[\w ./:@%+=,-]*")
+
+
 def _could_read(command: str) -> bool:
     """Could any command in ``command``, or in a body nested inside it, read a tree?
 
@@ -3148,12 +3152,24 @@ def _could_read(command: str) -> bool:
                     return True
                 continue
             if head == _EVAL:
-                if _could_read(" ".join(words[1:])):
+                if _could_read(_evaluated_once(words[1:])):
                     return True
                 continue
             if _reads_files(words, head):
                 return True
     return False
+
+
+def _evaluated_once(words: list[str]) -> str:
+    """The text an ``eval`` of ``words`` runs, without the further ``eval`` words it starts with.
+
+    Each of those reads the rest again to the same words when nothing in it is quoted or
+    expanded, so ``eval eval … true`` is looked into once and not once a prefix (GitHub #1077).
+    """
+    text = " ".join(words)
+    if words[:1] != [_EVAL] or not _PLAIN_SHELL_TEXT.fullmatch(text):
+        return text
+    return " ".join(itertools.dropwhile(lambda word: word == _EVAL, words))
 
 
 def _reads_files(words: list[str], head: str) -> bool:
