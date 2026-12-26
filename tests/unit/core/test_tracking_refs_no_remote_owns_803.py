@@ -13,7 +13,9 @@ def repo(tmp_path: Path) -> Path:
     run_git(tmp_path, "init", "-q")
     run_git(tmp_path, "commit", "-q", "--allow-empty", "-m", "one")
     for name in ("origin", "team", "team/a"):
-        run_git(tmp_path, "remote", "add", name, str(tmp_path / "nowhere"))
+        # Not by `git remote add`: a newer git refuses `team/a` beside `team`, which a
+        # config written by an older one may still hold.
+        run_git(tmp_path, "config", f"remote.{name}.url", str(tmp_path / "nowhere"))
     for ref in ("origin/main", "pr/7", "team/a/main"):
         run_git(tmp_path, "update-ref", f"refs/remotes/{ref}", "HEAD")
     return tmp_path

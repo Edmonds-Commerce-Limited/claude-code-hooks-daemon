@@ -44,6 +44,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "f.txt").write_text("base\n")
     git(root, "add", "f.txt")
     git(root, "commit", "-q", "-m", "base")
+    git(root, "remote", "add", "origin", str(tmp_path / "nowhere"))
     git(root, "update-ref", _TRACKING, "HEAD")
     return root
 
