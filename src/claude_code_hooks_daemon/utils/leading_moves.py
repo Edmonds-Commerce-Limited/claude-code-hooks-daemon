@@ -81,11 +81,36 @@ def _without_last_moves(text: str) -> str:
     return text
 
 
+#: ``for d in a b; do (cd $d && wc -l *); done`` as the whole command, over written-out names.
+#: The one thing that may stand beside the group is an ``echo`` of plain text.
+_LOOP: Final = re.compile(
+    r"\s*for[ \t]+(?P<name>[a-z_]\w*)[ \t]+in(?P<words>(?:[ \t]+[\w./@%+,:][\w./@%+,:-]*)+)"
+    r"[ \t]*[;\n]\s*do\s+(?:echo[ \t][^;&|()*?\[`<>\n]*[;\n]\s*)?"
+    r"\(\s*(?P<verb>cd|pushd)[ \t]+(?P<quote>\"?)\$(?:(?P=name)|\{(?P=name)\})(?P=quote)"
+    r"(?P<body>[ \t]*(?:&&|;|\n)[^()]*)\)[ \t]*[;\n]\s*done\s*"
+)
+
+
+def _after_loop(loop: re.Match[str], cwd: str | None) -> tuple[str, str] | None:
+    """The first folder of ``loop``, and its body once per folder with the move between them."""
+    turns: dict[str, str] = {}
+    for word in loop.group("words").split():
+        reached = after_leading_moves(f"{loop.group('verb')} {word}{loop.group('body')}", cwd)
+        if reached is None or "'" in reached[0]:
+            return None
+        turns[reached[0]] = reached[1]
+    first, *others = turns
+    return first, "\n".join([turns[first], *(f"cd '{each}'\n{turns[each]}" for each in others)])
+
+
 def after_leading_moves(command: str, cwd: str | None) -> tuple[str, str] | None:
     """The folder ``command`` is in once its first moves have run, and the text that follows.
 
     ``None`` when it starts with no ``cd`` that is certain to succeed, or may move back.
     """
+    loop = _LOOP.fullmatch(command)
+    if loop is not None:
+        return _after_loop(loop, cwd)
     group = _WHOLE_GROUP.fullmatch(command)
     rest = command if group is None else group.group("body")
     folder: str | None = None

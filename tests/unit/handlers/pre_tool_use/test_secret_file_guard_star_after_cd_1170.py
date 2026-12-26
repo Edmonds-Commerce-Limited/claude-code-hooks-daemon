@@ -40,6 +40,10 @@ HARMLESS = [
     "pushd sub >/dev/null && wc -l * && popd >/dev/null",
     "pushd sub > /dev/null; wc -l *; popd > /dev/null",
     "pushd sub && cd . && wc -l * && cd .. && popd",
+    "for d in sub; do (cd $d && wc -l *); done",
+    'for d in sub ./sub/; do (cd "$d" && wc -l *); done',
+    'for d in sub\ndo\n  echo "== $d"; (cd "${d}" && wc -l *)\ndone',
+    "for d in sub; do (cd $d && wc -l * && cd ..); done",
 ]
 
 REACHING = [
@@ -81,6 +85,17 @@ REACHING = [
     "cd sub && trap 'wc -l *' EXIT; cd ..",
     "cd sub && while ls; do wc -l *; cd ..; done",
     "pushd sub & wc -l *",
+    "for d in sub real; do (cd $d && wc -l *); done",
+    "for d in sub .; do (cd $d && wc -l *); done",
+    "for d in sub nowhere; do (cd $d; wc -l *); done",
+    "for d in sub; do (cd $d && wc -l ../*); done",
+    "for d in sub; do (cd $d); wc -l *; done",
+    "for d in sub; do (cd $d && ls); done; wc -l *",
+    "for d in sub; do echo *; (cd $d && ls); done; wc -l *",
+    "for d in sub; do (cd $e && wc -l *); done",
+    "for d in *; do (cd $d && wc -l *); done",
+    "for d in sub; do (d=.; cd $d && wc -l *); done",
+    "for HOME in sub; do (cd && wc -l *); done",
 ]
 
 
