@@ -203,6 +203,11 @@ def test_a_command_named_in_the_text_runs_nothing(project: Path, shape: str, wor
         "python3 -c '{}' > n.sh; at -f n.sh now",
         "bash -c 'cat *'; python3 -c '{}'",
         "python3 - <<'E' | sh\n{}\nE\n",
+        "x=$(python3 - <<'E'\n{}\nE\n); eval \"$x\"",
+        'x=$(python3 - <<"E"\n{}\nE\n)\nbash -c "$x"',
+        "eval \"$(python3 - <<'E'\n{}\nE\n)\"",
+        "bash -c \"$(python3 - <<'E'\nprint('cat *')\nE\n)\" # {}",
+        "x=$(python3 - <<'E'\nprint('cat *') # it's\nE\n); eval \"$x\" # {}",
     ],
 )
 def test_a_command_beside_the_text_may_run_it(project: Path, shape: str) -> None:

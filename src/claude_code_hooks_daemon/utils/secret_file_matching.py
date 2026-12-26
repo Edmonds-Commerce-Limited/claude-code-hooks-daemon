@@ -2974,7 +2974,7 @@ def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -
     To a second shell a quoted text is a command with quotes of its own, so a pattern bare in
     it is expanded, wherever else the same word stands quoted (GitHub #1162).
     """
-    unquoted = [mask_quoted(command, keep_double=False)]
+    unquoted = [_quoted_text_masked(command)]
     if not _names_a_second_shell(command, whole_command=whole_command):
         return unquoted[0]
     texts = [command]
@@ -2990,8 +2990,21 @@ def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -
         ]
         # A text of one word is an argument, and what is asked about is that very word.
         texts = [text for text in texts if any(char in _PROGRAM_BREAKS for char in text)]
-        unquoted.extend(mask_quoted(text, keep_double=False) for text in texts)
+        unquoted.extend(_quoted_text_masked(text) for text in texts)
     return "\n".join(unquoted)
+
+
+def _quoted_text_masked(text: str) -> str:
+    """``text`` without its quoted text, but with the end word of each here-document, which
+    may be quoted: without it nothing says where the here-document ends."""
+    masked = mask_quoted(text, keep_double=False)
+    if _HEREDOC_OPERATOR not in text:
+        return masked
+    shown = list(masked)
+    for heredoc in scan_heredocs(text).heredocs:
+        operator = slice(heredoc.operator.start, heredoc.operator.end)
+        shown[operator] = text[operator]
+    return "".join(shown)
 
 
 def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str:
