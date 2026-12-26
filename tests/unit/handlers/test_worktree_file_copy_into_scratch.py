@@ -48,7 +48,9 @@ def _denied(command: str, main: Path, cwd: str = "") -> bool:
         "cd MAIN/CLONE && rsync -a MAIN/untracked/worktrees/w1/src/ src/",
         "cd MAIN/CLONE && cp MAIN/untracked/worktrees/w1/src/a.py src/ && ls src | wc -l",
         "cd MAIN/CLONE && cd src && cp MAIN/untracked/worktrees/w1/src/a.py .",
-        "cd MAIN/CLONE && git status && cd src && cp MAIN/untracked/worktrees/w1/src/a.py src/",
+        "cd MAIN/CLONE && git status && cp MAIN/untracked/worktrees/w1/src/a.py src/ && cd -",
+        "cd MAIN/CLONE && find MAIN/untracked/worktrees/w1 \\( -name a.py \\) | xargs cp -t src/",
+        "cd MAIN/CLONE && find MAIN/untracked/worktrees/w1/src -exec cp {} src/ \\;",
         "cd MAIN/CLONE && find MAIN/untracked/worktrees/w1/src -name '*.py' | xargs cp -t src/",
     ],
 )
@@ -92,6 +94,73 @@ def test_a_session_standing_in_the_scratch_clone_is_judged_alike(target: str, ma
 )
 def test_a_copy_into_the_main_checkout_is_still_refused(command: str, main: Path) -> None:
     assert _denied(command, main)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(cd MAIN && COPY)",
+        "(cd MAIN; COPY)",
+        "(cd ../../../../.. && COPY)",
+        "ls; (cd MAIN && COPY)",
+        "env -C MAIN COPY",
+        "/usr/bin/env --chdir=MAIN COPY",
+        "sudo -D MAIN COPY",
+        "builtin cd MAIN && COPY",
+        "command cd MAIN && COPY",
+        "eval 'cd MAIN' && COPY",
+        "'cd' MAIN && COPY",
+        "c\\d MAIN && COPY",
+        "f() { cd MAIN; }; f; COPY",
+        "function f { cd MAIN; }; f; COPY",
+        "f; COPY",
+        "for i in 1 2; do COPY; cd ../../../../..; done",
+        "while true; do COPY; cd MAIN; done",
+        "source go.sh && COPY",
+        ". ./go.sh && COPY",
+        "$GO && COPY",
+        "bash -c 'cd MAIN && COPY'",
+        "find MAIN -maxdepth 0 -execdir COPY \\;",
+        "echo a | xargs env -C MAIN COPY",
+        "{ cd MAIN; }; COPY",
+        "if cd MAIN; then COPY; fi",
+        "false || cd MAIN; COPY",
+    ],
+)
+def test_a_move_this_guard_does_not_follow_ends_the_reading_from_scratch(
+    command: str, main: Path
+) -> None:
+    text = command.replace("COPY", "cp MAIN/untracked/worktrees/w1/src/a.py src/")
+    assert _denied(f"cd MAIN/CLONE && {text}", main)
+    assert _denied(f"cd MAIN/CLONE; {text}", main)
+    assert _denied(text, main, cwd=_CLONE)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp src/a.py ../../../src/",
+        "cp -r src ../../..",
+        "cp MAIN/untracked/worktrees/w1/src/a.py ../../../src/a.py",
+    ],
+)
+def test_a_target_that_climbs_out_of_the_worktree_is_refused(command: str, main: Path) -> None:
+    assert _denied(command, main, cwd="untracked/worktrees/w1")
+    assert _denied(f"cd MAIN/untracked/worktrees/w1 && {command}", main)
+    assert _denied(f"cd untracked/worktrees/w1 && {command}", main)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp src/a.py ../../scratch/",
+        "cp src/a.py ../w1/src/b.py",
+        "cd src && cp a.py ../src/b.py",
+        "cd src && cp a.py ../../../../docs/",
+    ],
+)
+def test_other_climbing_targets_in_a_worktree_are_allowed(command: str, main: Path) -> None:
+    assert not _denied(command, main, cwd="untracked/worktrees/w1")
 
 
 def test_a_checkout_that_itself_lies_in_a_folder_named_untracked_is_guarded(
