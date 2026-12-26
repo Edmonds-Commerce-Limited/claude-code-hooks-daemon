@@ -85,6 +85,68 @@ def test_a_tag_whose_merge_would_change_nothing_goes(repo: Path, side: str) -> N
     assert "merging it into main changes nothing" in decision.proof
 
 
+def test_a_merge_and_a_fix_the_default_already_carries_go(repo: Path) -> None:
+    _commit(repo, "fix.txt", "one\ntwo\nthree\n")
+    _git(repo, "switch", "-q", "--detach", "HEAD~1")
+    _commit(repo, "a.txt", "a fixed\n")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "take main in", "main")
+    _commit(repo, "fix.txt", "one\n2\nthree\n")
+    _git(repo, "tag", "hold/fix")
+    _git(repo, "switch", "-q", "main")
+    (repo / "a.txt").write_text("a fixed\n")
+    (repo / "fix.txt").write_text("one\n2\nthree\n")
+    _git(repo, "commit", "-q", "-a", "-m", "both fixes")
+    _commit(repo, "later.txt", "later\n")
+    _git(repo, "push", "-q", "origin", "main")
+    decision = judge_tag(repo, "hold/fix", BranchesConfig())
+    assert decision.allowed, decision.refusal
+    assert "changes nothing" in decision.proof
+
+
+def test_work_that_was_taken_back_on_the_tag_stays(repo: Path) -> None:
+    _git(repo, "switch", "-q", "--detach")
+    held = _commit(repo, "idea.txt", "idea\n")
+    _git(repo, "revert", "--no-edit", "HEAD")
+    _git(repo, "tag", "hold/idea")
+    _git(repo, "switch", "-q", "main")
+    decision = judge_tag(repo, "hold/idea", BranchesConfig())
+    assert not decision.allowed
+    assert held in decision.remaining
+
+
+@pytest.mark.parametrize(
+    ("attribute", "settings"),
+    [
+        ("a.txt merge=keep", {"merge.keep.driver": "true"}),
+        ("a.txt merge=Keep.Ours", {"merge.Keep.Ours.driver": "true"}),
+        ("", {"merge.keep.driver": "true", "merge.default": "keep"}),
+    ],
+)
+def test_a_merge_driver_is_no_witness(repo: Path, attribute: str, settings: dict[str, str]) -> None:
+    _commit(repo, ".gitattributes", f"{attribute}\n")
+    _git(repo, "switch", "-q", "--detach")
+    _commit(repo, "a.txt", "from the tag\n")
+    _git(repo, "tag", "hold/a")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, "a.txt", "from main\n")
+    _git(repo, "push", "-q", "origin", "main")
+    for key, value in settings.items():
+        _git(repo, "config", key, value)
+    assert not judge_tag(repo, "hold/a", BranchesConfig()).allowed
+
+
+def test_the_union_driver_is_no_witness(repo: Path) -> None:
+    _commit(repo, ".gitattributes", "a.txt merge=union\n")
+    _commit(repo, "a.txt", "one\ntwo\n")
+    _git(repo, "switch", "-q", "--detach")
+    _commit(repo, "a.txt", "one\n")
+    _git(repo, "tag", "hold/a")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, "a.txt", "one\nTWO\n")
+    _git(repo, "push", "-q", "origin", "main")
+    assert not judge_tag(repo, "hold/a", BranchesConfig()).allowed
+
+
 def test_a_tag_with_work_of_its_own_stays(repo: Path, side: str) -> None:
     decision = judge_tag(repo, "hold/x", BranchesConfig())
     assert not decision.allowed

@@ -1,7 +1,8 @@
 """The ``retire-tag`` command: remove local tags proven to hold nothing (GitHub #957).
 
 ``hooks-daemon retire-tag [--dry-run] <tag>...``. The proof is in :mod:`core.tag_retire`. Each
-removed tag is printed with the ``git tag`` line that restores it.
+removed tag is printed with the ``git tag`` line that restores it, which works until git
+cleans up unreachable objects.
 
 Exit codes: 0 every tag was proven (and, without ``--dry-run``, removed), 1 any was not.
 """

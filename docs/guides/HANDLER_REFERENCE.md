@@ -378,7 +378,8 @@ hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a leas
 
 **To retire a local tag that holds a commit, run `hooks-daemon retire-tag <tag>...`.** It
 removes the tag only when the default branch or a declared integration line has the commit,
-or when merging it into the default branch changes nothing, and prints the restore line. A
+or when merging it, and each commit the default branch lacks, changes nothing there. It
+prints the restore line, which works until git cleans up unreachable objects. A
 tag that still holds work, or that is published, stays. `--dry-run` only reports.
 
 **Example trigger:**

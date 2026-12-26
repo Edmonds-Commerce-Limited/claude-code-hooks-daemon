@@ -4,7 +4,8 @@ A tag can hold a detached worktree's commit until it is reviewed. It is retired 
 these is shown, each against the LIVE remote (``git ls-remote``), never a tracking ref alone:
 
 * its commit is on the default branch, or on a declared integration line;
-* merging it into the default branch leaves the default branch's tree as it is.
+* merging it, and each commit the default branch lacks, into the default branch leaves the
+  default branch's tree as it is. The tip alone would not show work a later commit took back.
 
 A tag the remote has too is published and never a candidate. In a repository with no remote
 the local default branch is the measure.
@@ -29,6 +30,10 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 )
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 
+_DRIVER_KEYS: Final[str] = r"^merge\..*\.driver$"
+_UNION_DRIVER: Final[str] = "merge.union.driver"
+#: ``git config --get-regexp`` exits with this when no key matches.
+_NO_SUCH_KEY: Final[int] = 1
 _LOCAL_DEFAULTS: Final[tuple[str, ...]] = ("main", "master")
 
 
@@ -118,10 +123,34 @@ def _holds(repo: Path, holder: _Holder, commit: str) -> bool:
     return done.returncode == 0
 
 
-def _merge_changes_nothing(repo: Path, holder: _Holder, commit: str) -> bool:
+def _without_merge_drivers(repo: Path) -> list[str] | None:
+    """Git options under which a merge driver ends in a conflict, or None when unreadable.
+
+    A driver can keep one side and call that a clean merge, so its word proves nothing. A
+    configured driver goes before the built-in one of its name, so ``union`` is covered too.
+    """
+    listed = run_git(
+        repo,
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        _DRIVER_KEYS,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if listed.returncode not in (0, _NO_SUCH_KEY):
+        return None
+    keys = {_UNION_DRIVER, *(key for key in listed.stdout.split("\0") if key)}
+    if any("=" in key for key in keys):
+        return None
+    return [word for key in sorted(keys) for word in ("-c", f"{key}=false")]
+
+
+def _merge_changes_nothing(repo: Path, options: list[str], holder: _Holder, commit: str) -> bool:
     """Whether a clean merge of ``commit`` into ``holder`` has the holder's own tree."""
     made = run_git(
         repo,
+        *options,
         "merge-tree",
         "--write-tree",
         "--no-messages",
@@ -172,12 +201,15 @@ def judge_tag(repo: Path, name: str, config: BranchesConfig) -> TagDecision:
         if _holds(repo, holder, commit):
             return proven(holder, f"its commit is on {holder.name}")
     default = holders[0]
-    if _merge_changes_nothing(repo, default, commit):
-        return proven(default, f"merging it into {default.name} changes nothing")
     listed = run_git(repo, "rev-list", commit, f"^{default.tip}", timeout=Timeout.GIT_CONTEXT)
     if listed.returncode != 0:
         return refused(f"git could not list what {default.name} lacks")
     remaining = tuple(listed.stdout.split())
+    options = _without_merge_drivers(repo)
+    if options is not None and all(
+        _merge_changes_nothing(repo, options, default, held) for held in remaining
+    ):
+        return proven(default, f"merging it into {default.name} changes nothing")
     count = f"{len(remaining)} commit{'' if len(remaining) == 1 else 's'}"
     return refused(f"it holds {count} {default.name} lacks", remaining)
 
