@@ -13,7 +13,7 @@ _Minor release: a commit is judged wherever it runs, a config ahead of its pinne
 
 ### Added
 
-- `expected_version_commit_gate` (R-CONFIG-AHEAD-OF-PIN) denies a commit that brings a config key the release in `daemon.expected_version` does not start with; `hooks-daemon config-pin-check` names such keys at any time.
+- `expected_version_commit_gate` (R-CONFIG-AHEAD-OF-PIN) denies a commit that brings a config key the release in `daemon.expected_version` does not start with; `hooks-daemon config-pin-check` names up to ten such keys at any time and counts the rest.
 
 - `hooks-daemon branch-reject completed <branch> --commit <owner>/<repo>@<commit>` names the commit that finished kept work elsewhere and opens the next vote (#1137).
 
@@ -25,11 +25,11 @@ _Minor release: a commit is judged wherever it runs, a config ahead of its pinne
 
 ### Changed
 
-- The commit gates judge a `git commit` in a string or text another shell runs, and follow `git stage` as they do `git add`.
+- The commit gates judge a `git commit` in a string or text another shell runs, and follow `git stage` as they do `git add`. A blocked term in other git metadata is found there too, and the host command guard reads text a shell takes as its input.
 
 - The commit gates judge a project that is a folder of a larger repository.
 
-- An install or upgrade that cannot record the new version, and would leave the config ahead of the old one, stops.
+- An install or upgrade that cannot record the new version, and would leave the config ahead of the old one, stops; an install from a branch only says so.
 
 - The secret guard notes a bare protected name it could not place after a change of directory (#1184), and its warning on a written script names the cause (#1189).
 
