@@ -9368,7 +9368,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
 
-**Status**: ✅ Fixed in [Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md): the commit gate `expected_version_commit_gate` and `config-pin-check` (83df6a265), advice that respects the pin (4bb789e07), and an upgrade that rolls back instead of leaving the config ahead of a pin it could not record (the commit that marks this entry).
+**Status**: ✅ Fixed in [Plan 00645](../Completed/00645-config-never-ahead-of-expected-version/PLAN.md): the commit gate `expected_version_commit_gate` and `config-pin-check` (83df6a265), advice that respects the pin (4bb789e07), and an upgrade that rolls back instead of leaving the config ahead of a pin it could not record (the commit that marks this entry).
 
 ### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
 

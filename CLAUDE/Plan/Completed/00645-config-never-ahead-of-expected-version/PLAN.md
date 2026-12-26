@@ -1,6 +1,6 @@
 # Plan 00645: config never ahead of expected version
 
-**Status**: In Progress
+**Status**: Complete (2026-12-26)
 **Created**: 2026-12-03
 **Owner**: dev
 **Priority**: High
@@ -10,7 +10,7 @@
 ## Overview
 
 Niggle N798
-([ledger](../00474-niggles-ledger-seventeen/NIGGLES.md)): a committed
+([ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md)): a committed
 `.claude/hooks-daemon.yaml` carried `branches.home` and `branches.home_commit`
 (new in v3.74.0) while `daemon.expected_version` pinned an older release. The
 pinned daemon refused its own config on restart (`Unknown field`). The daemon
@@ -224,11 +224,11 @@ instruction; owner may overrule; see the journal).
 
 ## Related plans
 
-- [00559](../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
+- [00559](../../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
   the same defect from the other side (clone behind the pin); cross-link only.
-- [00065](../Completed/00065-version-aware-config-migration/PLAN.md):
+- [00065](../00065-version-aware-config-migration/PLAN.md):
   manifests and `check-config-migrations`, prior art.
-- [00477](../Completed/00477-provision-a-fresh-clone/PLAN.md): the
+- [00477](../00477-provision-a-fresh-clone/PLAN.md): the
   `.claude/HOOKS-DAEMON.md` header pin record.
 - PR 318 / release note 134.
 

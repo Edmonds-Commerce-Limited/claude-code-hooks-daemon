@@ -82,7 +82,7 @@ _RULE: Final[Rule] = Rule(
         "records with what that release accepts, whatever version runs here.\n\n"
         "Two ways on:\n"
         "  - take the named keys out of the commit; or\n"
-        "  - upgrade the project's daemon (`/hooks-daemon upgrade`), which moves "
+        "  - upgrade the project's daemon (the hooks-daemon skill, args `upgrade`), which moves "
         "`expected_version`, and commit the new pin and the keys together.\n\n"
         "Do not raise `expected_version` by hand to pass: the pin has to name a "
         "release the project was really upgraded to.\n\n"
@@ -241,7 +241,7 @@ def _judge(recorded: _Recorded) -> GatingResult:
                 f"This commit records `daemon.expected_version: {report.pin}`, and the daemon of "
                 f"{report.pin} does not start with:\n\n{listed(refused)}\n\n"
                 "Every other checkout installs that release. Either take these keys out, or "
-                "upgrade the project's daemon (`/hooks-daemon upgrade`) and commit the new "
+                "upgrade the project's daemon (the hooks-daemon skill, args `upgrade`) and commit the new "
                 "pin together with them."
             ),
         ).under_rule(_RULE)

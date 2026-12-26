@@ -1,6 +1,6 @@
 # Plan 00645: a config ahead of the release it pins is not committed.
 version: "3.86.0"
-date: "UNRELEASED"
+date: "2026-12-26"
 
 breaking: false
 

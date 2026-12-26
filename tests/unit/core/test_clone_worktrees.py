@@ -110,6 +110,13 @@ class TestAClonePlacedElsewhereInTheProject:
         with pytest.raises(NotAClonePathError, match="tracked by"):
             judge_clone(place, main=project, seams=today)
 
+    def test_a_folder_counts_as_tracked_when_git_cannot_tell(
+        self, project: Path, place: Path, today: CloneSeams
+    ) -> None:
+        (project / ".git" / "index").write_bytes(b"not an index")
+        with pytest.raises(NotAClonePathError, match="tracked by"):
+            judge_clone(place, main=project, seams=today)
+
 
 class TestItsWorktrees:
     def test_a_clean_clone_with_two_worktrees_goes_whole(
@@ -146,6 +153,7 @@ class TestItsWorktrees:
             (lambda tree: commit_content(tree, "work"), "1 commit"),
             (lambda tree: (tree / "new.txt").write_text("x", encoding="utf-8"), "new.txt"),
             (lambda tree: (tree / "kept.log").write_text("x", encoding="utf-8"), "kept.log"),
+            (lambda tree: run_git(tree, "init", "-q", "inner.log"), "inner.log"),
             (lambda tree: (tree / ".gitignore").write_text("", encoding="utf-8"), ".gitignore"),
             (lambda tree: run_git(tree, "worktree", "lock", str(tree)), "locked"),
         ],
