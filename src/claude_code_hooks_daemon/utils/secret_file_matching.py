@@ -3002,9 +3002,9 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
         for position in literal_glob_offsets(command, whole_command=whole_command):
             out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
-        # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
-        if not _is_escaped(command, parameter.start()):
-            out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+        # In any quoting, a shell body included. Behind an escaped dollar it is a glob only for a
+        # name that holds a dollar sign, or a parameter of the script written (GitHub #1190).
+        out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
     for start, end in (*string_pattern_spans(command), *arithmetic_spans(command)):
         for position in range(start, end):
             if command[position] in _GLOB_CHARACTERS:
