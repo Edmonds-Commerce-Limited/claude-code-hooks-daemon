@@ -1832,13 +1832,20 @@ def vote_epoch(
     due = completion_due(keep, max_age_days=days)
     cited = keep.citation or "no completion work cited"
     if keep.completed_at is not None:
+        earlier = [each.completed_by for each in related if each is not keep and each.completed_by]
+        before = (
+            f". Commits cited before for the same work, and answered complete again: "
+            f"{', '.join(earlier)}"
+            if earlier
+            else ""
+        )
         return VoteEpoch(
             since=due,
             evidence=(
                 f"kept on {_date(keep.recorded_at)} for completion ({cited}), reported finished "
-                f"on {_date(due)} by {keep.completed_by}: {keep.completed_reason}. The daemon "
-                "checked only that the commit is on that repository's default branch; whether "
-                "it covers this work is for the vote to judge"
+                f"on {_date(due)} by {keep.completed_by}. The daemon checked only that the commit is "
+                "on that repository's default branch; whether it covers this work is for the vote "
+                f"to judge{before}; the requester says of it: {keep.completed_reason}"
             ),
         )
     return VoteEpoch(
@@ -3324,7 +3331,8 @@ def compose_prompt(
     second line (:func:`_store_lines`), and the prompt is byte-identical to one composed
     without it apart from that line.
 
-    Composed from git facts and the stored keep history only, never from caller text.
+    Composed from git facts and the stored keep history. The caller's own words in it are
+    vote 1's reasons and the reason of a ``branch-reject completed``, each named as theirs.
     Deterministic and without a trailing newline, so its sha256 is a stable identity.
     A remote-scope prompt (``remote`` set) names the tracking ref and the closed pull
     request by NUMBER only (its title is caller text), and raises RejectError without

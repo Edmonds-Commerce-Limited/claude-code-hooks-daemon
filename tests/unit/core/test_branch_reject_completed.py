@@ -99,7 +99,8 @@ def test_a_commit_on_the_default_branch_opens_a_round_that_quotes_it(
     (defence,) = issue_requests(repo, "feat", route, reasons=REASONS)
     assert defence.request.vote == VOTE_DEFEND
     assert CITED in defence.prompt
-    assert WHY in defence.prompt
+    assert f"the requester says of it: {WHY}" in defence.prompt
+    assert "cited before" not in defence.prompt
     _stop_reviewer(kept, defence.request, defence.prompt, DECISION_KEEP, now=NOW + DAY)
     (decider,) = issue_requests(repo, "feat", route, reasons=REASONS)
     assert decider.request.vote == VOTE_DECIDE
@@ -190,6 +191,7 @@ def test_after_a_second_complete_the_same_commit_opens_nothing(
         repo, "feat", _route(repo, kept, config, now=late + DAY), reasons=REASONS
     )
     assert "b" * 40 in again.prompt
+    assert f"cited before for the same work, and answered complete again: {CITED}" in again.prompt
 
 
 @pytest.mark.parametrize("moved", [False, True])
