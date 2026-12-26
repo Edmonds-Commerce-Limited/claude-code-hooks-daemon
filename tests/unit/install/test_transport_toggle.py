@@ -655,7 +655,10 @@ class TestSeedRelayEnabled:
         outcome = run_toggle(project, enable=True, restart_fn=lambda: 0, verify_fn=_passing_probes)
 
         assert outcome.changed is False
+        assert outcome.seeded is True
         assert read_relay_enabled(config_path) is True
+        again = run_toggle(project, enable=True, restart_fn=lambda: 0, verify_fn=_passing_probes)
+        assert again.seeded is False
 
     @pytest.mark.parametrize(
         ("platform_name", "machine", "expected"),

@@ -10457,6 +10457,11 @@ def cmd_transport(args: argparse.Namespace) -> int:
             f"transport {outcome.action}: relay binary provisioned via "
             f"{outcome.provisioned_route} at {outcome.provisioned_binary}"
         )
+    if outcome.seeded:
+        print(
+            f"transport {outcome.action}: wrote daemon.transport.relay_enabled, which was "
+            "absent, into .claude/hooks-daemon.yaml: commit that change"
+        )
 
     if outcome.verified is False:
         # Failure first: a pre-flip refusal (e.g. relay provisioning) also
@@ -10496,7 +10501,7 @@ def cmd_transport(args: argparse.Namespace) -> int:
                 "it and the daemon before relying on the relay transport",
                 file=sys.stderr,
             )
-        elif not outcome.changed:
+        elif not outcome.changed and not outcome.seeded:
             print(
                 "No state was changed — the toggle refused before flipping anything",
                 file=sys.stderr,
@@ -10519,7 +10524,8 @@ def cmd_transport(args: argparse.Namespace) -> int:
                 "forwarders were current — the provisioned relay rung verified"
             )
             return 0
-        print(f"transport {outcome.action}: relay already {state} — nothing to do")
+        rest = "" if outcome.seeded else " — nothing to do"
+        print(f"transport {outcome.action}: relay already {state}{rest}")
         return 0
     print(
         f"transport {outcome.action}: flipped, forwarders regenerated, daemon restarted, verified"
@@ -16693,9 +16699,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_files_in_git.add_argument(
         "folders", type=Path, nargs="+", metavar="folder", help="Folder to check"
     )
-    parser_files_in_git.add_argument(
-        "--json", action="store_true", help="Print the files as JSON"
-    )
+    parser_files_in_git.add_argument("--json", action="store_true", help="Print the files as JSON")
     parser_files_in_git.add_argument(
         "--project-root",
         type=Path,
