@@ -2312,6 +2312,10 @@ _UNREAD_LEVELS: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s;&|(])#|\bcase\b"
 _BACKTICK: Final[str] = "`"
 #: The width of the ``$(``, ``<(`` or ``>(`` in front of a substitution's text.
 _OPENER_WIDTH: Final[int] = 2
+#: The options of a shell of which the last takes the program (``-c``, ``-ec``).
+_PROGRAM_OPTION: Final[re.Pattern[str]] = re.compile(r"-[a-z]*c")
+#: One word that is a single-quoted text and nothing else.
+_SINGLE_QUOTED_WORD: Final[re.Pattern[str]] = re.compile(r"'[^']*'")
 
 
 def _shell_words(command: str) -> list[tuple[int, int]]:
@@ -2348,6 +2352,25 @@ def _shell_words(command: str) -> list[tuple[int, int]]:
     return words
 
 
+def _with_quoted_programs_read(command: str) -> str:
+    """``command`` with the certain GETs left out of each ``sh -c '...'`` program in it.
+
+    A single-quoted program reaches its shell as it is typed, so it is a command of its own.
+    """
+    words = _shell_words(command)
+    programs = [
+        program
+        for shell, option, program in zip(words, words[1:], words[2:], strict=False)
+        if _SINGLE_QUOTED_WORD.fullmatch(command, *program)
+        and _PROGRAM_OPTION.fullmatch(command, *option)
+        and posixpath.basename(command[slice(*shell)]) in _SHELLS
+    ]
+    for start, end in sorted(programs, reverse=True):
+        program = _without_certain_gets(command[start + 1 : end - 1])
+        command = f"{command[: start + 1]}{program}{command[end - 1 :]}"
+    return command
+
+
 def _without_certain_gets(command: str) -> str:
     """``command`` with each ``gh api`` call that is a GET for certain made one neutral word.
 
@@ -2357,6 +2380,7 @@ def _without_certain_gets(command: str) -> str:
     """
     if "<<" in command:
         return command
+    command = _with_quoted_programs_read(command)
     word_starts = {start for start, _end in _shell_words(command)}
     kept = ""
     position = 0

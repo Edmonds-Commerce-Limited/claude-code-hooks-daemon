@@ -32,6 +32,10 @@ _READS = [
     f'bash -c \'set -euo pipefail; p={_E}; x=$(gh api "$p" --jq .x); echo "$x"\'',
     'bash -c \'p="x$(date)"; gh api "$p"\'',
     "sh -ec 'gh api \"$1\"' _ repos/O/R",
+    'bash -c \'gh api "$1" --jq .x\' _ "$p" && c=$(gh api "$p")',
+    'c=$(gh api "$p"); /bin/bash -ec \'gh api "$1" --jq .x\' _ "$p"',
+    'p="a/b"; bash -c \'until [ "$(gh api "$1" --jq .x)" = 0 ]; do sleep 30; done\' _ "$p" '
+    '&& c=$(gh api "$p" --jq .y)',
 ]
 
 _NOT_READS = [
@@ -54,6 +58,14 @@ _NOT_READS = [
     'p="x"; x=`gh api -X DELETE "$p"`',
     'p="x"; gh api "$p"`cat m`',
     'p="x"; gh api repos/O/R `cat m`',
+    'bash -c \'gh api $1\' _ "$p" && c=$(gh api "$p")',
+    'bash -c \'gh api -X "$2" "$1"\' _ "$p" "$m" && c=$(gh api "$p")',
+    'bash -c \'gh api "$1" $2\' _ "$p" "$m" && c=$(gh api "$p")',
+    'bash -c \'gh api -X DELETE "$1"\' _ "$p" && c=$(gh api "$p")',
+    'bash -c \'gh api "$1"; gh api -X DELETE "$1"\' _ "$p" && c=$(gh api "$p")',
+    'bash -c \'gh api "$1"\'" $m" _ "$p" && c=$(gh api "$p")',
+    'bash -c "x=1; gh api "$p"" && c=$(gh api "$p")',
+    'ssh h \'gh api "$1"\' && c=$(gh api "$p")',
 ]
 
 
