@@ -94,6 +94,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.printed_loops import printed_again_spans
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
 from claude_code_hooks_daemon.utils.process_search_pattern import (
@@ -2245,7 +2246,9 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     masked = stripped.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
     text = stripped if MESSAGE_BODY_PLACEHOLDER in command else masked
     operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
-        unrunnable_text_spans(text, _quoted_spans(text)), _searched_in_quoted_programs(text)
+        unrunnable_text_spans(text, _quoted_spans(text)),
+        _searched_in_quoted_programs(text),
+        printed_again_spans(text),
     )
     pieces: list[str] = []
     copied_to = 0

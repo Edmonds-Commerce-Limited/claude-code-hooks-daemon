@@ -37,9 +37,15 @@ READ_BACK = {
     "awk-to-a-file-a-shell-runs": "awk 'BEGIN{print \"cat *\"}' > s.sh; bash s.sh",
     "awk-in-a-substitution": "cat $(awk 'BEGIN{print \"NAME\"}')",
     "awk-in-double-quotes": r'cat $(awk "BEGIN{print \"NAME\"}")',
+    "loop-opens-the-line": "echo '*' | while read -r l; do cat $l; done",
+    "loop-prints-for-a-shell": "echo 'cat *' | while read -r l; do echo \"$l\"; done | bash",
+    "listing-into-a-loop": 'while read -r l; do echo "$l"; done < <(cat *)',
+    "printed-words": "cat $(printf '%s ' '*')",
 }
 
 ONLY_TEXT = {
+    "loop-prints-the-line": "while read -r l; do echo \"$l\"; done < <(printf '%s\\n' '* one')",
+    "loop-behind-a-pipe": "printf '%s\\n' '* one' | while read -r l; do echo \"$l\"; done",
     "awk-plain-words-to-a-shell": "awk 'BEGIN{print \"echo done\"}' | bash",
     "awk-star": "awk 'BEGIN{print \"*\"}'",
     "awk-to-a-table": "awk '{print $1 \" * \" $2}' t.txt > o.txt",

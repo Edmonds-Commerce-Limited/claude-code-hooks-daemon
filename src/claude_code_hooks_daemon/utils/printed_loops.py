@@ -1,0 +1,51 @@
+"""Quoted texts that a ``while read`` loop only prints again (GitHub #1125).
+
+``printf '%s\\n' '* one' | while read -r l; do echo "$l"; done`` names no file: the star is
+quoted, and so is each variable that holds it. The answer relaxes a guard, so it is closed by
+construction: one printing command, one loop whose body only prints, and beside them no command
+that could hand a text on. Every other text is left to the caller as it is.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final
+
+from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
+
+#: Words of a printing command once quoted text is blank: no variable, glob, pipe or redirection.
+_PLAIN: Final = r"[^$`*?\[\]{}()<>|;&#~\n\\]"
+_PRINTS: Final = rf"(?P<%s>(?:echo|printf)[ \t](?![ \t]*-){_PLAIN}*)"
+_PRINTED: Final = rf"(?:echo|printf)[ \t](?![ \t]*-){_PLAIN}*[;\n]\s*"
+_LOOP: Final = (
+    r"while[ \t]+(?:IFS=(?:\"[ ]*\"|'[ ]*')?[ \t]+)?read(?:[ \t]+-r)?(?:[ \t]+[A-Za-z_]\w*)+[ \t]*"
+    rf"[;\n]\s*do\s+(?:{_PRINTED})+done"
+)
+_READ_LOOP: Final = re.compile(
+    rf"(?:(?<=[;\n])|\A)[ \t]*(?:{_PRINTS % 'piped'}\|\s*{_LOOP}"
+    rf"|{_LOOP}[ \t]*<[ \t]+<\({_PRINTS % 'given'}\))[ \t]*(?=[;\n]|\Z)"
+)
+_QUOTED: Final = re.compile(r"\"[^\"]*\"|'[^']*'")
+#: What a later command could take a printed text by, or run one with.
+_HANDS_ON: Final = re.compile(
+    r"[$`{}()<>|&]|(?:^|[\s;/])(?:eval|exec|source|\.|coproc|alias|function|enable|trap|\w*sh)(?=[\s;]|$)"
+)
+_SUBSTITUTES: Final = re.compile(r"\$[({\[]|`")
+
+
+def printed_again_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each quoted word a loop of ``text`` reads and only prints."""
+    if "while" not in text or "\\\n" in text:
+        return []
+    masked = mask_quoted(text, keep_double=False)
+    loops = [*_READ_LOOP.finditer(masked)]
+    if not loops or _HANDS_ON.search(_READ_LOOP.sub("", masked)) is not None:
+        return []
+    shown = mask_quoted(text, keep_double=True)
+    if any(_SUBSTITUTES.search(shown, loop.start(), loop.end()) for loop in loops):
+        return []
+    found: list[tuple[int, int]] = []
+    for loop in loops:
+        start, end = loop.span("piped" if loop["piped"] is not None else "given")
+        found += [word.span() for word in _QUOTED.finditer(masked, start, end)]
+    return found
