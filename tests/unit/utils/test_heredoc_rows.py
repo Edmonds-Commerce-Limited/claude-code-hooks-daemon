@@ -1,8 +1,11 @@
 """Which rows of a quoted here-document a ``while read`` loop keeps as text (GitHub #1211)."""
 
+import time
+
 import pytest
 
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
+from tests.load_scaling import scaled_cpu_seconds
 
 _ROWS = "first\tlocal x=1\nsecond\t  *) fail 'a?b' ;;\n"
 _BLANK_ROWS = "first\tlocal x=1\nsecond\t  _) fail '___' ;;\n"
@@ -38,6 +41,11 @@ def _is_kept_as_text(script: str) -> bool:
         'for one in "$name" "$piece"; do echo "$one"; done',
         'cat "$piece"',
         'git commit -m "$piece"',
+        'out="$(echo "$(echo "$piece")")"; echo "$out"',
+        'use "$(printf %s "$piece")"',
+        'for key in "${!seen[@]}"; do use "$key" "$piece"; done',
+        'echo "$piece" | sort',
+        "note='$piece'; use \"$note\"",
         "# eval $piece",
         'echo "$piece" > "$tmp/$name.sh"; LIBRARY="$tmp/$name.sh" bash "$0"',
         'echo "$piece" > "$tmp/a.sh"; source "$tmp/b.sh"',
@@ -69,6 +77,22 @@ def test_a_value_the_shell_never_expands_is_text(body: str) -> None:
         'out="$(cat $piece)"',
         "out=`cat $piece`",
         "ref=piece; cat ${!ref}",
+        'cat $(echo "$piece")',
+        'cat $(printf %s "$piece")',
+        'cat `echo "$piece"`',
+        'for f in $(echo "$piece"); do cat "$f"; done',
+        'x=$(cat $(echo "$piece"))',
+        'x=$(echo "$piece"); cat $x',
+        'while read -r x; do cat $x; done < <(echo "$piece")',
+        "declare -n ref=piece; cat $ref",
+        "export piece; bash -c 'cat $piece'",
+        "export piece; run='cat $piece'; eval \"$run\"",
+        "export piece; bash <<'EOF'\ncat $piece\nEOF",
+        'bash <<< "$piece"',
+        'echo "$piece" | while read -r x; do cat $x; done',
+        'echo "$piece" |\n  bash',
+        'echo "$piece" |& bash',
+        '{ echo "$piece"; } | bash',
         'find . -name "$piece" -exec cat {} +',
         'git grep x -- "$piece"',
         'grep -r x --include="$piece" .',
@@ -94,6 +118,9 @@ def test_a_value_the_shell_or_a_program_expands_is_judged(body: str) -> None:
         ('run_it() { eval "$2"; }\n', False),
         ('run_it() { bash -c "$*"; }\n', False),
         ("run_it() { bash; }\n", False),
+        ('run_it() { echo "$2"; }\nlate() { cat $(run_it a b); }\n', False),
+        ('run_it() { echo "$2"; }\nlate() { x=$(run_it a b); cat $x; }\n', False),
+        ('run_it() { echo "$2"; }\nlate() { x=$(run_it a b); echo "$x"; }\n', True),
         ('other() { cat $1; }\nrun_it() { echo "$1"; }\n', True),
         ('other() { cat $1; }\nrun_it() { other "$1"; }\n', False),
         ('other() { cat $1; }\nrun_it() { x=$(other "$1"); }\n', False),
@@ -172,3 +199,35 @@ def test_rows_an_edit_puts_to_use_are_given_back() -> None:
 def test_a_row_the_same_edit_removes_is_not_given_back() -> None:
     after = _loop("cat $piece").replace("second\t  *) fail 'a?b' ;;\n", "")
     assert rows_put_to_use(_loop('use "$piece"'), after) == ""
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize(
+    "script",
+    [
+        _loop("bash -l " * 12_000),
+        _loop("${a:-" * 12_000),
+        _loop("$(" * 12_000),
+        _loop("bash x " * 12_000),
+        _loop("f() { " * 12_000),
+        _loop("a=$piece " * 12_000),
+        _loop('echo "$piece" | ' * 8_000 + "sort"),
+        "".join(_loop(f'use "$piece" "$name" {number}') for number in range(1_500)),
+        "".join(f'f{n}() {{\n  f{n + 1} "$1"\n}}\n' for n in range(5_000)) + _loop('f0 "$piece"'),
+    ],
+    ids=[
+        "shell-option",
+        "brace",
+        "substitution",
+        "shell",
+        "function",
+        "use",
+        "pipe",
+        "loops",
+        "calls",
+    ],
+)
+def test_a_long_script_is_read_in_linear_time(script: str) -> None:
+    started = time.process_time()
+    row_globs_blanked(script)
+    assert time.process_time() - started < scaled_cpu_seconds(3)
