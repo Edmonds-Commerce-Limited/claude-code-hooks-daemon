@@ -1,8 +1,14 @@
 """A double-quoted string that holds a substitution is one piece of its statement (#1125)."""
 
+import time
+
 import pytest
 
 from claude_code_hooks_daemon.utils.recursive_search import command_segments
+from tests.load_scaling import scaled_cpu_seconds
+
+_REPEATS = 1000
+_CPU_SECONDS = 2.0
 
 COUNT = 'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"'
 
@@ -41,6 +47,23 @@ def test_a_command_outside_the_quotes_is_never_hidden(text: str, separator: str)
 def test_an_unclosed_substitution_is_read_as_before() -> None:
     text = 'echo "n: $(grep "a|b" f; cat c'
     assert command_segments(text, nested_quotes=True) == command_segments(text)
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize(
+    "text",
+    [
+        'echo "n: $(grep -c "a|b" <<< "$out")"; ' * _REPEATS,
+        '"$(a "b" (' * _REPEATS,
+        '"$(a" (' * _REPEATS,
+        '"$( \' " "$( \' " (' * _REPEATS,
+    ],
+    ids=["closed", "never-closed", "never-closed-short", "beside-apostrophes"],
+)
+def test_a_long_text_is_split_in_time(text: str) -> None:
+    before = time.process_time()
+    command_segments(text, nested_quotes=True)
+    assert time.process_time() - before < scaled_cpu_seconds(_CPU_SECONDS)
 
 
 def test_without_the_option_nothing_changes() -> None:
