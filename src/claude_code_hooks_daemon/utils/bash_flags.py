@@ -94,6 +94,7 @@ def split_statements(
     *,
     heredoc_bodies_executable: bool = False,
     quoted_continuations_kept: bool = False,
+    nested_quotes: bool = False,
 ) -> list[str]:
     """Split ``command`` into stripped, non-empty sequenced statements.
 
@@ -113,6 +114,8 @@ def split_statements(
     single quotes, ANSI-C quotes and quoted heredoc bodies, as bash does: a
     shell that later runs that text ends a comment at the newline and runs the
     next line, which joining it would hide.
+
+    ``nested_quotes`` -- see :func:`split_unquoted_spans`.
     """
     normalised = (
         remove_line_continuations(command, keep_quoted=True)
@@ -125,7 +128,9 @@ def split_statements(
         normalised = _drop_heredoc_bodies(normalised)
     return [
         statement.strip()
-        for statement in split_unquoted(normalised, STATEMENT_SEPARATORS)
+        for statement in split_unquoted(
+            normalised, STATEMENT_SEPARATORS, nested_quotes=nested_quotes
+        )
         if statement.strip()
     ]
 

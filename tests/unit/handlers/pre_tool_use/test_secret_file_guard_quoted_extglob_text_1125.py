@@ -84,6 +84,11 @@ NOT_EXPANDED = {
     "grep-group-in-a-quoted-substitution-in-a-shell-body": (
         'bash -c \'echo "n: $(grep -ciE "^ *(\\[?PASS|ok)" <<< "$out")"\'\n'
     ),
+    # A statement judged alone, because the whole command could not be.
+    "grep-group-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
     "grep-group-behind-an-input-file": (
         'read -r a < in.txt\necho "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
     ),
@@ -193,6 +198,29 @@ EXPANDED = {
     ),
     "wildcard-behind-a-process-substitution": (
         "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(grep -c "a" * <<< "$out")"\n'
+    ),
+    "wildcard-piped-in-nested-quotes-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(echo "a|b" | cat - *)"\n'
+    ),
+    "wildcard-after-such-a-text-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"; cat *\n'
+    ),
+    "wildcard-before-such-a-text-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'cat *; echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
+    "wildcard-piped-to-a-search-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(cat * | grep -c "a b")"\n'
+    ),
+    "searched-text-is-expanded-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'cat $(grep . <<< "*")\n'
+    ),
+    "echoed-text-is-expanded-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" "cat $(echo '*')\n"
+    ),
+    "echoed-text-is-run-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" "echo 'cat *' | bash\n"
     ),
     "wildcard-in-a-process-substitution": (
         "mapfile -t more < <(cat *)\n" 'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'

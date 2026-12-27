@@ -326,18 +326,24 @@ class SearchArguments:
             self.recursive = True
 
 
-def command_segments(command: str) -> list[tuple[str, bool]]:
+def command_segments(command: str, *, nested_quotes: bool = False) -> list[tuple[str, bool]]:
     """Top-level command segments: statements, then pipe/&&/|| spans within each.
 
     Quote-aware and heredoc-safe via ``split_statements``/``split_unquoted_spans``.
     Each segment carries whether a pipe feeds it, because a search with no path
-    operand reads that stdin instead of the working directory.
+    operand reads that stdin instead of the working directory. ``nested_quotes`` -- see
+    ``split_unquoted_spans``.
     """
     segments: list[tuple[str, bool]] = []
     for statement in split_statements(
-        command, heredoc_bodies_executable=True, quoted_continuations_kept=True
+        command,
+        heredoc_bodies_executable=True,
+        quoted_continuations_kept=True,
+        nested_quotes=nested_quotes,
     ):
-        for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
+        for start, end in split_unquoted_spans(
+            statement, SPAN_SEPARATORS, nested_quotes=nested_quotes
+        ):
             segment = statement[start:end].strip()
             piped = statement[:start].rstrip().endswith("|")
             piped = piped and not statement[:start].rstrip().endswith("||")

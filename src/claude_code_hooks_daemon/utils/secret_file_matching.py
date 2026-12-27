@@ -6150,6 +6150,24 @@ def find_protected_mention_strict_detail(
         return _find_protected_mention_strict(command, patterns, cwd, index)
 
 
+def _quoted_texts_never_reread(command: str) -> list[tuple[int, int]]:
+    """Where ``command`` quotes a pattern or a text that cannot come back as a word (#1125).
+
+    None where another shell may read it, or beside a here-document, whose text may hold a
+    quote. A here-string is left out: ``grep`` and ``awk`` print it.
+    """
+    if _names_a_second_shell(command) or names_earlier_text(command):
+        return []
+    scan = scan_heredocs(command)
+    if scan.stopped_at is not None or scan.heredocs:
+        return []
+    return [
+        (start, end)
+        for start, end in _text_operand_spans(command, 0, 0, never_reread=True)
+        if not command[:start].rstrip().endswith("<<<")
+    ]
+
+
 def _find_protected_mention_strict(
     command: str,
     patterns: tuple[str, ...],
@@ -6170,10 +6188,12 @@ def _find_protected_mention_strict(
                 return matched, token
     # GitHub #1133: `?` cut out of a quoted `(x)?(y)` is no word a link's name could match.
     quoted = [] if _names_a_second_shell(command) else quoted_groups(command, computed=False)
+    patterns_kept = _quoted_texts_never_reread(command)
     tokens = [
         (token, start)
         for token, start in tokens
-        if token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted)
+        if (token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted))
+        and not any(first <= start < last for first, last in patterns_kept)
     ]
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():
