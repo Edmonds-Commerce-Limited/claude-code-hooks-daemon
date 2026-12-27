@@ -2611,6 +2611,42 @@ def _git_search_value_spans(segment: str) -> list[tuple[int, int]]:
     return found
 
 
+def _git_format_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of each literal-quoted format with a blank and a glob.
+
+    git prints it (``git log --format='* %s'``) and opens no file by it (GitHub #1125). A
+    pager the command names itself may run what is printed, so nothing counts beside one.
+    """
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    chain = segment_command_chain(segment)
+    found = _git_subcommand_after(words)
+    if (
+        found is None
+        or found[1] not in _GIT_FORMAT_SUBCOMMANDS
+        or not chain
+        or chain[-1].rsplit("/", 1)[-1] != _GIT_HEAD
+        or "pager" in segment.replace("--no-pager", "").lower()
+    ):
+        return []
+    formats: list[tuple[int, int]] = []
+    for index in range(found[0] + 1, len(words)):
+        word = words[index]
+        if word in _GIT_END_OF_OPTIONS:
+            break
+        if (
+            (
+                _dequoted_word(word).startswith(_GIT_FORMAT_PREFIXES)
+                or words[index - 1] == "--format"
+            )
+            and any(char.isspace() for char in word)
+            and any(char in _GLOB_CHARACTERS for char in word)
+            and _is_literal_quoted_word(word)
+        ):
+            formats.append(spans[index])
+    return formats
+
+
 def _process_pattern_spans(segment: str, head: str) -> list[tuple[int, int]]:
     """``(start, end)`` within ``segment`` of the literal-quoted pattern of ``pgrep``/``pkill``.
 
@@ -2665,6 +2701,9 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
         git_grep_spans = _git_grep_pattern_spans(segment) or _git_search_value_spans(segment)
+        if printed := _git_format_spans(segment):
+            # Such a format is what git prints, so all its texts are judged as those of echo.
+            return _ECHO_HEAD, [(offset + s, offset + e) for s, e in (*git_grep_spans, *printed)]
         # git grep prints matched content, like grep, so it is judged as grep.
         return (_GIT_GREP_SUBCOMMAND, [(offset + s, offset + e) for s, e in git_grep_spans])
     if head == _FIND_HEAD:
@@ -3579,6 +3618,11 @@ _GIT_SEARCH_ATTACHED_PREFIXES: Final = frozenset(
 )
 
 
+#: The subcommands that print each entry in the form ``--format`` gives, and its spellings.
+_GIT_FORMAT_SUBCOMMANDS: Final = frozenset(
+    {"log", "show", "whatchanged", "reflog", "rev-list", "for-each-ref", "branch", "tag"}
+)
+_GIT_FORMAT_PREFIXES: Final = ("--format=", "--pretty=format:", "--pretty=tformat:")
 #: The subcommands on which each option takes a search VALUE, probed against git
 #: 2.47. Elsewhere the same letters read a file (``git blame -S <revs-file>``),
 #: take no value (``git grep -G``) or mean something else (``git commit -S``).
