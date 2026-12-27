@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_string_patterns_842 import (
+    _SUFFIX,
     _bash,
     _write,
 )
@@ -89,6 +90,11 @@ NOT_EXPANDED = {
         "mapfile -t more < <(git diff --name-only main)\n"
         'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
     ),
+    # An input redirection writes no file the echoed text could be read from.
+    "echoed-star-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "all * done"\n'
+    ),
+    "echoed-star-behind-an-input-file": 'read -r a < in.txt\necho "all * done"\n',
     "grep-group-behind-an-input-file": (
         'read -r a < in.txt\necho "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
     ),
@@ -222,6 +228,17 @@ EXPANDED = {
     "echoed-text-is-run-behind-a-process-substitution": (
         "mapfile -t more < <(git diff --name-only main)\n" "echo 'cat *' | bash\n"
     ),
+    # What a bare echo prints there is read back as names (xargs expands no star).
+    "echoed-name-read-by-xargs": f"xargs cat < <(echo y{_SUFFIX})\n",
+    "echoed-star-read-into-a-variable": "read -r f < <(echo '*'); cat $f\n",
+    "echoed-star-read-into-an-array": "mapfile -t a < <(echo '*'); cat ${a[0]}\n",
+    "echoed-star-read-by-a-loop": ("while read -r f; do cat $f; done < <(echo '*')\n"),
+    "echoed-star-read-from-a-descriptor": "exec 3< <(echo '*'); read -r f <&3; cat $f\n",
+    "echoed-star-read-in-a-substitution": "cat $(cat < <(echo '*'))\n",
+    "echoed-star-appended-behind-an-input-file": ("read -r a < in.txt; echo 'cat *' >> s; . ./s\n"),
+    "echoed-star-forced-into-a-file": "read -r a < in.txt; echo 'cat *' >| s; . ./s\n",
+    "echoed-star-into-a-process-substitution": ("read -r a < in.txt; echo 'cat *' > >(bash)\n"),
+    "echoed-star-in-a-group-into-a-file": ("{ read -r a < in.txt; echo 'cat *'; } > s; . ./s\n"),
     "wildcard-in-a-process-substitution": (
         "mapfile -t more < <(cat *)\n" 'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
     ),

@@ -231,6 +231,6 @@ class TestCodeModeIsRecorded:
         report = (project / "report.md").read_text()
         assert (
             "| Code Mode | requested (env); REPL tool last seen by this project's daemon "
-            "2 min ago (session abcdef01) |"
+            "2 min ago |"
         ) in report
-        assert "abcdef0123456789" not in report
+        assert "abcdef01" not in report

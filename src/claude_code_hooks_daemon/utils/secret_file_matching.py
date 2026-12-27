@@ -34,10 +34,11 @@ import re
 import stat
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import yaml
@@ -71,13 +72,21 @@ from claude_code_hooks_daemon.utils.find_expression import (
 from claude_code_hooks_daemon.utils.go_test_patterns import GO_HEAD, go_test_pattern_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
+    Arity,
     grammar_for,
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
-from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
-from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
+from claude_code_hooks_daemon.utils.note_redirections import (
+    note_body_spans,
+    without_note_redirections,
+)
+from claude_code_hooks_daemon.utils.operand_rereads import (
+    OperandRereads,
+    names_earlier_text,
+    reads_earlier_text,
+)
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
@@ -85,6 +94,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.printed_loops import printed_again_spans
 from claude_code_hooks_daemon.utils.printed_output import PrintedOutput
 from claude_code_hooks_daemon.utils.printed_values import printed_value_spans
 from claude_code_hooks_daemon.utils.process_search_pattern import (
@@ -2236,7 +2246,9 @@ def _without_text_operands(command: str, *, whole_command: bool = False) -> str:
     masked = stripped.replace(MESSAGE_BODY_PLACEHOLDER, _TEXT_OPERAND_PLACEHOLDER)
     text = stripped if MESSAGE_BODY_PLACEHOLDER in command else masked
     operands = _text_operand_spans(text, 0, 0, whole_command=whole_command).union(
-        unrunnable_text_spans(text, _quoted_spans(text)), _searched_in_quoted_programs(text)
+        unrunnable_text_spans(text, _quoted_spans(text)),
+        _searched_in_quoted_programs(text),
+        printed_again_spans(text),
     )
     pieces: list[str] = []
     copied_to = 0
@@ -2363,7 +2375,7 @@ def _text_operand_spans(
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
-    if names_earlier_text(mask_quoted(text, keep_double=True)):
+    if reads_earlier_text(mask_quoted(text, keep_double=True)):
         return set()
     placed = True
     try:
@@ -2382,6 +2394,8 @@ def _text_operand_spans(
     programs: list[tuple[int, int, bool]] = []
     silent: set[tuple[int, int]] = set()
     rereads = OperandRereads(text, inner_regions)
+    # What stands around the program of another shell is not shown here.
+    may_page = depth > 0 or _names_a_pager(text)
     # GitHub #842: a note is no script.
     noted = without_note_redirections(text) if whole_command else text
     output: PrintedOutput | None = None
@@ -2389,9 +2403,12 @@ def _text_operand_spans(
         region = text[region_start:region_end]
         writes_a_file = _redirects_to_a_file(noted[region_start:region_end])
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
+        shell_runs: _ShellRuns | None = None
         for position, (start, end) in enumerate(segments):
             segment = region[start:end]
-            head, spans = _segment_text_operands(segment, offset + region_start + start)
+            head, spans = _segment_text_operands(
+                segment, offset + region_start + start, may_page=may_page
+            )
             if head == _FIND_HEAD and not _only_text_consumers_follow(region, segments, position):
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
@@ -2421,6 +2438,10 @@ def _text_operand_spans(
                 writes_a_file or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
+            if spans and head in _AWK_HEADS:
+                shell_runs = shell_runs or _ShellRuns(region, segments)
+                if shell_runs.take_output_of(position):
+                    spans = []
             program = _shell_dash_c_program_span(segment, head)
             if (spans and head in _ECHO_HEADS) or program is not None:
                 output = output or PrintedOutput(
@@ -2597,6 +2618,47 @@ def _git_search_value_spans(segment: str) -> list[tuple[int, int]]:
     return found
 
 
+def _names_a_pager(text: str) -> bool:
+    """Whether ``text`` speaks of a pager, which may run what git prints."""
+    return "pager" in text.replace("--no-pager", "").lower()
+
+
+def _git_format_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` within ``segment`` of each literal-quoted format with a blank and a glob.
+
+    git prints it (``git log --format='* %s'``) and opens no file by it (GitHub #1125).
+    Nothing counts where git writes to a file of its own.
+    """
+    spans = shell_word_spans(segment)
+    words = [segment[start:end] for start, end in spans]
+    chain = segment_command_chain(segment)
+    found = _git_subcommand_after(words)
+    if (
+        found is None
+        or found[1] not in _GIT_FORMAT_SUBCOMMANDS
+        or not chain
+        or chain[-1].rsplit("/", 1)[-1] != _GIT_HEAD
+        or any(_dequoted_word(word).startswith(_GIT_OUTPUT_PREFIX) for word in words)
+    ):
+        return []
+    formats: list[tuple[int, int]] = []
+    for index in range(found[0] + 1, len(words)):
+        word = words[index]
+        if word in _GIT_END_OF_OPTIONS:
+            break
+        if (
+            (
+                _dequoted_word(word).startswith(_GIT_FORMAT_PREFIXES)
+                or words[index - 1] == "--format"
+            )
+            and any(char.isspace() for char in word)
+            and any(char in _GLOB_CHARACTERS for char in word)
+            and _is_literal_quoted_word(word)
+        ):
+            formats.append(spans[index])
+    return formats
+
+
 def _process_pattern_spans(segment: str, head: str) -> list[tuple[int, int]]:
     """``(start, end)`` within ``segment`` of the literal-quoted pattern of ``pgrep``/``pkill``.
 
@@ -2640,10 +2702,13 @@ def _behind_the_locale(segment: str) -> str:
     return segment[command_start:]
 
 
-def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
+def _segment_text_operands(
+    segment: str, offset: int, *, may_page: bool
+) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
-    operands unless the command word is a pure text consumer."""
+    operands unless the command word is a pure text consumer. With ``may_page``
+    a pager the text names may run what git prints."""
     head = segment_command_word(segment) or ""
     command = _behind_the_locale(segment)
     if command != segment:
@@ -2651,6 +2716,9 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
         git_grep_spans = _git_grep_pattern_spans(segment) or _git_search_value_spans(segment)
+        if printed := [] if may_page else _git_format_spans(segment):
+            # Such a format is what git prints, so all its texts are judged as those of echo.
+            return _ECHO_HEAD, [(offset + s, offset + e) for s, e in (*git_grep_spans, *printed)]
         # git grep prints matched content, like grep, so it is judged as grep.
         return (_GIT_GREP_SUBCOMMAND, [(offset + s, offset + e) for s, e in git_grep_spans])
     if head == _FIND_HEAD:
@@ -2714,8 +2782,11 @@ _PRINTABLE_LAST: Final[str] = "~"
 #: word voids it: a glob, a tilde, or quoting mixed with bare text.
 _ECHO_BARE_WORD_VOIDING_CHARS: Final[frozenset[str]] = frozenset("*?[~'\"")
 _QUOTE_REMOVAL: Final[dict[int, int | None]] = str.maketrans("", "", "'\"\\")
-#: Redirections that open no file: a descriptor duplicate and the null device.
-_INERT_REDIRECTION: Final[re.Pattern[str]] = re.compile(r"\d*[<>]&\d+|\d*>>?\s*/dev/null\b")
+#: Redirections that write no file: a descriptor duplicate, the null device, and a file or
+#: process substitution that is only read (not ``<>``, nor a here-document or here-string).
+_INERT_REDIRECTION: Final[re.Pattern[str]] = re.compile(
+    r"\d*[<>]&\d+|\d*>>?\s*/dev/null\b|(?<!<)<(?![<>&])"
+)
 _REDIRECTION_CHARS: Final[str] = "<>"
 #: Filters sent text may be piped through: none takes an output file or runs its input
 #: (not ``sort -o``, ``uniq IN OUT``, ``tee``, ``awk`` or ``rg --pre``).
@@ -2785,13 +2856,105 @@ def _flag_value_indexes(
 
 
 def _redirects_to_a_file(text: str) -> bool:
-    """Whether ``text`` holds an unquoted redirection other than ``N>&M`` or /dev/null.
+    """Whether ``text`` holds an unquoted redirection not in :data:`_INERT_REDIRECTION`.
 
     Read over the WHOLE text, never one segment: the segment splitter cuts at
     ``&``, so ``2>&1 > run.sh`` would leave the file redirect in a later piece.
     """
     unquoted = _INERT_REDIRECTION.sub(" ", mask_quoted(text, keep_double=False))
     return any(char in unquoted for char in _REDIRECTION_CHARS)
+
+
+#: The first words of a command that runs a text as shell code: ``.``, ``source``, a shell.
+_RUNS_SHELL_CODE: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:\.|source|(?:/[^\s'\"]*/)?(?:ba|da|k|z)?sh)(?=\s|$)"
+)
+#: An output redirection, and the file it names when that is written out.
+_WRITES: Final[re.Pattern[str]] = re.compile(r"(?<![0-9<>&])1?>{1,2}\|?[ \t]*")
+_WRITTEN_FILE: Final[re.Pattern[str]] = re.compile(r"[\"']?([\w./-]+)")
+
+
+def _file_run(word: str) -> str:
+    """The file ``word`` names, without quotes and without the folder it stands in."""
+    return word.strip("'\"").removeprefix("./")
+
+
+class _ShellRuns:
+    """Which commands of one text print something that a shell of the same text runs.
+
+    A shell runs it from the pipe, or from the file it is written to, when a later command hands
+    that file to a shell or is it. Every statement is looked at once, for texts of many.
+    """
+
+    def __init__(self, region: str, segments: Sequence[tuple[int, int]]) -> None:
+        self._region = region
+        self._segments = segments
+        #: The last command that runs shell code, and the last one that runs each file.
+        self._last = -1
+        self._runs: dict[str, int] = {}
+        for position, (start, end) in enumerate(segments):
+            words = [_file_run(word) for word in region[start:end].split()]
+            runs = self._is_shell(position)
+            if runs:
+                self._last = position
+            self._runs.update(dict.fromkeys(words if runs else words[:1], position))
+        #: Whether a shell stands behind each command in its pipe, or behind its braces.
+        self._piped = [False] * len(segments)
+        groups: list[bool] = []
+        for position in range(len(segments) - 1, -1, -1):
+            text = region[slice(*segments[position])].strip()
+            piped = self._before_a_shell(position) or (bool(groups) and groups[-1])
+            if text.startswith("}"):
+                groups.append(piped)
+            elif groups and text.startswith("{"):
+                groups.pop()
+            self._piped[position] = piped
+
+    def _before_a_shell(self, position: int) -> bool:
+        """Whether the pipe behind the command at ``position`` leads to a shell."""
+        if position + 1 == len(self._segments):
+            return False
+        separator = self._region[self._segments[position][1] : self._segments[position + 1][0]]
+        return (
+            "|" in separator
+            and "||" not in separator
+            and (self._is_shell(position + 1) or self._piped[position + 1])
+        )
+
+    def _is_shell(self, position: int) -> bool:
+        start, end = self._segments[position]
+        return (
+            _RUNS_SHELL_CODE.match(self._region, start, end) is not None
+            or segment_command_word(self._region[start:end]) in _SHELL_PROGRAM_HEADS
+        )
+
+    def take_output_of(self, position: int) -> bool:
+        """Whether a shell runs what the ``awk`` command at ``position`` prints.
+
+        A program that writes files of its own may have written any that a shell runs.
+        """
+        if self._piped[position]:
+            return True
+        start, end = self._segments[position]
+        segment = self._region[start:end]
+        files = [
+            _WRITTEN_FILE.match(segment, found.end())
+            for found in _WRITES.finditer(mask_quoted(segment, keep_double=False))
+        ]
+        if any(self._runs.get(_file_run(name[1]), -1) > position for name in files if name):
+            return True
+        programs = " ".join(segment[first:last] for first, last in _quoted_spans(segment))
+        return self._last > position and _awk_hands_text_on(programs)
+
+
+def _runs_what_awk_prints(command: str) -> bool:
+    """Whether a shell runs the output of an ``awk`` anywhere in ``command``."""
+    segments = split_unquoted_spans(command, _SEGMENT_SEPARATORS)
+    runs = _ShellRuns(command, segments)
+    return any(
+        segment_command_word(command[start:end]) in _AWK_HEADS and runs.take_output_of(position)
+        for position, (start, end) in enumerate(segments)
+    )
 
 
 def _only_sent_text_filters_follow(
@@ -3495,6 +3658,23 @@ _GIT_SEARCH_ATTACHED_PREFIXES: Final = frozenset(
 )
 
 
+#: The subcommands that print each entry in the form ``--format`` gives, and its spellings.
+_GIT_FORMAT_SUBCOMMANDS: Final = frozenset(
+    {
+        "log",
+        "show",
+        "whatchanged",
+        "reflog",
+        "rev-list",
+        "for-each-ref",
+        "branch",
+        "tag",
+        "stash",
+    }
+)
+_GIT_FORMAT_PREFIXES: Final = ("--format=", "--pretty=")
+#: ``--output``, also cut short: git writes what it prints to that file.
+_GIT_OUTPUT_PREFIX: Final = "--ou"
 #: The subcommands on which each option takes a search VALUE, probed against git
 #: 2.47. Elsewhere the same letters read a file (``git blame -S <revs-file>``),
 #: take no value (``git grep -G``) or mean something else (``git commit -S``).
@@ -4157,6 +4337,25 @@ def _token_is_pattern_operand(
     )
 
 
+#: An apostrophe in a single-quoted text: the quote closes, an escaped one, it opens again.
+_SPLICED_APOSTROPHE: Final[re.Pattern[str]] = re.compile(r"'\\''")
+
+
+@request_memoised()
+def _spliced_text_starts(command: str) -> Mapping[int, int]:
+    """Where the text begins that each quote opened behind a spliced apostrophe goes on with.
+
+    ``'It'\\''s done'`` is one word: its last quote maps to its first (GitHub #1216). One
+    reading serves every name in the command.
+    """
+    begins: dict[int, int] = {}
+    for splice in _SPLICED_APOSTROPHE.finditer(command):
+        opened = _shell_state_at(command, splice.start())[1]
+        if opened is not None and command[opened] == "'":
+            begins[splice.end() - 1] = begins.get(opened, opened)
+    return MappingProxyType(begins)
+
+
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` may be an opened file."""
     segment_start, quote_index = _shell_state_at(command, start)
@@ -4179,6 +4378,8 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
             # spaced file NAME (`pr 'add x.secret.key'`), which only the whole
             # quoted word spells (Ledger 00474 N744/N760 review, blocker 1).
             word_start, word_end = quote_index, end
+            if start > quote_index + 1:
+                word_start = _spliced_text_starts(command).get(quote_index, quote_index)
     before = command[word_start - 1] if word_start > 0 else ""
     after_char = command[word_end] if word_end < len(command) else ""
     if before and not before.isspace() and before not in _COMMAND_SEPARATOR_CHARS:
@@ -4486,7 +4687,13 @@ def _bare_dotted_counts(
     occurrences = [m.span() for m in re.finditer(re.escape(token), command)]
     if not occurrences:
         return True
-    return any(check(command, start, end) for start, end in occurrences)
+    # The text of a note is opened and run by nothing, wherever in a line the name stands.
+    notes = note_body_spans(command) if context == "bash" else ()
+    return any(
+        check(command, start, end)
+        for start, end in occurrences
+        if not any(first <= start < last for first, last in notes)
+    )
 
 
 def iter_protected_mentions(
@@ -4931,10 +5138,28 @@ def iter_protected_mentions(
                 normalised_words=None,
             )
         ).union(expanded_words)
+    lettered, option_letters = (
+        _without_option_letters(command) if context == "bash" else (command, frozenset[str]())
+    )
+
+    @functools.cache
+    def words_beside_options() -> frozenset[str]:
+        """The command's words without the letters of its search options."""
+        words = _mention_token_stream(
+            lettered,
+            deadline=deadline,
+            bash_tool_command=bash_tool_command,
+            source_code=False,
+            normalised_words=None,
+        )
+        return frozenset(words).union(expanded_words)
+
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
         if read_elsewhere is not None and token not in read_elsewhere:
+            continue
+        if token in option_letters and token not in words_beside_options():
             continue
         if token in mention_cache:
             pattern = mention_cache[token]
@@ -5415,6 +5640,82 @@ def _with_option_value_forms(tokens: Iterable[str]) -> Iterator[str]:
             yield value[1:]
 
 
+#: A short option word of two or more letters: ``-nl``, or ``-fFILE``.
+_OPTION_LETTERS: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)-(?P<first>[A-Za-z0-9])(?P<rest>[A-Za-z0-9]+)(?![^\s;|&)])"
+)
+#: The longest text before an option word that is read for its command.
+_OPTION_HEAD_LIMIT: Final = 4096
+
+
+def _without_option_letters(command: str) -> tuple[str, frozenset[str]]:
+    """``command`` with each search option word cut to its first letter, and the letters cut.
+
+    Only a word of ``grep`` and its kin, or of ``git grep``, in which no letter takes a value:
+    ``l`` in ``grep -nl`` is an option, in ``grep -fl`` a file.
+    """
+    pieces: list[str] = []
+    letters: set[str] = set()
+    copied_to = 0
+    for option in _OPTION_LETTERS.finditer(command):
+        letters_of_word = option["first"] + option["rest"]
+        if _all_letters_are_flags(command, option.start(), letters_of_word):
+            pieces.append(command[copied_to : option.start("rest")])
+            copied_to = option.end("rest")
+            letters.add(option["rest"])
+    pieces.append(command[copied_to:])
+    return "".join(pieces), frozenset(letters)
+
+
+#: A file of patterns given behind other letters of one option word: ``-nfFILE``.
+_PATTERN_FILE_BEHIND_LETTERS: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)['\"\\]?-(?P<letters>[A-Za-eg-z0-9'\"\\]+)f(?P<file>[^\s;|&()<>]+)"
+)
+#: What ``find`` runs on the files it finds begins behind one of these.
+_FIND_RUNS: Final[re.Pattern[str]] = re.compile(r"(?<!\S)-(?:exec|ok)(?:dir)?\s+")
+_QUOTING: Final = str.maketrans("", "", "'\"\\")
+
+
+def _pattern_files_behind_letters(command: str) -> Iterator[str]:
+    """The file of each ``-nfFILE`` that a search command of ``command`` is given."""
+    for option in _PATTERN_FILE_BEHIND_LETTERS.finditer(command):
+        letters = option["letters"].translate(_QUOTING)
+        if _all_letters_are_flags(command, option.start(), letters, run_by_find=True):
+            yield option["file"].translate(_QUOTING)
+
+
+def _all_letters_are_flags(
+    command: str, start: int, letters: str, *, run_by_find: bool = False
+) -> bool:
+    """Whether the option word at ``start`` is a search command's, and no letter takes a value.
+
+    With ``run_by_find`` the search may also be the command of a ``find``.
+    """
+    segment_start, quote_index = _shell_state_at(command, start)
+    if quote_index is not None or start - segment_start > _OPTION_HEAD_LIMIT:
+        return False
+    before = command[segment_start:start]
+    segment = _outside_substitutions(command, segment_start, before)
+    chain = segment_command_chain(segment) if segment is not None else None
+    if run_by_find and segment is not None and chain and chain[-1].endswith(_FIND_HEAD):
+        segment = _FIND_RUNS.split(segment)[-1]
+        chain = segment_command_chain(segment)
+    if segment is None or not chain:
+        return False
+    name = chain[-1].rsplit("/", 1)[-1]
+    if name == _GIT_HEAD:
+        try:
+            found = _git_subcommand_after(linear_shlex.split(segment))
+        except ValueError:
+            return False
+        if found is None or found[1] != "grep":
+            return False
+    elif name not in _PATTERN_FIRST_COMMANDS:
+        return False
+    grammar = grammar_for(name, git_grep=name == _GIT_HEAD)
+    return all(grammar.short(letter) is Arity.FLAG for letter in letters)
+
+
 def _mention_token_stream(
     command: str,
     *,
@@ -5423,9 +5724,10 @@ def _mention_token_stream(
     source_code: bool,
     normalised_words: list[str] | None,
 ) -> Iterator[str]:
-    """The four lazily chained token streams :func:`iter_protected_mentions`
+    """The five lazily chained token streams :func:`iter_protected_mentions`
     judges: the crude tokenisation, every raw brace word, every decoded shell
-    word, and every ``file:`` URL path. See that function for why each exists
+    word, every ``file:`` URL path, and every pattern file behind option
+    letters. See that function for why each exists
     and why none is built ahead of the loop that consumes it."""
     # The import-module-path exemption is applied ONCE, up front, and every
     # stream reads the same stripped text -- an import statement's dotted
@@ -5455,6 +5757,7 @@ def _mention_token_stream(
             import_stripped, deadline=deadline, words=words_for_normalised_stream
         ),
         _file_url_path_tokens(import_stripped, deadline=deadline, words=words_for_file_url_stream),
+        _pattern_files_behind_letters(command) if bash_tool_command else (),
     )
 
 
@@ -11035,6 +11338,11 @@ def is_grep_pattern_only_mention(
         # GitHub #1130: each statement below is judged alone, and a glob one statement puts in
         # a variable is expanded in another (`export x='*'; bash -c 'cat $x'`).
         return False
+
+    if _runs_what_awk_prints(normalised) or (
+        _names_a_pager(normalised) and any(_git_format_spans(text) for text, _ in statements)
+    ):
+        return False  # the text stands in one statement below and is run by another
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))
     if not mentions:

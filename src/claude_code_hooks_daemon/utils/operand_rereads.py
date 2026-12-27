@@ -39,6 +39,25 @@ def names_earlier_text(text: str) -> bool:
     return _EARLIER_TEXT.search(text) is not None
 
 
+#: ``echo`` or ``printf`` as a whole command, with plain words, quotes and variables only.
+_PRINTS: Final = re.compile(
+    r"(?:(?<=[;\n])|(?<=&&)|\A)[ \t]*(?:echo|printf)[ \t][\w \t$'\".,:%/\\-]*(?=[;\n]|&&|\Z)"
+)
+#: What may hand printed text on: a pipe, a file, a group, a substitution, a loop or a branch.
+_HANDS_ON: Final = re.compile(r"[|<>(){}`]|\b(?:do|then|else|eval|coproc|exec)\b")
+
+
+def reads_earlier_text(text: str) -> bool:
+    """Whether a variable of :func:`names_earlier_text` stands where its text may be read.
+
+    It does not when ``echo`` or ``printf`` only prints it and nothing in ``text`` could hand
+    that output on.
+    """
+    if not names_earlier_text(text):
+        return False
+    return _HANDS_ON.search(text) is not None or names_earlier_text(_PRINTS.sub("", text))
+
+
 def _pipes_a_compound_on(masked: str) -> bool:
     """Whether the output of a loop, an ``if``, a ``case``, a group or a subshell is piped on."""
     has_subshell = _SUBSHELL_OPENS.search(masked) is not None

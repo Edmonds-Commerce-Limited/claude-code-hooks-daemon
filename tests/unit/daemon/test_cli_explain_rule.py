@@ -62,7 +62,7 @@ class TestCmdExplainRule:
         lines = capsys.readouterr().out.rstrip("\n").splitlines()
         assert lines.count(DefenceBeforeFix.EXPLAIN_LINE) == 1
         assert lines[-1] == DefenceBeforeFix.EXPLAIN_LINE
-        assert "https://defence-before-fix.github.io" in DefenceBeforeFix.EXPLAIN_LINE
+        assert lines[-1].split()[-1] == "https://defence-before-fix.github.io"
 
     def test_defence_rule_names_its_defect_class_not_the_guardrail_line(
         self, capsys: pytest.CaptureFixture[str]

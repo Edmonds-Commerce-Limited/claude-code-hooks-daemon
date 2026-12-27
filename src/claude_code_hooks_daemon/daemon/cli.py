@@ -13788,6 +13788,28 @@ def cmd_run_routine(args: argparse.Namespace) -> int:
 
 
 _BUG_REPORT_LOG_LINES = 100
+
+
+def _bug_report_logs(socket_path: Path, level: str | None) -> list[str] | None:
+    """The last lines of the daemon's log from ``level`` upwards, None where it did not answer.
+
+    Plan 00403 Task 1.5. Scrubbing rewrites paths, the remote and the hostname; it cannot reach
+    what the daemon logged INSIDE a payload, and what the user did moments earlier is not
+    predictable. So the daemon is asked for less, rather than the answer scrubbed harder.
+    """
+    request: dict[str, Any] = {
+        "action": "get_logs",
+        "count": _BUG_REPORT_LOG_LINES,
+        "elide_arguments": True,
+    }
+    if level is not None:
+        request["level"] = level
+    answer = send_daemon_request(socket_path, {"event": "_system", "hook_input": request})
+    if not answer or "result" not in answer:
+        return None
+    return list(answer["result"].get("logs", []))
+
+
 _BUG_REPORT_DIR_NAME = "bug-reports"
 _BUG_REPORT_ENV_VARS = (
     "HOSTNAME",
@@ -13959,44 +13981,21 @@ def cmd_bug_report(args: argparse.Namespace) -> int:
         health_checks.append(("Handlers loaded", False))
 
     # --- Recent Logs ---
-    sections.append("## Recent Logs\n")
-    if daemon_running:
-        logs_resp = send_daemon_request(
-            socket_path,
-            {
-                "event": "_system",
-                "hook_input": {
-                    "action": "get_logs",
-                    "count": _BUG_REPORT_LOG_LINES,
-                    # Plan 00403 Task 1.5. Scrubbing rewrites paths, the remote
-                    # and the hostname; it cannot reach what the daemon logged
-                    # INSIDE a payload. Two of these records dump a whole
-                    # `hook_input` — the verbatim Bash command, `session_name`,
-                    # `session_id`, `prompt_id` — and a 100-line window is
-                    # whatever the user was doing moments earlier, so what it
-                    # holds is not predictable. Capture less, rather than
-                    # scrub harder afterwards.
-                    "elide_arguments": True,
-                },
-            },
-        )
-        if logs_resp and "result" in logs_resp:
-            logs = logs_resp["result"].get("logs", [])
-            if logs:
-                sections.append(f"Last {len(logs)} log entries:\n")
-                sections.append("```")
-                for log_line in logs:
-                    sections.append(log_line)
-                sections.append("```\n")
-            else:
-                sections.append("No logs in buffer.\n")
-            health_checks.append(("Logs accessible", True))
-        else:
+    logs_accessible = daemon_running
+    # Debug lines fill the window of all levels within seconds of a busy session.
+    for heading, level in (("Recent Logs", None), ("Recent Logs from INFO upwards", "INFO")):
+        sections.append(f"## {heading}\n")
+        logs = _bug_report_logs(socket_path, level) if daemon_running else None
+        if logs:
+            sections += [f"Last {len(logs)} log entries:\n", "```", *logs, "```\n"]
+        elif logs is not None:
+            sections.append("No logs in buffer.\n")
+        elif daemon_running:
             sections.append("Daemon running but log query failed.\n")
-            health_checks.append(("Logs accessible", False))
-    else:
-        sections.append("Daemon not running — cannot query logs.\n")
-        health_checks.append(("Logs accessible", False))
+            logs_accessible = False
+        else:
+            sections.append("Daemon not running — cannot query logs.\n")
+    health_checks.append(("Logs accessible", logs_accessible))
 
     # --- Environment ---
     sections.append("## Environment\n")

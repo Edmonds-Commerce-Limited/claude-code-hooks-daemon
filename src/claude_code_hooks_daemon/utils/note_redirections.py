@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 
 #: Endings of files people read and nothing runs.
@@ -115,6 +117,32 @@ def without_note_redirections(text: str) -> str:
             out[operator.start() : target.end()] = " " * (target.end() - operator.start())
     left = _without_posted_notes("".join(out))
     return left if left != text and runs_no_file(left) else text
+
+
+@request_memoised()
+def note_body_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Where the bodies of ``text``, the whole command, stand that are only written to notes.
+
+    None unless every here-document is quoted, so that no body expands, every file the command
+    writes is a note, and no command in it can run one (:func:`runs_no_file`).
+    """
+    if "<<" not in text or _REDIRECTION not in text:
+        return ()
+    scan = scan_heredocs(text)
+    if scan.stopped_at is not None or not all(
+        heredoc.operator.quoted and heredoc.terminated for heredoc in scan.heredocs
+    ):
+        return ()
+    others = list(text)
+    spans = tuple((heredoc.body_start, heredoc.closer_end) for heredoc in scan.heredocs)
+    for start, end in (
+        *spans,
+        *((heredoc.operator.start, heredoc.operator.end) for heredoc in scan.heredocs),
+    ):
+        others[start:end] = " " * (end - start)
+    outside = "".join(others)
+    left = without_note_redirections(outside)
+    return () if left == outside or may_write_a_file(left) else spans
 
 
 def _without_posted_notes(text: str) -> str:

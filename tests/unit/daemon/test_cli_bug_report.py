@@ -415,7 +415,7 @@ class TestTheLogWindowIsNarrowed:
     """
 
     @staticmethod
-    def _captured_log_request(tmp_path: Path) -> dict[str, Any]:
+    def _captured_log_requests(tmp_path: Path) -> list[dict[str, Any]]:
         project = _make_project(tmp_path)
         args = _make_args(project, output=str(tmp_path / "report.md"))
         seen: list[dict[str, Any]] = []
@@ -435,18 +435,26 @@ class TestTheLogWindowIsNarrowed:
             assert cmd_bug_report(args) == 0
 
         assert seen, "the report must actually ask the daemon for logs"
-        return seen[0]
+        return seen
 
     def test_the_report_asks_for_arguments_to_be_elided(self, tmp_path: Path) -> None:
-        request = self._captured_log_request(tmp_path)
-
-        assert request["hook_input"]["elide_arguments"] is True
+        for request in self._captured_log_requests(tmp_path):
+            assert request["hook_input"]["elide_arguments"] is True
 
     def test_the_window_is_still_bounded(self, tmp_path: Path) -> None:
         """Eliding arguments is not a licence to widen the capture."""
-        request = self._captured_log_request(tmp_path)
+        for request in self._captured_log_requests(tmp_path):
+            assert request["hook_input"]["count"] == _BUG_REPORT_LOG_LINES
 
-        assert request["hook_input"]["count"] == _BUG_REPORT_LOG_LINES
+    def test_the_lines_from_info_upwards_are_asked_for_too(self, tmp_path: Path) -> None:
+        """Debug lines fill the window of all levels within seconds of a busy session."""
+        levels = [
+            request["hook_input"].get("level") for request in self._captured_log_requests(tmp_path)
+        ]
+        assert levels == [None, "INFO"]
+        report = (tmp_path / "report.md").read_text()
+        assert report.index("## Recent Logs") < report.index("## Recent Logs from INFO upwards")
+        assert report.count("2025-01-27 WARNING: Test warning") == 2
 
 
 def _mock_daemon_responses(socket_path: Path, request: dict[str, Any]) -> dict[str, Any]:
@@ -538,5 +546,5 @@ class TestBugReportCodeMode:
         content = output_file.read_text()
         assert (
             "- **Code Mode:** not requested (env); REPL tool last seen by this project's "
-            "daemon 0 min ago (session fedcba98)"
+            "daemon 0 min ago\n"
         ) in content

@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     scan_heredocs,
     substitution_end,
 )
+from claude_code_hooks_daemon.utils.operand_rereads import reads_earlier_text
 from claude_code_hooks_daemon.utils.string_pattern_spans import string_pattern_spans
 from claude_code_hooks_daemon.utils.value_routes import (
     CLOSERS,
@@ -56,6 +57,8 @@ _BEFORE_COMMAND: Final = frozenset(
 _OPENS: Final = frozenset({"if", "case", "do", "{"})
 _CLOSES: Final = frozenset({"fi", "esac", "done", "}"})
 _UNSET: Final = "unset"
+#: ``$_``: the last word of the command before.
+_LAST_WORD: Final = "_"
 _FUNCTION: Final = "function"
 _PRINTED: Final = "__printed_by_"
 _SEPARATORS: Final = "IFS"
@@ -268,6 +271,7 @@ class _Reader:
         #: Whether a value counts that a name gets by other ways than an assignment.
         self._follows = routes
         self.text, self.bodies = _without_heredoc_text(text)
+        self._reads_last_words = reads_earlier_text(text)
         self.values: dict[str, list[list[_Part]]] = {}
         #: Words holding a variable whose value bash expands there.
         self.words: list[list[_Part]] = []
@@ -552,6 +556,8 @@ class _Reader:
             self._add(_Text(char, quoted=True))
             return index + 1
         name, prefix = use.group(1) or use.group(3), use.group(2)
+        if name == _LAST_WORD and self._reads_last_words:
+            name = self._routes.last_word()
         expands = not quoted and prefix != "#" and not self._is_pattern(index)
         reference = _Reference(
             "" if prefix == "#" else name,

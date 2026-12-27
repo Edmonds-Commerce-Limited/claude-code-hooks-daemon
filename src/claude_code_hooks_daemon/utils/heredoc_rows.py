@@ -21,8 +21,9 @@ loop reads:
 * no shell reads the rows from the loop's input, and no variable is a reference to another.
 
 Known limits: an unknown helper is taken to use its words as text, a file the value is written to
-is known by a redirect after the value and by the same spelling where it runs, and what another
-script does with an exported value is not looked at.
+is known by a redirect after the value and by the same spelling where it runs, a copy that is
+started by its own path counts as not run, and what another script does with an exported value is
+not looked at.
 """
 
 from __future__ import annotations

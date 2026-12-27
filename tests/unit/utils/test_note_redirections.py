@@ -2,7 +2,10 @@
 
 import pytest
 
-from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
+from claude_code_hooks_daemon.utils.note_redirections import (
+    note_body_spans,
+    without_note_redirections,
+)
 
 
 @pytest.mark.parametrize(
@@ -108,3 +111,40 @@ def test_a_note_no_command_can_run_is_left_out(text: str, left: str) -> None:
 )
 def test_any_other_redirection_is_kept(text: str) -> None:
     assert without_note_redirections(text) == text
+
+
+_BODY = "one\ntwo"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"cat > a.txt <<'EOF'\n{_BODY}\nEOF",
+        f"cat <<'EOF' > a.txt\n{_BODY}\nEOF",
+        f'cat >> out/a.md <<-"END"\n{_BODY}\nEND\ncat out/a.md',
+        f"cd out && cat > a.log <<'EOF' && date\n{_BODY}\nEOF",
+    ],
+)
+def test_the_body_of_a_note_is_found(text: str) -> None:
+    assert [text[start:end].startswith(_BODY) for start, end in note_body_spans(text)] == [True]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "echo a > a.txt",
+        f"cat <<'EOF'\n{_BODY}\nEOF",
+        f"cat > a.txt <<EOF\n{_BODY}\nEOF",
+        f"cat > a.sh <<'EOF'\n{_BODY}\nEOF",
+        f"cat > CMakeLists.txt <<'EOF'\n{_BODY}\nEOF",
+        f"cat > a.txt <<'EOF'\n{_BODY}\nEOF\n. ./a.txt",
+        f"cat > a.txt <<'EOF' | sh\n{_BODY}\nEOF",
+        f"tee a.txt > a.sh <<'EOF'\n{_BODY}\nEOF",
+        f"cat > a.txt <<'EOF'\n{_BODY}\nEOF\ncat a.txt > a.sh",
+        f"cat > a.txt <<'EOF'\n{_BODY}\nEOF\nmv a.txt a.sh",
+        f"cat > a.txt <<'EOF'\n{_BODY}\nEOF\ncat <<EOF\n$(cat x)\nEOF",
+        f"cat > a.txt <<'EOF'\n{_BODY}",
+    ],
+)
+def test_a_body_that_may_run_or_expand_is_no_note(text: str) -> None:
+    assert note_body_spans(text) == ()

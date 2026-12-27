@@ -104,7 +104,10 @@ from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
-from claude_code_hooks_daemon.utils.message_sink import message_sink_view
+from claude_code_hooks_daemon.utils.message_sink import (
+    message_sink_view,
+    only_posts_literal_text,
+)
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
@@ -115,6 +118,7 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
     with_plain_heredocs_quoted,
     with_stored_heredocs_quoted,
 )
+from claude_code_hooks_daemon.utils.printed_loops import without_printed_again
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
@@ -2747,7 +2751,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         without_bodies = split_heredocs(command)[0] if "<<" in command else command
         cwds = sfm.effective_cwds(command, cwd)
-        for text in escape_interpreted_texts(without_bodies):
+        # A message verb runs and opens nothing of the text it posts (GitHub #1216), nor does a
+        # loop of the text it only prints; every other text beside the loop is judged.
+        only_posts = only_posts_literal_text(command)
+        fed = [] if only_posts else escape_interpreted_texts(without_printed_again(without_bodies))
+        for text in fed:
             mention = sfm.find_protected_mention_detail(
                 text, patterns, deadline=deadline, cwd=cwd, context="bash", cwds=cwds
             )

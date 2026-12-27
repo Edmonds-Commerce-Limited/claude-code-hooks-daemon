@@ -3,7 +3,8 @@
 ``read``, ``mapfile`` and ``printf -v`` give a variable its value, and ``$1`` holds what a function
 is called with. A reader of the shell text reports each command here as it ends and each group,
 loop and function as it opens and closes; this module answers with ``name`` and value. A value is
-a list of the reader's own word parts, never looked into here.
+a list of the reader's own word parts, never looked into here. ``$_`` holds the last word of the
+command before, as the text has them in order: what a branch or a loop skips is not followed.
 
 A group's texts are handed on under one made-up name, so each step costs the same however many
 there are. What a group, a function or the whole text reads has a name too, because the text may
@@ -33,10 +34,20 @@ _OUTPUT: Final = "__output_of_"
 _TEXTS: Final = "__texts_"
 _INPUT: Final = "__input_"
 _INPUT_OF: Final = "__input_of_"
+_LAST_WORD: Final = "__last_word_"
 
 _WRAPPERS: Final = frozenset({"builtin", "command"})
 _PRINTS: Final = frozenset({"echo", "printf"})
 _PRINTF: Final = "printf"
+_AWKS: Final = frozenset({"awk", "gawk", "mawk"})
+#: What a statement of ``awk`` prints, and each string with a glob in it.
+_AWK_PRINTS: Final = re.compile(r"\bprintf?\b((?:\"(?:[^\"\\]|\\.)*\"|[^;}\"\n])*+)")
+_AWK_STRING: Final = re.compile(r"\"((?:[^\"\\]|\\.)*)\"")
+_GIT: Final = "git"
+#: The option that gives the form in which git prints each entry.
+_GIT_FORMAT: Final = re.compile(r"--(?:format|pretty)=(?:t?format:)?(.*)", re.DOTALL)
+_AWK_BLANK: Final = re.compile(r"\\[nrt]")
+_GLOB: Final = frozenset("*?[")
 _READ: Final = "read"
 _READS_LINES: Final = frozenset({"mapfile", "readarray"})
 _SET: Final = "set"
@@ -89,6 +100,8 @@ class _Level(Generic[_Part]):
     closed: list[list[_Part]] = field(default_factory=list)
     #: The name of what that group reads, whose redirections still follow.
     closed_input: str | None = None
+    #: What ``$_`` holds: the last word of the command before.
+    last_word: list[_Part] | None = None
 
 
 @dataclass
@@ -125,6 +138,7 @@ class ValueRoutes(Generic[_Part]):
         self._defined: str | None = None
         self._bundles = 0
         self._inputs = 0
+        self._last_words = 0
         #: What ``echo`` and ``printf`` are given, and whether a shell runs a piped text.
         self._texts: list[str] = []
         self._runs_texts = False
@@ -138,6 +152,15 @@ class ValueRoutes(Generic[_Part]):
     def shell_arguments(self) -> str:
         """The name that holds what ``$0`` may be, and ``$1`` outside every function."""
         return _made_up(_ARGUMENTS, "")
+
+    def last_word(self) -> str:
+        """The name that holds what ``$_`` is here."""
+        self._last_words += 1
+        name = f"{_LAST_WORD}{self._last_words}"
+        word = self._levels[-1].last_word
+        if word is not None:
+            self._give(name, word)
+        return name
 
     def defines(self, function: str) -> None:
         """The next group is the body of ``function``."""
@@ -154,7 +177,7 @@ class ValueRoutes(Generic[_Part]):
         self._inputs += 1
         reads = f"{_INPUT}{self._inputs}"
         self._give_each(reads, level.piped or [[self._refer(level.input)]])
-        self._levels.append(_Level(opener, level.scope, reads))
+        self._levels.append(_Level(opener, level.scope, reads, last_word=level.last_word))
 
     def closed(self, closer: str) -> list[list[_Part]]:
         """What ``closer`` ends is over: the texts of a substitution, else nothing.
@@ -171,6 +194,8 @@ class ValueRoutes(Generic[_Part]):
         elif level.opener in (_PROCESS, _SUBSTITUTION):
             return texts
         elif level.opener != _INTO_PROCESS:
+            if level.opener != _SUBSHELL:
+                self._levels[-1].last_word = level.last_word
             self._levels[-1].closed = texts
             self._levels[-1].closed_input = level.input
         return []
@@ -186,8 +211,11 @@ class ValueRoutes(Generic[_Part]):
             wrapped = True
             name = command.texts[skipped]
             skipped += 1
-        if name is None and not command.words and level.closed_input is None:
+        reads_only = name is None and not command.words and level.closed_input is None
+        if reads_only and not command.input:
             return  # a line end after a pipe, or the first half of an operator
+        if name is not None and level.closed_input is None:
+            level.last_word = command.words[-1] if command.words else None
         texts, words = command.texts[skipped:], command.words[skipped:]
         known = [*command.input] or level.piped
         self._start_shell([name or "", *texts], words, command.input_texts, known)
@@ -207,6 +235,10 @@ class ValueRoutes(Generic[_Part]):
         elif name in _PRINTS:
             output = self._printed(name, words)
             self._texts += texts
+        elif name in _AWKS or name == _GIT:
+            strings = _git_formats(texts) if name == _GIT else _awk_strings(texts)
+            output = [*([self._quote(string)] for string in strings), *given]
+            self._texts += strings
         elif name == _EXEC and command.input:
             self._give_each(level.input, command.input)
         elif name is not None and name in self._functions:
@@ -217,8 +249,8 @@ class ValueRoutes(Generic[_Part]):
             self._set(texts, words)
         elif name in _LOOPS and len(texts) == 1:
             self._give(texts[0], [self._refer(self.arguments)])
-        elif name is not None and not output:
-            output = given  # a filter
+        elif (name is not None or reads_only) and not output:
+            output = given  # a filter, or `$(< file)`, which prints the file
         output = self._bundle(output)
         level.piped = output if pipes else []
         if not pipes:
@@ -314,9 +346,26 @@ class ValueRoutes(Generic[_Part]):
         return [[self._refer(name)]]
 
 
+def _awk_strings(texts: Sequence[str]) -> list[str]:
+    """The strings with a glob that the ``awk`` program in ``texts`` prints."""
+    return [
+        _AWK_BLANK.sub(" ", string)
+        for text in texts
+        for printed in _AWK_PRINTS.findall(text)
+        for string in _AWK_STRING.findall(printed)
+        if not _GLOB.isdisjoint(string)
+    ]
+
+
+def _git_formats(texts: Sequence[str]) -> list[str]:
+    """The formats with a glob in which the ``git`` command of ``texts`` prints."""
+    formats = [found[1] for found in map(_GIT_FORMAT.fullmatch, texts) if found is not None]
+    return [form for form in formats if not _GLOB.isdisjoint(form)]
+
+
 def is_made_up(name: str) -> bool:
     """Whether this module invented ``name``, so that no message should show it."""
-    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS, _INPUT))
+    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS, _INPUT, _LAST_WORD))
 
 
 def _made_up(kind: str, name: str) -> str:

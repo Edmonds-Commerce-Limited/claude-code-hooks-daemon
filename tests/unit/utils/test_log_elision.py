@@ -30,7 +30,9 @@ import logging
 
 import pytest
 
+from claude_code_hooks_daemon.daemon.memory_log_handler import MemoryLogHandler
 from claude_code_hooks_daemon.utils.log_elision import (
+    ELIDED_ID,
     MAX_INLINE_ARGUMENT_LENGTH,
     elide_record_arguments,
 )
@@ -124,6 +126,69 @@ class TestAPayloadDoesNot:
         record = _record("dump=%s", "x" * 5000)
 
         assert "5000" in elide_record_arguments(record).getMessage()
+
+
+class TestAnIdDoesNot:
+    """A session id is short, so the length rule lets it pass: its shape is what tells it."""
+
+    _ID = "11111111-1111-1111-1111-111111111111"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            _ID,
+            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            f"/srv/p/sessions/{_ID}.json",
+            f"s-{_ID}_{_ID}",
+        ],
+    )
+    def test_an_id_is_replaced_wherever_it_stands(self, value: str) -> None:
+        message = elide_record_arguments(_record("session %s ended", value)).getMessage()
+
+        assert "1111" not in message
+        assert "AAAA" not in message
+        assert ELIDED_ID in message
+        assert message.startswith("session ")
+        assert message.endswith(" ended")
+
+    def test_the_text_around_an_id_is_kept(self) -> None:
+        record = _record("wrote %s", f"sessions/{self._ID}.json")
+
+        assert elide_record_arguments(record).getMessage() == f"wrote sessions/{ELIDED_ID}.json"
+
+    def test_an_id_in_a_mapping_is_replaced(self) -> None:
+        record = _record("session=%(session)s", {"session": self._ID})
+
+        assert elide_record_arguments(record).getMessage() == f"session={ELIDED_ID}"
+
+    def test_an_id_written_into_the_message_itself_is_replaced(self) -> None:
+        """A message built before it is logged has no arguments to look at."""
+        record = _record(f"focus mode: session {self._ID} entered focus")
+
+        assert elide_record_arguments(record).getMessage() == (
+            f"focus mode: session {ELIDED_ID} entered focus"
+        )
+
+    @pytest.mark.parametrize(
+        "value", ["secret_file_guard", "4dd6558ea4566b6fb4c80c16e8f4e0b9cf2ba495", "2026-12-27"]
+    )
+    def test_a_name_a_commit_and_a_date_are_no_ids(self, value: str) -> None:
+        assert value in elide_record_arguments(_record("value=%s", value)).getMessage()
+
+    @pytest.mark.parametrize("threshold", [logging.NOTSET, logging.INFO])
+    def test_the_lines_of_the_buffer_hold_no_id(self, threshold: int) -> None:
+        """Both sections of a bug report are read this way."""
+        buffer = MemoryLogHandler()
+        buffer.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        record = _record("focus mode: session %s entered %s after %d s", self._ID, "focus", 7)
+        record.levelno, record.levelname = logging.INFO, "INFO"
+        buffer.emit(record)
+
+        shared = buffer.read(10, threshold=threshold, elide_arguments=True)[0]
+        local = buffer.read(10, threshold=threshold)[0]
+
+        assert shared == [f"INFO focus mode: session {ELIDED_ID} entered focus after 7 s"]
+        assert local == [f"INFO focus mode: session {self._ID} entered focus after 7 s"]
 
 
 class TestTheLengthBoundary:
