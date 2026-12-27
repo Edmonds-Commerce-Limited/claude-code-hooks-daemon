@@ -53,6 +53,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     ProofSession,
     Scope,
     decide_deletions,
+    declared_line_holder,
     detach_worktree_at,
     has_no_remote,
     judge_worktree_holder,
@@ -1180,6 +1181,58 @@ def _default_name(protected_ref: str, remote: str) -> str:
     return bare.removeprefix(f"{remote}/")
 
 
+def _merged_into_a_line(
+    repo: Path, tip: str, listing: RemoteRefs | None, line_names: Sequence[str]
+) -> bool:
+    """Whether a declared integration line on the remote, as it is now, contains ``tip``."""
+    if listing is None or not line_names:
+        return False
+    config = BranchesConfig(remote=listing.remote, integration_lines=list(line_names))
+    return declared_line_holder(repo, config, tip, _live_heads(listing)) is not None
+
+
+def _unmerged_copy_refusal(
+    repo: Path, c: BranchClassification, listing: RemoteRefs | None, line_names: Sequence[str]
+) -> str | None:
+    """Why the merged agent branch ``c`` stays: its remote copy holds work that is not merged.
+
+    The copy is read from the live listing. A commit this clone does not have counts as
+    not merged.
+    """
+    copy = _live_own_sha(listing, c.name)
+    if listing is None or copy is None or copy == c.tip:
+        return None
+    for holder in (c.tip, c.proven_against):
+        if holder and _contains(repo, holder, copy):
+            return None
+    if _merged_into_a_line(repo, copy, listing, line_names):
+        return None
+    if not branch_records.is_agent_branch_fail_closed(repo, c.name):
+        return None
+    spec = shlex.quote(f"{c.name}:{c.name}")
+    return (
+        f"{c.name} is merged, but its remote copy {listing.remote}/{c.name} at {copy[:12]} "
+        "holds other work that is not; deleting the local branch would leave that work with no "
+        "record of who made it. Take it into the local branch, then merge the branch or send "
+        f"it for the no-value vote: `git fetch {shlex.quote(listing.remote)} {spec}` does "
+        "the first when the copy is only ahead"
+    )
+
+
+def _contains(repo: Path, holder: str, commit: str) -> bool:
+    """Whether ``commit`` is in the history of ``holder``."""
+    return _git(repo, "merge-base", "--is-ancestor", commit, holder, check=False).returncode == 0
+
+
+def _live_heads(listing: RemoteRefs) -> dict[str, str]:
+    """Each branch of the remote with the commit it is at."""
+    return {
+        ref.removeprefix(HEADS_PREFIX): sha
+        for ref, sha in listing.refs
+        if ref.startswith(HEADS_PREFIX)
+    }
+
+
 def _local_decision(
     repo: Path,
     name: str,
@@ -1214,11 +1267,7 @@ def _local_decision(
                 refusal=f"the remote could not be read ({listing.failure})",
             )
         remote = listing.remote
-        heads = {
-            ref.removeprefix(HEADS_PREFIX): sha
-            for ref, sha in listing.refs
-            if ref.startswith(HEADS_PREFIX)
-        }
+        heads = _live_heads(listing)
     config = BranchesConfig(
         default=_default_name(protected_ref, remote),
         remote=remote,
@@ -1713,10 +1762,16 @@ def delete_branches(
             # Fail closed: only a proof tier deletes on its own, and unproven work only
             # through the votes above (Plan 00637 Task 4.9 pin), whatever tier is reported.
             refuse(c.name, f"{c.tier} is not a proof that nothing is lost")
-        elif c.tier not in MERGED_TIERS:
-            # A proven-but-unmerged tier (content-equal, park, ...) of an agent branch
-            # whose remote copy would be orphaned by a local-only delete (Plan 00665 A3).
-            orphaning = branch_records.agent_remote_copy_refusal(repo, c.name)
+        else:
+            # An agent branch whose remote copy a local-only delete would orphan (Plan
+            # 00665 A3): the branch or the copy holds work that is not merged. A merged
+            # copy is no orphan, it goes as any merged remote branch does (GitHub #1200).
+            live = listing.resolved if listing is not None else None
+            merged = c.tier in MERGED_TIERS or _merged_into_a_line(repo, c.tip, live, line_names)
+            if not merged:
+                orphaning = branch_records.agent_remote_copy_refusal(repo, c.name)
+            else:
+                orphaning = _unmerged_copy_refusal(repo, c, live, line_names)
             if orphaning is not None:
                 refuse(c.name, orphaning)
     if blocker_list and not skip_refused:

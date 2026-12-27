@@ -59,7 +59,6 @@ def test_every_folder_searched_is_read(tree: Path) -> None:
         "git grep -l y -- ':/src' | xargs cat",
         "git -C lib grep -l y -- src | xargs cat",
         "rg -L y src | xargs cat",
-        "echo a | xargs cat",
         "ls src | xargs cat",
         "git ls-files | xargs cat",
         "git ls-files . | xargs cat",

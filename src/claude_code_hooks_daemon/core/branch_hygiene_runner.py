@@ -66,7 +66,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git, yielding_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.name_preview import capped_names
@@ -81,6 +81,9 @@ PRUNE_BUDGET_SECONDS: Final[float] = 60.0
 STUCK_NAME_CAP: Final[int] = 5
 #: Seconds the prompt-time scratch sweep may walk; the next run resumes where it stopped.
 TTL_SWEEP_BUDGET_SECONDS: Final[float] = 5.0
+#: A run starts somewhere within this many seconds, so the checkouts of one machine that
+#: are prompted in the same moment do not all walk the disk in the same moment.
+START_SPREAD_SECONDS: Final[int] = 20
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], TtlRunResult]
@@ -206,9 +209,15 @@ def sweep_ttl_scratch_quietly(repo: Path, session_id: str | None) -> TtlRunResul
 
 
 def _scratch_outcome(step: ScratchStep, repo: Path, session_id: str | None) -> TtlRunResult:
-    """What ``step`` did; nothing when it fails, which is logged and never stops the branch part."""
+    """What ``step`` did; nothing when it fails, which is logged and never stops the branch part.
+
+    Its git runs at low priority, and the log says when it began and how long it took.
+    """
+    logger.info("branch hygiene: scratch sweep of %s started", repo)
+    started = time.monotonic()
     try:
-        result = step(repo, session_id)
+        with yielding_git():
+            result = step(repo, session_id)
     except Exception as exc:  # the scratch part must never stop the branch part
         log_and_continue(
             logger,
@@ -217,6 +226,12 @@ def _scratch_outcome(step: ScratchStep, repo: Path, session_id: str | None) -> T
             level=logging.WARNING,
         )
         return TtlRunResult()
+    logger.info(
+        "branch hygiene: scratch sweep of %s took %.1fs, %d removed",
+        repo,
+        time.monotonic() - started,
+        result.removed,
+    )
     for path in result.failed:
         logger.warning("branch hygiene: scratch entry could not be removed: %s", path)
     for path, why in result.skipped:
@@ -473,8 +488,17 @@ def run_owner_cleanup(
 HYGIENE_THREAD_NAME: Final[str] = "branch-hygiene"
 
 
+def _start_delay() -> float:
+    """Seconds to wait before a run, from the clock's last digits: another daemon draws others."""
+    return (time.time_ns() // 1000 % (START_SPREAD_SECONDS * 1000)) / 1000
+
+
 def _background(job: Callable[[], None]) -> None:
-    threading.Thread(target=job, name=HYGIENE_THREAD_NAME, daemon=True).start()
+    def later() -> None:
+        time.sleep(_start_delay())
+        job()
+
+    threading.Thread(target=later, name=HYGIENE_THREAD_NAME, daemon=True).start()
 
 
 class HygieneRunner:

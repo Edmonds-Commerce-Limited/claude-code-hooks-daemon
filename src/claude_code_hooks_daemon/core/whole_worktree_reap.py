@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -81,6 +81,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     gone_unique_commit_reason,
     unique_commit_reason,
 )
+from claude_code_hooks_daemon.core.worktree_snapshot import SnapshotError
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
@@ -92,6 +93,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_removal_request import VotedChanges
 
 logger = logging.getLogger(__name__)
 
@@ -273,12 +277,16 @@ class _Judged:
     conceded: ConcededRemoval | None = None
     #: What without work of its own stands above merged work; None when ``tip`` is merged.
     top: LandedTop | None = None
+    #: What the vote on its uncommitted changes covers; empty when it has none.
+    voted: str = ""
 
     def proof(self) -> str:
-        """What the tip rests on, as the lines of a reap name it."""
+        """What the removal rests on, as the lines of a reap name it."""
         if self.conceded is None:
-            return f"tip {self.top.words() if self.top else f'{self.tip[:_SHORT]} merged'}"
-        return f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
+            tip = f"tip {self.top.words() if self.top else f'{self.tip[:_SHORT]} merged'}"
+        else:
+            tip = f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
+        return f"{tip}; {self.voted}" if self.voted else tip
 
 
 @dataclass(frozen=True)
@@ -336,6 +344,8 @@ class WholeReap:
         self._half: HalfRemoved | None = None
         #: The loose files of the worktree being judged that a removal does not lose.
         self._loose: tuple[LooseFile, ...] = ()
+        #: The vote that lets the worktree being judged go with its changes, else None.
+        self._voted: VotedChanges | None = None
 
     # ---- git ----------------------------------------------------------------------------
 
@@ -667,6 +677,8 @@ class WholeReap:
             self._seams.before_reread_fn(path)
         ignored = self._reread(item, judged.tip)
         finishing = self._half is not None
+        if self._voted is not None:
+            ignored = self._put_voted_back(path, self._voted)
         self._delete_judged(path, moved, ignored)
         return self._proof_line(item.record.branch, name, judged, moved, pins, finishing=finishing)
 
@@ -888,13 +900,17 @@ class WholeReap:
         scratch = self._walk_and_list(path)
         # Its scratch is moved, not deleted.
         prefix = f"{_SCRATCH.as_posix()}/"
+        judged_by_vote = frozenset(self._voted.state.paths if self._voted is not None else ())
         return _Judged(
             tip=tip,
             scratch=scratch,
-            ignored=sum(1 for name in ignored if not name.startswith(prefix)),
+            ignored=sum(
+                1 for name in ignored if not name.startswith(prefix) and name not in judged_by_vote
+            ),
             unreadable_fds=unreadable,
             conceded=conceded,
             top=top,
+            voted=self._voted.describe() if self._voted is not None else "",
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -1032,6 +1048,7 @@ class WholeReap:
         The loose files that lose nothing are left in ``_loose`` for the removal.
         """
         self._loose = ()
+        self._voted = None
         if self._half is not None:
             reason, ignored = self._half.files_left(self._seams.run_fn)
             if reason is not None:
@@ -1044,9 +1061,47 @@ class WholeReap:
         )
         if work is not None:
             kind = "untracked file" if work[:2] == UNTRACKED_CODE else "uncommitted change"
-            raise _Refusal(f"{kind}: {work[3:]}")
+            self._voted = self._vote_on_changes(path, f"{kind}: {work[3:]}")
+            self._loose = ()
         self._refuse_hidden_changes(path)
         return self._ignored_files(path)
+
+    def _vote_on_changes(self, path: Path, work: str) -> VotedChanges:
+        """The vote on exactly the changes ``path`` holds now (#1199); without one, ``work`` keeps it."""
+        from claude_code_hooks_daemon.core.branch_reject import RejectError, RejectRefusedError
+        from claude_code_hooks_daemon.core.branch_removal_request import voted_changes
+
+        try:
+            return voted_changes(self._repo, self._branches, path.name)
+        except (RejectError, RejectRefusedError) as exc:
+            ask = f"`hooks-daemon branch-reject request --worktree {shlex.quote(path.name)}`"
+            raise _Refusal(
+                f"{work}; no vote covers its changes ({exc}), {ask} asks for one"
+            ) from exc
+
+    def _put_voted_back(self, path: Path, voted: VotedChanges) -> tuple[str, ...]:
+        """Take the judged changes out of ``path``; the names of its ignored files after that.
+
+        The removal is recorded first, as for a branch. The worktree is then a clean one, so
+        git itself refuses to remove it when anything was written in the meantime.
+        """
+        from claude_code_hooks_daemon.core.branch_reject import RejectError
+
+        try:
+            voted.use()
+        except RejectError as exc:
+            raise _Refusal(f"its vote could not be used ({exc})") from exc
+        held = f"commit {voted.state.commit[:_SHORT]} holds what was judged"
+        try:
+            voted.put_back(path)
+        except SnapshotError as exc:
+            raise _Refusal(f"changed while it was removed: {exc}; {held}", waits=True) from exc
+        try:
+            return self._refuse_changes(path)
+        except _Refusal as refusal:
+            raise _Refusal(
+                f"changed while it was removed: {refusal.reason}; {held}", waits=True
+            ) from refusal
 
     def _refuse_hidden_changes(self, path: Path) -> None:
         """Refuse an edit to a file whose index entry hides it from ``git status``."""

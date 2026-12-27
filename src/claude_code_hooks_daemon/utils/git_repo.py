@@ -28,6 +28,7 @@ import errno
 import logging
 import os
 import selectors
+import shutil
 import signal
 import stat as stat_module
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
@@ -460,6 +461,26 @@ def git_deadline(until: float, clock: Callable[[], float] = time.monotonic) -> I
         _DEADLINE.reset(token)
 
 
+#: How a git that nobody waits for is started: ``nice`` replaces itself with git.
+_YIELDING_PREFIX: Final[tuple[str, ...]] = ("nice", "-n", "10")
+_YIELDING: ContextVar[bool] = ContextVar("yielding_git", default=False)
+
+
+@contextmanager
+def yielding_git() -> Iterator[None]:
+    """Run every git started inside the block at low priority.
+
+    For background work whose result no call waits for. Only the git process gives way:
+    a daemon thread at low priority could hold the interpreter while a hook call waits.
+    Without a ``nice`` command git runs as always.
+    """
+    token = _YIELDING.set(shutil.which(_YIELDING_PREFIX[0]) is not None)
+    try:
+        yield
+    finally:
+        _YIELDING.reset(token)
+
+
 def run_git(
     cwd: Path,
     *args: str,
@@ -514,7 +535,8 @@ def run_git(
 def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
     """``git`` with automatic maintenance off, then ``-C <cwd>`` and ``args``."""
     quiet = _QUIET_DIFF_ARGS if args[:1] == (_DIFF,) and _QUIET in args else ()
-    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, *quiet, "-C", str(cwd), *args]
+    prefix = _YIELDING_PREFIX if _YIELDING.get() else ()
+    return [*prefix, "git", *GIT_NO_AUTO_MAINTENANCE_ARGS, *quiet, "-C", str(cwd), *args]
 
 
 def _may_hold_a_lock(args: Sequence[str]) -> bool:

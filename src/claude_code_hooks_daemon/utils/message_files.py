@@ -100,10 +100,13 @@ _COMPOUND_OPEN: Final[re.Pattern[str]] = re.compile(
 )
 _COMPOUND_CLOSE: Final[re.Pattern[str]] = re.compile(_COMMAND_START + r"(?P<word>fi|done|esac)\b")
 
-#: A `case` pattern list ends in a `)` that closes nothing.
-_CASE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:\bin|;;&?|;&)\s*(?!esac\b)\(?\s*[^\s()]+(?:\s*\|\s*[^\s()]+)*\s*\)"
-)
+#: Where a `case` pattern list can begin, and one word of it with the blanks around it.
+_CASE_LIST_OPEN: Final[re.Pattern[str]] = re.compile(r"\bin|;;&?|;&")
+_CASE_LIST_WORD: Final[re.Pattern[str]] = re.compile(r"\s*(?P<word>[^\s()|]+)\s*")
+_CASE_LIST_BLANKS: Final[re.Pattern[str]] = re.compile(r"\s*")
+_CASE_END: Final[re.Pattern[str]] = re.compile(r"esac\b")
+_LONGEST_CASE_LIST_OPEN: Final[int] = len(";;&")
+_CASE_LIST_SEPARATOR: Final[str] = "|"
 
 _CASE_WORD: Final[str] = "case"
 _OPENS: Final[int] = 1
@@ -176,6 +179,40 @@ def _reads_stdin_message(text: str) -> bool:
     )
 
 
+def _without_case_list_parentheses(masked: str) -> str:
+    """``masked`` with the parentheses of each ``case`` pattern list blanked.
+
+    The ``)`` that ends such a list closes nothing. A list is read once, word by word: where one
+    turns out to be none, only its last word can begin another, so the time grows with the
+    length of the text (GitHub #1198).
+    """
+    out = list(masked)
+    position = 0
+    while (opened := _CASE_LIST_OPEN.search(masked, position)) is not None:
+        position = opened.end()
+        if _CASE_END.match(masked, position) is not None:
+            continue
+        blanks = _CASE_LIST_BLANKS.match(masked, position)
+        first = blanks.end() if blanks is not None else position
+        parenthesis = first if masked.startswith("(", first) else None
+        if parenthesis is not None:
+            first += 1
+        word = _CASE_LIST_WORD.match(masked, first)
+        while word is not None and masked.startswith(_CASE_LIST_SEPARATOR, word.end()):
+            position = max(position, word.end("word") - _LONGEST_CASE_LIST_OPEN)
+            word = _CASE_LIST_WORD.match(masked, word.end() + 1)
+        if word is None:
+            continue
+        if masked.startswith(")", word.end()):
+            out[word.end()] = " "
+            if parenthesis is not None:
+                out[parenthesis] = " "
+            position = word.end() + 1
+        else:
+            position = max(position, word.end("word") - _LONGEST_CASE_LIST_OPEN)
+    return "".join(out)
+
+
 def _group_tokens(masked: str) -> list[tuple[int, int, int]]:
     """``(start, end, delta)`` of every group opener (+1) and closer (-1) in ``masked``.
 
@@ -185,7 +222,7 @@ def _group_tokens(masked: str) -> list[tuple[int, int, int]]:
     """
     opens = [(m.start("word"), m.end("word")) for m in _COMPOUND_OPEN.finditer(masked)]
     if any(masked[start:end] == _CASE_WORD for start, end in opens):
-        masked = _CASE_PATTERN.sub(lambda m: m.group().replace("(", " ").replace(")", " "), masked)
+        masked = _without_case_list_parentheses(masked)
     tokens = [(m.start(), m.end(), _OPENS) for m in _GROUP_OPEN.finditer(masked)]
     tokens += [(m.start(), m.end(), _CLOSES) for m in _GROUP_CLOSE.finditer(masked)]
     tokens += [(start, end, _OPENS) for start, end in opens]

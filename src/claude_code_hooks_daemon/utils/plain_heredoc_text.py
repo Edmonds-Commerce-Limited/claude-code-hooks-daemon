@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import strip_quoted_hered
 
 _OPERATOR: Final = "<<"
 _BACKTICK: Final = "`"
+_QUOTE: Final = "'"
 _PLAIN_DELIMITER: Final = re.compile(r"\w+")
 #: One piece of a body that expands nothing; ``escaped`` is what a backslash is dropped before.
 _LITERAL_PIECE: Final = re.compile(r"\\(?P<escaped>[$`\\])|\\(?!\n)|\$(?=\s|\Z)|[^\\$`]+")
@@ -32,6 +33,16 @@ _FILLED_PIECE: Final = re.compile(
 )
 #: Stands for a body while its receiver is asked for.
 _BODY_MARK: Final = "heredoc-body-{}-mark"
+#: What may stand before a text kept in a variable: plain statements without a quote, a comment,
+#: a group or a substitution, so that the assignment stands in no other text.
+_KEPT_OPENING: Final = re.compile(
+    r"(?:[^'\"`\\#<>(){}]*[\n;&|])?[ \t]*(?:(?:export|local|declare|readonly)[ \t]+)?"
+    r"(?P<name>[A-Za-z_]\w*)=(?P<quote>\"?)\$\([ \t]*cat[ \t]*"
+)
+#: How the substitution ends, by the quote it was opened with.
+_KEPT_CLOSING: Final[dict[str, re.Pattern[str]]] = {
+    quote: re.compile(rf"\s*\){quote}(?=[\s;&|]|\Z)") for quote in ("", '"')
+}
 
 
 def _literal_body(body: str, pieces_of: re.Pattern[str] = _LITERAL_PIECE) -> str | None:
@@ -70,6 +81,44 @@ def with_stored_heredocs_quoted(command: str) -> str:
         return command
     left = strip_quoted_heredoc_bodies(marked)
     return _quoted(command, _FILLED_PIECE, unless=left)
+
+
+def _quoted_value(text: str) -> str:
+    """``text`` as one quoted word: in plain quotes, or as ``$'...'`` where it holds a quote."""
+    if _QUOTE not in text:
+        return f"'{text}'"
+    escaped = text.replace("\\", "\\\\").replace(_QUOTE, "\\'")
+    return f"$'{escaped}'"
+
+
+def with_kept_heredocs_as_values(command: str) -> str:
+    """``command`` with ``x=$(cat <<'EOF' ...)`` written as ``x='...'``, which keeps the same
+    value, so the text is judged by what the command does with ``x``."""
+    if _OPERATOR not in command:
+        return command
+    scan = scan_heredocs(command)
+    if scan.stopped_at is not None:
+        return command
+    pieces: list[str] = []
+    index = 0
+    for heredoc in sorted(scan.heredocs, key=lambda heredoc: heredoc.body_start):
+        operator = heredoc.operator
+        opening = _KEPT_OPENING.fullmatch(command, index, operator.start)
+        if (
+            opening is None
+            or not operator.quoted
+            or operator.strip_tabs
+            or not heredoc.terminated
+            or heredoc.body_start != operator.end + 1
+        ):
+            break
+        closing = _KEPT_CLOSING[opening.group("quote")].match(command, heredoc.closer_end)
+        if closing is None:
+            break
+        value = _quoted_value(heredoc.body(command).rstrip("\n"))
+        pieces.append(f"{command[index : opening.end('name')]}={value}")
+        index = closing.end()
+    return "".join([*pieces, command[index:]])
 
 
 def _quoted(

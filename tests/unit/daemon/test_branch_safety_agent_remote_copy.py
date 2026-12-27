@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_delete_decision import Scope, decide_deletions
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_UNPROVEN,
     delete_branches,
@@ -96,6 +98,114 @@ def test_a_merged_agent_branch_with_a_remote_copy_is_deleted(repo: Path) -> None
     deleted, _ = _delete(repo, AGENT)
     assert deleted
     assert not _exists(repo, AGENT)
+
+
+def _line_holding(repo: Path, line: str, name: str) -> None:
+    """A branch ``line`` on the remote into which the pushed branch ``name`` is merged."""
+    _git(repo, "checkout", "-q", "-b", line, "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    _git(repo, "push", "--quiet", "origin", line)
+    _git(repo, "checkout", "-q", "main")
+
+
+def _delete_with_lines(repo: Path, name: str) -> tuple[bool, str]:
+    report = delete_branches(
+        repo, [name], protected_ref="main", remote="origin", line_names=["line/*"]
+    )
+    return name in report.deleted, "\n".join(report.blockers)
+
+
+@pytest.mark.parametrize("other", [None, "a-branch-on-top"])
+def test_an_agent_branch_merged_into_a_declared_line_is_deleted(
+    repo: Path, other: str | None
+) -> None:
+    """The line keeps the work, so there is nothing to vote on (GitHub #1200)."""
+    _pushed_branch(repo, AGENT)
+    _line_holding(repo, "line/one", AGENT)
+    if other is not None:
+        _git(repo, "push", "--quiet", "origin", f"line/one:refs/heads/{other}")
+        _git(repo, "fetch", "--quiet", "origin")
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert blockers == ""
+    assert deleted
+    assert not _exists(repo, AGENT)
+    # The remote copy stays removable on the same proof, so nothing is left behind.
+    config = BranchesConfig(integration_lines=["line/*"])
+    remote = decide_deletions(repo, config, "main", [AGENT], scope=Scope.REMOTE, refusals=())[AGENT]
+    assert remote.allowed
+
+
+def _move_the_copy(repo: Path, base: str) -> str:
+    """Put one more commit on ``base`` on the remote as the copy of AGENT; its id."""
+    _git(repo, "checkout", "-q", "--detach", base)
+    _commit(repo, "elsewhere")
+    copy = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "push", "--quiet", "origin", f"+{copy}:refs/heads/{AGENT}")
+    _git(repo, "checkout", "-q", "main")
+    return copy
+
+
+@pytest.mark.parametrize("base", [AGENT, "main~0"])
+@pytest.mark.parametrize("into", ["line/one", "main"])
+def test_a_copy_that_holds_other_work_keeps_the_merged_local_branch(
+    repo: Path, into: str, base: str
+) -> None:
+    """The local branch carries the record of who made the work on the remote."""
+    _pushed_branch(repo, AGENT)
+    if into == "main":
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", AGENT)
+        _git(repo, "push", "--quiet", "origin", "main")
+    else:
+        _line_holding(repo, into, AGENT)
+    copy = _move_the_copy(repo, base)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert not deleted
+    assert _exists(repo, AGENT)
+    assert copy[:12] in blockers
+
+
+@pytest.mark.parametrize("into", ["line/one", "main"])
+def test_a_copy_behind_the_merged_local_branch_does_not_keep_it(repo: Path, into: str) -> None:
+    _pushed_branch(repo, AGENT)
+    _git(repo, "checkout", "-q", AGENT)
+    _commit(repo, "later")
+    _git(repo, "checkout", "-q", "main")
+    if into == "main":
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", AGENT)
+        _git(repo, "push", "--quiet", "origin", "main")
+    else:
+        _line_holding(repo, into, AGENT)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert blockers == ""
+    assert deleted
+
+
+def test_a_moved_copy_that_is_merged_too_does_not_keep_the_branch(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    _line_holding(repo, "line/one", AGENT)
+    copy = _move_the_copy(repo, AGENT)
+    _line_holding(repo, "line/two", copy)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert blockers == ""
+    assert deleted
+
+
+def test_an_agent_branch_merged_into_an_ordinary_branch_still_needs_the_vote(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    _line_holding(repo, "feature-y", AGENT)
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert not deleted
+    assert f"branch-reject request {AGENT}" in blockers
+
+
+def test_a_line_that_moved_on_the_remote_since_the_last_fetch_proves_nothing(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    _line_holding(repo, "line/one", AGENT)
+    bare = repo.parent / "remote.git"
+    _git(bare, "update-ref", "refs/heads/line/one", "refs/heads/main")
+    deleted, blockers = _delete_with_lines(repo, AGENT)
+    assert not deleted
+    assert f"branch-reject request {AGENT}" in blockers
 
 
 def test_a_non_agent_branch_at_its_own_copys_exact_tip_is_deleted_without_a_vote(

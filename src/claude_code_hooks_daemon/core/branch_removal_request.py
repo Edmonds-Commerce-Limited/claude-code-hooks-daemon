@@ -23,7 +23,7 @@ from typing import Final
 import yaml
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+from claude_code_hooks_daemon.core import branch_cleanup, branch_reject, worktree_vote
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     WorkGroup,
@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     has_creator_record,
 )
 from claude_code_hooks_daemon.core.upstream_held import other_remotes
+from claude_code_hooks_daemon.core.worktree_snapshot import Snapshot, SnapshotError, put_back
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import branch_ref
@@ -286,6 +287,59 @@ def file_removal(
     return FiledRemoval(
         vote=issued[0].request.vote, nonces=tuple(item.request.nonce for item in issued)
     )
+
+
+@dataclass(frozen=True)
+class VotedChanges:
+    """A vote that lets one worktree go with its uncommitted changes, not yet used up."""
+
+    approval: branch_reject.RemovalApproval
+    route: branch_reject.RejectRoute
+    #: The changes the vote judged.
+    state: Snapshot
+
+    def describe(self) -> str:
+        """How a report names this proof."""
+        return (
+            f"its {len(self.approval.verdicts[0].inventory.paths)} changed file(s) were judged "
+            f"no value by the vote on {self.approval.tip[:12]}"
+        )
+
+    def use(self) -> None:
+        """Record the removal, which uses the vote up; raises RejectError when it cannot."""
+        branch_reject.record_removal(self.approval, self.route)
+
+    def put_back(self, worktree: Path) -> None:
+        """Take exactly the judged changes away; raises SnapshotError at any other content."""
+        put_back(worktree, self.state)
+
+
+def voted_changes(repo: Path, branches: BranchesConfig, name: str) -> VotedChanges:
+    """The vote on the worktree ``name`` in the state it has now (GitHub #1199).
+
+    Raises:
+        RejectRefusedError: No vote on exactly this state lets it go.
+        RejectError: A fact could not be read.
+    """
+    subject = worktree_vote.subject_of(name)
+    store = branch_reject.RejectStore(branch_reject.main_checkout(repo) / branches.reject.state_dir)
+    # Asked first: every sweep judges every changed worktree, and reading one costs its size.
+    if not store.verdicts_named(subject):
+        raise branch_reject.RejectRefusedError("none is on file")
+    default = git_sync.resolve_default_branch(branches, repo)
+    if default is None:
+        raise branch_reject.RejectError("the default branch cannot be determined")
+    route, unavailable = reject_route(repo, branches, default)
+    if route is None:
+        raise branch_reject.RejectError(unavailable)
+    try:
+        state = worktree_vote.state_of(repo, subject)
+    except SnapshotError as exc:
+        raise branch_reject.RejectError(str(exc)) from exc
+    approval = branch_reject.approve_removal(
+        repo, subject, state.commit, route, default_ref=default
+    )
+    return VotedChanges(approval, route, state)
 
 
 def requester_refusal(repo: Path, name: str, *, session_id: str, seat: SeatContext) -> str | None:

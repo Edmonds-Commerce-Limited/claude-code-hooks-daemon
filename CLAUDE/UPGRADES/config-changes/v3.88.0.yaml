@@ -1,0 +1,25 @@
+# GitHub #1196: input_validation.strict_mode has the effect the guide describes.
+version: "3.88.0"
+date: "2026-12-26"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: daemon.input_validation.strict_mode
+      recommended: false
+      dormant: true
+      description: >-
+        Refuses hook input that does not have the expected shape, instead of
+        logging it. The key was documented before and had no effect. Off by
+        default; daemon.strict_mode refuses such input too.
+      example_yaml: |
+        daemon:
+          input_validation:
+            strict_mode: true
+      migration_note: >-
+        A config that sets the key to true already refuses invalid input from
+        this release on. Set it to false to have such input only logged.
+  renamed: []
+  removed: []
+  changed: []

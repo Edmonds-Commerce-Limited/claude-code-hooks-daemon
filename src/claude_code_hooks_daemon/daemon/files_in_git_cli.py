@@ -35,7 +35,7 @@ _SAID: Final[dict[Held, str]] = {
 def run_files_in_git(project_root: Path, folders: Sequence[Path], *, as_json: bool) -> int:
     """Print the state of every file below ``folders``; returns the exit code."""
     try:
-        states = files_in_git(folders, repo=project_root, protected_fn=_protected_in(project_root))
+        states = files_in_git(folders, repo=project_root, protected_fn=protected_in(project_root))
     except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:
         print(f"files-in-git cannot tell: {exc}", file=sys.stderr)
         return EXIT_CANNOT_TELL
@@ -43,7 +43,7 @@ def run_files_in_git(project_root: Path, folders: Sequence[Path], *, as_json: bo
     return EXIT_ALL_ON_REMOTE if all(s.held is Held.REMOTE for s in states) else EXIT_SOME_NOT
 
 
-def _protected_in(project_root: Path) -> Callable[[Path], bool]:
+def protected_in(project_root: Path) -> Callable[[Path], bool]:
     """Whether the guards of the project at ``project_root`` keep a file from being read.
 
     Raises:

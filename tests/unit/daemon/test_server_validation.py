@@ -131,6 +131,43 @@ class TestValidationConfigChecks:
             daemon = HooksDaemon(daemon_config_validation_enabled, mock_controller)
             assert daemon._is_strict_validation() is True
 
+    @pytest.mark.parametrize(
+        ("whole_daemon", "input_only", "strict"),
+        [(False, True, True), (True, False, True), (False, False, False)],
+    )
+    def test_either_strict_key_refuses_invalid_input(
+        self, mock_controller, daemon_config_validation_enabled, whole_daemon, input_only, strict
+    ):
+        """The narrower key is enough by itself, and never weakens the wider one (#1196)."""
+        config = daemon_config_validation_enabled
+        config.strict_mode = whole_daemon
+        config.input_validation = InputValidationConfig(strict_mode=input_only)
+        daemon = HooksDaemon(config, mock_controller)
+        assert daemon._is_strict_validation() is strict
+
+    def test_the_env_var_turns_the_narrower_key_off(
+        self, mock_controller, daemon_config_validation_enabled
+    ):
+        """The environment variable overrides the narrower key too (#1196)."""
+        config = daemon_config_validation_enabled
+        config.input_validation = InputValidationConfig(strict_mode=True)
+        with patch.dict(os.environ, {"HOOKS_DAEMON_VALIDATION_STRICT": "false"}):
+            daemon = HooksDaemon(config, mock_controller)
+            assert daemon._is_strict_validation() is False
+
+    def test_a_missing_validator_library_is_no_reason_to_accept_everything(
+        self, mock_controller, daemon_config_validation_enabled
+    ):
+        """With the narrower key on, input that cannot be validated is not waved through (#1196)."""
+        config = daemon_config_validation_enabled
+        config.input_validation = InputValidationConfig(strict_mode=True)
+        daemon = HooksDaemon(config, mock_controller)
+        with (
+            patch.dict("sys.modules", {"jsonschema": None}),
+            pytest.raises(RuntimeError, match="jsonschema is not installed"),
+        ):
+            daemon._get_input_validator("PreToolUse")
+
 
 class TestValidationMethods:
     """Test validation helper methods."""

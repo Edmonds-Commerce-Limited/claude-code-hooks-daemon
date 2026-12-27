@@ -45,6 +45,7 @@ import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.utils import git_pathspec, linear_shlex, path_exclusion
@@ -2046,7 +2047,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     # What wrote the previous segment's stdin, for a stage that passes it on unchanged.
     previous_source: str | None = None
     evaluation = _current_evaluation()
-    for raw, piped_in in evaluation.statements(command):
+    statements = evaluation.statements(command)
+    for position, (raw, piped_in) in enumerate(statements):
         evaluation.check_deadline(raw)
         if _COMMENT_LINE.fullmatch(raw):
             # A whole-line comment (a script's are most of its lines) runs nothing.
@@ -2057,6 +2059,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         saved.extend([current] * opens)
         saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
+        if fed_by is not None and _takes_another_input(statements, position):
+            fed_by = None
         source = _stdin_source(previous, previous_source) if piped_in else None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
@@ -2072,7 +2076,9 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         listed_so_far.update(dict.fromkeys(feeder or ()))
         if ends_group and feeder is not None:
             # `(find a; find b) | xargs cat`: a group hands on what each of its statements lists.
-            feeder = tuple(listed_so_far)
+            # `(cat list; echo a)`: a typed path does not say what stands beside it.
+            typed = isinstance(feeder, _Listed) and feeder.typed
+            feeder = None if typed else tuple(listed_so_far)
         if len(current) > SEARCH_DIRECTORY_CAP:
             # Each failed `cd` keeps its base beside its target, so the set can double
             # per `cd`. Past the cap no later move is followed, and a later reader of a
@@ -2084,6 +2090,72 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+#: One quoted text, escaped character, input redirect or parenthesis of a statement. A redirect
+#: of another descriptor (``3<f``) is found first, so that it is not taken for one of stdin.
+#: ``\'`` does not end a ``$'…'``; in ``$$'…'`` the quote is a plain one behind ``$$``.
+_SHELL_SIGNS: Final[re.Pattern[str]] = re.compile(
+    r"\\.|\$\$|\$'(?:[^'\\]|\\.)*'|'[^']*'|"
+    r"\"(?:[^\"\\]|\\.)*\"|(?<!\S)0*[1-9]\d*<|(?P<input><(?!\())|(?P<paren>[()])",
+    re.DOTALL,
+)
+_GROUP_HEAD: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:!\s+|(?:then|do|else|elif)\s+)*"
+    r"(?P<opener>\(|(?:\{|if|while|until|for|select|case)(?=\s|$))"
+)
+_GROUP_CLOSERS: Final[dict[str, str]] = {
+    "{": "}",
+    "if": "fi",
+    "case": "esac",
+    **dict.fromkeys(("while", "until", "for", "select"), "done"),
+}
+
+
+def _takes_another_input(statements: Sequence[tuple[str, bool]], position: int) -> bool:
+    """Does the statement at ``position``, or a group it opens, read a redirect, not the pipe?"""
+    text = statements[position][0]
+    return _redirects_input(text) or any(
+        _redirects_input(_group_end(statements, position, opener))
+        for opener in dict.fromkeys(_opened_groups(text))
+    )
+
+
+def _redirects_input(text: str) -> bool:
+    return "<" in text and any(sign["input"] for sign in _SHELL_SIGNS.finditer(text))
+
+
+def _opened_groups(text: str) -> list[str]:
+    """The groups and compound commands ``text`` starts with, outermost first."""
+    openers: list[str] = []
+    opened = _GROUP_HEAD.match(text)
+    while opened is not None:
+        openers.append(opened["opener"])
+        opened = _GROUP_HEAD.match(text, opened.end())
+    return openers
+
+
+def _group_end(statements: Sequence[tuple[str, bool]], position: int, opener: str) -> str:
+    """Every statement that closes an ``opener``, up to the one that closes all of them."""
+    closer = _GROUP_CLOSERS.get(opener)
+    evaluation = _current_evaluation()
+    ends: list[str] = []
+    depth = 0
+    for text, _piped in statements[position:]:
+        evaluation.check_deadline(text)
+        if closer is None:
+            parens = [sign["paren"] for sign in _SHELL_SIGNS.finditer(text) if sign["paren"]]
+            closed = parens.count(")")
+            depth += len(parens) - 2 * closed
+        else:
+            depth += sum(_GROUP_CLOSERS.get(head) == closer for head in _opened_groups(text))
+            closed = int(re.match(rf"\s*{closer}(?![\w-])", text) is not None)
+            depth -= closed
+        if closed:
+            ends.append(text)
+        if depth <= 0:
+            break
+    return "\n".join(ends)
 
 
 def _note_added_files(words: list[str], raw: str, tracker: _SearchCwds) -> None:
@@ -2208,7 +2280,12 @@ def _segment_state(
     if isinstance(listed, _Listed) and listed.rules.tracked_only:
         # The index as it is now does not say what it will list when the command gets there.
         listed = _Listed(listed, _rules_of_tracked(listed.rules, tracker))
+    if listed is None:
+        listed = _typed_paths(words, segment) or _ls_lists(words, current)
     if listed is None and isinstance(fed_by, _Listed) and not _keeps_lines(words):
+        if fed_by.typed:
+            # `echo src/a.py | cut -c 5-`: a changed text may name any file.
+            return None, current
         # The stage may change what it hands on: the roots stand, the names do not.
         listed = tuple(fed_by)
     return listed or fed_by, current
@@ -2560,9 +2637,9 @@ def _command_reads(
         if _runs_a_reader(inner_words):
             # Fed by `find` or `grep -l`, xargs reads what that lists. Fed by anything else the
             # paths are unknown, so the tree it runs in is judged.
-            known = isinstance(fed_by, _Listed) and _is_opened_as_listed(words)
-            rules = fed_by.rules if isinstance(fed_by, _Listed) and known else _NO_RULES
-            yield from _reads_from_each(fed_by or (".",), here, rules=rules)
+            opened = _handed_by_xargs(words, fed_by)
+            rules = opened.rules if isinstance(opened, _Listed) else _NO_RULES
+            yield from _reads_from_each(opened or (".",), here, rules=rules)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
         yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
@@ -4008,13 +4085,21 @@ def _exists(operand: str, cwd: str | None) -> bool:
 
 
 class _Listed(tuple[str, ...]):
-    """The roots a producer lists files below, and which of those files it can list."""
+    """The roots a producer lists files below, and which of those files it can list.
+
+    ``typed`` says that the command itself spells the names out (``echo a.py``), so they hold
+    only while no stage changes them.
+    """
 
     rules: _Rules
+    typed: bool
 
-    def __new__(cls, roots: Iterable[str], rules: _Rules = _NO_RULES) -> "_Listed":
+    def __new__(
+        cls, roots: Iterable[str], rules: _Rules = _NO_RULES, *, typed: bool = False
+    ) -> "_Listed":
         listed = super().__new__(cls, roots)
         listed.rules = rules
+        listed.typed = typed
         return listed
 
 
@@ -4033,17 +4118,46 @@ _LINE_KEEPERS: Final[frozenset[str]] = frozenset({"sort", "uniq", "head", "tail"
 _LINE_KEEPING_WORD: Final[re.Pattern[str]] = re.compile(r"-(?:[A-Zabd-z0-9]+|n\+?\d+)|\+?\d+")
 
 
+#: ``xargs -a FILE``, alone or in a cluster of options without a value: the list is that file.
+_XARGS_LIST_FILE: Final[re.Pattern[str]] = re.compile(r"-[0rtpxo]*a.*|--arg-file(?:=.*)?")
+#: ``xargs -I{} cat {}``: each line is put in place of the mark.
+_XARGS_PUT_IN: Final[str] = "-I"
+
+
+def _handed_by_xargs(xargs: list[str], fed_by: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """What ``xargs`` hands its command of the paths a pipe feeds it; None when it is unknown.
+
+    A list file takes the place of the pipe. A typed path holds only while
+    it is handed on as it is: ``-I{} cat lib/{}`` and a script make another name of it.
+    """
+    options = xargs[: len(xargs) - len(_xargs_command(xargs))]
+    if any(map(_XARGS_LIST_FILE.fullmatch, options)):
+        return None
+    if not isinstance(fed_by, _Listed) or _is_opened_as_listed(xargs):
+        return fed_by
+    return None if fed_by.typed else tuple(fed_by)
+
+
 def _is_opened_as_listed(xargs: list[str]) -> bool:
     """Does ``xargs`` hand the listed paths, unchanged, to a command that opens only those?"""
     if any(word.startswith("<") for word in xargs):
         return False
     index = 1
+    mark = ""
     while index < len(xargs) and xargs[index].startswith("-"):
         if xargs[index] in _XARGS_PLAIN_COUNT:
             index += 1
+        elif xargs[index] == _XARGS_PUT_IN:
+            index += 1
+            mark = xargs[index] if index < len(xargs) else ""
+        elif xargs[index].startswith(_XARGS_PUT_IN):
+            mark = xargs[index].removeprefix(_XARGS_PUT_IN)
         elif not _XARGS_PLAIN_OPTION.fullmatch(xargs[index]):
             return False
         index += 1
+    if mark and any(mark in word and word != mark for word in xargs[index:]):
+        # `-I{} cat lib/{}` opens another path than the listed one.
+        return False
     # `(find . | xargs cat)`: the segment as written still holds the group's closer.
     return index < len(xargs) and xargs[index].rstrip(")}`") in _PLAIN_READERS
 
@@ -4051,6 +4165,95 @@ def _is_opened_as_listed(xargs: list[str]) -> bool:
 def _keeps_lines(words: list[str]) -> bool:
     """Is this stage of a pipe one that hands on lines it was given, and no other?"""
     return words[0] in _LINE_KEEPERS and all(map(_LINE_KEEPING_WORD.fullmatch, words[1:]))
+
+
+#: A path the shell and ``xargs`` both take as it is written: no quote, blank or expansion.
+_PLAIN_PATH: Final[re.Pattern[str]] = re.compile(r"(?!-)[A-Za-z0-9_./@%+=:,-]+")
+#: The same with a file pattern in it.
+_PLAIN_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?!-)[A-Za-z0-9_./@%+=:,*?-]+")
+_LINE_FORMATS: Final[frozenset[str]] = frozenset({"'%s\\n'", '"%s\\n"'})
+_LS: Final[str] = "ls"
+#: ``ls`` options that change the order only, or name a folder instead of what it holds (``-d``).
+_LS_NAMES_ONLY: Final[re.Pattern[str]] = re.compile(r"-[1rtUSd]+")
+_LS_FOLDER_ITSELF: Final[str] = "d"
+#: The most entries of a folder looked at to learn what a pattern names.
+_LS_MOST_ENTRIES: Final[int] = 5_000
+
+
+def _typed_paths(words: list[str], segment: str) -> _Listed | None:
+    """The paths ``echo`` or ``printf '%s\\n'`` prints, or None when the text may hold others."""
+    written = segment.split()
+    if words[0] == _ECHO and written == words:
+        paths = words[1:]
+    elif (
+        words[0] == _PRINTF
+        and len(written) == len(words) > 1
+        and written[1] in _LINE_FORMATS
+        and written[2:] == words[2:]
+    ):
+        paths = words[2:]
+    else:
+        return None
+    if not paths or not all(map(_PLAIN_PATH.fullmatch, paths)):
+        return None
+    return _Listed(paths, typed=True)
+
+
+def _ls_lists(words: list[str], current: tuple[str, ...]) -> _Listed | None:
+    """The files ``ls src/*.py`` names, or None when it may print another name.
+
+    ``ls`` prints the names inside a folder without the folder, and ``xargs`` cuts a name at a
+    blank: with either among what is named now, the list says nothing about what is read.
+    """
+    if words[0] != _LS:
+        return None
+    options = [word for word in words[1:] if word.startswith("-")]
+    operands = [word for word in words[1:] if not word.startswith("-")]
+    if not operands or not all(map(_LS_NAMES_ONLY.fullmatch, options)):
+        return None
+    folder_itself = any(_LS_FOLDER_ITSELF in option for option in options)
+    folders: list[str] = []
+    names: list[str] = []
+    found = 0
+    for operand in operands:
+        folder, name = posixpath.split(operand)
+        if (
+            not name
+            or _PLAIN_PATTERN.fullmatch(operand) is None
+            or _DIRECTORY_GLOB.search(folder)
+            or _PARENT in operand.split("/")
+        ):
+            return None
+        for base in current:
+            matches = _plain_matches(folder or ".", name, base, folder_itself=folder_itself)
+            if matches is None:
+                return None
+            found += matches
+        folders.append(folder or ".")
+        names.append(name.lower())
+    if not found:
+        return None
+    return _Listed(dict.fromkeys(folders), _Rules(listed_names=tuple(names)), typed=True)
+
+
+def _plain_matches(folder: str, name: str, base: str, *, folder_itself: bool) -> int | None:
+    """How many entries of ``folder`` match ``name``; None when one is a folder or no plain path."""
+    placed = _place(folder, base)
+    if placed is None or not Path(placed).is_dir():
+        return 0
+    if not os.access(placed, os.R_OK | os.X_OK):
+        return None
+    matches = 0
+    with os.scandir(placed) as entries:
+        for count, entry in enumerate(entries):
+            if count >= _LS_MOST_ENTRIES:
+                return None
+            if not fnmatch.fnmatchcase(entry.name, name):
+                continue
+            if _PLAIN_PATH.fullmatch(entry.name) is None or not (folder_itself or entry.is_file()):
+                return None
+            matches += 1
+    return matches
 
 
 def _find_lists(words: list[str]) -> _Listed:

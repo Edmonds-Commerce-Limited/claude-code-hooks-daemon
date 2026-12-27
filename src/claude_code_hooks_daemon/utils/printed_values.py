@@ -31,13 +31,15 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 #: small letter: one in capitals may be in the environment already, and then every program the
 #: text starts sees it.
 _ASSIGNMENT: Final = re.compile(
-    r"(?:^|(?<=[\n;]))[ \t]*(?P<name>_*[A-Za-z][A-Za-z0-9_]*)="
+    r"(?:^|(?<=[\n;])|(?<=&&))[ \t]*(?P<name>_*[A-Za-z][A-Za-z0-9_]*)="
     r"(?:'(?P<single>[^']*)'|\$'(?P<ansi>(?:[^'\\]|\\[\s\S])*)'"
-    r"|\"(?P<double>[^\"$`\\]*\$?)\")(?=[ \t]*(?:[\n;]|$))"
+    r"|\"(?P<double>[^\"$`\\]*\$?)\")(?=[ \t]*(?:[\n;]|&&|$))"
 )
 #: An interpreter line for a shell that may not know ``$'...'``: there ``\'`` closes the string.
 _PLAIN_SHELL: Final = re.compile(r"\A#![^\n]*[/ \t](?:sh|dash|ash|busybox)\b")
 _NAME: Final = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
+#: What stands in front of the name of a long option.
+_LONG_OPTION: Final = re.compile(r"[ \t]--")
 _GLOB_CHARACTERS: Final = frozenset("*?[")
 
 #: What reaches a variable without naming it, exports every one, sends all output away, reads
@@ -60,8 +62,11 @@ _RESERVED: Final = re.compile(r"[ \t]*(?:(?:if|then|else|elif|while|until|do|!|t
 _LINE_END: Final = re.compile(r"(?<!\\)\n|;")
 _COMPOUND_END: Final = re.compile(r"(?:(?:^|(?<=[\s;&]))(?:done|fi|esac|\})(?![^\s;&|<>)])|\))")
 
+#: One quoted or bare word. A name ends only at its last letter: a text that does not match
+#: would otherwise be tried with every shorter name (GitHub #1198).
 _WORD: Final = (
-    r"(?:'[^']*'|\"(?:[^\"$`\\]|\\.|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9#?]))*\""
+    r"(?:'[^']*'|\"(?:[^\"$`\\]|\\.|\$(?:[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])"
+    r"|\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9#?]))*\""
     r"|[A-Za-z0-9_%./:=,+@^-])+"
 )
 #: A format written out in one piece that is no option: ``printf -v`` assigns.
@@ -85,6 +90,30 @@ _GO_TEST: Final = re.compile(
     rf"(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?go[ \t]+test(?:[ \t]+(?:{_GO_PATTERN_OPTION}(?:=|[ \t]+){_WORD}"
     rf"|(?!{_GO_PATTERN_OPTION}[=\s]|--?args\b)[A-Za-z0-9_%./:=,+@^-]+|2>&1))*[ \t]*",
     re.DOTALL,
+)
+#: A word of a command that holds no variable.
+_PLAIN: Final = r"(?:'[^']*'|\"[^\"$`\\]*\"|2>&1|2>/dev/null|[A-Za-z0-9_%./:=,+@^#-]+)(?!\S)"
+
+
+def _options(text_option: str) -> str:
+    """Words of a command of which only the value of ``text_option`` may hold a variable."""
+    return (
+        rf"(?:[ \t]+(?:{text_option}(?:=|[ \t]+){_WORD}(?!\S)"
+        rf"|(?!{text_option}(?:[=\s]|$)){_PLAIN}))*[ \t]*"
+    )
+
+
+#: ``git commit`` and the ``gh`` commands that publish a text, which they take as written.
+_MESSAGE: Final = re.compile(
+    rf"git(?:[ \t]+-C[ \t]+{_WORD})?[ \t]+commit{_options('(?:-[aqs]*m|--message)')}"
+    r"|gh[ \t]+(?:(?:issue|pr)[ \t]+(?:create|comment|edit|review)|release[ \t]+(?:create|edit))"
+    rf"{_options('(?:-[btnR]|--(?:body|title|notes|repo))')}"
+)
+#: What reads its input as text and gives no part of it to another program.
+_TEXT_READER: Final = re.compile(rf"(?:wc|grep|head|tail|cut|tr)(?:[ \t]+{_PLAIN})*[ \t]*")
+#: One of these names may not be the program it seems to be.
+_OTHER_PROGRAMS: Final = re.compile(
+    r"\bPATH\b|\bhash\b|\b(?:git|gh|wc|grep|head|tail|cut|tr)[ \t]*\([ \t]*\)"
 )
 #: A longer command is not read: its uses are then not known to be harmless.
 _LONGEST_COMMAND: Final = 4_000
@@ -131,6 +160,7 @@ class _Uses:
         ]
         self._rereads = OperandRereads(text, substitution_inner_spans(text))
         self._writes_a_compound = _writes_a_compound(masked)
+        self._usual_programs = _OTHER_PROGRAMS.search(text) is None
         self._command = (-1, -1)
         self._harmless = False
 
@@ -153,14 +183,28 @@ class _Uses:
             return True
         if _GO_TEST.fullmatch(self._text, begin, end) is not None:
             return self._rereads.never_reread(begin, self._whole, prints=False)
-        if _PRINT.fullmatch(self._text, begin, end) is None:
+        if _PRINT.fullmatch(self._text, begin, end) is None and not self._sends(begin, end):
             return False
-        piped = self._masked.startswith("|", end) and not self._masked.startswith("||", end)
         return (
-            not piped
+            self._stays_text_when_piped(end)
             and not self._writes_a_compound
             and self._rereads.never_reread(begin, self._whole, prints=True)
         )
+
+    def _sends(self, begin: int, end: int) -> bool:
+        """Whether the command is one that takes its words as a message (GitHub #1107)."""
+        return self._usual_programs and (_MESSAGE.fullmatch(self._text[begin:end]) is not None)
+
+    def _stays_text_when_piped(self, end: int) -> bool:
+        """Whether every command the output is piped on to reads it as text."""
+        while self._masked.startswith("|", end) and not self._masked.startswith("||", end):
+            start, end = end + 1, self._ends[bisect_right(self._ends, end)]
+            reader = self._text[start:end].lstrip(" \t")
+            if end - start > _LONGEST_COMMAND or not self._usual_programs:
+                return False
+            if _TEXT_READER.fullmatch(reader) is None and _MESSAGE.fullmatch(reader) is None:
+                return False
+        return True
 
 
 def marked_as_a_part(text: str) -> str:
@@ -247,6 +291,8 @@ def _printed_values(text: str) -> list[tuple[str, int, int]]:
         name, at = mention.group(), mention.start()
         if name not in wanted or at in assigned:
             continue
+        if _LONG_OPTION.fullmatch(text, max(at - 3, 0), at) is not None:
+            continue  # `--body` names no variable, whatever the variable beside it is called
         if text[at - 1 : at] in ("$", "{") and uses.is_harmless(at):
             used.add(name)
         else:

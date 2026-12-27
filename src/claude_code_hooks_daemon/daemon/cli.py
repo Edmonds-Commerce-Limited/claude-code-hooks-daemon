@@ -7973,7 +7973,31 @@ def _delete_line_names(branches: BranchesConfig) -> list[str]:
     return [*branches.integration_lines, RELEASE_GLOB]
 
 
-def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
+def _request_payload(issued: "Sequence[IssuedRequest]") -> dict[str, Any]:
+    """The JSON form of the prompts of one admitted vote."""
+    from claude_code_hooks_daemon.core.branch_reject import agent_type_for
+
+    first = issued[0].request
+    return {
+        "branch": first.branch,
+        "tip": first.tip,
+        "reviewer_type": agent_type_for(first.vote),
+        "vote": first.vote,
+        "reviewers_required": len(issued),
+        "requests": [
+            {
+                "nonce": item.request.nonce,
+                "prompt": item.prompt,
+                "prompt_sha256": item.request.prompt_sha256,
+            }
+            for item in issued
+        ],
+    }
+
+
+def _print_review_prompts(
+    issued: "Sequence[IssuedRequest]", *, then: str = "delete-branch"
+) -> None:
     from claude_code_hooks_daemon.core.branch_reject import agent_type_for
 
     total = len(issued)
@@ -7986,7 +8010,7 @@ def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
     print(
         "Dispatch each prompt below to its own fresh agent of that type (not a fork, not "
         "resumed), byte for byte: the text strictly between the BEGIN and END lines, with "
-        "no trailing newline. Then run delete-branch once every agent has replied. If vote "
+        f"no trailing newline. Then run {then} once every agent has replied. If vote "
         "2 ends with no verdict or argues keep, run this request again for the next prompt. "
         "Vote 3 is one decider per tip: do not request again while its prompt is "
         "undispatched or its decider is running; a new request is refused until it stops."
@@ -8015,6 +8039,8 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _judged_branches(repo, args)
     name: str = args.branch
+    if getattr(args, "worktree", False):
+        return _branch_reject_request_worktree(args, repo, branches, name)
     seat_refusal = _requester_refusal(repo, name)
     if seat_refusal is not None:
         print(f"REFUSED: {name}: {seat_refusal}", file=sys.stderr)
@@ -8070,27 +8096,65 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         print(f"ERROR: {name} moved while it was classified; run again", file=sys.stderr)
         return 2
     if args.format == "json":
-        payload = {
-            "branch": name,
-            "tip": classification.tip,
-            "reviewer_type": branch_reject.agent_type_for(issued[0].request.vote),
-            "vote": issued[0].request.vote,
-            "reviewers_required": len(issued),
-            "requests": [
-                {
-                    "nonce": item.request.nonce,
-                    "prompt": item.prompt,
-                    "prompt_sha256": item.request.prompt_sha256,
-                }
-                for item in issued
-            ],
-        }
-        print(json.dumps(payload, indent=2))
+        print(json.dumps(_request_payload(issued), indent=2))
     else:
         _print_review_prompts(issued)
         print(
             "Then run: " + " ".join(("hooks-daemon delete-branch", *branches.on_remote_args, name))
         )
+    return 0
+
+
+def _branch_reject_request_worktree(
+    args: argparse.Namespace, repo: Path, branches: BranchesConfig, name: str
+) -> int:
+    """``branch-reject request --worktree <name>``: review its uncommitted changes (#1199).
+
+    The vote covers the state the worktree has now. ``worktree-reap --reap --whole`` then
+    removes it, unless anything in it changed or another check keeps it.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, worktree_vote
+    from claude_code_hooks_daemon.core.worktree_snapshot import SnapshotError
+
+    if getattr(args, "remote_only", False):
+        print("REFUSED: --worktree and --remote-only exclude each other", file=sys.stderr)
+        return 1
+    subject = worktree_vote.subject_of(name)
+    try:
+        state = worktree_vote.state_of(repo, subject)
+        branch = worktree_vote.branch_of(repo, subject)
+    except SnapshotError as exc:
+        print(f"REFUSED: {name}: {exc}", file=sys.stderr)
+        return 1
+    seat_refusal = _requester_refusal(repo, branch) if branch is not None else None
+    if seat_refusal is not None:
+        print(f"REFUSED: {name}: {seat_refusal}", file=sys.stderr)
+        return 1
+    default = git_sync.resolve_default_branch(branches, repo)
+    if default is None:
+        print("ERROR: cannot determine the default branch; set branches.default", file=sys.stderr)
+        return 2
+    route, unavailable = _delete_reject_route(repo, branches, default, fetch=True)
+    if route is None:
+        print(f"REFUSED: the no-value route is unavailable here: {unavailable}", file=sys.stderr)
+        return 1
+    try:
+        issued = branch_reject.issue_requests(repo, subject, route, reasons=args.reasons)
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {name}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {name}: {exc}", file=sys.stderr)
+        return 2
+    if issued[0].request.tip != state.commit:
+        print(f"ERROR: {name} changed while it was read; run again", file=sys.stderr)
+        return 2
+    then = f"hooks-daemon worktree-reap --reap --whole --only {shlex.quote(name)}"
+    if args.format == "json":
+        print(json.dumps(_request_payload(issued), indent=2))
+    else:
+        _print_review_prompts(issued, then="worktree-reap")
+        print(f"Then run: {then}")
     return 0
 
 
@@ -16217,6 +16281,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser_reject_request.add_argument(
         "branch",
         help="The unproven branch to review (local, or with --remote-only its remote copy)",
+    )
+    parser_reject_request.add_argument(
+        "--worktree",
+        action="store_true",
+        help="The name is a linked worktree's folder: review its uncommitted changes and "
+        "untracked files as they are now. A no-value verdict lets `worktree-reap --reap "
+        "--whole` remove it with them; any later change makes the verdict void",
     )
     parser_reject_request.add_argument(
         "--remote-only",

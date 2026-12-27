@@ -88,10 +88,6 @@ def _is_under(path: str, base: str) -> bool:
     return path == base or path.startswith(base.rstrip("/") + "/")
 
 
-def _strictly_under(path: str, base: str) -> bool:
-    return path != base and _is_under(path, base)
-
-
 def _kind(link: str) -> _Kind:
     """What ``link`` leads to; a loop or a dangling link leads nowhere a reader opens."""
     try:
@@ -134,11 +130,12 @@ class _Links:
         lexical = os.path.normpath(directory)
         real = os.path.realpath(directory)
         spelled = [s for s in dict.fromkeys((lexical, real)) if s]
-        placed = [p for p in (self._in_project(s) for s in spelled) if p is not None]
-        if placed:
-            indexed = self._index_links()
-            if indexed is not None:
-                return [link for link in indexed if any(_strictly_under(link, p) for p in placed)]
+        if any(self._in_project(s) is not None for s in spelled):
+            # The index lists a folder where it really is, never through a link to it.
+            place = self._in_project(real)
+            scan = link_index.links_beneath(self._root, () if place is None else (place,))
+            if scan is not None and scan.complete:
+                return list(scan.value.links)
             return self._walk(lexical)
         if any(_is_under(self._real_root, s) or _is_under(self._root, s) for s in spelled):
             # A root above the project (``/`` for a read that cannot be placed): the

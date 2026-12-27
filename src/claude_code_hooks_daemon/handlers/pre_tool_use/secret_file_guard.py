@@ -107,6 +107,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.plain_heredoc_text import (
+    with_kept_heredocs_as_values,
     with_plain_heredocs_quoted,
     with_stored_heredocs_quoted,
 )
@@ -445,6 +446,7 @@ def _judged_bash_command(command: str) -> str:
         return sink
     # GitHub #842: a heredoc that expands nothing is text, whichever way it is spelled.
     command = with_stored_heredocs_quoted(with_plain_heredocs_quoted(command))
+    command = with_kept_heredocs_as_values(command)
     # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote opens no string.
     command = with_plain_comments(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so

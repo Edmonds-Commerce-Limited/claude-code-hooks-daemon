@@ -114,7 +114,9 @@ deletes one by hand.
   been written in the worktree for an hour. `worktree-reap --reap --whole` does the same,
   with the same wait, for every done worktree when you run it, and `--whole` alone lists
   what that would remove; a plain `--reap` keeps one
-  that holds ignored files. An untracked file that is not ignored always keeps it.
+  that holds ignored files. An untracked file that is not ignored, or a tracked change, keeps
+  it, unless a vote judged exactly those changes worthless
+  (`branch-reject request --worktree <name>`): `worktree-reap --reap --whole` then removes it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
   A merged worktree it keeps names its reason: a live process, a git lock, a
   tracked change, or files a removal would lose, with the `--whole` command for ignored ones.

@@ -1595,8 +1595,8 @@ class HooksDaemon:
         if env_strict in ("false", "0", "no"):
             return False
 
-        # Fall back to daemon-level strict_mode
-        return self.config.strict_mode
+        # Either key is enough: the daemon-wide one, or the one for input alone.
+        return self.config.strict_mode or self.config.input_validation.strict_mode
 
     def _get_input_validator(self, event_type: str) -> Any:
         """Get or create cached validator for event type.
@@ -1619,7 +1619,7 @@ class HooksDaemon:
                     self._input_validators[event_type] = Draft7Validator(schema)
                 except ImportError as e:
                     # TIER 2: Crash in strict_mode, log warning in non-strict
-                    if self.config.strict_mode:
+                    if self._is_strict_validation():
                         raise RuntimeError(
                             "Input validation is required in strict_mode but jsonschema is not installed. "
                             "Install with: pip install jsonschema"

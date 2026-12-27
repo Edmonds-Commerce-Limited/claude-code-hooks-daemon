@@ -32,6 +32,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
@@ -40,7 +41,7 @@ from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git, yielding_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.resolution_failure import (
@@ -50,7 +51,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
 )
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.utils.git_file_states import GitFileStates
+    from claude_code_hooks_daemon.utils.git_file_states import GitFileStates, ListingShare
 
 logger = logging.getLogger(__name__)
 
@@ -820,6 +821,10 @@ _Key = tuple[str, tuple[str, ...]]
 _lock = threading.Lock()
 _cache: OrderedDict[_Key, ProtectedFileIndex] = OrderedDict()
 _building: dict[_Key, threading.Thread] = {}
+#: Held by one refresh at a time: a stale index is served meanwhile, so nothing waits for it.
+_refresh_turn = threading.Lock()
+#: What the refreshes of one project share while they follow each other, and how many they are.
+_shares: dict[str, tuple[ListingShare, int]] = {}
 _failed_at: dict[_Key, float] = {}
 
 
@@ -827,7 +832,9 @@ def _key(project_root: Path | str, patterns: tuple[str, ...]) -> _Key:
     return (os.path.normpath(str(project_root)), tuple(patterns))
 
 
-def build_index(project_root: Path, patterns: tuple[str, ...]) -> ProtectedFileIndex | None:
+def build_index(
+    project_root: Path, patterns: tuple[str, ...], share: ListingShare | None = None
+) -> ProtectedFileIndex | None:
     """Index the protected files of the repository at ``project_root``.
 
     ``None`` means git could not answer (not a repository, or no git): there is no
@@ -839,6 +846,8 @@ def build_index(project_root: Path, patterns: tuple[str, ...]) -> ProtectedFileI
     worktrees under an ignored directory took longer than the build's timeout, so
     the index never built (N355). A pattern set no pathspec can express soundly
     is listed in full.
+
+    ``share`` carries the listings no pattern set changes from one build to the next.
     """
     from claude_code_hooks_daemon.utils.git_file_states import scan_git_file_states
     from claude_code_hooks_daemon.utils.protected_pathspecs import git_pathspecs
@@ -847,6 +856,7 @@ def build_index(project_root: Path, patterns: tuple[str, ...]) -> ProtectedFileI
         project_root,
         timeout=scaled_timeout(Timeout.INDEX_BUILD_GIT, Timeout.INDEX_BUILD_GIT_MAX),
         pathspecs=git_pathspecs(patterns, project_root),
+        share=share,
     )
     if states is None:
         return None
@@ -915,8 +925,8 @@ def index_for(project_root: Path | str, patterns: tuple[str, ...]) -> ProtectedF
         if not stale or key in _building or failed_recently:
             return held
         thread = threading.Thread(
-            target=_build_and_remember,
-            args=(key, Path(key[0]), key[1]),
+            target=_build_and_remember if held is None else _refresh,
+            args=(key, Path(key[0]), key[1], None if held is None else _join_share(key[0])),
             name="protected-file-index-build",
             daemon=True,
         )
@@ -933,9 +943,50 @@ def prewarm(project_root: Path | str, patterns: tuple[str, ...]) -> None:
     index_for(project_root, patterns)
 
 
-def _build_and_remember(key: _Key, project_root: Path, patterns: tuple[str, ...]) -> None:
+def _join_share(root: str) -> ListingShare:
+    """Count one more refresh of ``root`` in; the caller holds the lock."""
+    from claude_code_hooks_daemon.utils.git_file_states import ListingShare
+
+    share, users = _shares.get(root, (ListingShare(), 0))
+    _shares[root] = (share, users + 1)
+    return share
+
+
+def _refresh(key: _Key, project_root: Path, patterns: tuple[str, ...], share: ListingShare) -> None:
+    """Rebuild a stale index after the refresh before it, with the listings that one read.
+
+    Each guard has a pattern set of its own, and their indexes fall due together. Side by
+    side they walk the ignored files once each and more (GitHub #1201).
+
+    Its git runs at low priority, except after a refresh that failed: on a loaded host the
+    low priority itself can use up the time a listing has.
+    """
+    with _lock:
+        failed_before = key in _failed_at
     try:
-        built = build_index(project_root, patterns)
+        with _refresh_turn, nullcontext() if failed_before else yielding_git():
+            _build_and_remember(key, project_root, patterns, share)
+    finally:
+        with _lock:
+            # The listings are as old as the first of these refreshes: the last one drops them.
+            _, users = _shares.pop(key[0], (share, 0))
+            if users > 1:
+                _shares[key[0]] = (share, users - 1)
+
+
+def _build_and_remember(
+    key: _Key,
+    project_root: Path,
+    patterns: tuple[str, ...],
+    share: ListingShare | None,
+) -> None:
+    started = time.monotonic()
+    try:
+        built = (
+            build_index(project_root, patterns)
+            if share is None
+            else build_index(project_root, patterns, share)
+        )
         if built is None:
             logger.warning(
                 "protected-file index for %s could not be built (git gave no answer); "
@@ -947,6 +998,13 @@ def _build_and_remember(key: _Key, project_root: Path, patterns: tuple[str, ...]
                 _failed_at[key] = time.monotonic()
         else:
             remember(built)
+            logger.info(
+                "protected-file index for %s built in %.1fs (%d files, %d patterns)",
+                project_root,
+                time.monotonic() - started,
+                len(built.files),
+                len(patterns),
+            )
     except Exception as exc:
         # A thread's uncaught exception goes to stderr, which nothing reads.
         logger.warning(
@@ -976,3 +1034,4 @@ def reset_index_cache() -> None:
     with _lock:
         _cache.clear()
         _failed_at.clear()
+        _shares.clear()
