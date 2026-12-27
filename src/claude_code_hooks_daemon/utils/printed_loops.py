@@ -30,7 +30,32 @@ _QUOTED: Final = re.compile(r"\"[^\"]*\"|'[^']*'")
 _HANDS_ON: Final = re.compile(
     r"[$`{}()<>|&]|(?:^|[\s;/])(?:eval|exec|source|\.|coproc|alias|function|enable|trap|\w*sh)(?=[\s;]|$)"
 )
+#: Commands that run no text and decode no name: all that may stand beside a loop.
+_BESIDE: Final = frozenset(
+    {"cd", "date", "echo", "git", "grep", "ls", "mkdir", "printf", "pwd", "set", "sleep", "true"}
+)
+_STATEMENT_END: Final = re.compile(r"[;\n]")
 _SUBSTITUTES: Final = re.compile(r"\$[({\[]|`")
+
+
+def _only_plain_commands(text: str, masked: str, loops: list[re.Match[str]]) -> bool:
+    """Whether nothing beside ``loops`` hands a text on, runs one or spells one with an escape."""
+    edges = [0, *(edge for loop in loops for edge in loop.span()), len(text)]
+    outside = [slice(*pair) for pair in zip(edges[::2], edges[1::2], strict=True)]
+    if any("\\" in text[part] or _HANDS_ON.search(masked[part]) for part in outside):
+        return False
+    statements = (one for part in outside for one in _STATEMENT_END.split(masked[part]))
+    return all(words[0] in _BESIDE for words in map(str.split, statements) if words)
+
+
+def without_printed_again(text: str) -> str:
+    """``text`` with each quoted word a loop only prints again left empty."""
+    pieces: list[str] = []
+    copied_to = 0
+    for start, end in printed_again_spans(text):
+        pieces += [text[copied_to:start], "''"]
+        copied_to = end
+    return "".join([*pieces, text[copied_to:]])
 
 
 def printed_again_spans(text: str) -> list[tuple[int, int]]:
@@ -39,7 +64,7 @@ def printed_again_spans(text: str) -> list[tuple[int, int]]:
         return []
     masked = mask_quoted(text, keep_double=False)
     loops = [*_READ_LOOP.finditer(masked)]
-    if not loops or _HANDS_ON.search(_READ_LOOP.sub("", masked)) is not None:
+    if not loops or not _only_plain_commands(text, masked, loops):
         return []
     shown = mask_quoted(text, keep_double=True)
     if any(_SUBSTITUTES.search(shown, loop.start(), loop.end()) for loop in loops):

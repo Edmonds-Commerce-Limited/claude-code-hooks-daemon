@@ -52,9 +52,21 @@ READ_BACK = {
     "git-star-in-a-substitution": "cat $(git log --format='*' -n 1)",
     "git-star-kept": "x=$(git log -n 1 --format='*'); cat $x",
     "git-star-in-a-loop": "for f in $(git log -n 1 --pretty=format:'*'); do cat $f; done",
+    "spelled-name-before-a-loop": "python3 -c 'print(open(\"SPELLED\").read())'; "
+    "echo '* one' | while read -r l; do echo \"$l\"; done",
+    "spelled-name-behind-a-loop": "echo '* one' | while read -r l; do echo \"$l\"; done; "
+    "python3 -c 'print(open(\"SPELLED\").read())'",
+    "spelled-name-in-perl": "perl -e 'print `cat SPELLED`'; "
+    "echo '* one' | while read -r l; do echo \"$l\"; done",
+    "joined-name-before-a-loop": 'python3 -c \'print(open("NA" + "ME").read())\'; '
+    "echo '* one' | while read -r l; do echo \"$l\"; done",
+    "spelled-name-piped-on": "printf 'cat SPELLED\\n' | ssh h; "
+    "echo '* one' | while read -r l; do echo \"$l\"; done",
 }
 
 ONLY_TEXT = {
+    "loop-beside-plain-commands": "mkdir -p out; echo start; printf '%s\\n' '* one' | "
+    'while read -r l; do echo "$l"; done; git status',
     "git-hash-kept": "x=$(git log -n 1 --format='%H %G?'); echo $x",
     "awk-removes-a-folder": 'cat $(awk \'{gsub(".*/", ""); print $1}\' t.txt)',
     "awk-splits": "for f in $(awk -F'[ ,]' '{print $2}' t.txt); do echo $f; done",
@@ -80,7 +92,9 @@ ONLY_TEXT = {
 
 @pytest.mark.parametrize("command", READ_BACK.values(), ids=READ_BACK.keys())
 def test_a_text_that_is_read_back_is_refused(project: Path, command: str) -> None:
-    assert _bash(project, command.replace("NAME", _NAME)) == Decision.DENY
+    spelled = f"{_NAME[:-1]}\\x{ord(_NAME[-1]):x}"
+    command = command.replace("SPELLED", spelled).replace("NAME", _NAME)
+    assert _bash(project, command) == Decision.DENY
 
 
 @pytest.mark.parametrize("command", ONLY_TEXT.values(), ids=ONLY_TEXT.keys())
