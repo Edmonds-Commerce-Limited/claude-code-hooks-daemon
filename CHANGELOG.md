@@ -18,10 +18,10 @@ _Patch release: words of a note are no file names (#1216)._
 - A git format that begins with a star, as in `git log --format='* %s'`, is printed text (#1125).
 - Lines that a `while read` loop only prints again, with each variable in quotes and only plain commands beside it, are text (#1125).
 - The letters of a search option, as in `grep -nl`, are not read as the name of a file.
-- The pattern file given to a search with `-f` is judged more closely.
+- Searches that take their patterns from a file are judged more closely.
 - A `gh api` read whose output goes to a file named with a variable, as in `> "$d/job.txt"`, is no longer refused as a remote delete (#851).
 - Printed text is judged more closely where a later command of the same text uses it.
-- A text sent with `teamchat` behind a time limit (`timeout 60 teamchat say ...`), or with its receipt cut to a width, is read as a message.
+- A text sent as a message within a time limit is read as a message.
 - `issue-report` and `bug-report` name no session, also not in the log lines of a bug report.
 - `bug-report` shows the last 100 log entries from INFO upwards beside the last 100 of all levels.
 - A Python program in a command is read once, and leaves at most one line in the log when it cannot be read (#1214).
