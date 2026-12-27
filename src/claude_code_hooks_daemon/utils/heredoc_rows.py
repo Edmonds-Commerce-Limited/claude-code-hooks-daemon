@@ -16,7 +16,8 @@ loop reads:
   command that expands it itself: ``eval``, ``bash -c``, ``xargs``, ``find``, a ``git`` command
   that takes paths, a shell or a ``read`` behind a pipe. A name in a text such a command is given
   counts as a use;
-* the value is not written to a file that the script sources or gives to a shell;
+* the value is not written to a file that the script sources or gives to a shell, unless the
+  shell only checks it (``bash -n``);
 * no shell reads the rows from the loop's input, and no variable is a reference to another.
 
 Known limits: an unknown helper is taken to use its words as text, a file the value is written to
@@ -127,10 +128,15 @@ _EXPANDS_WITH_A_LATER_WORD: Final = (
 )
 
 _REDIRECT: Final = re.compile(r">[>|]?[ \t]*")
-#: What runs the file it is given.
-_RUNS_A_FILE: Final = re.compile(
-    rf"{_COMMAND_START}(?:\.|source|(?:{_SHELLS})(?:[ \t]+-[\w-]+)*)[ \t]+(?=[^\s;|&<>-])"
+#: What is given a file as a program. ``-o`` and ``-O`` take the word after them.
+_TAKES_A_FILE: Final = re.compile(
+    rf"{_COMMAND_START}(?:\.|source|(?:{_SHELLS})"
+    r"(?P<flags>(?:[ \t]+[-+](?:[A-Za-z]*[oO][ \t]+\w+|[\w-]*))*))[ \t]+(?=[^\s;|&<>+-])"
 )
+#: Options that leave ``-n`` in force. An interactive shell ignores it, ``+n`` ends it, and
+#: ``-norc`` is a name of its own.
+_KEEPS_NO_RUN: Final = re.compile(r"--|-[efnuvx]+")
+_NO_RUN: Final = "n"
 _OPERAND: Final = re.compile(r"[^\s;|&()<>]*")
 
 #: How many substitutions around a use are looked at.
@@ -267,7 +273,9 @@ class _Script:
             for use in _USE.finditer(text, heredoc.body_start, heredoc.closer_end)
         }
         self._files_run = {
-            self._word_at(found.end()) for found in _RUNS_A_FILE.finditer(self._shell)
+            self._word_at(found.end())
+            for found in _TAKES_A_FILE.finditer(self._shell)
+            if not _only_checks(found["flags"] or "")
         } - {""}
         self._using: dict[str, list[_Segment]] = defaultdict(list)
         self._naming: dict[str, list[_Segment]] = defaultdict(list)
@@ -564,6 +572,14 @@ class _Script:
 #: What marks a name of this module for something of a function; no variable ends like that.
 _ARGUMENTS: Final = "()"
 _OUTPUT: Final = "|"
+
+
+def _only_checks(options: str) -> bool:
+    """Whether a shell with ``options`` reads its file without running it."""
+    words = options.split()
+    return any(_NO_RUN in word for word in words) and all(
+        _KEEPS_NO_RUN.fullmatch(word) for word in words
+    )
 
 
 def _arguments_of(function: str) -> str:

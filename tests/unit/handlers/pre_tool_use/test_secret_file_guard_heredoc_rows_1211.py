@@ -148,6 +148,21 @@ def test_the_rows_of_a_mutation_test_may_hold_stars(folder: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("line", "refused"),
+    [('bash -n "$tmp/$name.sh"', False), ('bash "$tmp/$name.sh"', True)],
+    ids=["syntax-check", "run"],
+)
+def test_a_changed_copy_may_be_checked_but_not_run(folder: Path, line: str, refused: bool) -> None:
+    runs_itself = '  if LIB_UNDER_TEST="$tmp/$name.sh"'
+    script = _MUTATION_TEST.replace(runs_itself, f"  {line}\n{runs_itself}")
+    assert script != _MUTATION_TEST
+    row = "second\tparse\tcat *\tx\n"
+    assert _edit_is_denied(folder, script, _OPENING, _OPENING + row) is refused
+    whole = _script(f'echo "$piece" > "$tmp/$name.sh"\n  {line}', _OLD_ROW + row)
+    assert _is_denied(folder, "Write", content=whole) is refused
+
+
+@pytest.mark.parametrize(
     "body",
     ["cat $piece", 'eval "$piece"', 'bash -c "$piece"', 'echo "$piece" | bash', "bash"],
     ids=["no-quotes", "eval", "shell-program", "printed-to-a-shell", "rows-to-a-shell"],

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.4] - 2026-12-27
+
+_Patch release: a script that keeps a table in a here-document may check a changed copy with `bash -n` (#1211)._
+
+### Changed
+
+- A script that writes a row's value to a file and runs that file with a shell is refused also when the shell gets an option with a word of its own, such as `bash -o pipefail`, or an option with a plus, such as `bash +e` (#1211).
+
+### Fixed
+
+- A row with a file pattern in a quoted here-document names no file when the loop that keeps it as text gives a file made from it to `bash -n`, which only checks the syntax (#1211).
+
 ## [3.88.3] - 2026-12-27
 
 _Patch release: the daemon's log keeps records from INFO upwards when debug records fill it (#1214)._
