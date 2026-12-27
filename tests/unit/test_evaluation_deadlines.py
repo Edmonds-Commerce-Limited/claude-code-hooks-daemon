@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard
 from claude_code_hooks_daemon.utils import link_index, link_reach, recursive_search
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from tests.evaluation_deadlines import (
+    _PRODUCTION,
     GENEROUS_DEADLINE_SECONDS,
     JUMP_SECONDS,
     generous_deadlines,
@@ -70,8 +71,18 @@ def test_production_deadlines_are_restored_inside_a_lengthened_test() -> None:
     with pytest.MonkeyPatch.context() as monkeypatch:
         lengthen_deadlines(monkeypatch)
         restore_production_deadlines(monkeypatch)
-        assert _deadlines() == before
+        assert _deadlines() == list(_PRODUCTION.values())
+        assert recursive_search.EVALUATION_DEADLINE_SECONDS == 0.5
     assert _deadlines() == before
+
+
+def test_the_half_second_read_limit_is_out_of_reach_in_every_test() -> None:
+    """No fixture is asked for here: a test that judges a command gets the long limit unasked.
+
+    A file that had to ask for it, and did not, failed on a runner that stalled for half a
+    second, whether it called the search itself or reached it through a guard.
+    """
+    assert recursive_search.EVALUATION_DEADLINE_SECONDS >= 60.0
 
 
 def test_the_clock_jumps_past_every_deadline_after_the_chosen_readings(

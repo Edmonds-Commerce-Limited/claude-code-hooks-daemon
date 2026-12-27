@@ -4,7 +4,8 @@ This module provides the core daemon server that eliminates process spawn overhe
 by maintaining a long-lived Python process with handlers loaded in memory.
 
 Logging:
-- All logs stored in memory via MemoryLogHandler (circular buffer, 1000 records)
+- All logs stored in memory via MemoryLogHandler (circular buffer, 1000 records,
+  and 1000 more from INFO upwards)
 - ERROR level and above also output to stderr for critical visibility
 - No file logging - query logs via CLI or socket API
 """
@@ -80,7 +81,6 @@ from claude_code_hooks_daemon.utils.cron_hosts import (
     process_environ,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.log_elision import elide_record_arguments
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
 from claude_code_hooks_daemon.utils.secret_redaction import (
     REDACTED_PLACEHOLDER,
@@ -1246,44 +1246,49 @@ def get_memory_logs(
     *,
     elide_arguments: bool = False,
 ) -> list[str]:
-    """Get logs from memory buffer.
+    """Get logs from memory buffer: the lines of :func:`read_memory_logs`."""
+    return read_memory_logs(count, level, elide_arguments=elide_arguments)[0]
+
+
+def read_memory_logs(
+    count: int | None = None,
+    level: str | None = None,
+    *,
+    elide_arguments: bool = False,
+) -> tuple[list[str], int]:
+    """Get logs from memory buffer, and how many of the level there have been.
 
     Args:
-        count: Number of recent logs to return (None = all)
-        level: Minimum log level to filter by (None = all)
+        count: Number of recent logs of the level to return (None = all)
+        level: Minimum log level to filter by (None = all). From INFO upwards the lines
+            come from a buffer that debug lines do not fill (GitHub #1214)
         elide_arguments: Render each record from its format string with the
             interpolated runtime values removed, for a caller that will
-            PUBLISH the result (Plan 00403). Applied on both paths below: a
-            level filter narrows which records are returned and says nothing
-            about what any one of them carries, so the two are independent.
+            PUBLISH the result (Plan 00403). A level filter narrows which records
+            are returned and says nothing about what any one of them carries, so
+            the two are independent.
 
     Returns:
-        List of formatted log strings
+        List of formatted log strings, and the number of records of the level written since
+        the start. A message in place of lines counts as one line.
     """
     if _memory_log_handler is None:
-        return [_LOG_NO_LOGS_AVAILABLE]
+        return [_LOG_NO_LOGS_AVAILABLE], 1
 
     # Filter by level if specified. Key off each record's REAL level
     # (record.levelno) rather than substring-scanning the rendered line —
     # otherwise a record whose MESSAGE happens to contain a bracketed level
     # token (e.g. a debug dump of "[ERROR]") would be misclassified
     # (Finding #46).
+    threshold = logging.NOTSET
     if level is not None:
         normalised = level.upper()
         if normalised not in _VALID_LOG_LEVEL_NAMES:
             # Validate at this boundary rather than letting an unknown level
             # crash a socket request with an opaque ValueError (Finding #47).
-            return [f"{_LOG_INVALID_LEVEL_PREFIX}{level!r}"]
+            return [f"{_LOG_INVALID_LEVEL_PREFIX}{level!r}"], 1
         threshold = _LOG_LEVEL_NUMBERS[normalised]
-        records = list(_memory_log_handler.records)
-        if count is not None:
-            records = records[-count:]
-        matching = [record for record in records if record.levelno >= threshold]
-        if elide_arguments:
-            matching = [elide_record_arguments(record) for record in matching]
-        return [_memory_log_handler.format(record) for record in matching]
-
-    return _memory_log_handler.get_logs(count, elide_arguments=elide_arguments)
+    return _memory_log_handler.read(count, threshold=threshold, elide_arguments=elide_arguments)
 
 
 async def close_listeners_within(
@@ -3021,8 +3026,13 @@ class HooksDaemon:
             count = hook_input.get("count")
             level = hook_input.get("level")
             elide_arguments = bool(hook_input.get("elide_arguments", False))
-            logs = get_memory_logs(count, level, elide_arguments=elide_arguments)
-            result = {"logs": logs, "count": get_log_count()}
+            logs, total = read_memory_logs(count, level, elide_arguments=elide_arguments)
+            result = {
+                "logs": logs,
+                "count": get_log_count(),
+                "total": total,
+                "run": _memory_log_handler.run_id if _memory_log_handler else "",
+            }
             response = {"result": result}
 
         elif action == "health":

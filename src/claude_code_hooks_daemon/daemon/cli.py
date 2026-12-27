@@ -2041,7 +2041,9 @@ def cmd_logs(args: argparse.Namespace) -> int:
     # Follow mode - poll for new logs
     if args.follow:
         print("Following logs (Ctrl+C to stop)...")
-        last_count = 0
+        first = True
+        last_total = 0
+        last_run = None
         try:
             while True:
                 response = send_daemon_request(socket_path, request)
@@ -2054,14 +2056,22 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
                 result = response.get("result", {})
                 logs = result.get("logs", [])
-                current_count = result.get("count", 0)
+                # The number held stands still once the buffer is full; the total does not.
+                # A daemon still running an older version sends neither total nor run.
+                total = result.get("total", result.get("count", 0))
+                run = result.get("run")
+                if run != last_run or total < last_total:
+                    last_total = 0  # Another daemon answers: it counts from its own start.
 
-                # Print new logs
-                if current_count > last_count:
-                    new_logs = logs[-(current_count - last_count) :]
-                    for log_line in new_logs:
+                new = total - last_total
+                if not first and "total" in result and new > len(logs):
+                    print(f"({new - len(logs)} lines were dropped before they could be shown)")
+                if new > 0:
+                    for log_line in logs[-new:]:
                         print(log_line)
-                    last_count = current_count
+                last_total, last_run, first = total, run, False
+                # The count is for the lines already there; after them every new line counts.
+                request["hook_input"]["count"] = None
 
                 time.sleep(1)  # Poll interval
 
@@ -2081,13 +2091,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
     # Print logs
     result = response.get("result", {})
     logs = result.get("logs", [])
-    count = result.get("count", 0)
 
     if not logs:
         print("No logs in buffer")
         return 0
 
-    print(f"=== Daemon Logs ({count} records) ===\n")
+    print(f"=== Daemon Logs ({len(logs)} records) ===\n")
     for log_line in logs:
         print(log_line)
 

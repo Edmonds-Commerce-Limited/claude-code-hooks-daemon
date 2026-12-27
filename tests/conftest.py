@@ -33,7 +33,7 @@ from claude_code_hooks_daemon.daemon.paths import get_pid_path
 # actually enforced — the Bash handler (subagent_full_qa_blocker) is the fast,
 # friendly first line, not the guarantee. See qa/full_qa_gate.py's docstring.
 from claude_code_hooks_daemon.qa.full_qa_gate import pytest_collection_modifyitems
-from claude_code_hooks_daemon.utils import protected_file_index
+from claude_code_hooks_daemon.utils import protected_file_index, recursive_search
 
 # Re-exported so pytest collects it as a hook implementation from this
 # conftest. It sits at `tests/` root rather than in a subdirectory because the
@@ -849,6 +849,18 @@ def no_test_writes_tracked_generated_docs():
         + (", ".join(preserved_paths) if preserved_paths else "nothing preserved")
         + "."
     )
+
+
+@pytest.fixture(autouse=True)
+def recursive_read_limit_out_of_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let no test depend on the host judging a command within half a second.
+
+    Past that limit on the real clock a judgement ends with an error or the cautious
+    answer, so a runner that stalls for a moment fails a test about something else. The
+    limit is finite, so a judgement that never ends still fails its test. A test about the
+    limit sets it, or asks for ``tests.evaluation_deadlines.restore_production_deadlines``.
+    """
+    monkeypatch.setattr(recursive_search, "EVALUATION_DEADLINE_SECONDS", 60.0)
 
 
 @pytest.fixture(autouse=True)
