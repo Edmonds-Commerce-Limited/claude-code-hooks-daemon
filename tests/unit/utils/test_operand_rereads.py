@@ -6,7 +6,11 @@ import time
 
 import pytest
 
-from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
+from claude_code_hooks_daemon.utils.operand_rereads import (
+    OperandRereads,
+    names_earlier_text,
+    reads_earlier_text,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import substitution_inner_spans
 from tests.load_scaling import scaled_seconds
 
@@ -116,3 +120,32 @@ class TestCost:
         for at in range(0, len(text), 50):
             rereads.never_reread(at, (0, len(text)), prints=True)
         assert time.monotonic() - started < scaled_seconds(2.0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ls a; echo $_",
+        'ls a && echo "$_"',
+        "ls a\nprintf '%s\\n' \"$_\"\nls b",
+        "ls a; echo $x",
+    ],
+)
+def test_an_earlier_word_that_is_only_printed_is_not_read(text: str) -> None:
+    assert not reads_earlier_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ls a; cat $_",
+        "ls a; echo $_; cat $_",
+        "ls a; echo $_ | xargs cat",
+        "ls a; echo $_ > list",
+        "{ ls a; echo $_; } | cat",
+        "x=$(ls a; echo $_)",
+        "ls a; echo ${_}",
+    ],
+)
+def test_an_earlier_word_that_may_be_handed_on_is_read(text: str) -> None:
+    assert reads_earlier_text(text)

@@ -3,7 +3,8 @@
 ``read``, ``mapfile`` and ``printf -v`` give a variable its value, and ``$1`` holds what a function
 is called with. A reader of the shell text reports each command here as it ends and each group,
 loop and function as it opens and closes; this module answers with ``name`` and value. A value is
-a list of the reader's own word parts, never looked into here.
+a list of the reader's own word parts, never looked into here. ``$_`` holds the last word of the
+command before, as the text has them in order: what a branch or a loop skips is not followed.
 
 A group's texts are handed on under one made-up name, so each step costs the same however many
 there are. What a group, a function or the whole text reads has a name too, because the text may
@@ -33,6 +34,7 @@ _OUTPUT: Final = "__output_of_"
 _TEXTS: Final = "__texts_"
 _INPUT: Final = "__input_"
 _INPUT_OF: Final = "__input_of_"
+_LAST_WORD: Final = "__last_word_"
 
 _WRAPPERS: Final = frozenset({"builtin", "command"})
 _PRINTS: Final = frozenset({"echo", "printf"})
@@ -89,6 +91,8 @@ class _Level(Generic[_Part]):
     closed: list[list[_Part]] = field(default_factory=list)
     #: The name of what that group reads, whose redirections still follow.
     closed_input: str | None = None
+    #: What ``$_`` holds: the last word of the command before.
+    last_word: list[_Part] | None = None
 
 
 @dataclass
@@ -125,6 +129,7 @@ class ValueRoutes(Generic[_Part]):
         self._defined: str | None = None
         self._bundles = 0
         self._inputs = 0
+        self._last_words = 0
         #: What ``echo`` and ``printf`` are given, and whether a shell runs a piped text.
         self._texts: list[str] = []
         self._runs_texts = False
@@ -138,6 +143,15 @@ class ValueRoutes(Generic[_Part]):
     def shell_arguments(self) -> str:
         """The name that holds what ``$0`` may be, and ``$1`` outside every function."""
         return _made_up(_ARGUMENTS, "")
+
+    def last_word(self) -> str:
+        """The name that holds what ``$_`` is here."""
+        self._last_words += 1
+        name = f"{_LAST_WORD}{self._last_words}"
+        word = self._levels[-1].last_word
+        if word is not None:
+            self._give(name, word)
+        return name
 
     def defines(self, function: str) -> None:
         """The next group is the body of ``function``."""
@@ -154,7 +168,7 @@ class ValueRoutes(Generic[_Part]):
         self._inputs += 1
         reads = f"{_INPUT}{self._inputs}"
         self._give_each(reads, level.piped or [[self._refer(level.input)]])
-        self._levels.append(_Level(opener, level.scope, reads))
+        self._levels.append(_Level(opener, level.scope, reads, last_word=level.last_word))
 
     def closed(self, closer: str) -> list[list[_Part]]:
         """What ``closer`` ends is over: the texts of a substitution, else nothing.
@@ -171,6 +185,8 @@ class ValueRoutes(Generic[_Part]):
         elif level.opener in (_PROCESS, _SUBSTITUTION):
             return texts
         elif level.opener != _INTO_PROCESS:
+            if level.opener != _SUBSHELL:
+                self._levels[-1].last_word = level.last_word
             self._levels[-1].closed = texts
             self._levels[-1].closed_input = level.input
         return []
@@ -186,8 +202,11 @@ class ValueRoutes(Generic[_Part]):
             wrapped = True
             name = command.texts[skipped]
             skipped += 1
-        if name is None and not command.words and level.closed_input is None:
+        reads_only = name is None and not command.words and level.closed_input is None
+        if reads_only and not command.input:
             return  # a line end after a pipe, or the first half of an operator
+        if name is not None and level.closed_input is None:
+            level.last_word = command.words[-1] if command.words else None
         texts, words = command.texts[skipped:], command.words[skipped:]
         known = [*command.input] or level.piped
         self._start_shell([name or "", *texts], words, command.input_texts, known)
@@ -217,8 +236,8 @@ class ValueRoutes(Generic[_Part]):
             self._set(texts, words)
         elif name in _LOOPS and len(texts) == 1:
             self._give(texts[0], [self._refer(self.arguments)])
-        elif name is not None and not output:
-            output = given  # a filter
+        elif (name is not None or reads_only) and not output:
+            output = given  # a filter, or `$(< file)`, which prints the file
         output = self._bundle(output)
         level.piped = output if pipes else []
         if not pipes:
@@ -316,7 +335,7 @@ class ValueRoutes(Generic[_Part]):
 
 def is_made_up(name: str) -> bool:
     """Whether this module invented ``name``, so that no message should show it."""
-    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS, _INPUT))
+    return name.startswith((_ARGUMENTS, _OUTPUT, _TEXTS, _INPUT, _LAST_WORD))
 
 
 def _made_up(kind: str, name: str) -> str:

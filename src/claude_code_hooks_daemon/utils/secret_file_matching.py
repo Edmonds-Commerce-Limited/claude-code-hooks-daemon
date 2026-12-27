@@ -82,7 +82,11 @@ from claude_code_hooks_daemon.utils.note_redirections import (
     note_body_spans,
     without_note_redirections,
 )
-from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
+from claude_code_hooks_daemon.utils.operand_rereads import (
+    OperandRereads,
+    names_earlier_text,
+    reads_earlier_text,
+)
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
@@ -2368,7 +2372,7 @@ def _text_operand_spans(
     string of a shell's single-quoted ``-c`` (ledger 00474 N356): that string is
     a command of its own, handed to a shell that reads its quotes as bash does.
     """
-    if names_earlier_text(mask_quoted(text, keep_double=True)):
+    if reads_earlier_text(mask_quoted(text, keep_double=True)):
         return set()
     placed = True
     try:

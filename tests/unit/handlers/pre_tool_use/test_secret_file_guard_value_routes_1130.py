@@ -94,6 +94,16 @@ EXPANDED = {
     "subshells-in-a-row": "x='*'; ((1; cat $x) | (cat $x))",
     "extended-glob": "shopt -s extglob; x='*'; cat @((1|$x))",
     "wrapper-with-an-option": "command -p read x <<< '*'; cat $x",
+    "input-of-a-substitution": "cat $(< <(echo '*'))",
+    "input-of-a-substitution-in-a-variable": "x=$(< <(printf '%s' '*')); cat $x",
+    "input-of-backticks": "cat `< <(echo '*')`",
+    "last-word": "echo '*'; cat $_",
+    "last-word-in-braces": "echo '*' && cat ${_}",
+    "last-word-behind-an-input": "wc -l < notes.md; echo a '*'; cat $_",
+    "last-word-kept": "echo '*'; x=$_; cat $x",
+    "last-word-in-a-substitution": "echo '*'; cat $(ls $_)",
+    "last-word-beside-a-substitution": "echo '*'; cat $(ls notes.md) $_",
+    "last-word-of-a-group": "{ echo '*'; }; cat $_",
 }
 
 NOT_EXPANDED = {
@@ -123,6 +133,12 @@ NOT_EXPANDED = {
     "ansi-c-text": "x=$'a\\tb'; cat $x",
     "separator-without-a-glob": "IFS=,; x='a,b'; cat $x",
     "env-quoted": "env x='*' bash -c 'echo \"$x\"'",
+    "input-of-a-substitution-quoted": "echo \"$(< <(echo '*'))\"",
+    "input-of-a-substitution-from-a-file": "echo '*'; cat $(< notes.md)",
+    "last-word-quoted": "echo '*'; echo \"$_\"",
+    "last-word-of-another-command": "echo '*'; mkdir -p out && cd $_",
+    "last-word-is-no-glob": "echo '*' notes.md; cat $_",
+    "last-word-of-a-subshell": "ls notes.md; (echo '*'); cat $_",
 }
 
 
