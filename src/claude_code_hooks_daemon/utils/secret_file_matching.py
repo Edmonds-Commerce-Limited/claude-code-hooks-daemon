@@ -3163,8 +3163,9 @@ _OTHER_INTERPRETER: Final = re.compile(
     r"|osascript|Rscript)[\d.]*(?=[\s;|&)]|$)"
 )
 _AWK: Final = re.compile(r"(?:^|(?<=[\s/]))[gmn]?awk(?=\s|$)")
-#: A text that is printed, or put in a variable, may reach a program that stands elsewhere.
-_HANDS_TEXT_ON: Final = re.compile(r"^\s*(?:echo|printf)\s|=$")
+#: A text that is printed, sent as a here-string or put in a variable may reach a program that
+#: stands elsewhere.
+_HANDS_TEXT_ON: Final = re.compile(r"(?:^|\s)(?:echo|printf)\s|<<<|=$")
 #: A text behind an option (``-c '…'``, ``--eval='…'``) is a program for whatever stands before.
 _ENDS_IN_AN_OPTION: Final = re.compile(r"(?:^|(?<=\s))-\S*\s*$")
 _STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
@@ -3191,7 +3192,7 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
     """Where each of ``programs`` opens that its statement gives to another interpreter.
 
     That is one behind the name of such an interpreter, or behind an option of anything but
-    ``bash -c``, and one that is printed or put in a variable where ``command`` names such an
+    ``bash -c``, and one that is handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an
     interpreter anywhere. A name that says nothing (a function that runs its text on a host) is
     a shell.
     """
