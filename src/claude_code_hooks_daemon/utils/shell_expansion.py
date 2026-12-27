@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     scan_heredocs,
     substitution_end,
 )
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     resolve_shell_word,
     segment_command_chain,
@@ -1616,6 +1617,7 @@ class PythonProgramStreams(NamedTuple):
     shell_words: tuple[str, ...] = ()
 
 
+@request_memoised()
 def python_program_streams(source: str) -> PythonProgramStreams | None:
     """The literals and code words of the Python program ``source``, or
     ``None`` when the program is not exempted (Plan 00466 N101 rounds 3-5).
