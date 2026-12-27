@@ -127,6 +127,8 @@ _READ_IN_A_PROGRAM = {
     "in-a-variable-for-a-substitution": 'p=\'grep ".*abc" log\'\nx=$(python3 -c "$p")\n',
     "here-string-for-python": "python3 <<< 'grep \".*abc\" log'\n",
     "in-a-variable-for-python": 'p=\'grep ".*abc" log\'\npython3 -c "$p"\n',
+    "here-string-handed-on": "cat <<< 'grep \".*abc\" log' | python3\n",
+    "printed-in-a-condition": "if echo 'grep \".*abc\" log' | python3; then echo y; fi\n",
     "for-php": "php -r 'grep \".*abc\" log'\n",
 }
 

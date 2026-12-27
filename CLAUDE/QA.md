@@ -610,7 +610,9 @@ summary with its reason. So does an empty change set. There are three reasons:
 - `uncovered`: nothing refers to it.
 - `too-broad`: its reach passes the cap of 40 test files. A hub module, a
   widely loaded config, and the root `tests/conftest.py` all hit this. Its own
-  tests still run when they fit.
+  tests still run when they fit. When they do not, the nearest still run: the
+  declared ones, its mirror, then the tests beside its mirror that reach it.
+  The report names the others under `left_out`.
 - `deleted-but-referenced`: it was deleted and a source still refers to it.
 
 The remedy is, in order:

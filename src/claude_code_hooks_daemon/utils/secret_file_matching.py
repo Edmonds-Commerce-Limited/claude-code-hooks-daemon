@@ -2631,16 +2631,22 @@ def _go_test_pattern_spans(segment: str) -> list[tuple[int, int]]:
     ]
 
 
+def _behind_the_locale(segment: str) -> str:
+    """``segment`` without the :data:`_LOCALE_ASSIGNMENT` words it begins with."""
+    command_start = 0
+    while assignment := _LOCALE_ASSIGNMENT.match(segment, command_start):
+        command_start = assignment.end()
+    return segment[command_start:]
+
+
 def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
     operands unless the command word is a pure text consumer."""
     head = segment_command_word(segment) or ""
-    command_start = 0
-    while assignment := _LOCALE_ASSIGNMENT.match(segment, command_start):
-        command_start = assignment.end()
-    if command_start:
-        behind = segment_command_word(segment[command_start:]) or ""
+    command = _behind_the_locale(segment)
+    if command != segment:
+        behind = segment_command_word(command) or ""
         head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
         git_grep_spans = _git_grep_pattern_spans(segment) or _git_search_value_spans(segment)
@@ -2792,13 +2798,14 @@ def _only_sent_text_filters_follow(
 ) -> bool:
     """Whether every pipe stage after ``segments[position]`` only passes text on.
 
-    Such a stage is a :data:`_SENT_TEXT_FILTERS` head or a :data:`_PLAIN_SORT_STAGE`.
+    Such a stage is a :data:`_SENT_TEXT_FILTERS` head or a :data:`_PLAIN_SORT_STAGE`, also
+    behind a locale.
     """
     for later in range(position + 1, len(segments)):
         separator = region[segments[later - 1][1] : segments[later][0]]
         if "|" not in separator or "||" in separator:
             return True
-        stage = region[segments[later][0] : segments[later][1]]
+        stage = _behind_the_locale(region[segments[later][0] : segments[later][1]])
         if (
             segment_command_word(stage) not in _SENT_TEXT_FILTERS
             and _PLAIN_SORT_STAGE.fullmatch(stage.strip()) is None
@@ -3156,8 +3163,9 @@ _OTHER_INTERPRETER: Final = re.compile(
     r"|osascript|Rscript)[\d.]*(?=[\s;|&)]|$)"
 )
 _AWK: Final = re.compile(r"(?:^|(?<=[\s/]))[gmn]?awk(?=\s|$)")
-#: A text that is printed, or put in a variable, may reach a program that stands elsewhere.
-_HANDS_TEXT_ON: Final = re.compile(r"^\s*(?:echo|printf)\s|=$")
+#: A text that is printed, sent as a here-string or put in a variable may reach a program that
+#: stands elsewhere.
+_HANDS_TEXT_ON: Final = re.compile(r"(?:^|\s)(?:echo|printf)\s|<<<|=$")
 #: A text behind an option (``-c '…'``, ``--eval='…'``) is a program for whatever stands before.
 _ENDS_IN_AN_OPTION: Final = re.compile(r"(?:^|(?<=\s))-\S*\s*$")
 _STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
@@ -3184,7 +3192,7 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
     """Where each of ``programs`` opens that its statement gives to another interpreter.
 
     That is one behind the name of such an interpreter, or behind an option of anything but
-    ``bash -c``, and one that is printed or put in a variable where ``command`` names such an
+    ``bash -c``, and one that is handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an
     interpreter anywhere. A name that says nothing (a function that runs its text on a host) is
     a shell.
     """

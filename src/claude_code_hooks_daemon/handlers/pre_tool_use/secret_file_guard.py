@@ -89,6 +89,7 @@ from claude_code_hooks_daemon.utils import (
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
+from claude_code_hooks_daemon.utils.braced_type_names import braced_names_blanked
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.comment_patterns import with_plain_comments
@@ -100,6 +101,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
@@ -452,6 +454,10 @@ def _judged_bash_command(command: str) -> str:
     command = with_kept_heredocs_as_values(command)
     # GitHub #1163, #842: a star in a comment is expanded nowhere, a quote opens no string.
     command = with_plain_comments(command)
+    # GitHub #1211: so is a star in a row that a loop keeps as text.
+    command = row_globs_blanked(command)
+    # GitHub #1212: a type name with empty braces that is only printed names no file.
+    command = braced_names_blanked(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -1166,9 +1172,13 @@ def _python_call_string_literals(call: ast.Call, *, limit: int) -> list[str]:
 
 
 def _added_text_in_file(before: str, tool_input: dict[str, Any]) -> str:
-    """The text an Edit adds to the shell script ``before``, its comments as the file has them."""
+    """The text an Edit adds to the shell script ``before``, read as the file has it.
+
+    Its comments are plain, and a row that a loop of the file keeps as text names no file
+    (GitHub #1211).
+    """
     old, new = str(tool_input[_FIELD_OLD_STRING]), str(tool_input[_FIELD_NEW_STRING])
-    plain = with_plain_comments(before.replace(old, new))
+    plain = row_globs_blanked(with_plain_comments(before.replace(old, new)))
     added: dict[str, None] = {}
     at = 0
     for kept in before.split(old)[:-1]:
@@ -3019,6 +3029,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     text = with_plain_comments(text)
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
+                # GitHub #1212: nor does a type name with empty braces that is only printed.
+                text = braced_names_blanked(text)
+                if is_whole:
+                    # GitHub #1211: only the whole file shows what its loop does with a row.
+                    text = row_globs_blanked(text)
             if is_ci_yaml:
                 text = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, text)
             return self._authored_text_mention(
@@ -3043,8 +3058,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             shown = _added_text_in_file(before, tool_input)
             found = judge(shown, is_whole=False, plain_comments=False) and found
         if found is None:
-            # A value let pass as printed text is judged again once it is not only printed.
-            values = values_put_to_use(before, edited)
+            # A value let pass as printed text is judged again once it is not only printed, and
+            # so is a row a loop kept as text.
+            values = values_put_to_use(before, edited) + rows_put_to_use(before, edited)
             if values:
                 found = judge(values + shown, is_whole=False, plain_comments=False)
             if found is not None:
@@ -3053,6 +3069,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # that stood in the file as text. Only the lines the edit changes are judged: the
             # whole file may be refused for a line that has nothing to do with the edit.
             try:
+                if is_shell_extension or is_shebang_shell:
+                    before, edited = row_globs_blanked(before), row_globs_blanked(edited)
                 changed = _changed_lines(before, edited)
                 found = judge(changed.read_anew, is_whole=False, plain_comments=True)
                 if found is None and not judge(

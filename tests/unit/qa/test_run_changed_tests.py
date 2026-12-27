@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -258,6 +259,41 @@ class TestImportReferences:
         assert selection.unmapped == ["src/claude_code_hooks_daemon/__init__.py"]
         reason = selection.reasons["src/claude_code_hooks_daemon/__init__.py"]
         assert reason["reason"] == "too-broad"
+
+    def test_the_nearest_tests_of_a_widely_used_module_still_run(self, tmp_path: Path) -> None:
+        """GitHub #1209: 97 tests named a module, and a change to it ran none of them."""
+        module = "src/claude_code_hooks_daemon/utils/reader.py"
+        guard = "src/claude_code_hooks_daemon/handlers/guard.py"
+        _touch(tmp_path, module)
+        _touch(tmp_path, guard, text="from claude_code_hooks_daemon.utils.reader import x\n")
+        far = [
+            f"tests/unit/handlers/test_n{number}.py"
+            for number in range(changed_tests.MAX_IMPORT_SELECTION)
+        ]
+        near = ["tests/unit/utils/test_reader.py", "tests/unit/utils/test_words.py"]
+        _touch(tmp_path, *far, *near, text="from claude_code_hooks_daemon.utils.reader import x\n")
+        through = "tests/unit/utils/test_programs.py"
+        _touch(tmp_path, through, text="from claude_code_hooks_daemon.handlers.guard import G\n")
+        declared, beside = "tests/integration/test_all.py", "tests/unit/utils/test_other.py"
+        _touch(tmp_path, declared, beside)
+        rules = _rules({"path_glob": module, "tests": [declared], "why": "it reads it"})
+        selection = _select(tmp_path, [module], rules)
+        assert selection.selected == sorted([declared, *near, through])
+        assert selection.unmapped == [module]
+        reason = selection.reasons[module]
+        assert reason["reason"] == "too-broad"
+        assert reason["tests_run"] == selection.selected
+        assert reason["left_out"] == sorted(far)
+
+    def test_the_nearest_tests_stay_within_the_cap(self, tmp_path: Path) -> None:
+        module = "src/claude_code_hooks_daemon/utils/reader.py"
+        _touch(tmp_path, module)
+        near = [f"tests/unit/utils/test_n{number:03}.py" for number in range(60)]
+        _touch(tmp_path, *near, text="from claude_code_hooks_daemon.utils.reader import x\n")
+        selection = _select(tmp_path, [module])
+        cap = changed_tests.MAX_IMPORT_SELECTION
+        assert selection.selected == near[:cap]
+        assert selection.reasons[module]["left_out"] == near[cap:]
 
     def test_a_mention_in_a_comment_or_docstring_is_not_a_reference(self, tmp_path: Path) -> None:
         _touch(tmp_path, "src/claude_code_hooks_daemon/core/orphan.py")
@@ -642,6 +678,29 @@ class TestDeclaredRules:
         assert problems == []
         scan = "tests/integration/test_bash32_portability.py"
         assert any(scan in rule.tests for rule in rules if rule.matches(changed)), changed
+
+    def test_a_test_that_judges_every_test_file_is_selected_for_one(self) -> None:
+        """GitHub #1209: a new test without a marker was red in CI only."""
+        rules, problems = changed_tests.load_declared_rules(changed_tests.DEFAULT_RULES_PATH)
+        assert problems == []
+        changed = "tests/unit/utils/test_something_new.py"
+        named = {test for rule in rules if rule.matches(changed) for test in rule.tests}
+        scans = re.compile(
+            r"(?:\bTESTS|_TESTS|\bTESTS_ROOT|_TESTS_ROOT|/ \"tests\"\))\.rglob\(\"(?:test_)?\*\.py\"\)"
+        )
+        readers = {
+            path.relative_to(PROJECT_ROOT).as_posix()
+            for path in (PROJECT_ROOT / "tests").rglob("test_*.py")
+            if "fixtures" not in path.parts and scans.search(path.read_text(encoding="utf-8"))
+        }
+        #: These run a case for each test file, which is too long for each change: CI runs them.
+        left_to_ci = {
+            "tests/integration/test_no_root_conditioned_skips.py",
+            "tests/unit/qa/test_glob_readers_are_declared.py",
+        }
+        readers -= {Path(__file__).relative_to(PROJECT_ROOT).as_posix()}
+        assert "tests/unit/qa/test_perf_sweep_marker.py" in readers
+        assert readers - named == left_to_ci
 
     def test_every_client_owned_asset_selects_the_asset_lint_test(self) -> None:
         """A change to any shipped asset runs the default-rules lint (Plan 00586 Task 1.7, G).

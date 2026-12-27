@@ -288,6 +288,18 @@ rules:
       - tests/unit/handlers/pre_tool_use/test_quarantine_artefact_read_guard.py
     why: the index build and its cache are read by both guards; the isolation
       test pins that a build never outlives the test that started it
+  - path_glob: "tests/**/test_*.py"
+    tests:
+      - tests/integration/test_hostname_suffix_parity.py
+      - tests/integration/test_tool_response_field_name_is_canonical.py
+      - tests/unit/qa/test_handler_enumerating_tests_are_selected.py
+      - tests/unit/qa/test_perf_sweep_marker.py
+      - tests/unit/test_fixtures_never_use_the_hook_path_git_budget.py
+      - tests/unit/test_subprocess_timeouts_are_load_scaled.py
+      - tests/unit/test_wall_clock_bounds_are_load_scaled.py
+    why: they judge every test file by glob, so a changed one names none of them
+      (issue 1209); test_run_changed_tests.py finds one that is missing here, and names
+      the two that take too long for each change
   - glob: "tests/jail_site/*.py"
     tests: [tests/unit/test_doc_write_jail.py]
     why: the doc-write jail and the sitecustomize that arms spawned Pythons; the

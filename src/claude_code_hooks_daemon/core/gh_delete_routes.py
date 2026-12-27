@@ -850,39 +850,39 @@ def _has_non_builtin_subcommand(words: Sequence[str]) -> bool:
 _SHELLS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 
 
-def _gh_is_run_at(flat: Sequence[str], index: int) -> bool:
-    """Whether the ``gh`` word at ``index`` of ``flat`` is run: as a command, or behind a wrapper.
+def _statements(words: Sequence[str]) -> list[list[str]]:
+    """``words`` cut at each list operator, which belongs to no statement."""
+    cuts = [index for index, word in enumerate(words) if word in _LIST_OPERATORS]
+    starts = [0, *(cut + 1 for cut in cuts)]
+    return [list(words[first:last]) for first, last in zip(starts, [*cuts, None], strict=True)]
 
-    The words of its statement before it are skipped past assignments and command-start
-    words; what they lead with must be nothing, a wrapper (``timeout``, ``env``, ``xargs``)
-    or a shell (``bash -c '...'``).
+
+def _run_gh_indexes(statement: Sequence[str]) -> list[int]:
+    """Where a ``gh`` word of ``statement`` is run: as its command, or behind a wrapper.
+
+    What stands before it, past assignments and command-start words, must be nothing or lead
+    with a wrapper (``timeout``, ``env``, ``xargs``) or a shell (``bash -c '...'``).
     """
-    start = index
-    while start and flat[start - 1] not in _LIST_OPERATORS:
-        start -= 1
-    lead = [
-        word
-        for word in flat[start:index]
-        if word not in _COMMAND_STARTS and not is_assignment_word(word)
-    ]
-    if not lead:
-        return True
-    head = posixpath.basename(lead[0])
-    return head in _WRAPPERS or head in _SHELLS
+    lead: str | None = None
+    found: list[int] = []
+    for index, word in enumerate(statement):
+        program = posixpath.basename(word)
+        if program == _GH and (lead is None or lead in _WRAPPERS or lead in _SHELLS):
+            found.append(index)
+        if lead is None and word not in _COMMAND_STARTS and not is_assignment_word(word):
+            lead = program
+    return found
 
 
 def _non_builtin_gh_calls(words: Sequence[str]) -> list[list[str]]:
     """The words after ``gh`` of each run ``gh`` whose subcommand is no built-in."""
-    flat = _nested_words(words)
     calls: list[list[str]] = []
-    for index, word in enumerate(flat):
-        if posixpath.basename(word) != _GH or not _gh_is_run_at(flat, index):
-            continue
-        end = next((i for i in range(index + 1, len(flat)) if flat[i] in _LIST_OPERATORS), None)
-        arguments = flat[index + 1 : end]
-        found = _first_subcommand(arguments)
-        if found is not None and found[1] not in _BUILTINS:
-            calls.append(list(arguments))
+    for statement in _statements(_nested_words(words)):
+        for index in _run_gh_indexes(statement):
+            arguments = statement[index + 1 :]
+            found = _first_subcommand(arguments)
+            if found is not None and found[1] not in _BUILTINS:
+                calls.append(arguments)
     return calls
 
 
@@ -960,23 +960,24 @@ def _flags_a_pull_request_delete(words: Sequence[str]) -> bool:
 
     The ``d`` flag is ``-d`` alone, in a short cluster, or ``--delete-branch``. It counts
     only inside the words of one ``gh`` statement: a ``-d`` of another command, or of
-    another ``gh`` verb, is no ``gh pr close|merge`` flag.
+    another ``gh`` verb, is no ``gh pr close|merge`` flag. The words after the first ``gh`` of
+    a statement include those after any later one, so only the first of each kind is read.
     """
-    flat = _nested_words(words)
-    for index, word in enumerate(flat):
-        if not _GH_WORD.search(word):
+    for statement in _statements(_nested_words(words)):
+        named = [index for index, word in enumerate(statement) if _GH_WORD.search(word)]
+        if not named:
             continue
-        end = next((i for i in range(index + 1, len(flat)) if flat[i] in _LIST_OPERATORS), None)
-        following = flat[index + 1 : end]
-        if _UNSPLITTABLE_WORD in following:
+        if _UNSPLITTABLE_WORD in statement[named[0] + 1 :]:
             return True
-        if posixpath.basename(word) != _GH:
+        plain = next((i for i in named if posixpath.basename(statement[i]) == _GH), None)
+        glued = next((i for i in named if posixpath.basename(statement[i]) != _GH), None)
+        if glued is not None:
             # `gh` glued to other text (an expansion, a brace list): what follows it in the
             # word cannot be separated, so the whole statement is read as one text.
-            statement = " ".join(flat[index:end])
-            if _PR_WORD.search(statement) and _D_FLAG.search(statement):
+            text = " ".join(statement[glued:])
+            if _PR_WORD.search(text) and _D_FLAG.search(text):
                 return True
-            continue
+        following = statement[plain + 1 :] if plain is not None else []
         names_verb = any(verb in following for verb in _PR_VERBS) or any(
             _unknown(argument) for argument in following
         )
@@ -1014,12 +1015,15 @@ def _method_is_a_pattern(arguments: Sequence[str]) -> bool:
 
 
 def _has_unreadable_api_call(words: Sequence[str]) -> bool:
-    """Whether a ``gh api`` call holds a shell expansion, so its method or endpoint is unknown."""
-    for index, word in enumerate(words):
-        if posixpath.basename(word) != _GH:
+    """Whether a ``gh api`` call holds a shell expansion, so its method or endpoint is unknown.
+
+    The words after the first ``gh`` of a statement include those after any later one.
+    """
+    for statement in _statements(words):
+        programs = [posixpath.basename(word) for word in statement]
+        if _GH not in programs:
             continue
-        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
-        following = words[index + 1 : end]
+        following = statement[programs.index(_GH) + 1 :]
         if API in following and (
             any(_unknown(argument) for argument in following) or _method_is_a_pattern(following)
         ):
@@ -1755,7 +1759,122 @@ def _judge_statements(
                 _require_harmless(swapped, refusal)
         elif _GH_TOKEN.search(" ".join(statement)) or _has_gh_word(statement):
             raise refusal
+    _require_no_shown_delete(words, reason)
     return []
+
+
+def _shell_programs(words: Sequence[str]) -> list[tuple[int, str, list[str]]]:
+    """Each ``sh -c`` program in ``words``: where its shell stands, its text and its arguments."""
+    programs: list[tuple[int, str, list[str]]] = []
+    for index, word in enumerate(words):
+        if posixpath.basename(word) not in _SHELLS:
+            continue
+        end = next(
+            (i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), len(words)
+        )
+        option = next(
+            (i for i in range(index + 1, end) if _PROGRAM_OPTION.fullmatch(words[i])), end
+        )
+        if option + 1 < end:
+            programs.append((index, words[option + 1], list(words[option + 2 : end])))
+    return programs
+
+
+#: The longest text a known value is read to: one that is put into itself doubles each time.
+_LONGEST_VALUE: Final[int] = 4096
+
+
+def _with_values(word: str, values: dict[str, str]) -> str:
+    """``word`` with the known values put in, and a neutral text for each unknown one."""
+    if "$" not in word:
+        return word
+    parts: list[str] = []
+    length = position = 0
+    for read in _EXPANSION.finditer(word):
+        if length > _LONGEST_VALUE:
+            break
+        parts += [word[position : read.start()], values.get(read[1].strip("{}"), _PRINTED_WORD)]
+        length += sum(map(len, parts[-2:]))
+        position = read.end()
+    return "".join([*parts, word[position:]])[:_LONGEST_VALUE]
+
+
+def _assign(values: dict[str, str], words: Sequence[str]) -> None:
+    """Put the value of each ``NAME=value`` of ``words`` into ``values``."""
+    for word in words:
+        if is_assignment_word(word):
+            name, _equals, value = word.partition("=")
+            values[name] = _with_values(value, values)
+
+
+#: All arguments, each a word of its own whatever blanks it holds.
+_EACH_ARGUMENT: Final[re.Pattern[str]] = re.compile(r'"\$(?:@|\{@\})"')
+
+
+def _filled(
+    statement: Sequence[str],
+    values: dict[str, str],
+    arguments: Sequence[str],
+    unquoted: set[str] | None,
+) -> list[str]:
+    """``statement`` with the known values put in, ``arguments`` for a ``$@``.
+
+    A value that is a word by itself is split at its blanks, except in double quotes, where it
+    stays one word (:func:`_unquoted_expansions`), so a field text adds no option.
+    """
+    filled: list[str] = []
+    for word in statement:
+        read = _EXPANSION.fullmatch(word)
+        shown = _with_values(word, values)
+        if read is None:
+            filled.append(shown)
+        elif read[1] in ("@", "{@}"):
+            filled += arguments
+        elif unquoted is None or _is_read_in(unquoted, read[1].strip("{}")):
+            filled += shown.split()
+        else:
+            filled.append(shown)
+    return filled
+
+
+def _require_no_shown_delete(words: Sequence[str], reason: str) -> None:
+    """Refuse a delete whose words the command itself gives to an ``sh -c`` program (#1207).
+
+    A variable set in the program or in front of it, and an argument of the program, can hold
+    an option and a path at once. Only values the command shows are read: one it does not show
+    says nothing about a delete.
+
+    Raises:
+        GhDeleteRecognised: When a ``gh`` call of a program deletes or moves a ref.
+    """
+    outside: dict[str, str] = {}
+    read_up_to = 0
+    for shell, program, arguments in _shell_programs(words):
+        _assign(outside, words[read_up_to:shell])
+        read_up_to = shell
+        if "$" not in program:
+            continue
+        given = [_with_values(word, outside) for word in arguments]
+        values = outside | {str(place): word for place, word in enumerate(given)}
+        values["@"] = values["*"] = " ".join(given[1:])
+        each = given[1:] if _EACH_ARGUMENT.search(program) else values["@"].split()
+        unquoted = _unquoted_expansions(program)
+        for step in simple_commands(program):
+            statement = _without_leading_keywords(step.words)
+            if statement and all(is_assignment_word(word) for word in statement):
+                _assign(values, statement)
+                continue
+            if statement[:1] != [_GH] or not any("$" in word for word in statement):
+                continue
+            filled = _filled(statement, values, each, unquoted)
+            kind, verb = _words_kind(filled)
+            if kind == _PR_KIND or _api_ref_action_shown(filled[1:]):
+                raise _non_canonical(reason, kind, verb, recognised=True)
+
+
+def _api_ref_action_shown(arguments: Sequence[str]) -> bool:
+    """Whether the words after ``gh`` are an ``api`` call that deletes or moves a ref for certain."""
+    return API in arguments and _api_ref_action(arguments) in ("delete", "move")
 
 
 def _require_harmless(statement: Sequence[str], refusal: GhDeleteNotCanonical) -> None:
