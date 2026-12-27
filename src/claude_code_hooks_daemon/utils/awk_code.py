@@ -25,7 +25,7 @@ _PROGRAM: Final = re.compile(
 #: a division, whatever ends the reading, and an operator that looks like a glob.
 _PIECE: Final = re.compile(
     r"(?P<string>\"(?:[^\"\\\n]|\\.)*\")"
-    r"|(?P<unread>\b(?:print|printf|return|exit|in)[ \t]*/)"
+    r"|(?P<unread>\b(?:print|printf|return|exit|in|else|do|case)[ \t]*/)"
     r"|(?P<division>[\w)\]][ \t]*/)"
     r"|(?P<unknown>[/#\\\"@])"
     r"|(?P<operator>[*?\[])"

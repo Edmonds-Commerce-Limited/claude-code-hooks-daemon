@@ -2621,6 +2621,12 @@ _PLAIN_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
 _MAY_NOT_RUN: Final[re.Pattern[str]] = re.compile(
     r"[(){}'\"\\#]|\|\||\b(?:if|then|else|elif|case|do|while|until|return|exit|set)\b"
 )
+#: The names bash gives a value itself, or that change how it reads a text.
+_SET_BY_BASH: Final[re.Pattern[str]] = re.compile(
+    r"_|BASH\w*|COMP_?\w*|COPROC\w*|EPOCH\w*|HIST\w*|MAPFILE|OPT[A-Z]+|PIPESTATUS|REPLY"
+    r"|(?:OLD)?PWD|S?RANDOM|SECONDS|LINENO|FUNCNAME|FUNCNEST|DIRSTACK|GROUPS|E?UID|PPID"
+    r"|SHELLOPTS|SHLVL|HOST\w*|MACHTYPE|OSTYPE|COLUMNS|LINES|READLINE_\w*|LC_\w*|LANG|PS\d"
+)
 #: What starts a statement that runs although an earlier one failed.
 _RUNS_ANYWAY: Final[re.Pattern[str]] = re.compile(r"[;\n]|\|\||(?<![&<>])&(?![&>0-9])")
 #: ``printf -v NAME``, read with its quotes removed.
@@ -2662,6 +2668,8 @@ def _with_the_value_put_in(command: str, found: re.Match[str]) -> str | None:
     """``command`` with one variable's value in its places, or None when it may hold another."""
     before, after = command[: found.start("name")], command[found.end() :]
     if _MAY_NOT_RUN.search(before):
+        return None
+    if _SET_BY_BASH.fullmatch(found["name"]):
         return None
     if found["lead"] == "&&" and _RUNS_ANYWAY.search(after):
         return None
