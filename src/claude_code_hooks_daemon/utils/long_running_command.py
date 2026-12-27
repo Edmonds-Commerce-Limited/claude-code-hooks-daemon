@@ -28,6 +28,7 @@ an ``echo`` argument).
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -38,6 +39,7 @@ from claude_code_hooks_daemon.utils.command_position import (
     command_position_code_segments_with_separators,
     command_position_view,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.shell_options import shell_code_position
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     iter_shell_words,
@@ -55,6 +57,15 @@ _REDIRECT_CHARS: Final = "<>"
 
 #: Commands that read a sent message's receipt, which is JSON.
 _RECEIPT_READERS: Final[frozenset[str]] = frozenset({"jq"})
+
+#: Interpreters whose program, read from a heredoc, is no shell text.
+_OTHER_LANGUAGES: Final[frozenset[str]] = frozenset({"python", "python3", "perl", "ruby", "node"})
+#: Builtins that run a text or a file as commands of this shell.
+_RUNS_TEXT: Final[frozenset[str]] = frozenset({".", "source", "eval"})
+#: The option with which a shell reads a script and runs nothing (``bash -n``).
+_CHECKS_ONLY: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*n[A-Za-z]*")
+#: Where installed programs are, as opposed to a script named by its path.
+_SYSTEM_FOLDERS: Final[tuple[str, ...]] = ("/usr/", "/bin/")
 
 #: Placeholder the command-position view puts where a heredoc body was.
 _HEREDOC_BODY_WORD: Final = "HEREDOC_BODY"
@@ -508,6 +519,38 @@ def _segment_findings(peeled: _Peeled, policy: LongRunningPolicy) -> list[Findin
     return findings
 
 
+def _runs_a_script(segment: str, policy: LongRunningPolicy) -> bool:
+    """Whether ``segment`` may run a file as shell text, for longer than the threshold."""
+    peeled = _peel(segment)
+    if _bounded(peeled.timeouts, policy.threshold_seconds):
+        return False
+    words = _segment_words(segment)
+    for word, following in itertools.zip_longest(words, words[1:], fillvalue=""):
+        if _dequote_program(word).rsplit("/", 1)[-1] in _SHELLS:
+            return _CHECKS_ONLY.fullmatch(following) is None
+    head = peeled.words[0] if peeled.words else ""
+    return (
+        head in _RUNS_TEXT
+        or head == _UNRESOLVED_WORD
+        or "$" in head
+        or ("/" in head and not head.startswith(_SYSTEM_FOLDERS))
+    )
+
+
+def _without_heredoc_text(command: str, policy: LongRunningPolicy) -> str:
+    """``command`` without the heredoc text that is no command of it (GitHub #1224).
+
+    That is a text a program reads as data or in another language, and one written to a file.
+    Where a statement may run a file as shell text, a written one stays judged.
+    """
+    readers = _RECEIPT_READERS | _OTHER_LANGUAGES
+    text = strip_quoted_heredoc_bodies(command, extra_sinks=readers)
+    segments = command_position_code_segments_with_separators(text, message_receivers=True)
+    if any(_runs_a_script(segment, policy) for _separator, segment in segments):
+        return strip_quoted_heredoc_bodies(command, text_readers_only=True, extra_sinks=readers)
+    return text
+
+
 def classify(
     command: str, policy: LongRunningPolicy | None = None, *, include_background: bool = False
 ) -> tuple[Finding, ...]:
@@ -523,10 +566,9 @@ def classify(
     policy = policy or LongRunningPolicy()
     if not command.strip() or any(pattern.search(command) for pattern in policy.exempt_patterns):
         return ()
-    # The text of a message sent from a heredoc is data too, which the view does not know.
-    command = strip_quoted_heredoc_bodies(
-        command, text_readers_only=True, extra_sinks=_RECEIPT_READERS
-    )
+    # The view knows a heredoc's text as data only where nothing stands behind it.
+    command = _without_heredoc_text(command, policy)
+    closers = {heredoc.operator.delimiter for heredoc in scan_heredocs(command).heredocs}
     segments = command_position_code_segments_with_separators(command, message_receivers=True)
     background_from = (
         len(segments)
@@ -543,10 +585,12 @@ def classify(
     for index, (_separator, segment) in enumerate(segments):
         following = segments[index + 1][0].strip() if index + 1 < len(segments) else ""
         words = _segment_words(segment)
-        is_delimiter = (
-            previous_words == [_HEREDOC_BODY_WORD]
-            and len(words) == 1
-            and _HEREDOC_DELIMITER.match(words[0]) is not None
+        is_delimiter = len(words) == 1 and (
+            words[0] in closers
+            or (
+                previous_words == [_HEREDOC_BODY_WORD]
+                and _HEREDOC_DELIMITER.match(words[0]) is not None
+            )
         )
         previous_words = words
         backgrounded = following == _BACKGROUND_OPERATOR and not include_background
