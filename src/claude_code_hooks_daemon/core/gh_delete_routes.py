@@ -2412,22 +2412,25 @@ _LITERAL_VALUE: Final[str] = rf"(?:{_PLAIN_WORD}|'[^']*'|\"[^\"$`\\]*\"|{_QUOTED
 _TARGET_VARIABLE: Final[str] = r"\$[A-Za-z0-9_]+(?![A-Za-z0-9_])|\$\{[A-Za-z0-9_]+\}"
 _TARGET_FILE: Final[str] = (
     rf"(?:(?:[A-Za-z0-9_./:,@%+=]|{_TARGET_VARIABLE})"
-    rf"(?:[A-Za-z0-9_./:,@%+=-]|{_TARGET_VARIABLE})*|{_QUOTED_WORD})"
+    rf"(?:[A-Za-z0-9_./:,@%+=-]|{_TARGET_VARIABLE})*|'[^'\n]*'"
+    rf'|"(?:[A-Za-z0-9_./:,@%+=?& -]|{_TARGET_VARIABLE}|{_PLAIN_SUBSTITUTION})+")'
 )
+#: A redirect of the output, of the errors or of both to such a file.
+_TO_A_FILE: Final[str] = rf"(?:&>>?|(?:(?<=[ \t])[0-9])?>(?:>|\|)?)[ \t]*{_TARGET_FILE}"
 #: The ``gh api`` options that leave the call a GET.
 _GET_OPTION: Final[str] = (
-    r"(?:--paginate|--slurp|--include|-i|--silent|--verbose"
+    r"(?:--allow-escape-sequences|--paginate|--slurp|--include|-i|--silent|--verbose"
     rf"|(?:--jq|-q|--template|-t)(?:[ \t]+|=){_LITERAL_VALUE}"
     r"|(?:-X[ \t]*|--method(?:[ \t]+|=))GET"
     r"|(?:-H|--header)[ \t]+(?:'Accept:[^']*'|\"Accept:[^\"$`\\]*\"))"
 )
 #: A ``gh api`` call that is a GET for certain: harmless options around exactly one endpoint,
-#: then nothing but redirects to files (:data:`_TARGET_FILE`) up to the end of the command.
+#: then nothing but redirects to files (:data:`_TO_A_FILE`) up to the end of the command.
 _CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
     r"(?P<lead>(?:\A|[\n;|(]|&&|\b(?:do|then|else|if|elif|while|until)[ \t])[ \t]*(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?)"
     rf"gh[ \t]+api(?:[ \t]+{_GET_OPTION})*[ \t]+(?:{_PLAIN_WORD}|{_QUOTED_WORD})"
     rf"(?:[ \t]+{_GET_OPTION})*"
-    rf"(?:[ \t]*(?:2>&1|(?:(?<=[ \t])[0-9])?>>?[ \t]*{_TARGET_FILE}))*[ \t]*(?=\Z|[\n;|)]|&&)"
+    rf"(?:[ \t]*(?:2>&1|{_TO_A_FILE}))*[ \t]*(?=\Z|[\n;|)]|&&)"
 )
 #: Text before a call that could leave it inside a quote, an escape or a comment.
 _QUOTING: Final[re.Pattern[str]] = re.compile(r"['\"\\#]")
