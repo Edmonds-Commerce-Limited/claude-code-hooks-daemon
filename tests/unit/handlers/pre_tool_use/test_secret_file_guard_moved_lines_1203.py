@@ -182,3 +182,39 @@ def test_any_other_line_beside_the_loop_is_judged_as_before(tmp_path: Path, new:
 def test_a_check_the_file_gives_another_meaning_is_judged_as_before(tmp_path: Path) -> None:
     text = _FILE + 'echo() { cat -- "$1"; }\n'
     assert _is_denied(tmp_path, _OLD, f"echo a\n{_OLD}", text=text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['test() { cat -- "$1"; }', "function echo { :; }", "alias ll=ls", "# an alias"],
+)
+def test_lines_that_only_move_are_allowed_whatever_the_file_names(
+    tmp_path: Path, line: str
+) -> None:
+    text = f"{_FILE}{line}\n"
+    assert not _is_denied(tmp_path, _OLD, _CHECK + _LOOP, text=text)
+    assert not _is_denied(tmp_path, _OLD, _LOOP, text=text)
+
+
+@pytest.mark.parametrize("line", ["# no alias here", "# echo() isn't used", "use a # alias"])
+def test_a_comment_gives_no_check_another_meaning(tmp_path: Path, line: str) -> None:
+    assert not _is_denied(tmp_path, _OLD, f"echo a\n{_OLD}", text=f"{_FILE}{line}\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "echo ${d:=b}",
+        'echo "${d=b}"',
+        ': "${d:=b}"',
+        '[[ -n "${n:-${d:=b}}" ]] || return 1',
+        "echo $[d=1]",
+        'echo "${a[d=1]}"',
+        'echo "${n:d++}"',
+        "[[ d=1 -eq 1 ]] || return 1",
+        "[[ -v a[d=1] ]] || return 1",
+        "echo ${n@P}",
+    ],
+)
+def test_a_check_that_sets_a_value_is_judged_as_before(tmp_path: Path, line: str) -> None:
+    assert _is_denied(tmp_path, _OLD, f"{line}\n{_OLD}")

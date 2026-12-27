@@ -570,7 +570,14 @@ _GIVES_A_CHECK_A_MEANING: Final = re.compile(
     r"\b(?:test|echo|true|false|return|exit|break|continue)\s*\(\s*\)"
     r"|\bfunction\s+(?:test|echo|true|false|return|exit|break|continue)\b|\balias\b"
 )
+#: The comment at the end of a line; one that holds a quote may be part of a text.
+_LAST_COMMENT: Final = re.compile(r"\s#[^'\"]*\Z")
 _TO_STANDARD_ERROR: Final = re.compile(r"(?<!\S)>&2(?!\S)|(?<!\S)>&2(?=;)")
+#: What gives a variable a value inside a check, in double quotes as well.
+_SETS_A_VALUE: Final = re.compile(
+    r"\$\{[^}]*(?:=|\+\+|--|@P\})|\$\[|\w\[[^\]]*(?:=|\+\+|--)"
+    r"|(?:=|\+\+|--).*\s-(?:eq|ne|lt|le|gt|ge)\b|\s-(?:eq|ne|lt|le|gt|ge)\b.*(?:=|\+\+|--)"
+)
 #: What computes, hands on or groups: none of it is a plain check.
 _MORE_THAN_A_CHECK: Final = re.compile(r"[`<>()]|(?<!\|)\|(?!\|)|(?<!&)&(?!&)|\\\Z")
 _COMMAND_ENDS: Final = ("&&", "||", ";")
@@ -584,7 +591,7 @@ def _only_checks_or_prints(line: str, commands: str) -> bool:
     if commands.startswith("#"):
         return True
     plain = _TO_STANDARD_ERROR.sub(lambda found: " " * len(found[0]), line)
-    if not commands or "$(" in line or "`" in line:
+    if not commands or "$(" in line or "`" in line or _SETS_A_VALUE.search(line) is not None:
         return False
     if _MORE_THAN_A_CHECK.search(_TO_STANDARD_ERROR.sub("", commands)) is not None:
         return False
@@ -604,9 +611,16 @@ def _only_checks_or_prints(line: str, commands: str) -> bool:
 
 def _adds_only_checks(before: str, edited: str) -> bool:
     """Whether every line that ``edited`` has and ``before`` has not only checks or prints."""
-    if _GIVES_A_CHECK_A_MEANING.search(edited) is not None:
+    lines = _lines_of(edited)
+    added = lines - _lines_of(before)
+    if not added:
+        return True
+    commands = "\n".join(
+        _LAST_COMMENT.sub("", line) for line, code in lines if not code.startswith("#")
+    )
+    if _GIVES_A_CHECK_A_MEANING.search(commands) is not None:
         return False
-    return all(_only_checks_or_prints(*line) for line in _lines_of(edited) - _lines_of(before))
+    return all(_only_checks_or_prints(*line) for line in added)
 
 
 class _ChangedLines(NamedTuple):

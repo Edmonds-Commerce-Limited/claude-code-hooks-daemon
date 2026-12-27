@@ -262,6 +262,8 @@ class TestGitGrepAndPrintingStages:
             f"grep '{_NAME}' log.txt | head -n 5",
             f"grep '{_NAME}' log.txt | tail -5 | wc -l",
             f"grep '{_NAME}' log.txt 2>/dev/null | head",
+            f"git() {{ :; }}; grep '{_NAME}' log.txt",
+            f"function git {{ :; }}; grep -q '{_NAME}' log.txt",
         ],
     )
     def test_the_pattern_is_taken_out(self, script: str) -> None:

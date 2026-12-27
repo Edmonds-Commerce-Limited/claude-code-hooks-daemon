@@ -48,10 +48,11 @@ _GREP: Final = "grep"
 _SEARCHES: Final = frozenset({_GREP, "egrep", "fgrep"})
 #: Where a command named by its path is the system's own.
 _SYSTEM_DIRECTORIES: Final = frozenset({"", "/bin", "/usr/bin"})
-#: What gives the name ``grep`` or ``git`` another meaning.
+#: What gives the name ``grep`` another meaning.
 _RENAMES_GREP: Final = re.compile(
-    r"\b(?:[ef]?grep|git)\s*\(\s*\)|\bfunction\s+(?:[ef]?grep|git)\b|\balias\b|\bhash\s+-"
+    r"\b[ef]?grep\s*\(\s*\)|\bfunction\s+[ef]?grep\b|\balias\b|\bhash\s+-"
 )
+_RENAMES_GIT: Final = re.compile(r"\bgit\s*\(\s*\)|\bfunction\s+git\b")
 _GIT: Final = "git"
 _GIT_FLAGS: Final = frozenset({"--no-pager", "-P"})
 _GIT_FOLDER: Final = "-C"
@@ -247,7 +248,8 @@ def _searched_for(script: str, *, only_a_glob: bool = False) -> list[tuple[int, 
         return []
     code = _code_of(script)
     read_again = not only_a_glob and _output_is_read_again(_without_printing_stages(script, code))
-    commands = _SEARCHES if only_a_glob else _SEARCHES | {_GIT}
+    is_git = not only_a_glob and _RENAMES_GIT.search(script) is None
+    commands = _SEARCHES | {_GIT} if is_git else _SEARCHES
     arrays = _array_spans(code)
     found: list[tuple[int, int]] = []
     for start, end in split_unquoted_spans(script, _SEPARATORS):
