@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
+from claude_code_hooks_daemon.utils.cli_command import whole_plan_command, whole_reap_command
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
 
@@ -80,6 +81,27 @@ class TestOnlyNamesARegisteredWorktreeOutsideTheRoots:
         assert f"git worktree remove {repo / 'untracked' / 'wt3'}" in out
         assert "remove --force" not in out
         assert "remove -f" not in out
+
+    def test_the_command_that_judges_it_is_named_with_its_full_path_807(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _reap_only(repo, "wt3")
+        out = capsys.readouterr().out
+        assert whole_reap_command(str(repo / "untracked" / "wt3")) in out
+
+    def test_a_run_over_all_names_the_command_that_lists_the_skipped_ones_807(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        args = argparse.Namespace(
+            project_root=str(repo), base_branch="main", reap=False, only=None, reap_branches=False
+        )
+        cmd_worktree_reap(
+            args, age_fn=lambda _p: 999_999.0, process_cwds_fn=lambda: {1: Path("/elsewhere")}
+        )
+        lines = capsys.readouterr().out.splitlines()
+        assert any(line.startswith("SKIPPED") and "wt3" in line for line in lines)
+        assert any(whole_plan_command() in line for line in lines)
+        assert lines[-1].startswith("judged ")
 
     def test_the_path_names_it_too(self, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _reap_only(repo, str(repo / "untracked" / "wt3"))

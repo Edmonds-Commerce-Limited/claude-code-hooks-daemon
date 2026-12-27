@@ -12159,11 +12159,14 @@ def _linked_worktrees(git: "RunGit", repo_root: Path) -> list[Path]:
 def _unjudged_worktree_lines(linked: list[Path], judged: Collection[Path]) -> list[str]:
     """A line for each of ``linked`` that is not in ``judged``, then the count (GitHub #1099)."""
     from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+    from claude_code_hooks_daemon.utils.cli_command import whole_plan_command
 
     roots = ", ".join(WORKTREE_DIR_PATTERNS)
     skipped = [path for path in linked if path not in judged]
+    judged_whole = f"`{whole_plan_command()}` judges these too and changes nothing."
     return [
         *(f"SKIPPED {path}: not an agent worktree in {roots}, so not judged" for path in skipped),
+        *([judged_whole] if skipped else []),
         f"judged {len(linked) - len(skipped)} of {len(linked)} listed; {len(skipped)} skipped",
     ]
 
@@ -12171,12 +12174,14 @@ def _unjudged_worktree_lines(linked: list[Path], judged: Collection[Path]) -> li
 def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
     """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
     from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+    from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
 
     roots = ", ".join(WORKTREE_DIR_PATTERNS)
     path = record.path
     message = (
         f"The worktree {name!r} exists at {path} but is outside the roots worktree-reap "
-        f"covers ({roots}), so it is not reaped."
+        f"covers without --whole ({roots}), so it is not reaped. "
+        f"`{whole_reap_command(str(path))}` judges it and removes it when it is done."
     )
     if record.head is None:
         return message + f" Check its work is on a remote before `git worktree remove {path}`."

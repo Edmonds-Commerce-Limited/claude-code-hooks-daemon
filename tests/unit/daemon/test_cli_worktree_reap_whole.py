@@ -119,6 +119,14 @@ def _refused_with_nothing_moved(
     assert _moved(repo) == []
 
 
+def _detached_in_scratch(repo: Path) -> tuple[Path, Path]:
+    """A detached worktree at the pushed ``main`` in a scratch entry, and a note beside it."""
+    entry = repo / "untracked" / "scratch" / "ttl-24h" / "1700000000-gate"
+    path = entry / "wt-gate"
+    git(repo, "worktree", "add", "--detach", str(path), "origin/main")
+    return path, write(entry / "note.txt", "note\n")
+
+
 class TestDoneIsReapedWhole:
     def test_the_proof_line_names_the_tip_what_moved_where_and_when_it_goes(
         self, repo: Path, worktree: Path, capsys: pytest.CaptureFixture[str]
@@ -314,6 +322,51 @@ class TestScope:
         skipped = [line for line in out.splitlines() if line.startswith("SKIPPED")]
         assert len(skipped) == 1
         assert "agent-gone" in skipped[0]
+
+    def test_a_detached_one_in_a_scratch_entry_goes_and_its_neighbour_stays_807(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path, note = _detached_in_scratch(repo)
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert line_for(out, path.name).startswith("REAPED")
+        assert not path.exists()
+        assert note.read_text(encoding="utf-8") == "note\n"
+
+    def test_a_detached_one_in_scratch_with_a_commit_on_no_remote_stays_807(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path, _ = _detached_in_scratch(repo)
+        write(path / "mine.txt")
+        git(path, "add", "mine.txt")
+        git(path, "commit", "-m", "Not pushed")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        line = line_for(out, path.name)
+        assert line.startswith("KEEP")
+        assert "is not an ancestor of" in line
+        assert (path / "mine.txt").is_file()
+
+    def test_a_detached_one_in_scratch_with_an_untracked_file_stays_807(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path, _ = _detached_in_scratch(repo)
+        write(path / "mine.txt")
+
+        rc = run_reap(repo)
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        line = line_for(out, path.name)
+        assert line.startswith("KEEP")
+        assert "mine.txt" in line
+        assert (path / "mine.txt").is_file()
 
     def test_only_a_name_two_worktrees_share_reaps_neither_and_prints_both_paths(
         self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
