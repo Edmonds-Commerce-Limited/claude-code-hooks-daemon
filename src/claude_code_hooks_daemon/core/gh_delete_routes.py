@@ -61,10 +61,12 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
+    UnplaceableSubstitutionError,
     mask_quoted,
     shell_word_spans,
     strip_message_bodies,
     strip_unrun_heredoc_bodies,
+    substitution_inner_spans,
     unquoted_characters,
 )
 
@@ -2296,13 +2298,54 @@ _GET_OPTION: Final[str] = (
 #: A ``gh api`` call that is a GET for certain: harmless options around exactly one endpoint,
 #: then nothing but redirects to plain file names up to the end of the command.
 _CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
-    r"(?P<lead>(?:\A|[\n;|(]|&&|\b(?:do|then|else)[ \t])[ \t]*(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?)"
+    r"(?P<lead>(?:\A|[\n;|(]|&&|\b(?:do|then|else|if|elif|while|until)[ \t])[ \t]*(?:timeout[ \t]+[0-9]+[smh]?[ \t]+)?)"
     rf"gh[ \t]+api(?:[ \t]+{_GET_OPTION})*[ \t]+(?:{_PLAIN_WORD}|{_QUOTED_WORD})"
     rf"(?:[ \t]+{_GET_OPTION})*"
     rf"(?:[ \t]*(?:2>&1|(?:(?<=[ \t])[0-9])?>>?[ \t]*{_PLAIN_WORD}))*[ \t]*(?=\Z|[\n;|)]|&&)"
 )
 #: Text before a call that could leave it inside a quote, an escape or a comment.
 _QUOTING: Final[re.Pattern[str]] = re.compile(r"['\"\\#]")
+
+#: Text whose nesting is not read level by level: a comment follows quoting rules of its own,
+#: and an arm of a ``case`` holds a ``)`` that closes nothing.
+_UNREAD_LEVELS: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s;&|(])#|\bcase\b")
+_BACKTICK: Final[str] = "`"
+#: The width of the ``$(``, ``<(`` or ``>(`` in front of a substitution's text.
+_OPENER_WIDTH: Final[int] = 2
+
+
+def _shell_words(command: str) -> list[tuple[int, int]]:
+    """The words of ``command``, those inside and after a substitution included.
+
+    A substitution is a command of its own, whose quotes are read afresh, and one part of a word
+    for the text around it. So each level is read by itself, with the substitutions in it
+    masked. Where the levels cannot be placed, only the words before the first one are given.
+    """
+    # The text in backticks loses a backslash before it is read, which may move its quotes.
+    if _UNREAD_LEVELS.search(command) or (_BACKTICK in command and "\\" in command):
+        return shell_word_spans(command)
+    try:
+        spans = sorted(substitution_inner_spans(command))
+    except UnplaceableSubstitutionError as exc:
+        log_and_continue(logger, exc, reason="gh_delete_routes: a substitution never closes")
+        return shell_word_spans(command)
+    words: list[tuple[int, int]] = []
+    levels = [(0, len(command)), *spans]
+    for index, (start, end) in enumerate(levels):
+        parts: list[str] = []
+        position = start
+        for follower in range(index + 1, len(levels)):
+            inner_start, inner_end = levels[follower]
+            if inner_start > end:
+                break
+            if inner_start < position:
+                continue  # part of a substitution that is masked already
+            opener = inner_start - (1 if command[inner_start - 1] == _BACKTICK else _OPENER_WIDTH)
+            parts += [command[position:opener], "x" * (inner_end + 1 - opener)]
+            position = inner_end + 1
+        parts.append(command[position:end])
+        words += [(start + first, start + last) for first, last in shell_word_spans("".join(parts))]
+    return words
 
 
 def _without_certain_gets(command: str) -> str:
@@ -2314,7 +2357,7 @@ def _without_certain_gets(command: str) -> str:
     """
     if "<<" in command:
         return command
-    word_starts = {start for start, _end in shell_word_spans(command)}
+    word_starts = {start for start, _end in _shell_words(command)}
     kept = ""
     position = 0
     for found in _CERTAIN_GET.finditer(command):
