@@ -13,7 +13,5 @@ example, how long an index build or a clean-up of the scratch folder took (GitHu
 - `--follow` goes on showing new lines when the buffer is full, and says how many lines it
   could not show. As before, it ends when the daemon does not answer.
 - The heading names the number of lines that follow it.
-- The line "python3 program not readable as Python" is a debug line now: it asked nobody to
-  do anything and came with every such command.
 
 Nothing to do.

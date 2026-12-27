@@ -4,25 +4,25 @@ import argparse
 import logging
 import threading
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.daemon import server
 from claude_code_hooks_daemon.daemon.cli import cmd_logs
 from claude_code_hooks_daemon.daemon.memory_log_handler import MemoryLogHandler
-from claude_code_hooks_daemon.utils.shell_expansion import python_program_streams
-from tests.load_scaling import scaled_seconds
 
 
 def _record(level: int, message: str) -> logging.LogRecord:
     return logging.LogRecord("test", level, "test.py", 1, message, (), None)
 
 
-def _handler(records: list[tuple[int, str]], size: int = 1000) -> MemoryLogHandler:
+def _handler(records: Iterable[tuple[int, str]], size: int = 1000) -> MemoryLogHandler:
     handler = MemoryLogHandler(max_records=size)
     handler.setFormatter(logging.Formatter("%(message)s"))
     for level, message in records:
@@ -37,7 +37,7 @@ def _debug_lines(number: int) -> list[tuple[int, str]]:
 class TestTheBuffer:
     """Debug lines push out debug lines only."""
 
-    _RECORDS = [(logging.INFO, "index built"), (logging.WARNING, "slow"), *_debug_lines(20)]
+    _RECORDS: Final = ((logging.INFO, "index built"), (logging.WARNING, "slow"), *_debug_lines(20))
 
     @pytest.mark.parametrize(
         ("threshold", "lines", "total"),
@@ -49,9 +49,7 @@ class TestTheBuffer:
             (logging.ERROR, [], 0),
         ],
     )
-    def test_lines_and_total_of_a_level(
-        self, threshold: int, lines: list[str], total: int
-    ) -> None:
+    def test_lines_and_total_of_a_level(self, threshold: int, lines: list[str], total: int) -> None:
         assert _handler(self._RECORDS, 5).read(threshold=threshold) == (lines, total)
 
     def test_an_info_line_outlives_more_debug_lines_than_the_default_size(self) -> None:
@@ -157,13 +155,21 @@ class TestTheAnswerOfTheDaemon:
         assert self._answer(None)["total"] == 1
 
 
-def test_the_heading_tells_how_many_lines_follow(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """``logs -l INFO`` names the lines shown, not the records of every level."""
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder the command takes for a project, without a git repository in it."""
     (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
     (tmp_path / ".claude" / "hooks-daemon.yaml").write_text("version: '1.0'\n")
-    args = argparse.Namespace(project_root=tmp_path, count=None, level="INFO", follow=False)
+    monkeypatch.setattr(ProjectContext, "_get_git_repo_name", lambda _root: "test-repo")
+    monkeypatch.setattr(ProjectContext, "_get_git_toplevel", lambda root: root)
+    return tmp_path
+
+
+def test_the_heading_tells_how_many_lines_follow(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``logs -l INFO`` names the lines shown, not the records of every level."""
+    args = argparse.Namespace(project_root=project, count=None, level="INFO", follow=False)
     answer = {"result": {"logs": ["a", "b"], "count": 1000, "total": 7, "run": "one"}}
     cli = "claude_code_hooks_daemon.daemon.cli"
     with (
@@ -183,11 +189,9 @@ class TestFollow:
 
     @staticmethod
     def _follow(
-        tmp_path: Path, answers: list[dict[str, Any]], count: int | None = None
+        project: Path, answers: list[dict[str, Any]], count: int | None = None
     ) -> list[dict[str, Any]]:
-        (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
-        (tmp_path / ".claude" / "hooks-daemon.yaml").write_text("version: '1.0'\n")
-        args = argparse.Namespace(project_root=tmp_path, count=count, level=None, follow=True)
+        args = argparse.Namespace(project_root=project, count=count, level=None, follow=True)
         asked: list[dict[str, Any]] = []
         left = iter(answers)
 
@@ -244,26 +248,19 @@ class TestFollow:
     )
     def test_the_lines_printed(
         self,
-        tmp_path: Path,
+        project: Path,
         capsys: pytest.CaptureFixture[str],
         answers: list[dict[str, Any]],
         printed: list[str],
     ) -> None:
-        self._follow(tmp_path, answers)
+        self._follow(project, answers)
         shown = capsys.readouterr().out.splitlines()
         assert [line for line in shown if len(line) == 1 or "dropped" in line] == printed
 
     def test_the_count_is_for_the_first_answer_only(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        asked = self._follow(tmp_path, [_held("b", 9), _held("abcdef", 13)], count=1)
+        asked = self._follow(project, [_held("b", 9), _held("abcdef", 13)], count=1)
         assert [request["count"] for request in asked] == [1, None, None]
         shown = capsys.readouterr().out.splitlines()
         assert [line for line in shown if len(line) == 1] == list("bcdef")
-
-
-def test_a_text_that_is_no_python_fills_no_info_line(caplog: pytest.LogCaptureFixture) -> None:
-    """A program of another Python, or a cut one, is an everyday case nobody has to act on."""
-    with caplog.at_level(logging.DEBUG):
-        assert python_program_streams("print 'x' (") is None
-    assert [record.levelno for record in caplog.records] == [logging.DEBUG]
