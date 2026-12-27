@@ -29,6 +29,11 @@ The split that makes this safe is available by CONSTRUCTION, not by inspection:
     what a value MEANS, which is the same mistake — judging content by how it
     looks — that shipped three false positives in Plan 00401.
 
+``an id is told by its shape``
+    A session id is a short scalar, and it names the client's session. So text of
+    that shape is replaced by a fixed word wherever it stands, in a message that
+    was put together before it was logged as well.
+
 Deliberately NOT covered, because pretending otherwise is worse than saying it:
 an exception message reaching the report through `exc_info` is rendered by the
 formatter from the exception itself, not from `record.args`, so it is not
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from typing import Any, Final
 
 #: Longest string argument published as-is. A handler name, an event type or a
@@ -49,6 +55,13 @@ from typing import Any, Final
 #: for detail, while a wrongly published one cannot be taken back, and those two
 #: costs are not comparable.
 MAX_INLINE_ARGUMENT_LENGTH: Final[int] = 120
+
+#: The shape of a session id, in any text around it.
+_ID: Final[re.Pattern[str]] = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+#: What stands for an id in a line made to be shared.
+ELIDED_ID: Final[str] = "<elided id>"
 
 #: Types published verbatim. Everything else is a structure, and a structure
 #: reaching a log call is a payload rather than a fact about the daemon.
@@ -68,7 +81,7 @@ def _elide_value(value: object) -> object:
         return value
     if isinstance(value, str):
         if len(value) <= MAX_INLINE_ARGUMENT_LENGTH:
-            return value
+            return _ID.sub(ELIDED_ID, value)
         return f"<elided {len(value)}-character str>"
     return f"<elided {type(value).__name__}>"
 
@@ -104,14 +117,18 @@ def elide_record_arguments(record: logging.LogRecord) -> logging.LogRecord:
         record: A record from the daemon's in-memory buffer.
 
     Returns:
-        The record itself when it interpolates nothing, or a shallow copy whose
+        The record itself when there is nothing to elide, or a shallow copy whose
         arguments have been elided. A COPY is essential: the buffer holds one
         set of records shared by every reader, and `hooks-daemon logs` serves
         the same objects to an operator inspecting their own machine, where
         there is nothing to protect them from and full fidelity is the point.
     """
-    if not record.args:
+    written = str(record.msg)
+    template = _ID.sub(ELIDED_ID, written)
+    if not record.args and template == written:
         return record
     elided = copy.copy(record)
-    elided.args = _elide_args(record.args, str(record.msg))
+    elided.msg = template
+    if record.args:
+        elided.args = _elide_args(record.args, template)
     return elided
