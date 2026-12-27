@@ -525,7 +525,8 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
     """How often each line of ``script`` stands in it, without the blanks around it.
 
     With each line goes what of it stands in no quoted text and no here-document, so a line
-    that moves out of such a text, and is a command from then on, is another line.
+    that moves out of such a text, and is a command from then on, is another line. A line that
+    a backslash joins to the next one is one line with it, so either of them alone is another.
     """
     code = script
     for heredoc in scan_heredocs(script).heredocs:
@@ -534,12 +535,30 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
     code = mask_quoted(code, keep_double=False)
     lines: Counter[tuple[str, str]] = Counter()
     start = 0
+    joined: list[tuple[str, str]] = []
     for line in script.split("\n"):
         end = start + len(line)
-        if line.strip():
-            lines[line.strip(), code[start:end].strip()] += 1
+        joined.append((line.strip(), code[start:end].strip()))
         start = end + 1
+        # The masked text holds no line break behind a backslash that joins two lines.
+        goes_on = line.endswith("\\") and code[end : end + 1] not in ("", "\n")
+        if goes_on and not joined[0][0].startswith("#"):
+            continue
+        text, commands = (" ".join(parts).strip() for parts in zip(*joined, strict=True))
+        if text:
+            lines[text, commands] += 1
+        joined = []
     return lines
+
+
+def _lines_read_anew(before: str, edited: str) -> str:
+    """The lines that stood in ``before`` as well, but are commands only in ``edited``.
+
+    Such a line was in a here-document or a quoted text, or a backslash joined it to another.
+    """
+    stood = {line.strip() for line in before.split("\n")}
+    new = _lines_of(edited) - _lines_of(before)
+    return "\n".join(text for text, commands in new if commands and text in stood)
 
 
 def _script_not_judged(reason: str) -> str:
@@ -2898,8 +2917,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         thinner check made while the protected-file index was unavailable.
 
         Closes the write-then-execute route: a script that references a
-        protected path cannot be authored via Write/Edit. Only the ADDED text
-        is checked on Edit — removing a reference is never blocked.
+        protected path cannot be authored via Write/Edit. On Edit the ADDED
+        text is checked, and for a shell script whether the edit makes a
+        read of what stood in the file as text (GitHub #1205). Removing a
+        reference is never blocked.
 
         No encrypted-at-rest exemption here (Plan 00459): the script runs
         LATER, by a command that need not name the file, so nothing checks
@@ -3010,9 +3031,28 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
-            if not values:
+            if values:
+                found = judge(values + shown, is_whole=False, plain_comments=False)
+            if found is not None:
+                return found
+            # GitHub #1205: the added text names nothing, but it may make a read of a pattern
+            # that stood in the file as text. In a file that was refused before, only the lines
+            # that are read in another way from now on count.
+            try:
+                after = judge(edited, is_whole=True, plain_comments=True)
+                if after is None or judge(before, is_whole=True, plain_comments=True) is None:
+                    return after
+                reread = _lines_read_anew(before, edited)
+                return judge(reread, is_whole=False, plain_comments=True) if reread else None
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="the file around the edit could not be judged, so only the edited "
+                    "text was (allowed)",
+                    level=logging.INFO,
+                )
                 return None
-            return judge(values + shown, is_whole=False, plain_comments=False)
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
