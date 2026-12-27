@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.0] - 2026-12-26
+
+_Minor release: the uncommitted changes of a finished worktree can go to the no-value vote (#1199), the daemon's background work gives way on a busy machine (#1201), and what a pipe hands to `xargs` is judged more exactly (#1167)._
+
+### Added
+
+- `branch-reject request --worktree <folder name>` puts the uncommitted changes of a finished worktree to the no-value vote, and `worktree-reap --reap --whole` removes the worktree with them after a no-value verdict (#1199).
+
+- `daemon.input_validation.strict_mode` refuses hook input that does not have the expected shape, as the guide describes; nothing read the key before (#1196).
+
+### Changed
+
+- A sub-agent's branch with a remote copy is deleted without a vote when a declared integration line on the remote contains it, as any other branch is (#1200).
+
+- The refreshes of the protected-file index run one after the other and share their listings, their git processes and those of the scratch clean-up run at low priority, and the clean-up a prompt starts begins within 20 seconds (#1201).
+
+- A command that reads one folder is checked against the links of that folder only (#1001).
+
+- A text picked by a line filter such as `grep` or `sort` and piped into a shell is judged (#1107).
+
+- A list `xargs` takes from a file or a redirect is judged by the whole folder, whatever stands before the pipe (#1167).
+
+### Fixed
+
+- A text kept in a variable may hold a star; what the command does with the variable decides (#1107).
+
+- Paths typed for `echo` or `printf` and files named for `ls` are judged by name in front of `xargs` (#1167).
+
+- A printed text with many variables and a long `case` pattern are read in a time that grows with their length only (#1198).
+
+- A sub-agent's merged branch stays while its remote copy holds other work that is not merged (#1200).
+
 ## [3.87.0] - 2026-12-26
 
 _Minor release: lists of files are judged by the files they name, Python code beside shell is read as Python, and `files-in-git` says what of a folder git already holds (#1139)._

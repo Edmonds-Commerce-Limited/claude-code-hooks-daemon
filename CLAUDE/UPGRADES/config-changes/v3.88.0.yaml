@@ -1,6 +1,6 @@
 # GitHub #1196: input_validation.strict_mode has the effect the guide describes.
 version: "3.88.0"
-date: "UNRELEASED"
+date: "2026-12-26"
 
 breaking: false
 
