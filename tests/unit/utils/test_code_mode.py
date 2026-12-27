@@ -94,10 +94,7 @@ class TestCodeModeReportLine:
 
         line = code_mode_report_line(requested=True, untracked_dir=tmp_path, now=_NOW)
 
-        assert line == (
-            "requested (env); REPL tool last seen by this project's daemon 3 min ago "
-            "(session 01234567)"
-        )
+        assert line == "requested (env); REPL tool last seen by this project's daemon 3 min ago"
 
     def test_seen_just_now_is_zero_minutes(self, tmp_path: Path) -> None:
         write_repl_sighting(tmp_path, ReplSighting(seen_at=_NOW, session_id=_SESSION))
@@ -105,8 +102,7 @@ class TestCodeModeReportLine:
         line = code_mode_report_line(requested=False, untracked_dir=tmp_path, now=_NOW)
 
         assert line == (
-            "not requested (env); REPL tool last seen by this project's daemon 0 min ago "
-            "(session 01234567)"
+            "not requested (env); REPL tool last seen by this project's daemon 0 min ago"
         )
 
     def test_a_clock_behind_the_record_reads_zero(self, tmp_path: Path) -> None:
@@ -116,12 +112,14 @@ class TestCodeModeReportLine:
 
         assert "0 min ago" in line
 
-    def test_a_missing_session_id_says_unknown(self, tmp_path: Path) -> None:
-        write_repl_sighting(tmp_path, ReplSighting(seen_at=_NOW, session_id=""))
+    @pytest.mark.parametrize("session", [_SESSION, ""])
+    def test_a_published_line_names_no_session(self, tmp_path: Path, session: str) -> None:
+        write_repl_sighting(tmp_path, ReplSighting(seen_at=_NOW, session_id=session))
 
         line = code_mode_report_line(requested=True, untracked_dir=tmp_path, now=_NOW)
 
-        assert line.endswith("(session unknown)")
+        assert "session" not in line
+        assert _SESSION[:4] not in line
 
     def test_never_seen(self, tmp_path: Path) -> None:
         line = code_mode_report_line(requested=True, untracked_dir=tmp_path, now=_NOW)

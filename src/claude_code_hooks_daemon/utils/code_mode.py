@@ -34,8 +34,6 @@ _CODE_MODE_ON_VALUE: Final[str] = "1"
 REPL_SIGHTING_FILENAME: Final[str] = "repl-last-seen.json"
 _SEEN_AT_KEY: Final[str] = "seen_at"
 _SESSION_ID_KEY: Final[str] = "session_id"
-#: Reports are published: a session id prefix identifies, the whole id is not needed.
-_SESSION_PREFIX_LENGTH: Final[int] = 8
 _SECONDS_PER_MINUTE: Final[int] = 60
 
 
@@ -116,8 +114,8 @@ def code_mode_report_line(*, requested: bool, untracked_dir: Path, now: float) -
     """The Code Mode facts a report carries, and nothing more.
 
     Reports are published, so the line names no path, no variable and no
-    value: whether Code Mode was requested, and when the daemon last saw a
-    REPL tool call, with the first characters of that session's id.
+    value, and no session: only whether Code Mode was requested, and when the
+    daemon last saw a REPL tool call.
 
     Args:
         requested: Whether the environment requested Code Mode.
@@ -126,7 +124,7 @@ def code_mode_report_line(*, requested: bool, untracked_dir: Path, now: float) -
 
     Returns:
         For example "requested (env); REPL tool last seen by this project's
-        daemon 3 min ago (session 01234567)".
+        daemon 3 min ago".
     """
     requested_text = "requested (env)" if requested else "not requested (env)"
     try:
@@ -143,8 +141,4 @@ def code_mode_report_line(*, requested: bool, untracked_dir: Path, now: float) -
     if sighting is None:
         return f"{requested_text}; no REPL tool call seen by the daemon since it started"
     minutes = max(0, int(now - sighting.seen_at) // _SECONDS_PER_MINUTE)
-    session = sighting.session_id[:_SESSION_PREFIX_LENGTH] or "unknown"
-    return (
-        f"{requested_text}; REPL tool last seen by this project's daemon {minutes} min ago "
-        f"(session {session})"
-    )
+    return f"{requested_text}; REPL tool last seen by this project's daemon {minutes} min ago"

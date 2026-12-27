@@ -538,5 +538,5 @@ class TestBugReportCodeMode:
         content = output_file.read_text()
         assert (
             "- **Code Mode:** not requested (env); REPL tool last seen by this project's "
-            "daemon 0 min ago (session fedcba98)"
+            "daemon 0 min ago\n"
         ) in content
