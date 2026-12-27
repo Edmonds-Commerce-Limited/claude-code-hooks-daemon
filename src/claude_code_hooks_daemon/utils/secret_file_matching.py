@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import yaml
 
 from claude_code_hooks_daemon.utils import linear_shlex, link_index, shell_expansion
+from claude_code_hooks_daemon.utils.awk_code import awk_code_offsets
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
@@ -3227,7 +3228,8 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
     whichever shell reads them (GitHub #842), so they are masked in either case.
     A quoted value the command only prints or compares (:func:`printed_value_spans`)
     is text while no second shell is named, and so is what only Python reads in a
-    Python program (:func:`literal_glob_offsets`). Only in a ``whole_command`` may such a
+    Python program (:func:`literal_glob_offsets`) and an operator of an ``awk`` program
+    (:func:`awk_code_offsets`). Only in a ``whole_command`` may such a
     program write its text into a note: a statement cut out of one does not show what runs it.
     """
     out = list(command)
@@ -3251,6 +3253,8 @@ def unexpanded_globs_masked(command: str, *, whole_command: bool = False) -> str
                 if command[position] in _GLOB_CHARACTERS:
                     out[position] = _UNEXPANDED_GLOB_STAND_IN
         for position in literal_glob_offsets(command, whole_command=whole_command):
+            out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for position in awk_code_offsets(command):
             out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # In any quoting, a shell body included. Behind an escaped dollar it is a glob only for a
