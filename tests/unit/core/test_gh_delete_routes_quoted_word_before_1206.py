@@ -40,7 +40,7 @@ _READS = [
 
 _NOT_READS = [
     "p=$(date); gh api $p",
-    'p="x"; x=$(gh api $p)',
+    'p="$(cat f)"; x=$(gh api $p)',
     'p="x"; x=$(gh api -X "$m" "$p")',
     'p="x"; x=$(gh api "$p" $m)',
     'p="x"; x=$(gh api "$p" "$m")',
@@ -77,6 +77,10 @@ def test_a_read_behind_a_quoted_word_is_no_remote_delete(command: str) -> None:
 @pytest.mark.parametrize("command", _NOT_READS)
 def test_a_call_that_cannot_be_read_is_still_refused(command: str) -> None:
     assert names_a_gh_delete(command) is True
+
+
+def test_a_read_of_an_address_set_before_to_one_plain_word_is_allowed() -> None:
+    assert names_a_gh_delete('p="x"; x=$(gh api $p)') is False
 
 
 def test_a_comment_or_a_case_leaves_the_call_unread() -> None:

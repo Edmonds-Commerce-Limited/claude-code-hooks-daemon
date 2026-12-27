@@ -52,7 +52,7 @@ _DELETES = [
     "gh api -t${v:-'}' -t > $M} | cat",
     'gh api -t${v:-"}" -t > $M} | cat',
     "gh api -t${v:-\\} -t > $M} | cat",
-    'D=x && gh api repos/O/R/a "a" > $D/o.txt',
+    'D=$(cat d) && gh api repos/O/R/a "a" > $D/o.txt',
     "M=$(cat f); gh api -HX:${v:-> $M} | cat",
     "M=$(cat f); gh api -H X:${v:->} $M | cat",
     "M=$(cat f); gh api -H$(printf '>') $M | cat",
@@ -75,3 +75,7 @@ def test_a_gh_api_get_is_no_remote_delete(command: str) -> None:
 @pytest.mark.parametrize("command", _DELETES)
 def test_a_gh_api_delete_is_still_refused(command: str) -> None:
     assert names_a_gh_delete(command) is True
+
+
+def test_a_read_into_a_folder_set_before_to_one_plain_word_is_allowed() -> None:
+    assert names_a_gh_delete('D=x && gh api repos/O/R/a "a" > $D/o.txt') is False

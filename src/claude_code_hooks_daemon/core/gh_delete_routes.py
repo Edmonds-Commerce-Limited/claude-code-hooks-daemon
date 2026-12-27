@@ -2290,6 +2290,10 @@ _REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
 _WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
 )
+#: The ``-F`` or ``-f`` of a filter that stands behind an operator, which ``gh`` never gets.
+_FILTER_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"(?<=[|;&\n])[ \t]*(?:[gmn]?awk|cut|[ef]?grep|sort)(?:[ \t]+-[A-Za-z0-9/,:.]+)*[ \t]+-[A-Za-z]*[fF]"
+)
 #: The start of a ``gh api`` call, and of any ``gh`` call.
 _API_WORD: Final[re.Pattern[str]] = re.compile(r"\bapi\b", re.IGNORECASE)
 _GH_CALL: Final[re.Pattern[str]] = re.compile(r"\bgh\b", re.IGNORECASE)
@@ -2608,9 +2612,85 @@ def _without_certain_gets(command: str) -> str:
     return kept + command[position:]
 
 
+#: A variable given one plain word by a statement of its own.
+_PLAIN_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
+    r"(?P<lead>\A|[;\n]|&&)[ \t]*(?P<name>[A-Za-z_][A-Za-z0-9_]*)="
+    rf"(?P<quote>[\"']?)(?P<value>{_PLAIN_WORD})(?P=quote)(?=[ \t]*(?:[;\n]|&&))"
+)
+#: Text in front of an assignment that may keep it from running, or from lasting.
+_MAY_NOT_RUN: Final[re.Pattern[str]] = re.compile(
+    r"[(){}'\"\\#]|\|\||\b(?:if|then|else|elif|case|do|while|until|return|exit|set)\b"
+)
+#: What starts a statement that runs although an earlier one failed.
+_RUNS_ANYWAY: Final[re.Pattern[str]] = re.compile(r"[;\n]|\|\||(?<![&<>])&(?![&>0-9])")
+#: ``printf -v NAME``, read with its quotes removed.
+_SETS_BY_PRINTING: Final[re.Pattern[str]] = re.compile(r"\bprintf[ \t]+-v")
+_QUOTES_REMOVED: Final[dict[int, None]] = dict.fromkeys(map(ord, "'\"\\"))
+#: Setting it changes where a value is cut into words.
+_FIELD_SEPARATOR: Final[str] = "IFS"
+#: A quoted text, or an escaped character outside of one.
+_QUOTED_TEXT: Final[re.Pattern[str]] = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
+#: More variables than this are not read.
+_MOST_VARIABLES: Final[int] = 20
+
+
+def _with_plain_variables(command: str) -> str:
+    """``command`` with each variable that surely holds one plain word written as that word.
+
+    It holds the word where a statement of its own sets it once, in front of every use, and
+    the name stands nowhere else (``read T``, ``unset T``). The value moves to where it is
+    used, so a method or an address in it is judged there.
+    """
+    if "<<" in command or _FIELD_SEPARATOR in command or _RUNS_TEXT.search(command):
+        return command
+    for _ in range(_MOST_VARIABLES):
+        changed = next(
+            (
+                text
+                for found in itertools.islice(_PLAIN_ASSIGNMENT.finditer(command), _MOST_VARIABLES)
+                if (text := _with_the_value_put_in(command, found)) is not None
+            ),
+            None,
+        )
+        if changed is None:
+            break
+        command = changed
+    return command
+
+
+def _with_the_value_put_in(command: str, found: re.Match[str]) -> str | None:
+    """``command`` with one variable's value in its places, or None when it may hold another."""
+    before, after = command[: found.start("name")], command[found.end() :]
+    if _MAY_NOT_RUN.search(before):
+        return None
+    if found["lead"] == "&&" and _RUNS_ANYWAY.search(after):
+        return None
+    name = re.escape(found["name"])
+    word = re.compile(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])")
+    use = re.compile(rf"\$(?:{name}(?![A-Za-z0-9_])|\{{{name}\}})")
+    if word.search(before) or len(word.findall(after)) != len(use.findall(after)):
+        return None
+    if _is_used_in_single_quotes(after, use):
+        return None
+    return before + _PRINTED_WORD + use.sub(lambda _use: found["value"], after)
+
+
+def _is_used_in_single_quotes(text: str, use: re.Pattern[str]) -> bool:
+    """Whether a ``use`` of a variable may stand in single quotes, where this shell leaves it."""
+
+    def shown(quoted: re.Match[str]) -> str:
+        return "'" if "'" in quoted[0] and use.search(quoted[0]) else ""
+
+    return "'" in _QUOTED_TEXT.sub(shown, text)
+
+
 def _could_carry_a_ref_delete(command: str) -> bool:
     """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
-    command = _without_certain_gets(_without_printed_arguments(command))
+    printed = _without_printed_arguments(command)
+    # The variable a ``printf -v`` sets is one of the arguments left out of that text.
+    sets_by_printing = _SETS_BY_PRINTING.search(command.translate(_QUOTES_REMOVED)) is not None
+    command = printed if sets_by_printing else _with_plain_variables(printed)
+    command = _without_certain_gets(command)
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
         or _xargs_may_run_gh(command)
@@ -2619,7 +2699,7 @@ def _could_carry_a_ref_delete(command: str) -> bool:
         or (
             _REF_PATH.search(command)
             # A backslash can hide an option letter (`-\\X`), so the option is unreadable then.
-            and (_WRITING_OPTION.search(command) or "\\" in command)
+            and (_WRITING_OPTION.search(_FILTER_OPTION.sub("", command)) or "\\" in command)
         )
     )
 
