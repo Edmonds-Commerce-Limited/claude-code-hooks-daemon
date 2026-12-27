@@ -30,6 +30,8 @@ LETTERS_ONLY = {
     "a-pattern-behind-letters": "grep -nel a.txt",
     "a-count-behind-letters": "grep -nm5 word a.txt",
     "a-pattern-with-the-letter-of-a-file": "grep -nefl a.txt",
+    "a-quoted-pattern-with-the-letter-of-a-file": "grep '-nefl' a.txt",
+    "a-pattern-in-a-command-of-find": r"find . -name a.txt -exec grep -nefl {} \;",
 }
 A_FILE = {
     "the-value-of-an-option": "grep -fl a.txt",
@@ -39,6 +41,12 @@ A_FILE = {
     "a-quoted-value-behind-a-letter": "grep -nf'l' a.txt",
     "a-value-behind-a-letter-of-git-grep": "git grep -nfl",
     "a-value-behind-a-letter-of-ripgrep": "rg -nfl a.txt",
+    "a-value-in-a-command-of-find": r"find . -name a.txt -exec grep -nfl {} \;",
+    "a-value-in-a-later-command-of-find": r"find . -exec wc -l {} \; -exec grep -infl {} +",
+    "a-value-in-a-command-of-find-in-its-folder": r"find . -name a.txt -execdir rg -nfl {} \;",
+    "a-value-in-a-quoted-word": "grep '-nfl' a.txt",
+    "a-value-in-a-word-in-double-quotes": 'grep "-infl" a.txt',
+    "a-value-behind-a-quoted-letter": "grep -'n'fl a.txt",
     "a-value-behind-another-command": "date; egrep -hfl a.txt | sort",
     "an-option-git-gives-a-value": "git grep -Ol word",
     "two-letters-of-another-command": "tar -xnl a.txt",

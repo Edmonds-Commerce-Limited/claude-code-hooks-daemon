@@ -5497,26 +5497,37 @@ def _without_option_letters(command: str) -> tuple[str, frozenset[str]]:
 
 #: A file of patterns given behind other letters of one option word: ``-nfFILE``.
 _PATTERN_FILE_BEHIND_LETTERS: Final[re.Pattern[str]] = re.compile(
-    r"(?<!\S)-(?P<letters>[A-Za-eg-z0-9]+)f(?P<file>[^\s;|&()<>]+)"
+    r"(?<!\S)['\"\\]?-(?P<letters>[A-Za-eg-z0-9'\"\\]+)f(?P<file>[^\s;|&()<>]+)"
 )
+#: What ``find`` runs on the files it finds begins behind one of these.
+_FIND_RUNS: Final[re.Pattern[str]] = re.compile(r"(?<!\S)-(?:exec|ok)(?:dir)?\s+")
 _QUOTING: Final = str.maketrans("", "", "'\"\\")
 
 
 def _pattern_files_behind_letters(command: str) -> Iterator[str]:
     """The file of each ``-nfFILE`` that a search command of ``command`` is given."""
     for option in _PATTERN_FILE_BEHIND_LETTERS.finditer(command):
-        if _all_letters_are_flags(command, option.start(), option["letters"]):
+        letters = option["letters"].translate(_QUOTING)
+        if _all_letters_are_flags(command, option.start(), letters, run_by_find=True):
             yield option["file"].translate(_QUOTING)
 
 
-def _all_letters_are_flags(command: str, start: int, letters: str) -> bool:
-    """Whether the option word at ``start`` is a search command's, and no letter takes a value."""
+def _all_letters_are_flags(
+    command: str, start: int, letters: str, *, run_by_find: bool = False
+) -> bool:
+    """Whether the option word at ``start`` is a search command's, and no letter takes a value.
+
+    With ``run_by_find`` the search may also be the command of a ``find``.
+    """
     segment_start, quote_index = _shell_state_at(command, start)
     if quote_index is not None or start - segment_start > _OPTION_HEAD_LIMIT:
         return False
     before = command[segment_start:start]
     segment = _outside_substitutions(command, segment_start, before)
     chain = segment_command_chain(segment) if segment is not None else None
+    if run_by_find and segment is not None and chain and chain[-1].endswith(_FIND_HEAD):
+        segment = _FIND_RUNS.split(segment)[-1]
+        chain = segment_command_chain(segment)
     if segment is None or not chain:
         return False
     name = chain[-1].rsplit("/", 1)[-1]
