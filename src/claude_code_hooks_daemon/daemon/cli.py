@@ -12174,22 +12174,20 @@ def _unjudged_worktree_lines(linked: list[Path], judged: Collection[Path]) -> li
 def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
     """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
     from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
-    from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
+    from claude_code_hooks_daemon.utils.cli_command import (
+        WHOLE_REAP_DOES,
+        whole_plan_command,
+        whole_reap_command,
+    )
 
     roots = ", ".join(WORKTREE_DIR_PATTERNS)
     path = record.path
-    message = (
+    head = "" if record.head is None else f" Its HEAD is {record.head}."
+    return (
         f"The worktree {name!r} exists at {path} but is outside the roots worktree-reap "
-        f"covers without --whole ({roots}), so it is not reaped. "
-        f"`{whole_reap_command(str(path))}` judges it and removes it when it is done."
-    )
-    if record.head is None:
-        return message + f" Check its work is on a remote before `git worktree remove {path}`."
-    return message + (
-        f" Its HEAD is {record.head}. Before removing it, check that commit is on a remote "
-        f"with `git branch -r --contains {record.head}`: a detached HEAD on no remote branch "
-        f"will lose its commits when the worktree is removed. If it is safe, remove it by "
-        f"hand with `git worktree remove {path}` (never --force)."
+        f"covers without --whole ({roots}), so it is not reaped.{head} "
+        f"`{whole_plan_command()}` judges it and changes nothing. When it is done, "
+        f"`{whole_reap_command(str(path))}` {WHOLE_REAP_DOES}."
     )
 
 

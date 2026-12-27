@@ -15,7 +15,11 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
-from claude_code_hooks_daemon.utils.cli_command import whole_plan_command, whole_reap_command
+from claude_code_hooks_daemon.utils.cli_command import (
+    WHOLE_REAP_DOES,
+    whole_plan_command,
+    whole_reap_command,
+)
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
 
@@ -73,21 +77,20 @@ class TestOnlyNamesARegisteredWorktreeOutsideTheRoots:
         assert "not reaped" in out
         assert exit_code == 1
 
-    def test_the_advice_is_a_plain_remove_never_forced(
+    def test_no_removal_by_hand_is_advised(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _reap_only(repo, "wt3")
-        out = capsys.readouterr().out
-        assert f"git worktree remove {repo / 'untracked' / 'wt3'}" in out
-        assert "remove --force" not in out
-        assert "remove -f" not in out
+        assert "git worktree remove" not in capsys.readouterr().out
 
-    def test_the_command_that_judges_it_is_named_with_its_full_path_807(
+    def test_the_list_then_the_command_and_what_it_removes_are_named_807(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _reap_only(repo, "wt3")
         out = capsys.readouterr().out
-        assert whole_reap_command(str(repo / "untracked" / "wt3")) in out
+        reap = f"{whole_reap_command(str(repo / 'untracked' / 'wt3'))}` {WHOLE_REAP_DOES}"
+        assert reap in out
+        assert f"{whole_plan_command()}` " in out.split(reap)[0]
 
     def test_a_run_over_all_names_the_command_that_lists_the_skipped_ones_807(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
@@ -111,16 +114,13 @@ class TestOnlyNamesARegisteredWorktreeOutsideTheRoots:
         _reap_only(repo, "wt3")
         assert (repo / "untracked" / "wt3").is_dir()
 
-    def test_the_advice_prints_the_head_and_the_remote_check(
+    def test_the_message_prints_the_head(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         sha = _git(repo / "untracked" / "wt3", "rev-parse", "HEAD").strip()
         _reap_only(repo, "wt3")
         out = capsys.readouterr().out
         assert sha in out
-        assert f"git branch -r --contains {sha}" in out
-        assert "detached" in out
-        assert "lose" in out
 
     def test_a_relative_path_names_it(self, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _reap_only(repo, "untracked/wt3")
