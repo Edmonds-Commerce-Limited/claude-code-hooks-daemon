@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.6] - 2026-12-27
+
+_Patch release: words of a note are no file names (#1216)._
+
+### Fixed
+
+- A word that looks like a protected name, such as `rows.go`, is no longer refused in a printed text with an apostrophe or anywhere in the body of a here-document that is only written to a note, when no such file is there (#1216).
+- A line with a quoted star that is echoed beside an input redirection, as in `read -r a < in.txt; echo "all * done"`, stays text (#1125).
+- A git format that begins with a star, as in `git log --format='* %s'`, is printed text (#1125).
+- Lines that a `while read` loop only prints again, with each variable in quotes and only plain commands beside it, are text (#1125).
+- The letters of a search option, as in `grep -nl`, are not read as the name of a file.
+- The pattern file given to a search with `-f` is judged more closely.
+- A `gh api` read whose output goes to a file named with a variable, as in `> "$d/job.txt"`, is no longer refused as a remote delete (#851).
+- Printed text is judged more closely where a later command of the same text uses it.
+- A text sent with `teamchat` behind a time limit (`timeout 60 teamchat say ...`), or with its receipt cut to a width, is read as a message.
+- `issue-report` and `bug-report` name no session, also not in the log lines of a bug report.
+- `bug-report` shows the last 100 log entries from INFO upwards beside the last 100 of all levels.
+- A Python program in a command is read once, and leaves at most one line in the log when it cannot be read (#1214).
+- Four test lines behind open code-scanning alerts compare whole values, and use a folder of their own for a temporary file (#1219).
+
 ## [3.88.5] - 2026-12-27
 
 _Patch release: a quoted pattern inside a quoted command substitution is no file pattern (#1125)._
