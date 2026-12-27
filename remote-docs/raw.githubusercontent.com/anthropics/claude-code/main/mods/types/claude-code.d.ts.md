@@ -1,6 +1,6 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-27T19:21:01.659313+00:00'
+fetched_at: '2026-12-27T21:26:27.990438+00:00'
 fidelity: converted
 source_sha256: e9435b81472f20e79cb1a9fb05c4001c57ec3c126898027e8fded7d4c4f3ea04
 licence: unreviewed
