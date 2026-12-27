@@ -1,0 +1,76 @@
+"""The letters of a search command's option word are no file name.
+
+``-fFILE`` hands a file to an option, so the guard reads what follows the first letter of an
+option word as a name. In ``grep -nl`` no letter takes a value: ``l`` is an option there, also
+when the folder holds a link called ``l``. Synthetic names only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
+
+LETTERS_ONLY = {
+    "grep": "grep -nl word a.txt",
+    "a-digit": "grep -5l word a.txt",
+    "path-to-grep": "/usr/bin/grep -nl word a.txt",
+    "git-grep": "git grep -nl word -- a.txt",
+    "git-with-an-option": "git --no-pager grep -nl word -- a.txt",
+    "behind-another-command": "date; grep -nl word a.txt | sort",
+    "a-pattern-with-a-bar": "grep -nl 'one\\|two' a.txt",
+    "ripgrep": "rg -nl word a.txt",
+    "recursive": "grep -rl word deeper",
+    "two-letters": "grep -inl word a.txt",
+}
+A_FILE = {
+    "the-value-of-an-option": "grep -fl a.txt",
+    "a-file-behind-the-letters": "grep -lf l a.txt",
+    "an-option-git-gives-a-value": "git grep -Ol word",
+    "two-letters-of-another-command": "tar -xnl a.txt",
+    "a-word-of-its-own": "grep -nl word l",
+    "a-quoted-word-of-its-own": "grep -nl word 'l'",
+    "read-by-another-command": "grep -nl word a.txt; cat l",
+    "an-input-file": "grep -nl word < l",
+    "glued-to-the-redirection": "grep -nl word <l",
+    "a-list-in-braces": "grep -nl word {a.txt,l}",
+    "from-a-variable": "F=l; grep -nl word $F",
+    "an-option-of-another-command": "tar -xl a.txt",
+    "a-letter-the-grammar-does-not-know": "git grep -Yl word",
+}
+
+
+def _decide(folder: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> Decision:
+    (folder / "a.txt").write_text("word\n")
+    (folder / "deep").mkdir()
+    (folder / "deep" / "zztok_rows").write_text("DUMMY\n")
+    for link in ("l", "nl"):
+        (folder / link).symlink_to(folder / "deep" / "zztok_rows")
+    monkeypatch.chdir(folder)
+    handler = SecretFileGuardHandler()
+    monkeypatch.setattr(handler, "_protected_paths", ["*zztok*"])
+    hook_input = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(folder),
+    }
+    return handler.handle(hook_input).decision if handler.matches(hook_input) else Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", LETTERS_ONLY.values(), ids=LETTERS_ONLY)
+def test_an_option_letter_is_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    assert _decide(tmp_path, monkeypatch, command) == Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", A_FILE.values(), ids=A_FILE)
+def test_a_link_that_may_be_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    assert _decide(tmp_path, monkeypatch, command) == Decision.DENY

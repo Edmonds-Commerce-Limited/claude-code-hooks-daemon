@@ -34,10 +34,11 @@ import re
 import stat
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import yaml
@@ -71,12 +72,16 @@ from claude_code_hooks_daemon.utils.find_expression import (
 from claude_code_hooks_daemon.utils.go_test_patterns import GO_HEAD, go_test_pattern_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
+    Arity,
     grammar_for,
     parse_arguments,
 )
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
-from claude_code_hooks_daemon.utils.note_redirections import without_note_redirections
+from claude_code_hooks_daemon.utils.note_redirections import (
+    note_body_spans,
+    without_note_redirections,
+)
 from claude_code_hooks_daemon.utils.operand_rereads import OperandRereads, names_earlier_text
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
@@ -4165,7 +4170,7 @@ _SPLICED_APOSTROPHE: Final[re.Pattern[str]] = re.compile(r"'\\''")
 
 
 @request_memoised()
-def _spliced_text_starts(command: str) -> dict[int, int]:
+def _spliced_text_starts(command: str) -> Mapping[int, int]:
     """Where the text begins that each quote opened behind a spliced apostrophe goes on with.
 
     ``'It'\\''s done'`` is one word: its last quote maps to its first (GitHub #1216). One
@@ -4176,7 +4181,31 @@ def _spliced_text_starts(command: str) -> dict[int, int]:
         opened = _shell_state_at(command, splice.start())[1]
         if opened is not None and command[opened] == "'":
             begins[splice.end() - 1] = begins.get(opened, opened)
-    return begins
+    return MappingProxyType(begins)
+
+
+#: A word of letters only, up to an apostrophe: the ``It`` of ``It's``, never ``X=`` or ``-c``.
+_WORD_BEFORE_APOSTROPHE: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s;|&(])[A-Za-z]+\Z")
+#: The longest such word that is looked for.
+_LONGEST_PROSE_WORD: Final = 64
+
+
+def _opens_after_an_apostrophe(
+    command: str, segment_start: int, quote_index: int, start: int, end: int
+) -> bool:
+    """Whether the name at ``command[start:end]``, in the text behind ``It'``, may be opened.
+
+    A shell takes the apostrophe for a quote, a reader of the note does not (GitHub #1216).
+    The name counts when either reading hands it to a command that opens files.
+    """
+    rg_config = RG_CONFIG_ENV in command
+    tail = _segment_tail(command, end)
+    before = _outside_substitutions(command, segment_start, command[segment_start:quote_index])
+    if before is None or _opens_files(before, tail, rg_config=rg_config):
+        return True
+    text = command[quote_index + 1 : start]
+    cut = max(text.rfind(separator) for separator in _COMMAND_SEPARATOR_CHARS)
+    return cut >= 0 and _opens_files(text[cut + 1 :], tail, rg_config=rg_config)
 
 
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
@@ -4203,6 +4232,15 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
             word_start, word_end = quote_index, end
             if start > quote_index + 1:
                 word_start = _spliced_text_starts(command).get(quote_index, quote_index)
+                word = command[max(segment_start, word_start - _LONGEST_PROSE_WORD) : word_start]
+                if (
+                    quote_char == "'"
+                    and after != quote_char
+                    and _WORD_BEFORE_APOSTROPHE.search(word)
+                ):
+                    return _opens_after_an_apostrophe(
+                        command, segment_start, word_start, start, end
+                    )
     before = command[word_start - 1] if word_start > 0 else ""
     after_char = command[word_end] if word_end < len(command) else ""
     if before and not before.isspace() and before not in _COMMAND_SEPARATOR_CHARS:
@@ -4510,7 +4548,13 @@ def _bare_dotted_counts(
     occurrences = [m.span() for m in re.finditer(re.escape(token), command)]
     if not occurrences:
         return True
-    return any(check(command, start, end) for start, end in occurrences)
+    # The text of a note is opened and run by nothing, wherever in a line the name stands.
+    notes = note_body_spans(command) if context == "bash" else ()
+    return any(
+        check(command, start, end)
+        for start, end in occurrences
+        if not any(first <= start < last for first, last in notes)
+    )
 
 
 def iter_protected_mentions(
@@ -4955,10 +4999,28 @@ def iter_protected_mentions(
                 normalised_words=None,
             )
         ).union(expanded_words)
+    lettered, option_letters = (
+        _without_option_letters(command) if context == "bash" else (command, frozenset[str]())
+    )
+
+    @functools.cache
+    def words_beside_options() -> frozenset[str]:
+        """The command's words without the letters of its search options."""
+        words = _mention_token_stream(
+            lettered,
+            deadline=deadline,
+            bash_tool_command=bash_tool_command,
+            source_code=False,
+            normalised_words=None,
+        )
+        return frozenset(words).union(expanded_words)
+
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
         if read_elsewhere is not None and token not in read_elsewhere:
+            continue
+        if token in option_letters and token not in words_beside_options():
             continue
         if token in mention_cache:
             pattern = mention_cache[token]
@@ -5437,6 +5499,56 @@ def _with_option_value_forms(tokens: Iterable[str]) -> Iterator[str]:
             yield value
         if value.startswith("@") and len(value) > 1:
             yield value[1:]
+
+
+#: A short option word of two or more letters: ``-nl``, or ``-fFILE``.
+_OPTION_LETTERS: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)-(?P<first>[A-Za-z0-9])(?P<rest>[A-Za-z0-9]+)(?![^\s;|&)])"
+)
+#: The longest text before an option word that is read for its command.
+_OPTION_HEAD_LIMIT: Final = 4096
+
+
+def _without_option_letters(command: str) -> tuple[str, frozenset[str]]:
+    """``command`` with each search option word cut to its first letter, and the letters cut.
+
+    Only a word of ``grep`` and its kin, or of ``git grep``, in which no letter takes a value:
+    ``l`` in ``grep -nl`` is an option, in ``grep -fl`` a file.
+    """
+    pieces: list[str] = []
+    letters: set[str] = set()
+    copied_to = 0
+    for option in _OPTION_LETTERS.finditer(command):
+        if _all_letters_are_flags(command, option):
+            pieces.append(command[copied_to : option.start("rest")])
+            copied_to = option.end("rest")
+            letters.add(option["rest"])
+    pieces.append(command[copied_to:])
+    return "".join(pieces), frozenset(letters)
+
+
+def _all_letters_are_flags(command: str, option: re.Match[str]) -> bool:
+    """Whether ``option`` belongs to a search command that takes no value for any letter of it."""
+    segment_start, quote_index = _shell_state_at(command, option.start())
+    if quote_index is not None or option.start() - segment_start > _OPTION_HEAD_LIMIT:
+        return False
+    before = command[segment_start : option.start()]
+    segment = _outside_substitutions(command, segment_start, before)
+    chain = segment_command_chain(segment) if segment is not None else None
+    if segment is None or not chain:
+        return False
+    name = chain[-1].rsplit("/", 1)[-1]
+    if name == _GIT_HEAD:
+        try:
+            found = _git_subcommand_after(linear_shlex.split(segment))
+        except ValueError:
+            return False
+        if found is None or found[1] != "grep":
+            return False
+    elif name not in _PATTERN_FIRST_COMMANDS:
+        return False
+    grammar = grammar_for(name, git_grep=name == _GIT_HEAD)
+    return all(grammar.short(letter) is Arity.FLAG for letter in option["first"] + option["rest"])
 
 
 def _mention_token_stream(

@@ -2,7 +2,9 @@
 
 ``'It'\\''s done'`` is one word for bash, the text ``It's done``. A name in the part behind the
 apostrophe is read as in the same text without one: a word of a text that is only printed,
-unless the file is there or the command may open it. Synthetic names only.
+unless the file is there or the command may open it. The same holds for an apostrophe inside
+a word of a note, as in ``It's done``, which is no quote at all, and for a name that stands
+first on a line of a note, where a shell would look for a command. Synthetic names only.
 """
 
 from __future__ import annotations
@@ -18,6 +20,57 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 
 _NAME = "zztok_rows.go"
 
+
+def _note(*lines: str, target: str = "note.txt") -> str:
+    return "\n".join([f"cat > {target} <<'EOF'", *lines, "EOF"])
+
+
+NOTES = {
+    "piped-to-a-sender": "printf '%s\\n' 'It'\\''s done: NAME is read.' | teamchat say --to one",
+    "in-front": _note("It's done: NAME is read."),
+    "around": _note("It's done: NAME isn't read."),
+    "behind": _note("All done: NAME isn't read."),
+    "on-the-line-above": _note("It's done.", "The NAME file is read."),
+    "on-the-line-below": _note("The NAME file is read.", "It's done."),
+    "two-in-front": _note("It's what they've done: NAME is read."),
+    "three-in-front": _note("It's what they've said isn't done: NAME is read."),
+    "a-list": _note("- it's done: NAME is read."),
+    "in-markdown": _note("It's done: NAME is read.", target="note.md"),
+    "first-on-the-line": _note("NAME is read. It is done."),
+    "first-with-an-apostrophe-behind": _note("NAME is read. It's done."),
+    "first-on-a-later-line": _note("All done.", "NAME is read. It's done."),
+    "behind-a-dash": _note("- NAME is read."),
+    "shown-afterwards": _note("NAME is read.") + "\ncat note.txt",
+    "committed-afterwards": _note("NAME is read.") + "\ngit add note.txt && git commit -F note.txt",
+}
+RUN = {
+    "a-script-with-a-read-below": _note("echo it's done", "cat NAME x", target="s.sh"),
+    "a-read-on-the-same-line": _note("echo it's done; cat NAME x", target="s.sh"),
+    "a-shell-reads-first": "bash <<'EOF'\ncat NAME\necho it's\nEOF",
+    "a-shell-reads-below-the-apostrophe": "bash <<'EOF'\necho it's\ncat NAME x\nEOF",
+    "a-note-run-in-place": _note("It's done", "cat NAME x") + "\n. ./note.txt",
+    "a-note-given-to-a-shell": _note("NAME x", "cat NAME") + "\nbash note.txt",
+    "a-note-fed-to-a-shell": _note("cat NAME x") + "\nsh < note.txt",
+    "a-note-moved-to-a-script": _note("cat NAME x") + "\nmv note.txt s.sh",
+    "a-note-and-a-script": "tee note.txt > s.sh <<'EOF'\ncat NAME x\nEOF",
+    "a-read-behind-the-note": _note("NAME is read.") + "\ncat NAME",
+    "a-body-that-expands": "cat > note.txt <<EOF\n$(cat NAME x)\nEOF",
+    "first-in-a-script": _note("NAME x", target="s.sh"),
+    "a-reader-in-front": _note("cat it's NAME x", target="s.sh"),
+    "a-program-text-glued-to-its-option": "bash -c'cat NAME x'",
+    "a-text-glued-to-a-value": "export X='cat NAME x'; $X",
+    "a-glued-text-into-a-shell": "echo x'; cat NAME y' | sh",
+    "a-glued-text-with-an-escape": "printf x'\\ncat NAME y\\n' | sh",
+    "a-glued-substitution": 'echo x"y $(cat NAME z)"',
+}
+#: The name is written to a list first, and the command opens what the list names.
+LISTED = {
+    "a-substitution": _note("NAME", target="l.txt") + "\ncat $(cat l.txt)",
+    "xargs": _note("NAME", target="l.txt") + "\nxargs cat < l.txt",
+    "a-loop": _note("NAME", target="l.txt") + '\nwhile read -r f; do cat "$f"; done < l.txt',
+    "a-list-added-to": "cat >> l.txt <<'EOF'\nNAME\nEOF\ncat $(cat l.txt)",
+    "only-written": _note("NAME", target="l.txt"),
+}
 PRINTED = {
     "printed-into-a-new-file": "printf '%s\\n' 'It'\\''s done: NAME is read.' > note.txt",
     "appended": "printf '%s\\n' 'It'\\''s done: NAME is read.' >> note.txt",
@@ -72,6 +125,34 @@ def test_with_and_without_the_apostrophe_the_verdict_is_the_same(
 def test_a_name_a_command_may_open_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
+    assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
+
+
+@pytest.mark.parametrize("beside", [(), ("zztok_other.py", "zztok_more.md")])
+@pytest.mark.parametrize("command", NOTES.values(), ids=NOTES)
+def test_a_name_in_a_note_is_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, beside: tuple[str, ...]
+) -> None:
+    for name in beside:
+        (tmp_path / name).write_text("DUMMY\n")
+
+    assert _decide(tmp_path, monkeypatch, command) == Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", RUN.values(), ids=RUN)
+def test_a_name_a_shell_may_open_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
+
+
+@pytest.mark.parametrize("command", LISTED.values(), ids=LISTED)
+def test_a_file_named_by_a_list_is_refused_when_it_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (tmp_path / _NAME).write_text("DUMMY\n")
+    (tmp_path / "l.txt").write_text("a.txt\n")
+
     assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
 
 
