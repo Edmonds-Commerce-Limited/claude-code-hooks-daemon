@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.8] - 2026-12-27
+
+_Patch release: the names a listing hands on are judged._
+
+### Changed
+
+- Newly refused: a command that is given the names of a listing, where one of them is a protected file and the guard can tell which names these are. A file pattern in the same place was refused before.
+
+### Fixed
+
+- False match narrowed: a plain `gh api` read whose address or output folder stands in a variable that was set to one plain word earlier in the same command is read as written.
+- False match narrowed: an operator of a plain `awk` program that chooses between two values or multiplies is no file name pattern.
+- False match narrowed: an alternative in the regular expression that chooses a later rule of an `awk` program is not taken for a pipe.
+
 ## [3.88.7] - 2026-12-27
 
 _Patch release: a finished worktree goes when its branch may (#807)._
