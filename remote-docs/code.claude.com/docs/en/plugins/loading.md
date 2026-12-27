@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/loading
-fetched_at: '2026-12-27T16:59:09.772856+00:00'
+fetched_at: '2026-12-27T19:20:47.290390+00:00'
 fidelity: converted
 source_sha256: cb768bc08710a36d717b9a207f484661e00c21b07a74523f8e82b39ceddda8d1
 licence: unreviewed

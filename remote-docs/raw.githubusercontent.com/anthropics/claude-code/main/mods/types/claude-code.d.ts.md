@@ -1,8 +1,8 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-27T16:59:21.181079+00:00'
+fetched_at: '2026-12-27T19:21:01.659313+00:00'
 fidelity: converted
-source_sha256: 9e05ea5a310e3516d31ed13b2dc0dee56bd7e4e324c854096f0734f92893e5c4
+source_sha256: e9435b81472f20e79cb1a9fb05c4001c57ec3c126898027e8fded7d4c4f3ea04
 licence: unreviewed
 stale_after: '2027-03-27'
 fetch_method: agent-browser-lite-headless (text)
@@ -832,7 +832,7 @@ declare module 'claude-code' {
    */
   type AgentSpec = {
       /**
-       * The type's short name (letters, digits, `_`, `-`; up to 64); the type is
+       * The type's short name (ASCII letters, digits, `_`, `-`; up to 64); the type is
        * `<plugin>:<name>`, as a plugin's agent file `agents/<name>.md` names one
        * (`$.agent.register` says when it is the name alone).
        */
@@ -2639,8 +2639,8 @@ declare module 'claude-code' {
    */
   export type CommandSpec = {
       /**
-       * The command's name without the slash (letters, digits, `_`, `-`; up to
-       * 64); the person runs it as `/<name>`.
+       * The command's name without the slash (ASCII letters, digits, `_`, `-`; up
+       * to 64); the person runs it as `/<name>`.
        */
       name: string;
       /**
@@ -21865,7 +21865,7 @@ declare module 'claude-code' {
    */
   export type ToolSpec = {
       /**
-       * The tool's short name (letters, digits, `_`, `-`; up to 64); the model
+       * The tool's short name (ASCII letters, digits, `_`, `-`; up to 64); the model
        * calls it as `mcp__<plugin>__<name>`, or by the name alone where the
        * engine leaves that name to plugins. The call resolves with the one it got.
        */
