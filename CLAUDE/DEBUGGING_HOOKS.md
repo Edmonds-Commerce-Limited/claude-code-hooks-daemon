@@ -571,7 +571,7 @@ TIMESTAMP [LEVEL] module: message
 
 ### Limitations
 
-- **Memory buffer**: Only last 1000 log entries kept (configurable in `MemoryLogHandler`)
+- **Memory buffer**: Only the last 1000 log entries are kept, and the last 1000 from INFO upwards in a buffer of their own, which `logs -l INFO` reads
 - **Session duration**: Long sessions might exceed buffer, losing early logs
 - **Daemon restart**: Restarts daemon at start/stop (brief interruption)
 

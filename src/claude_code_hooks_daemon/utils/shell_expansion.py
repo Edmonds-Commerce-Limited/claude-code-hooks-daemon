@@ -1684,7 +1684,7 @@ def python_program_streams(source: str) -> PythonProgramStreams | None:
         LookupError,
         tokenize.TokenError,
     ) as error:
-        logger.warning(
+        logger.debug(
             "python3 program not readable as Python, so its text is enumerated whole: %s",
             error,
         )
