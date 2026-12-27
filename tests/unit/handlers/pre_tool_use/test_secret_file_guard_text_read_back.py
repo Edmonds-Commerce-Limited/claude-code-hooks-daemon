@@ -30,9 +30,22 @@ READ_BACK = {
     "last-word-of-two": "echo x '*'; grep -n foo $_",
     "last-word-of-a-colon": ": '*'; cat ${_}",
     "last-word-of-true": "true '*'; head $_",
+    "awk-to-a-shell": "awk 'BEGIN{print \"cat *\"}' | bash",
+    "awk-name-to-a-shell": "awk 'BEGIN{print \"cat NAME\"}' | sh",
+    "awk-format-to-a-shell": 'awk \'BEGIN{printf "cat %s\\n", "NAME"}\' | bash',
+    "awk-writes-what-is-sourced": 'awk \'BEGIN{print "cat *" > "s.sh"}\'; . ./s.sh',
+    "awk-to-a-file-a-shell-runs": "awk 'BEGIN{print \"cat *\"}' > s.sh; bash s.sh",
+    "awk-in-a-substitution": "cat $(awk 'BEGIN{print \"NAME\"}')",
+    "awk-in-double-quotes": r'cat $(awk "BEGIN{print \"NAME\"}")',
 }
 
 ONLY_TEXT = {
+    "awk-plain-words-to-a-shell": "awk 'BEGIN{print \"echo done\"}' | bash",
+    "awk-star": "awk 'BEGIN{print \"*\"}'",
+    "awk-to-a-table": "awk '{print $1 \" * \" $2}' t.txt > o.txt",
+    "awk-product": "awk '{print $1 * $2}' t.txt | sort",
+    "awk-to-a-note": "awk 'BEGIN{print \"cat *\"}' > notes.txt",
+    "awk-sum": "x=$(awk '{s+=$1*2} END{print s}' t.txt); echo $x",
     "a-note": 'x=$(< note.txt); echo "$x"',
     "a-number": "n=$(< <(echo 5)); echo $n",
     "counted": "wc -l <(echo '*')",

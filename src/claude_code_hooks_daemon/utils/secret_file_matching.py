@@ -2398,6 +2398,7 @@ def _text_operand_spans(
         region = text[region_start:region_end]
         writes_a_file = _redirects_to_a_file(noted[region_start:region_end])
         segments = split_unquoted_spans(region, _SEGMENT_SEPARATORS)
+        shell_runs: _ShellRuns | None = None
         for position, (start, end) in enumerate(segments):
             segment = region[start:end]
             head, spans = _segment_text_operands(segment, offset + region_start + start)
@@ -2430,6 +2431,10 @@ def _text_operand_spans(
                 writes_a_file or not _only_sent_text_filters_follow(region, segments, position)
             ):
                 spans = []
+            if spans and head in _AWK_HEADS:
+                shell_runs = shell_runs or _ShellRuns(region, segments)
+                if shell_runs.take_output_of(position):
+                    spans = []
             program = _shell_dash_c_program_span(segment, head)
             if (spans and head in _ECHO_HEADS) or program is not None:
                 output = output or PrintedOutput(
@@ -2804,6 +2809,73 @@ def _redirects_to_a_file(text: str) -> bool:
     """
     unquoted = _INERT_REDIRECTION.sub(" ", mask_quoted(text, keep_double=False))
     return any(char in unquoted for char in _REDIRECTION_CHARS)
+
+
+#: The first words of a command that runs a text as shell code: ``.``, ``source``, a shell.
+_RUNS_SHELL_CODE: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:\.|source|(?:/[^\s'\"]*/)?(?:ba|da|k|z)?sh)(?=\s|$)"
+)
+#: The file an output redirection names, when it is written out without quotes.
+_WRITTEN_FILE: Final[re.Pattern[str]] = re.compile(r"(?<![0-9<>&])1?>{1,2}\|?[ \t]*([\w./-]+)")
+
+
+class _ShellRuns:
+    """Which commands of one text print something that a shell of the same text runs.
+
+    A shell runs it from the pipe, or from the file it is written to, when a later command hands
+    that file to a shell or is it. Every statement is looked at once, for texts of many.
+    """
+
+    def __init__(self, region: str, segments: Sequence[tuple[int, int]]) -> None:
+        self._region = region
+        self._segments = segments
+        #: The last command that runs shell code, and the last one that runs each file.
+        self._last = -1
+        self._runs: dict[str, int] = {}
+        for position, (start, end) in enumerate(segments):
+            words = [word.removeprefix("./") for word in region[start:end].split()]
+            runs = self._is_shell(position)
+            if runs:
+                self._last = position
+            self._runs.update(dict.fromkeys(words if runs else words[:1], position))
+        #: Whether a shell stands behind each command in its pipe.
+        self._piped = [False] * len(segments)
+        for position in range(len(segments) - 2, -1, -1):
+            separator = region[segments[position][1] : segments[position + 1][0]]
+            self._piped[position] = (
+                "|" in separator
+                and "||" not in separator
+                and (self._is_shell(position + 1) or self._piped[position + 1])
+            )
+
+    def _is_shell(self, position: int) -> bool:
+        start, end = self._segments[position]
+        return _RUNS_SHELL_CODE.match(self._region, start, end) is not None
+
+    def take_output_of(self, position: int) -> bool:
+        """Whether a shell runs what the ``awk`` command at ``position`` prints.
+
+        A program that writes files of its own may have written any that a shell runs.
+        """
+        if self._piped[position]:
+            return True
+        start, end = self._segments[position]
+        segment = self._region[start:end]
+        files = _WRITTEN_FILE.findall(mask_quoted(segment, keep_double=False))
+        if any(self._runs.get(name.removeprefix("./"), -1) > position for name in files):
+            return True
+        programs = " ".join(segment[first:last] for first, last in _quoted_spans(segment))
+        return self._last > position and _awk_hands_text_on(programs)
+
+
+def _runs_what_awk_prints(command: str) -> bool:
+    """Whether a shell runs the output of an ``awk`` anywhere in ``command``."""
+    segments = split_unquoted_spans(command, _SEGMENT_SEPARATORS)
+    runs = _ShellRuns(command, segments)
+    return any(
+        segment_command_word(command[start:end]) in _AWK_HEADS and runs.take_output_of(position)
+        for position, (start, end) in enumerate(segments)
+    )
 
 
 def _only_sent_text_filters_follow(
@@ -11170,6 +11242,9 @@ def is_grep_pattern_only_mention(
         # GitHub #1130: each statement below is judged alone, and a glob one statement puts in
         # a variable is expanded in another (`export x='*'; bash -c 'cat $x'`).
         return False
+
+    if _runs_what_awk_prints(normalised):
+        return False  # the text stands in one statement below and is run by another
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))
     if not mentions:
