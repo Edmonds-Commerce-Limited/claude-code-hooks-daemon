@@ -2714,8 +2714,11 @@ _PRINTABLE_LAST: Final[str] = "~"
 #: word voids it: a glob, a tilde, or quoting mixed with bare text.
 _ECHO_BARE_WORD_VOIDING_CHARS: Final[frozenset[str]] = frozenset("*?[~'\"")
 _QUOTE_REMOVAL: Final[dict[int, int | None]] = str.maketrans("", "", "'\"\\")
-#: Redirections that open no file: a descriptor duplicate and the null device.
-_INERT_REDIRECTION: Final[re.Pattern[str]] = re.compile(r"\d*[<>]&\d+|\d*>>?\s*/dev/null\b")
+#: Redirections that write no file: a descriptor duplicate, the null device, and a file or
+#: process substitution that is only read (not ``<>``, nor a here-document or here-string).
+_INERT_REDIRECTION: Final[re.Pattern[str]] = re.compile(
+    r"\d*[<>]&\d+|\d*>>?\s*/dev/null\b|(?<!<)<(?![<>&])"
+)
 _REDIRECTION_CHARS: Final[str] = "<>"
 #: Filters sent text may be piped through: none takes an output file or runs its input
 #: (not ``sort -o``, ``uniq IN OUT``, ``tee``, ``awk`` or ``rg --pre``).
@@ -2785,7 +2788,7 @@ def _flag_value_indexes(
 
 
 def _redirects_to_a_file(text: str) -> bool:
-    """Whether ``text`` holds an unquoted redirection other than ``N>&M`` or /dev/null.
+    """Whether ``text`` holds an unquoted redirection not in :data:`_INERT_REDIRECTION`.
 
     Read over the WHOLE text, never one segment: the segment splitter cuts at
     ``&``, so ``2>&1 > run.sh`` would leave the file redirect in a later piece.
