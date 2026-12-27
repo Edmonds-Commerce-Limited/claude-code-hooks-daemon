@@ -21,8 +21,9 @@ CLAIM_PREFIX = ".sweeping-"
 
 #: Said of a process that names the entry and runs the very command that asks.
 _OWN_SHELL = (
-    " (this command was started from it: run this command alone, in a call that does not "
-    "name the path)"
+    " (this command was started from it. If it is the shell of this call: run the command "
+    "alone, in a call that does not name the path. If it is a session started for this path: "
+    "it has to end first)"
 )
 
 

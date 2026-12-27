@@ -68,6 +68,23 @@ class TestEntryHolders:
         assert ("this command was started from it" in found.holders[0]) is bool(callers)
 
     @pytest.mark.parametrize(
+        "advice",
+        [
+            "the shell of this call: run the command alone, in a call that does not name the path",
+            "a session started for this path: it has to end first",
+        ],
+        ids=["shell", "session"],
+    )
+    def test_the_advice_fits_each_kind_of_caller(self, advice: str) -> None:
+        reading = ProcessCwdReading(
+            {8: Path("/elsewhere")},
+            (),
+            texts={8: f"bash -c run {ROOT / 'e'}"},
+            callers=frozenset({8}),
+        )
+        assert advice in holders_of(reading).holders[0]
+
+    @pytest.mark.parametrize(
         ("reading", "reason"),
         [
             (ProcessCwdReading({1: Path("/x")}, (5,)), "1 process(es) unreadable"),
