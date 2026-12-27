@@ -131,7 +131,7 @@ _REDIRECT: Final = re.compile(r">[>|]?[ \t]*")
 #: What is given a file as a program. ``-o`` and ``-O`` take the word after them.
 _TAKES_A_FILE: Final = re.compile(
     rf"{_COMMAND_START}(?:\.|source|(?:{_SHELLS})"
-    r"(?P<options>(?:[ \t]+[-+](?:[A-Za-z]*[oO][ \t]+\w+|[\w-]*))*))[ \t]+(?=[^\s;|&<>+-])"
+    r"(?P<flags>(?:[ \t]+[-+](?:[A-Za-z]*[oO][ \t]+\w+|[\w-]*))*))[ \t]+(?=[^\s;|&<>+-])"
 )
 #: Options that leave ``-n`` in force. An interactive shell ignores it, ``+n`` ends it, and
 #: ``-norc`` is a name of its own.
@@ -275,7 +275,7 @@ class _Script:
         self._files_run = {
             self._word_at(found.end())
             for found in _TAKES_A_FILE.finditer(self._shell)
-            if not _only_checks(found["options"] or "")
+            if not _only_checks(found["flags"] or "")
         } - {""}
         self._using: dict[str, list[_Segment]] = defaultdict(list)
         self._naming: dict[str, list[_Segment]] = defaultdict(list)
