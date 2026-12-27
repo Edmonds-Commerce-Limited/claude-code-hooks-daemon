@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from claude_code_hooks_daemon.utils.awk_code import awk_code_offsets
+from claude_code_hooks_daemon.utils.awk_code import awk_code_offsets, without_choosing_bars
 from tests.load_scaling import scaled_cpu_seconds
 
 _OPERATORS = {
@@ -40,6 +40,52 @@ _NOT_READ_AS_CODE = {
     "not-closed": "awk '{ print ($1 > 5 ? 1 : 0) }",
 }
 
+_BARS_THAT_CHOOSE = {
+    "awk '/a|b/{print}' f": "awk '/a b/{print}' f",
+    "awk '/a/{print} /b|c/{print $1}' f": "awk '/a/{print} /b c/{print $1}' f",
+    "awk '{print \"}\"}\n/a|b>c/' f": "awk '{print \"}\"}\n/a b c/' f",
+    "awk '/[|x]\\.|b/ {print}; /c|d/' f": "awk '/[ x]\\. b/ {print}; /c d/' f",
+    "awk '/a/{print \"|\"} /b|c/' f | sh": "awk '/a/{print \"|\"} /b c/' f | sh",
+    "'/a/{print} /b|c/'": "'/a/{print} /b c/'",
+}
+_BARS_THAT_STAY = {
+    "a-pipe-of-the-shell": "awk '{print}' f | sh",
+    "a-pipe-of-awk": "awk '{print | \"sh\"}' f",
+    "a-pipe-in-an-action": "awk '/a/{print | \"sh\"} /b|c/' f",
+    "a-redirect-in-an-action": "awk '/a/{print > \"o\"} /b|c/' f",
+    "a-slash-in-an-action": "awk '{print $1 / 2} /a|b/{print}' f",
+    "an-expression-in-an-action": "awk '{print /;}/ | \"sh\"} /a|b/' f",
+    "a-comment-in-an-action": "awk '{print # }\n | \"sh\"} /a|b/' f",
+    "a-comment-between-rules": "awk '{print} # x\n/a|b/' f",
+    "an-escape-in-an-action": "awk '{print \\\n| \"sh\"} /a|b/' f",
+    "an-inner-brace": "awk '{if (a) {print}} /a|b/' f",
+    "an-open-string": "awk '{print \"} /a|b/{print}' f",
+    "an-open-action": "awk '/a|b/{print' f",
+    "an-open-expression": "awk '{print} /a|b' f",
+    "behind-the-expression": "awk '/a/ | \"b\" {print} /c|d/' f",
+    "a-slash-in-brackets": "awk '/[/]|x/{print}' f",
+    "a-slash-that-is-escaped": "awk '/a\\/|x/{print}' f",
+    "a-range": "awk '/a/,/b|c/{print}' f",
+    "two-conditions": "awk '/a/ && $2 ~ /b|c/{print}' f",
+    "a-bracket-that-closes-late": "awk '/a|b[]/]/{print}' f",
+    "two-expressions-in-a-row": "awk '/a/ /b|c/{print}' f",
+    "a-condition": "awk 'a || b {print} /c|d/' f",
+    "in-double-quotes": 'awk "/a|b/{print}" f',
+    "in-dollar-quotes": "awk $'/a|b/{print}' f",
+    "a-quote-in-double-quotes": 'echo "\'" /a|b/ "\'"',
+    "a-quote-that-is-escaped": "echo \\'/a|b/\\'",
+}
+
+
+@pytest.mark.parametrize(("command", "blanked"), _BARS_THAT_CHOOSE.items())
+def test_a_bar_in_an_expression_that_chooses_a_rule_is_blanked(command: str, blanked: str) -> None:
+    assert without_choosing_bars(command) == blanked
+
+
+@pytest.mark.parametrize("command", _BARS_THAT_STAY.values(), ids=_BARS_THAT_STAY.keys())
+def test_any_other_bar_stays(command: str) -> None:
+    assert without_choosing_bars(command) == command
+
 
 @pytest.mark.parametrize(("command", "count"), _OPERATORS.items())
 def test_an_operator_is_found(command: str, count: int) -> None:
@@ -65,4 +111,14 @@ def test_only_the_operator_of_a_program_with_a_pattern_is_found() -> None:
 def test_a_long_text_is_read_in_linear_time(repeated: str) -> None:
     started = time.monotonic()
     list(awk_code_offsets(repeated * 10000 + " ? * '"))
+    assert time.monotonic() - started < scaled_cpu_seconds(5)
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize(
+    "repeated", ["/a|b/{print} ", "/a|b/;", "{", "/", "/[a", ";", "' ", '"', "\\", '{"', "/a\\"]
+)
+def test_a_long_program_is_read_in_linear_time(repeated: str) -> None:
+    started = time.monotonic()
+    without_choosing_bars(f"awk '{repeated * 5000}| x' f")
     assert time.monotonic() - started < scaled_cpu_seconds(5)

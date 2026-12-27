@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import yaml
 
 from claude_code_hooks_daemon.utils import linear_shlex, link_index, shell_expansion
-from claude_code_hooks_daemon.utils.awk_code import awk_code_offsets
+from claude_code_hooks_daemon.utils.awk_code import awk_code_offsets, without_choosing_bars
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
@@ -2110,6 +2110,8 @@ _AWK_STRING: Final = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _AWK_RULE_OPENING: Final = re.compile(r"[\s;]*[^\s;{}][^\n;{}]*\{|[\s;]*\{")
 #: A program is looked for in no later quoted operand, so a long list costs little.
 _AWK_LEADING_OPERANDS: Final = 3
+#: The last word of an ``awk`` command that is looked at as its program, for the same reason.
+_AWK_LAST_PROGRAM_PLACE: Final = 12
 #: What lets an ``awk`` program print text it was given: a string, an argument, a typed regex.
 _AWK_OWN_TEXT_MARKERS: Final[tuple[str, ...]] = ('"', "ARGV", "PROCINFO", "SYMTAB", "@")
 #: Heads whose pattern operand is a regular expression, never a path.
@@ -2269,7 +2271,7 @@ def _awk_hands_text_on(command: str) -> bool:
     Read over every word: the text may be in one (``-v s=TEXT``), what writes it in another.
     A ``>`` anywhere after the first ``print`` may name a file; one before it only compares.
     """
-    command = command.translate(_QUOTE_REMOVAL)
+    command = without_choosing_bars(command).translate(_QUOTE_REMOVAL)
     prints = command.find("print")
     return (
         (prints >= 0 and command.find(">", prints) >= 0)
@@ -2703,6 +2705,17 @@ def _behind_the_locale(segment: str) -> str:
     return segment[command_start:]
 
 
+def _awk_operand(segment: str, index: int, start: int, end: int) -> str:
+    """The word ``segment[start:end]`` of an ``awk`` command, its ``index`` counted from the name.
+
+    In a program, a bar of an expression that chooses a rule is left out: it is no pipe.
+    """
+    word = segment[start:end]
+    if index > _AWK_LAST_PROGRAM_PLACE or not _ends_before_an_awk_program(segment[:start]):
+        return word
+    return without_choosing_bars(word)
+
+
 def _segment_text_operands(
     segment: str, offset: int, *, may_page: bool
 ) -> tuple[str, list[tuple[int, int]]]:
@@ -2735,7 +2748,11 @@ def _segment_text_operands(
         (offset + word_start, offset + word_end)
         for index, (word_start, word_end) in enumerate(spans)
         if _is_text_operand(
-            segment[word_start:word_end],
+            (
+                _awk_operand(segment, index, word_start, word_end)
+                if head in _AWK_HEADS
+                else segment[word_start:word_end]
+            ),
             segment[spans[index - 1][0] : spans[index - 1][1]] if index else "",
             head,
         )

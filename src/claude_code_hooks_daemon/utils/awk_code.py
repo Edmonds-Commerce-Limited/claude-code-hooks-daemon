@@ -33,6 +33,19 @@ _PIECE: Final = re.compile(
 #: What gives a program its own text.
 _OWN_TEXT: Final = ("PROCINFO", "SYMTAB")
 _SUBSTITUTIONS: Final = ("$(", "`")
+#: One piece of a shell text: a text in single quotes, one in double quotes, an escape.
+_QUOTED: Final = re.compile(r"\$?'(?P<single>[^']*)'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
+#: A rule of a plain program: a regular expression that chooses, an action, or both. An action
+#: with a slash, a comment, an escape, a brace, a pipe or a redirect of its own is not plain,
+#: and neither is an expression with a slash of its own.
+_PLAIN_RULE: Final = re.compile(
+    r"[\s;]*"
+    r"(?P<choice>/(?:[^/\\\n\[]|\\[^/\n]|\[\^?[^\]\[/\\\n]+\])+/[ \t]*)?"
+    r"(?P<action>\{(?:\"(?:[^\"\\\n]|\\.)*\"|[^{}\"/#\\|>])*\})?"
+)
+_RULE_END: Final = re.compile(r"[ \t]*(?:[;\n]|\Z)")
+_NOTHING_MORE: Final = re.compile(r"[\s;]*\Z")
+_PIPE_OR_REDIRECT: Final = str.maketrans("|>", "  ")
 
 
 def awk_code_offsets(command: str) -> Iterator[int]:
@@ -46,6 +59,43 @@ def awk_code_offsets(command: str) -> Iterator[int]:
             continue
         for offset in _operators(command[start:end]):
             yield start + offset
+
+
+def without_choosing_bars(text: str) -> str:
+    """``text`` with each ``|`` and ``>`` blanked that is part of a rule's regular expression.
+
+    Such a character separates alternatives or is matched, and never pipes or redirects. It is
+    blanked only in a program in single quotes that is plain from its first rule to its last.
+    """
+    if "|" not in text and ">" not in text:
+        return text
+    parts: list[str] = []
+    read_up_to = 0
+    for quoted in _QUOTED.finditer(text):
+        start, end = quoted.span("single")
+        if start < 0 or text[quoted.start()] == "$":
+            continue
+        for first, last in _choices(text[start:end]):
+            choice = text[start + first : start + last]
+            parts += [text[read_up_to : start + first], choice.translate(_PIPE_OR_REDIRECT)]
+            read_up_to = start + last
+    return "".join([*parts, text[read_up_to:]])
+
+
+def _choices(program: str) -> list[tuple[int, int]]:
+    """Where the regular expressions that choose a rule of ``program`` stand, if it is plain."""
+    choices: list[tuple[int, int]] = []
+    at = 0
+    while _NOTHING_MORE.match(program, at) is None:
+        rule = _PLAIN_RULE.match(program, at)
+        if rule is None or (rule["choice"] is None and rule["action"] is None):
+            return []
+        at = rule.end()
+        if rule["choice"] is not None:
+            if rule["action"] is None and _RULE_END.match(program, at) is None:
+                return []
+            choices.append(rule.span("choice"))
+    return choices
 
 
 def _operators(program: str) -> list[int]:

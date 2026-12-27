@@ -32,6 +32,7 @@ _NAMES_NO_FILE = {
     ),
     "a-product": "s=$(awk '{ print $1 * 2 }' load.txt)",
     "a-plain-statement": 'awk \'{ print ($1 > 5 ? "hot" : "ok") }\' load.txt',
+    "an-expression-of-a-later-rule": "awk '/b/{print FNR\": \"$0} /c|xx n* x/{print}' load.txt",
 }
 
 _NAMES_A_FILE = {
@@ -39,6 +40,19 @@ _NAMES_A_FILE = {
     "a-reader-beside-it": "s=$(awk '{ print ($1 > 5 ? 1 : 0) }' load.txt); cat ?",
     "a-command-run": "s=$(awk '{ print ($1 > 5 ? 1 : 0); system(\"cat ?\") }' load.txt)",
     "a-text-in-a-value": "x=\"see awk 'a ? b'\"; cat $x",
+    "a-text-awk-hands-to-a-shell": 'awk \'/b/{print "cat ?" | "sh"} /c|d/\' load.txt',
+    "a-pipe-in-a-later-rule": "awk '/b/{print FNR} /c|xx n* x/{print | \"sh\"}' load.txt",
+    "a-redirect-in-a-later-rule": "awk '/b/{print FNR} /c|xx n* x/{print > \"o\"}' load.txt",
+    "a-bar-behind-an-expression": "awk '/b/{print FNR} /c/ | \"xx n* x\" {print}' load.txt",
+    "a-slash-in-brackets": "awk '/b/{print FNR} /[/]|xx n* x/{print}' load.txt",
+    "a-slash-that-is-escaped": "awk '/b/{print FNR} /c\\/|xx n* x/{print}' load.txt",
+    "a-program-that-reads": "awk '/b/{getline y; print} /c|xx n* x/{print}' load.txt",
+    "a-program-that-runs": "awk '/b/{system($0); print} /c|xx n* x/{print}' load.txt",
+    "a-program-in-double-quotes": 'awk "/b/{print FNR} /c|xx n* x/{print}" load.txt',
+    "a-program-file-beside-it": "awk -f p.awk '/b/{print FNR} /c|xx n* x/{print}' load.txt",
+    "a-protected-operand": "awk '/b/{print FNR} /c|d/{print}' n*",
+    "a-shell-behind-it": "awk '/b/{print \"cat n*\"} /c|xx n* x/{print}' load.txt | sh",
+    "a-reader-behind-it": "awk '/b/{print FNR} /c|xx n* x/{print \"n*\"}' load.txt | xargs cat",
 }
 
 
