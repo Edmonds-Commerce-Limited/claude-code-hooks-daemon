@@ -29,7 +29,8 @@ _NOW = datetime(2026, 9, 3, 10, 0, tzinfo=UTC)
 
 class TestDerivePath:
     def test_host_becomes_the_first_segment(self) -> None:
-        assert derive_relative_path("https://example.com/docs/page").startswith("example.com/")
+        path = derive_relative_path("https://example.com/docs/page")
+        assert path.split("/")[0] == "example.com"
 
     def test_path_is_preserved_and_suffixed_with_md(self) -> None:
         assert derive_relative_path("https://example.com/docs/page") == "example.com/docs/page.md"

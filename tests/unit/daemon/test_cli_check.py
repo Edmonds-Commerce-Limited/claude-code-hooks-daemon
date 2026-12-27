@@ -92,7 +92,8 @@ class TestCmdCheck:
         out = capsys.readouterr().out
         assert "Max Output Tokens" in out
         assert "fix-Max Output Tokens" in out
-        assert "code.claude.com" in out
+        docs = [line.split()[-1] for line in out.splitlines() if "Docs:" in line]
+        assert docs == ["https://code.claude.com/docs/en/settings"]
 
     def test_a_warning_check_is_marked_warn_rather_than_missing(
         self, capsys: pytest.CaptureFixture[str]

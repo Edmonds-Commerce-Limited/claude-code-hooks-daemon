@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -23,13 +24,21 @@ from claude_code_hooks_daemon.daemon.server import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _temporary_files_are_removed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Put what a test makes with ``tempfile`` in one short folder that goes with the test."""
+    with tempfile.TemporaryDirectory() as folder:
+        monkeypatch.setattr(tempfile, "tempdir", folder)
+        yield
+
+
 def _make_config(
     socket_path: Path | None = None,
     pid_file_path: Path | None = None,
 ) -> DaemonConfig:
     """Create a minimal DaemonConfig for testing."""
     if socket_path is None:
-        socket_path = Path(tempfile.mktemp(suffix=".sock"))
+        socket_path = Path(tempfile.mkdtemp()) / "daemon.sock"
     return DaemonConfig(
         socket_path=socket_path,
         pid_file_path=pid_file_path,
