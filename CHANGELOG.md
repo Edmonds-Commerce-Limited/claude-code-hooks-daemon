@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.2] - 2026-12-27
+
+_Patch release: `secret_file_guard` leaves alone rows a loop only keeps as text (#1211) and type names a script only prints (#1212), and judges again two forms v3.88.1 let pass (#1210)._
+
+### Changed
+
+- A `gh` call in the program of `bash -c` that deletes or moves a remote branch is refused also when its words come from a variable or an argument the command itself sets (#1207).
+
+### Fixed
+
+- A program for another interpreter is judged again when a here-string hands it on or when it is printed behind a keyword such as `if`; v3.88.1 allowed both (#1210).
+
+- A row with a lone `*` in a quoted here-document names no file when a `while read` loop only keeps the row as text (#1211).
+
+- A type name with empty braces, such as `TokenField{}`, names no file in a string or a `-v` value of an `awk` program or in a quoted word of `printf` or `echo` (#1212).
+
+- A quoted text that a command only prints and pipes into a line filter is allowed also with a locale in front of the filter, as in `LC_ALL=C sort`.
+
+- For work on this repository: the targeted test selection picks the nearest tests of a widely used module and names those it leaves out, and a changed test file selects the tests that judge every test file (#1209).
+
 ## [3.88.1] - 2026-12-27
 
 _Patch release: a `gh api` call that only reads is no longer refused as a remote delete (#1206), and `secret_file_guard` leaves alone regular expressions a script only compares (#1202) and edits that only move lines (#1203)._
