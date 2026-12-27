@@ -95,6 +95,7 @@ def test_a_named_worktree_at_a_clean_merge_goes_and_its_branch_stays(
     # The whole reap was told this name and delete-branch calls the branch safe (GitHub #807).
     assert path.is_dir() is not whole, out
     assert ("REAPED" if whole else "KEEP") in line_for(out), out
+    assert (f"delete-branch {NAME}` judges it" in line_for(out)) is whole, out
     assert git(repo, "rev-parse", f"refs/heads/{NAME}").strip() == tip
 
 

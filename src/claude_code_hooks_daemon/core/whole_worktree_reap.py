@@ -948,7 +948,7 @@ class WholeReap:
             note = self._delete_branch(branch, judged.tip) if deletes else None
         if stays and branch is not None:
             delete = daemon_cli_command_for_docs("delete-branch", shlex.quote(branch))
-            note = f"branch {branch} stays; `{delete}` deletes it"
+            note = f"branch {branch} stays; `{delete}` judges it"
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
