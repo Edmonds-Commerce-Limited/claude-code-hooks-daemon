@@ -58,7 +58,6 @@ _READ = {
 def _is_denied(tmp_path: Path, body: str) -> bool:
     (tmp_path / "sub").mkdir()
     handler = SecretFileGuardHandler()
-    handler._workspace_root = tmp_path
     hook_input = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
@@ -116,7 +115,6 @@ _READ_IN_A_PROGRAM = {
 
 def _is_denied_as_a_command(tmp_path: Path, command: str) -> bool:
     handler = SecretFileGuardHandler()
-    handler._workspace_root = tmp_path
     hook_input = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",

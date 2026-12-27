@@ -12,7 +12,6 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 
 def _is_denied(tmp_path: Path, tool: str, tool_input: dict[str, str]) -> bool:
     handler = SecretFileGuardHandler()
-    handler._workspace_root = tmp_path
     hook_input = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
