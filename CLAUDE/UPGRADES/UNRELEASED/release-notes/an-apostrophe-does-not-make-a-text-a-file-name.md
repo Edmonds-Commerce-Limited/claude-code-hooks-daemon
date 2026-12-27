@@ -11,7 +11,9 @@ file is there:
   to a note or piped to a message;
 - the same word anywhere in the body of a quoted here-document that is written to a note (`.txt`,
   `.md`, `.rst`, `.log`, `.csv`), also with an apostrophe before it, first on its line or behind a
-  dash, while nothing in the command can run the note.
+  dash, while nothing in the command can run the note;
+- a text sent with `teamchat` behind a time limit (`timeout 60 teamchat say ...`) or with its
+  receipt cut to a width.
 
 Still refused, with or without an apostrophe: a protected word that has no ending such as `.go`.
 Nothing to do.

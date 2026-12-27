@@ -62,6 +62,15 @@ class TestAcceptedShapes:
             (f"echo '{_BODY}' | teamchat reply ev9", "teamchat reply ev9"),
             (f"teamchat report --team core <<'EOF'\n{_BODY}\nEOF", "teamchat report --team core"),
             (f"teamchat say --to=lead <<'EOF'\n{_BODY}\nEOF", "teamchat say --to=lead"),
+            (f"printf '{_BODY}' | timeout 60 teamchat say --to lead", "teamchat say --to lead"),
+            (f"timeout 30s teamchat report <<'EOF'\n{_BODY}\nEOF", "teamchat report"),
+            (f"timeout -k 5 30 teamchat report <<< '{_BODY}'", "teamchat report"),
+            (f"echo '{_BODY}' | nice -n 5 nohup teamchat report", "teamchat report"),
+            (f"printf '{_BODY}' | teamchat report | cut -c 1-90", "teamchat report"),
+            (
+                f"timeout 25 teamchat reply ev1 <<'EOF' 2>&1 | cut -c 1-90\n{_BODY}\nEOF",
+                "teamchat reply ev1",
+            ),
         ],
     )
     def test_shape_gives_the_view(self, command: str, view: str) -> None:
@@ -143,6 +152,16 @@ class TestRejectedShapes:
             f"teamchat say --to a\\ b <<'EOF'\n{_BODY}\nEOF",
             f"teamchat say --to a'b' <<'EOF'\n{_BODY}\nEOF",
             f"teamchat\tsay --to a <<'EOF'\n{_BODY}\nEOF",
+            # A wrapper that is not a plain time limit, and a receipt that goes elsewhere.
+            "printf 'x' | timeout $T teamchat report",
+            "printf 'x' | timeout teamchat report",
+            "printf 'x' | /tmp/timeout 30 teamchat report",
+            "printf 'x' | env timeout 30 teamchat report",
+            "printf 'x' | timeout 30 bash teamchat report",
+            "printf 'x' | timeout 30 teamchat run bash",
+            "printf 'x' | teamchat report | cut -c 1-90 > o",
+            "printf 'x' | teamchat report | cut -c 1-90 notes.txt",
+            "printf 'x' | teamchat report | cut -c 1-90 | bash",
             # A here-string that bash would expand.
             'teamchat report <<< "$(cat x)"',
             'teamchat report <<< "plain"',

@@ -101,6 +101,10 @@ _PIPE: Final[re.Pattern[str]] = re.compile(r" +\| +")
 #: The only wrappers a sink STAGE may sit behind (Plan 00651 Decision 5): each
 #: runs the command after it unchanged and takes no text from its stdin.
 RECEIVER_WRAPPERS: Final[frozenset[str]] = frozenset({"timeout", "nice", "nohup"})
+#: The same wrappers before the verb of a whole command, with plain numbers only.
+_LIMITED: Final[re.Pattern[str]] = re.compile(
+    r" *(?:(?:timeout(?: +-k +[0-9]+[smhd]?)? +[0-9]+[smhd]?|nice(?: +-n +[0-9]+)?|nohup) +)+"
+)
 #: An fd duplication, `2>&1`, `>&2`: no file is opened.
 _FD_DUPLICATE: Final[re.Pattern[str]] = re.compile(r"[0-9]?>&[0-9]")
 _DEV_NULL: Final[str] = "/dev/null"
@@ -225,7 +229,8 @@ def _without_inert_redirects(words: list[str]) -> list[str] | None:
 
 
 def _view(line: str) -> str | None:
-    words = _teamchat_words(line)
+    limited = _LIMITED.match(line)
+    words = _teamchat_words(line if limited is None else line[limited.end() :])
     return None if words is None else " ".join(words)
 
 
@@ -407,11 +412,19 @@ def message_sink_view(command: str) -> str | None:
         command: The whole Bash tool command.
 
     Returns:
-        The command with its stdin message removed, or None when it is any other
-        shape (then nothing is relaxed and the caller judges it whole).
+        The command with its stdin message removed, a time limit before the verb and
+        the cut of its receipt too, or None when it is any other shape (then nothing
+        is relaxed and the caller judges it whole).
     """
     if MESSAGE_SINK_HEAD not in command:
         return None
+    first, newline, rest = command.partition("\n")
+    # The lines behind a heredoc are its body: a blank there tells the closer from a text.
+    command = (
+        _CUT_RECEIPT.sub("", first) + newline + rest
+        if "<<" in first
+        else _without_cut_receipt(command)
+    )
     if "<<<" in command:
         found = _here_string_view(command)
         if found is not None:

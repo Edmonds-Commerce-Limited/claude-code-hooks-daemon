@@ -185,3 +185,33 @@ def test_a_file_that_is_there_is_refused(tmp_path: Path, monkeypatch: pytest.Mon
     command = PRINTED["printed-into-a-new-file"]
 
     assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"printf '%s\n' 'It'\''s NAME x' 'and '\''NAME'\'' too' | timeout 60 teamchat say --to one",
+        r"printf '%s\n' 'It'\''s NAME x' | timeout 60 teamchat say --to one | cut -c 1-90",
+        r"printf '%s\n' 'It'\''s NAME x' | teamchat say --to one | cut -c 1-90",
+    ],
+)
+def test_a_text_sent_within_a_time_limit_names_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (tmp_path / _NAME).write_text("DUMMY\n")
+    assert _decide(tmp_path, monkeypatch, command) == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"printf '%s\n' 'It'\''s NAME x' | timeout 60 xargs cat",
+        "cat NAME | timeout 60 teamchat say --to one",
+        "printf 'x' | timeout 60 teamchat say --to one; cat NAME",
+    ],
+)
+def test_a_file_that_is_read_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (tmp_path / _NAME).write_text("DUMMY\n")
+    assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
