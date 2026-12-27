@@ -7,6 +7,12 @@
       "reason": "release in progress",
       "set_at": "2026-12-27T21:26:00Z",
       "tip": "d6a8aed323ff079f10b3dcd899823ca612e2af8b"
+    },
+    {
+      "branch": "release/3.88.8",
+      "seat": "agent",
+      "reason": "created under a reserved name",
+      "set_at": "2026-12-27T23:06:29Z"
     }
   ]
 }
