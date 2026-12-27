@@ -109,6 +109,85 @@ def test_a_value_the_shell_or_a_program_expands_is_judged(body: str) -> None:
     assert not _is_kept_as_text(_loop(body))
 
 
+_COPY = 'echo "$piece" > "$tmp/$name.sh"; '
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        'bash -n "$tmp/$name.sh"',
+        'bash -n "$tmp/$name.sh" || fail "$name"',
+        'if ! bash -nv "$tmp/$name.sh"; then fail "$name"; fi',
+        'sh -e -vn -u -- "$tmp/$name.sh"',
+        '/bin/bash -n "$tmp/$name.sh"',
+        'bash -n "$tmp/$name.sh"; bash "$0" "$tmp/$name.sh"',
+    ],
+)
+def test_a_shell_that_only_checks_a_file_does_not_run_it(check: str) -> None:
+    assert _is_kept_as_text(_loop(_COPY + check))
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        'bash -o pipefail "$here/other.sh"',
+        'bash -eo pipefail "$here/other.sh" "$tmp/$name.sh"',
+        'bash +e "$here/other.sh"',
+        'bash -O extglob +x "$here/other.sh" "$piece"',
+        "bash +e -o pipefail other.sh",
+    ],
+)
+def test_another_file_a_shell_runs_changes_nothing(run: str) -> None:
+    assert _is_kept_as_text(_loop(run))
+    assert _is_kept_as_text(_loop(_COPY + run))
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        'bash "$tmp/$name.sh"',
+        'bash -v "$tmp/$name.sh"',
+        'bash +n "$tmp/$name.sh"',
+        'bash -n +n "$tmp/$name.sh"',
+        'bash -vn +vn "$tmp/$name.sh"',
+        'bash -n -i "$tmp/$name.sh"',
+        'bash -ni "$tmp/$name.sh"',
+        'bash -norc "$tmp/$name.sh"',
+        'bash --norc "$tmp/$name.sh"',
+        'bash -noprofile "$tmp/$name.sh"',
+        'bash -o pipefail "$tmp/$name.sh"',
+        'bash -eo pipefail "$tmp/$name.sh"',
+        'bash +o noexec "$tmp/$name.sh"',
+        'bash -n +o noexec "$tmp/$name.sh"',
+        'bash -O extglob "$tmp/$name.sh"',
+        'bash +e "$tmp/$name.sh"',
+        'bash -n "$tmp/$name.sh" && bash "$tmp/$name.sh"',
+        'bash -n "$tmp/$name.sh"; . "$tmp/$name.sh"',
+    ],
+)
+def test_a_file_a_shell_runs_is_judged_whatever_options_it_has(run: str) -> None:
+    assert not _is_kept_as_text(_loop(_COPY + run))
+
+
+@pytest.mark.parametrize(("shell", "kept"), [("bash -n", True), ("bash", False)])
+def test_a_changed_copy_may_be_checked_but_not_run(shell: str, kept: bool) -> None:
+    function = f"""mutant() {{
+  local name="$1" old="$2" new="$3"
+  local copy="$tmp/lib-$name.sh"
+  printf '%s' "${{lib%%"$old"*}}$new${{lib#*"$old"}}" > "$copy"
+  {shell} "$copy" || fail "$name"
+}}
+"""
+    loop = _loop('mutant "$name" "$old" "$new"', header="while IFS='~' read -r name old new; do")
+    assert _is_kept_as_text(function + loop) is kept
+
+
+def test_an_edit_that_runs_the_checked_file_gives_the_rows_back() -> None:
+    before = _loop(_COPY + 'bash -n "$tmp/$name.sh"')
+    after = _loop(_COPY + 'bash "$tmp/$name.sh"')
+    assert rows_put_to_use(before, after) == "second\t  *) fail 'a?b' ;;\n"
+
+
 @pytest.mark.parametrize(
     ("function", "kept"),
     [
@@ -209,6 +288,9 @@ def test_a_row_the_same_edit_removes_is_not_given_back() -> None:
         _loop("${a:-" * 12_000),
         _loop("$(" * 12_000),
         _loop("bash x " * 12_000),
+        _loop("bash" + " -n" * 40_000),
+        _loop("bash" + " -o x" * 30_000),
+        _loop("bash -" + "no" * 60_000),
         _loop("f() { " * 12_000),
         _loop("a=$piece " * 12_000),
         _loop('echo "$piece" | ' * 8_000 + "sort"),
@@ -220,6 +302,9 @@ def test_a_row_the_same_edit_removes_is_not_given_back() -> None:
         "brace",
         "substitution",
         "shell",
+        "check-options",
+        "option-values",
+        "option-letters",
         "function",
         "use",
         "pipe",
