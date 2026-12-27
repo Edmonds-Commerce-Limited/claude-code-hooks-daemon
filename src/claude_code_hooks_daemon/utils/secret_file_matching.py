@@ -5486,7 +5486,8 @@ def _without_option_letters(command: str) -> tuple[str, frozenset[str]]:
     letters: set[str] = set()
     copied_to = 0
     for option in _OPTION_LETTERS.finditer(command):
-        if _all_letters_are_flags(command, option):
+        letters_of_word = option["first"] + option["rest"]
+        if _all_letters_are_flags(command, option.start(), letters_of_word):
             pieces.append(command[copied_to : option.start("rest")])
             copied_to = option.end("rest")
             letters.add(option["rest"])
@@ -5494,12 +5495,26 @@ def _without_option_letters(command: str) -> tuple[str, frozenset[str]]:
     return "".join(pieces), frozenset(letters)
 
 
-def _all_letters_are_flags(command: str, option: re.Match[str]) -> bool:
-    """Whether ``option`` belongs to a search command that takes no value for any letter of it."""
-    segment_start, quote_index = _shell_state_at(command, option.start())
-    if quote_index is not None or option.start() - segment_start > _OPTION_HEAD_LIMIT:
+#: A file of patterns given behind other letters of one option word: ``-nfFILE``.
+_PATTERN_FILE_BEHIND_LETTERS: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)-(?P<letters>[A-Za-eg-z0-9]+)f(?P<file>[^\s;|&()<>]+)"
+)
+_QUOTING: Final = str.maketrans("", "", "'\"\\")
+
+
+def _pattern_files_behind_letters(command: str) -> Iterator[str]:
+    """The file of each ``-nfFILE`` that a search command of ``command`` is given."""
+    for option in _PATTERN_FILE_BEHIND_LETTERS.finditer(command):
+        if _all_letters_are_flags(command, option.start(), option["letters"]):
+            yield option["file"].translate(_QUOTING)
+
+
+def _all_letters_are_flags(command: str, start: int, letters: str) -> bool:
+    """Whether the option word at ``start`` is a search command's, and no letter takes a value."""
+    segment_start, quote_index = _shell_state_at(command, start)
+    if quote_index is not None or start - segment_start > _OPTION_HEAD_LIMIT:
         return False
-    before = command[segment_start : option.start()]
+    before = command[segment_start:start]
     segment = _outside_substitutions(command, segment_start, before)
     chain = segment_command_chain(segment) if segment is not None else None
     if segment is None or not chain:
@@ -5515,7 +5530,7 @@ def _all_letters_are_flags(command: str, option: re.Match[str]) -> bool:
     elif name not in _PATTERN_FIRST_COMMANDS:
         return False
     grammar = grammar_for(name, git_grep=name == _GIT_HEAD)
-    return all(grammar.short(letter) is Arity.FLAG for letter in option["first"] + option["rest"])
+    return all(grammar.short(letter) is Arity.FLAG for letter in letters)
 
 
 def _mention_token_stream(
@@ -5526,9 +5541,10 @@ def _mention_token_stream(
     source_code: bool,
     normalised_words: list[str] | None,
 ) -> Iterator[str]:
-    """The four lazily chained token streams :func:`iter_protected_mentions`
+    """The five lazily chained token streams :func:`iter_protected_mentions`
     judges: the crude tokenisation, every raw brace word, every decoded shell
-    word, and every ``file:`` URL path. See that function for why each exists
+    word, every ``file:`` URL path, and every pattern file behind option
+    letters. See that function for why each exists
     and why none is built ahead of the loop that consumes it."""
     # The import-module-path exemption is applied ONCE, up front, and every
     # stream reads the same stripped text -- an import statement's dotted
@@ -5558,6 +5574,7 @@ def _mention_token_stream(
             import_stripped, deadline=deadline, words=words_for_normalised_stream
         ),
         _file_url_path_tokens(import_stripped, deadline=deadline, words=words_for_file_url_stream),
+        _pattern_files_behind_letters(command) if bash_tool_command else (),
     )
 
 
