@@ -3575,6 +3575,17 @@ def substitution_inner_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def double_quoted_end(text: str, index: int) -> int:
+    """The offset of the ``"`` that closes the string opening at ``index``.
+
+    Quotes inside a substitution in the string pair on their own, as in bash.
+
+    Raises:
+        UnplaceableSubstitutionError: as for :func:`substitution_inner_spans`.
+    """
+    return _scan_double_quoted(text, index, 0, []) - 1
+
+
 def _scan_command_text(
     text: str, index: int, closer: str | None, depth: int, spans: list[tuple[int, int]]
 ) -> int:

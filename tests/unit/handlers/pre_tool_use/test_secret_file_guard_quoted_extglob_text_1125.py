@@ -73,6 +73,17 @@ NOT_EXPANDED = {
     "awk-with-a-variable-spliced-in-beside-a-script": (
         "awk 'BEGIN{exit !('\"$l\"'<40)}' && bash s.bash\n"
     ),
+    # Quotes inside a substitution pair on their own, also when it is itself in quotes.
+    "grep-group-in-a-quoted-substitution": ('echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'),
+    "grep-group-two-substitutions-deep": (
+        'echo "n: $(printf %s "$(grep -ciE "^ *(PASS|ok)" <<< "$out")")"\n'
+    ),
+    "grep-group-in-a-quoted-substitution-in-a-list": (
+        '( echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")" )\n'
+    ),
+    "grep-group-in-a-quoted-substitution-behind-a-comment": (
+        '# it\'s\necho "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
 }
 
 #: A shell reads the text, or bash expands a glob beside it.
@@ -162,6 +173,15 @@ EXPANDED = {
     "awk-operand-behind-a-variable": "awk -v m=40 '{exit !($1<m)}' !(x)\n",
     "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
     "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
+    "operand-in-a-quoted-substitution": 'echo "n: $(grep -c "a" !(x) <<< "$out")"\n',
+    "operand-two-substitutions-deep": ('echo "n: $(printf %s "$(grep -c "a" !(x) <<< "$out")")"\n'),
+    "wildcard-in-a-quoted-substitution": 'echo "n: $(grep -c "a" * <<< "$out")"\n',
+    "operand-behind-a-quoted-substitution": (
+        'echo "n: $(grep -c "^ *(PASS|ok)" <<< "$out")" !(x)\n'
+    ),
+    "quoted-substitution-in-a-shell-body": (
+        'bash -c \'echo "n: $(grep -c "a" !(x) <<< "$out")"\'\n'
+    ),
 }
 
 
