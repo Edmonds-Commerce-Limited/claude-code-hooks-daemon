@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/changelog
-fetched_at: '2026-12-27T21:26:11.442055+00:00'
+fetched_at: '2026-12-27T23:06:59.593002+00:00'
 fidelity: converted
 source_sha256: c924e7dbcf209f76afb65c0f2cc897cf94aa529990abea13cdd6ca878aaf2a54
 licence: unreviewed
