@@ -2520,6 +2520,7 @@ def _command_reads(
         # (`env git -C d grep`), and git places its own `-C`: where the command
         # started stays a base, so a move read twice never loses the real one.
         here = tuple(dict.fromkeys((*here, *current)))
+    yield from _substituted_list_reads(words, segment, here, tracker)
     head = posixpath.basename(words[0])
     if tracker.unplaceable is not None and head not in _DIRECTORY_CHANGERS:
         if _reads_files(words, head):
@@ -2661,6 +2662,34 @@ def _command_reads(
                     (*assigned, *words, *tracker.command.split())
                 ),
             )
+
+
+def _substituted_list_reads(
+    words: list[str], segment: str, here: tuple[str, ...], tracker: _SearchCwds
+) -> Iterator[Read]:
+    """What a reader opens of the files a command in place of an operand lists.
+
+    ``cat $(find d -type f)`` opens what ``find d -type f | xargs cat`` opens. A substitution
+    whose list is not known adds nothing, and one in quotes is a single word.
+    """
+    if posixpath.basename(words[0]) not in _LIST_OPENERS:
+        return
+    for word in words[1:]:
+        inner = next(
+            (found["inner"] for p in _WHOLE_SUBSTITUTION if (found := p.fullmatch(word))), None
+        )
+        if inner is None or f'"{word}"' in segment or not _plain_substituted_command(inner):
+            continue
+        listed: tuple[str, ...] | None = None
+        for stage, piped_in in command_segments(inner):
+            stage_words = _command_words(stage)
+            if not stage_words or posixpath.basename(stage_words[0]) in _MOVES_THE_SHELL:
+                listed = None
+                break
+            listed, _ = _segment_state(stage, listed if piped_in else None, here, tracker)
+        if listed:
+            rules = listed.rules if isinstance(listed, _Listed) else _NO_RULES
+            yield from _reads_from_each(listed, here, rules=rules)
 
 
 def _body_word_expands(segment: str, body: _ShellBody) -> bool:
@@ -4114,6 +4143,16 @@ _PLAIN_READERS: Final[frozenset[str]] = _GREP_COMMANDS | frozenset(
     {"cat", "head", "tail", "wc", "nl", "tac", "sort", "cksum", "file", "awk", "less", "jq"}
     | {"md5sum", "sha1sum", "sha256sum", "sha512sum", "ls", "stat", "du", "strings", "xxd"}
 )
+#: The ones that show what a file holds, and not only its name or size.
+_LIST_OPENERS: Final[frozenset[str]] = _PLAIN_READERS - {"ls", "stat", "du"}
+#: Commands whose effect on the shell ends with the substitution they stand in.
+_MOVES_THE_SHELL: Final[frozenset[str]] = _DIRECTORY_CHANGERS | {
+    _POPD,
+    _EVAL,
+    _ALIAS,
+    _SET,
+    _SHOPT,
+}
 #: ``xargs`` options that leave each listed line one whole operand of its own.
 _XARGS_PLAIN_OPTION: Final[re.Pattern[str]] = re.compile(
     r"-[0rt]+|-[nLP]\d+|--null|--no-run-if-empty|--verbose|--max-(?:args|procs|lines)=\d+"
