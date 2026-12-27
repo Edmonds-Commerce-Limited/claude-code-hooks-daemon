@@ -73,6 +73,34 @@ NOT_EXPANDED = {
     "awk-with-a-variable-spliced-in-beside-a-script": (
         "awk 'BEGIN{exit !('\"$l\"'<40)}' && bash s.bash\n"
     ),
+    # Quotes inside a substitution pair on their own, also when it is itself in quotes.
+    "grep-group-in-a-quoted-substitution": ('echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'),
+    "grep-group-with-an-escaped-bracket-in-a-quoted-substitution": (
+        'echo "$s rc=$rc pass=$(grep -ciE "^ *(\\[?PASS|ok)" <<< "$out")"\n'
+    ),
+    "grep-group-behind-a-plus-in-a-quoted-substitution": (
+        'echo "$s rc=$rc pass=$(grep -ciE "^ +(\\[?PASS|ok)" <<< "$out")"\n'
+    ),
+    "grep-group-in-a-quoted-substitution-in-a-shell-body": (
+        'bash -c \'echo "n: $(grep -ciE "^ *(\\[?PASS|ok)" <<< "$out")"\'\n'
+    ),
+    # A statement judged alone, because the whole command could not be.
+    "grep-group-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
+    "grep-group-behind-an-input-file": (
+        'read -r a < in.txt\necho "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
+    "grep-group-two-substitutions-deep": (
+        'echo "n: $(printf %s "$(grep -ciE "^ *(PASS|ok)" <<< "$out")")"\n'
+    ),
+    "grep-group-in-a-quoted-substitution-in-a-list": (
+        '( echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")" )\n'
+    ),
+    "grep-group-in-a-quoted-substitution-behind-a-comment": (
+        '# it\'s\necho "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
 }
 
 #: A shell reads the text, or bash expands a glob beside it.
@@ -162,6 +190,67 @@ EXPANDED = {
     "awk-operand-behind-a-variable": "awk -v m=40 '{exit !($1<m)}' !(x)\n",
     "awk-runs-it": "awk 'BEGIN { system(\"cat !(x)\") }'\n",
     "substitution-in-the-program": 'awk "END { exit $(cat !(x)) }" f.txt\n',
+    "operand-in-a-quoted-substitution": 'echo "n: $(grep -c "a" !(x) <<< "$out")"\n',
+    "operand-two-substitutions-deep": ('echo "n: $(printf %s "$(grep -c "a" !(x) <<< "$out")")"\n'),
+    "wildcard-in-a-quoted-substitution": 'echo "n: $(grep -c "a" * <<< "$out")"\n',
+    "operand-behind-a-quoted-substitution": (
+        'echo "n: $(grep -c "^ *(PASS|ok)" <<< "$out")" !(x)\n'
+    ),
+    "wildcard-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(grep -c "a" * <<< "$out")"\n'
+    ),
+    "wildcard-piped-in-nested-quotes-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(echo "a|b" | cat - *)"\n'
+    ),
+    "wildcard-after-such-a-text-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"; cat *\n'
+    ),
+    "wildcard-before-such-a-text-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n"
+        'cat *; echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
+    "wildcard-piped-to-a-search-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'echo "n: $(cat * | grep -c "a b")"\n'
+    ),
+    "searched-text-is-expanded-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" 'cat $(grep . <<< "*")\n'
+    ),
+    "echoed-text-is-expanded-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" "cat $(echo '*')\n"
+    ),
+    "echoed-text-is-run-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main)\n" "echo 'cat *' | bash\n"
+    ),
+    "wildcard-in-a-process-substitution": (
+        "mapfile -t more < <(cat *)\n" 'echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'
+    ),
+    "echo-in-a-function-read-by-a-process-substitution": (
+        "f() { echo '*'; }; while read x; do cat $x; done < <(f)\n"
+    ),
+    "echo-to-a-file-behind-a-process-substitution": (
+        "mapfile -t more < <(git diff --name-only main); echo 'cat *' > s; . ./s\n"
+    ),
+    "echo-to-a-file-open-both-ways": "echo 'cat *' 1<>s; . ./s\n",
+    # What a substitution prints is run by whoever reads it.
+    "shell-given-an-echoing-substitution": "bash <(echo 'cat *')\n",
+    "source-given-an-echoing-substitution": "source <(echo 'cat *')\n",
+    "dot-given-an-echoing-substitution": ". <(echo 'cat *')\n",
+    "shell-reads-an-echoing-substitution": "bash < <(echo 'cat *')\n",
+    "echoing-substitution-kept-in-a-variable": "s=<(echo 'cat *'); bash $s\n",
+    "echoing-substitution-given-to-a-function": "run() { bash \"$1\"; }; run <(echo 'cat *')\n",
+    "tee-writes-what-a-shell-reads": "echo 'cat *' | tee s; bash < s\n",
+    "dd-writes-what-a-shell-reads": "echo 'cat *' | dd of=s; bash < s\n",
+    "loop-evals-what-it-reads": "while read -r l; do eval \"$l\"; done < <(echo 'cat *')\n",
+    "loop-hands-a-shell-what-it-reads": (
+        "while read -r l; do bash -c \"$l\"; done < <(echo 'cat *')\n"
+    ),
+    "eval-of-an-array-read-from-a-substitution": (
+        "mapfile -t a < <(echo 'cat *'); eval \"${a[0]}\"\n"
+    ),
+    "quoted-substitution-in-a-shell-body": (
+        'bash -c \'echo "n: $(grep -c "a" !(x) <<< "$out")"\'\n'
+    ),
 }
 
 

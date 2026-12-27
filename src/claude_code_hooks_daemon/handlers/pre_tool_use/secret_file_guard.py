@@ -2088,7 +2088,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return None
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
-        statements = recursive_search.command_segments(_judged_bash_command(command))
+        statements = recursive_search.command_segments(
+            _judged_bash_command(command), nested_quotes=True
+        )
         for statement in dict.fromkeys(text for text, _piped in statements):
             try:
                 with sfm.closed_folders_as_written():

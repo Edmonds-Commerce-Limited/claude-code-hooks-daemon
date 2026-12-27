@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.5] - 2026-12-27
+
+_Patch release: a quoted pattern inside a quoted command substitution is no file pattern (#1125)._
+
+### Fixed
+
+- A quoted pattern inside a command substitution that is itself in quotes, such as `echo "ok: $(grep -c "^ *(PASS|ok)" <<< "$out")"`, is no longer read as a file pattern (#1125).
+- The same line stays one statement when the command also reads from a process substitution, as in `mapfile -t more < <(git diff --name-only main)`, and is judged piece by piece (#1125).
+
 ## [3.88.4] - 2026-12-27
 
 _Patch release: a script that keeps a table in a here-document may check a changed copy with `bash -n` (#1211)._

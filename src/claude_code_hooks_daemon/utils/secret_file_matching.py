@@ -122,6 +122,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     COMMAND_WRAPPERS,
     MESSAGE_BODY_PLACEHOLDER,
     UnplaceableSubstitutionError,
+    double_quoted_end,
     mask_quoted,
     peel_command_wrappers,
     segment_command_chain,
@@ -5159,7 +5160,8 @@ EXTGLOB_SCAN_DEPTH: int = 16
 
 def _scan_extglob_words(text: str, bodies: list[str]) -> list[str]:
     """The dequoted extglob words of ``text``; each quoted or substituted body holding ``(`` goes to ``bodies``."""
-    closes = _paren_closes(text)
+    quotes = _DoubleQuotes(text)
+    closes = _paren_closes(text, quotes)
     words: list[str] = []
     current: list[str] = []
     grouped = False
@@ -5183,7 +5185,7 @@ def _scan_extglob_words(text: str, bodies: list[str]) -> list[str]:
             grouped = True
             index = end
             continue
-        piece, body, index = _word_piece(text, index, closes)
+        piece, body, index = _word_piece(text, index, closes, quotes)
         current.append(piece)
         if body is not None:
             quoted_pieces += 1
@@ -5192,7 +5194,48 @@ def _scan_extglob_words(text: str, bodies: list[str]) -> list[str]:
     return words
 
 
-def _paren_closes(text: str) -> dict[int, int]:
+#: How many strings of one text may fail to be placed before the rest are read simply.
+_UNPLACED_QUOTES: Final = 8
+
+
+class _DoubleQuotes:
+    """Where each double-quoted string of ``text`` closes, each looked for once.
+
+    Quotes inside a substitution pair on their own (GitHub #1125). A string that cannot be
+    placed that way ends at the next quote, and past :data:`_UNPLACED_QUOTES` of them every
+    other does, so the scan stays linear.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._ends: dict[int, int] = {}
+        self._unplaced = 0
+
+    def end(self, index: int) -> int:
+        """Index of the quote closing the string that opens at ``index``."""
+        known = self._ends.get(index)
+        if known is None:
+            known = self._ends[index] = self._find(index)
+        return known
+
+    def _find(self, index: int) -> int:
+        end = _quote_end(self._text, index + 1, '"', escapes=True)
+        if self._unplaced >= _UNPLACED_QUOTES or self._text.find("$(", index, end) == -1:
+            return end
+        try:
+            end = double_quoted_end(self._text, index)
+        except UnplaceableSubstitutionError as exc:
+            self._unplaced += 1
+            log_and_continue(
+                logger,
+                exc,
+                reason="a string whose substitution cannot be placed ends at the next quote",
+                level=logging.DEBUG,
+            )
+        return end
+
+
+def _paren_closes(text: str, quotes: _DoubleQuotes) -> dict[int, int]:
     """For each ``(`` of ``text`` that closes, the index just past its ``)``; quotes honoured.
 
     One pass, so finding every group of a text costs no more than reading it.
@@ -5205,7 +5248,10 @@ def _paren_closes(text: str) -> dict[int, int]:
         if char == "\\":
             index += 2
             continue
-        if char in "'\"`":
+        if char == '"':
+            index = quotes.end(index) + 1
+            continue
+        if char in "'`":
             index = _quote_end(text, index + 1, char, escapes=char != "'") + 1
             continue
         if char == "(":
@@ -5216,7 +5262,9 @@ def _paren_closes(text: str) -> dict[int, int]:
     return closes
 
 
-def _word_piece(text: str, index: int, closes: dict[int, int]) -> tuple[str, str | None, int]:
+def _word_piece(
+    text: str, index: int, closes: dict[int, int], quotes: _DoubleQuotes
+) -> tuple[str, str | None, int]:
     """The dequoted piece of a word starting at ``text[index]``, any body it quotes, and where it ends."""
     char = text[index]
     if char == "\\":
@@ -5227,7 +5275,7 @@ def _word_piece(text: str, index: int, closes: dict[int, int]) -> tuple[str, str
         body = text[start:close]
         return body, body, close + 1
     if char == '"':
-        close = _quote_end(text, index + 1, '"', escapes=True)
+        close = quotes.end(index)
         body = _double_quoted(text[index + 1 : close])
         return body, body, close + 1
     if char == "`":
@@ -6102,6 +6150,24 @@ def find_protected_mention_strict_detail(
         return _find_protected_mention_strict(command, patterns, cwd, index)
 
 
+def _quoted_texts_never_reread(command: str) -> list[tuple[int, int]]:
+    """Where ``command`` quotes a pattern or a text that cannot come back as a word (#1125).
+
+    None where another shell may read it, or beside a here-document, whose text may hold a
+    quote. A here-string is left out: ``grep`` and ``awk`` print it.
+    """
+    if _names_a_second_shell(command) or names_earlier_text(command):
+        return []
+    scan = scan_heredocs(command)
+    if scan.stopped_at is not None or scan.heredocs:
+        return []
+    return [
+        (start, end)
+        for start, end in _text_operand_spans(command, 0, 0, never_reread=True)
+        if not command[:start].rstrip().endswith("<<<")
+    ]
+
+
 def _find_protected_mention_strict(
     command: str,
     patterns: tuple[str, ...],
@@ -6122,10 +6188,12 @@ def _find_protected_mention_strict(
                 return matched, token
     # GitHub #1133: `?` cut out of a quoted `(x)?(y)` is no word a link's name could match.
     quoted = [] if _names_a_second_shell(command) else quoted_groups(command, computed=False)
+    patterns_kept = _quoted_texts_never_reread(command)
     tokens = [
         (token, start)
         for token, start in tokens
-        if token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted)
+        if (token.strip(_GROUP_OPENERS) or not any(q.start <= start < q.end for q in quoted))
+        and not any(first <= start < last for first, last in patterns_kept)
     ]
     # Review finding 6: this second opinion shares one set of reads across its words too.
     with link_scan_scope():

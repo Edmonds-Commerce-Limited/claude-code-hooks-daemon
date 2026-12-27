@@ -33,6 +33,7 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
@@ -3349,7 +3350,9 @@ def _short_option_cluster_width(grammar: _WrapperGrammar, letters: str) -> int |
 
 
 @request_memoised(copy_list)
-def split_unquoted(text: str, separators: Sequence[str]) -> list[str]:
+def split_unquoted(
+    text: str, separators: Sequence[str], *, nested_quotes: bool = False
+) -> list[str]:
     """Split ``text`` on ``separators`` that appear outside quotes.
 
     Args:
@@ -3357,6 +3360,7 @@ def split_unquoted(text: str, separators: Sequence[str]) -> list[str]:
         separators: Separator strings to split on. Multi-character separators
             (``&&``, ``||``) are matched whole, so order them longest-first when
             one is a prefix of another.
+        nested_quotes: See :func:`split_unquoted_spans`.
 
     Returns:
         The segments, quote characters and escapes preserved verbatim so callers
@@ -3369,7 +3373,8 @@ def split_unquoted(text: str, separators: Sequence[str]) -> list[str]:
         >>> split_unquoted('grep -E "a;b"', (";",))
         ['grep -E "a;b"']
     """
-    return [text[start:end] for start, end in split_unquoted_spans(text, separators)]
+    spans = split_unquoted_spans(text, separators, nested_quotes=nested_quotes)
+    return [text[start:end] for start, end in spans]
 
 
 @dataclass
@@ -3429,6 +3434,7 @@ def split_unquoted_spans(
     *,
     comments_end_at_newline: bool = False,
     first_only: bool = False,
+    nested_quotes: bool = False,
 ) -> list[tuple[int, int]]:
     """:func:`split_unquoted` as ``(start, end)`` offsets into ``text``, for a
     caller that must map a segment back to where it sits.
@@ -3437,6 +3443,10 @@ def split_unquoted_spans(
     a caller that judges comment text). With ``comments_end_at_newline`` a
     comment runs to the end of its line and only the newline splits there.
     ``first_only`` stops reading at the first separator and gives that one segment.
+    With ``nested_quotes`` the quotes inside a substitution in a double-quoted string
+    pair on their own, as in bash; a string that cannot be placed is read as without it.
+    It is off by default on purpose: without it such a string is cut into more pieces,
+    and a guard that relies on seeing each piece needs a case of its own to change.
     """
     spans: list[tuple[int, int]] = []
     start = 0
@@ -3521,6 +3531,10 @@ def split_unquoted_spans(
         if char == _SINGLE_QUOTE and not in_double:
             in_single = not in_single
         elif char == _DOUBLE_QUOTE and not in_single:
+            if nested_quotes and not in_double:
+                with suppress(UnplaceableSubstitutionError):
+                    index = double_quoted_end(text, index) + 1
+                    continue
             in_double = not in_double
         elif not in_single and not in_double and may_separate:
             matched = next((sep for sep in separators if text.startswith(sep, index)), None)
@@ -3573,6 +3587,17 @@ def substitution_inner_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     _scan_command_text(text, 0, None, 0, spans)
     return spans
+
+
+def double_quoted_end(text: str, index: int) -> int:
+    """The offset of the ``"`` that closes the string opening at ``index``.
+
+    Quotes inside a substitution in the string pair on their own, as in bash.
+
+    Raises:
+        UnplaceableSubstitutionError: as for :func:`substitution_inner_spans`.
+    """
+    return _scan_double_quoted(text, index, 0, []) - 1
 
 
 def _scan_command_text(
