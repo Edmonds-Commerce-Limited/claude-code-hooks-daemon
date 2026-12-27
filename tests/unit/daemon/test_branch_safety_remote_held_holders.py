@@ -99,6 +99,25 @@ def test_a_branch_checked_out_in_a_worktree_is_never_taken_by_the_holder_path(
     assert _classify(repo, "low", ignore_worktree=True) == TIER_UNPROVEN
 
 
+def test_the_holder_counts_for_a_branch_whose_worktree_is_taken_as_gone(
+    repo: Path, tmp_path: Path
+) -> None:
+    """What ``delete-branch`` says once the worktree is removed; still no delete by itself."""
+    _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "low")
+    verdict = classify_branch(
+        repo,
+        "low",
+        protected_ref="main",
+        content_tier=False,
+        remote_listing=LazyRemoteRefs(repo, "origin"),
+        worktree_gone=True,
+    )
+    assert verdict.tier == TIER_REMOTE_HELD
+    with pytest.raises(ValueError, match="dry run only"):
+        delete_branches(repo, ["low"], worktree_gone=True)
+    assert _git(repo, "rev-parse", "low")
+
+
 @pytest.mark.parametrize("ignore_checkouts", [False, True])
 def test_the_decision_never_holder_proves_a_checked_out_branch(
     repo: Path, tmp_path: Path, ignore_checkouts: bool

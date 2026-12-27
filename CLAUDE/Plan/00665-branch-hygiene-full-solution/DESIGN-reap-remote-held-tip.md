@@ -16,6 +16,8 @@ With a branch checked out, removing the worktree loses no commit: the local bran
 
 C uses the judgement of `delete-branch` itself, a removal vote on exactly this tip included, never a second list of proofs. A worktree that was not named stays, and its line names `--only`. One that `delete-branch` would refuse stays, with that refusal as the reason.
 
+A worktree with uncommitted changes needs the vote on those changes as well (GitHub #1199). The tip is judged first, then the changes. When both are missing, the line names both votes. A change made after its vote keeps the worktree.
+
 ## Safety
 
 1. The remote is asked live, once per run, after the fetch. No answer, a commit this clone does not have, or a git error keeps the worktree, with that reason.
@@ -33,5 +35,5 @@ The refusal of `delete-branch` says that the reap deletes the branch only where 
 A real repository and a real remote; each fails before the change.
 
 - **Goes**: A with a branch, A detached, B, and C named, once for each proof `delete-branch` calls safe and once for a vote on this tip. Each checks that every commit is still reachable, also after the remote branch was deleted. For C the local branch is still there.
-- **The round trip**: `delete-branch`, then the command it names, then `delete-branch` again ends with the branch deleted, for every safe proof. The test also checks that its own list of proofs is complete.
-- **Stays**: C not named; not safe and without a vote; a vote on an older tip; a tip one commit ahead of the remote; a remote branch deleted while the tracking ref still shows it; a remote that cannot be reached; a commit this clone lacks; an untracked file; a lock; a process inside; and A, B and C under the automatic cleanup.
+- **The round trip**: `delete-branch`, then the command it names, then `delete-branch` again ends with the branch deleted, for every safe proof. The test also checks that its own list of proofs covers every safe tier. The same round trip with uncommitted changes and both votes.
+- **Stays**: C not named; not safe and without a vote; a vote on an older tip; changes with only one of the two votes, or changed after the vote; a tip one commit ahead of the remote; a remote branch deleted while the tracking ref still shows it; a remote that cannot be reached; a commit this clone lacks; an untracked file; a lock; a process inside; and A, B and C under the automatic cleanup.

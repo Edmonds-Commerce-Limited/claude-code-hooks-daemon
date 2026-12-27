@@ -8608,6 +8608,61 @@ def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _judged_delete(
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    protected_ref: str,
+    reject_route: "RejectRoute | None",
+) -> "Callable[..., DeletionReport]":
+    """``delete_branches`` as ``delete-branch`` runs it: the one judgement of a local branch."""
+    from claude_code_hooks_daemon.core import branch_cleanup
+    from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
+
+    return functools.partial(
+        delete_branches,
+        repo,
+        protected_ref=protected_ref,
+        protected_names=_delete_protected_names(branches, protected_ref, default),
+        line_names=_delete_line_names(branches),
+        line_targets=branch_cleanup.default_targets(repo, branches, default),
+        remote=branches.remote,
+        reject_route=reject_route,
+        rerun_options=branches.on_remote_args,
+        skip_refused=True,
+        until_judged=True,
+        slice_ceiling=branches.delete.slice_ceiling_seconds,
+    )
+
+
+def _worktree_aside_refusal(
+    repo: Path, branches: BranchesConfig, default: str, branch: str
+) -> str | None:
+    """Why ``delete-branch`` would keep ``branch`` if no worktree held it.
+
+    None when it calls the branch safe, or a vote on its tip approves the delete. A git
+    failure is a refusal.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import GIT_COMMAND_ERRORS
+
+    try:
+        route, _ = _delete_reject_route(repo, branches, default)
+        report = _judged_delete(repo, branches, default, default, route)(
+            [branch], dry_run=True, worktree_gone=True
+        )
+    except GIT_COMMAND_ERRORS as exc:
+        log_and_continue(
+            logger, exc, reason=f"{branch} could not be judged, so its worktree is kept"
+        )
+        return f"{branch}: git failed ({exc})"
+    if not report.refused or any(judged.is_safe for judged in report.classifications):
+        return None
+    vote = " ".join(
+        ("hooks-daemon branch-reject request", shlex.quote(branch), *branches.on_remote_args)
+    )
+    return f"{'; '.join(report.blockers)}; `{vote}` asks for a vote on the branch"
+
+
 @_one_live_read_run
 def cmd_delete_branch(args: argparse.Namespace) -> int:
     """Delete local branches only when their safety can be proven (Plan 00206).
@@ -8623,10 +8678,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         any branch was refused, 2 on a usage error.
     """
     from claude_code_hooks_daemon.core import branch_cleanup
-    from claude_code_hooks_daemon.daemon.branch_safety import (
-        TIER_UNPROVEN,
-        delete_branches,
-    )
+    from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN
 
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _judged_branches(repo, args)
@@ -8665,8 +8717,6 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     # deletable once `protected_ref` (the default) holds every commit, and refused
     # otherwise. The default is resolved by here (an unresolvable one returned
     # above), so there is always something to prove a line against.
-    protected_names = _delete_protected_names(branches, protected_ref, resolved_default)
-    line_targets = branch_cleanup.default_targets(repo, branches, resolved_default)
     # The no-value route (Plan 00620) judges rejected work against the DEFAULT only,
     # never the integration line `--protected-ref` may name.
     reject_route, route_unavailable = _delete_reject_route(repo, branches, resolved_default)
@@ -8678,21 +8728,10 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     )
 
     try:
-        report = delete_branches(
-            repo,
+        report = _judged_delete(repo, branches, resolved_default, protected_ref, reject_route)(
             args.branches,
-            protected_ref=protected_ref,
-            protected_names=protected_names,
             dry_run=args.dry_run,
-            line_names=_delete_line_names(branches),
-            line_targets=line_targets,
-            remote=branches.remote,
-            reject_route=reject_route,
-            rerun_options=branches.on_remote_args,
-            skip_refused=True,
-            until_judged=True,
             progress=lambda line: print(line, file=sys.stderr, flush=True),
-            slice_ceiling=branches.delete.slice_ceiling_seconds,
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -12253,6 +12292,7 @@ def cmd_worktree_reap(
         collect_worktree_states,
         default_process_cwds,
         default_worktree_age,
+        delete_line_held_branch,
         landed_proof_fn,
         landed_tip_proof_fn,
         proof_base_ref,
@@ -12300,6 +12340,7 @@ def cmd_worktree_reap(
     if getattr(args, "whole", False):
         from claude_code_hooks_daemon.core.whole_worktree_reap import (
             DEFAULT_WALK_BUDGET_SECONDS,
+            TipProofs,
             WholeReapSeams,
             collect_open_files,
             current_worktree,
@@ -12308,6 +12349,9 @@ def cmd_worktree_reap(
         )
 
         budget = getattr(args, "walk_budget_seconds", None)
+        live = LiveReads(repo_root)
+        default_ref = proof_base_ref(repo_root, resolved_default, remote=reap_config.remote)
+        targets = tuple(dict.fromkeys((default_ref, resolved_default)))
         return run_whole_reap(
             repo_root,
             WholeReapSeams(
@@ -12331,6 +12375,17 @@ def cmd_worktree_reap(
             branches=reap_config,
             only=tuple(dict.fromkeys(getattr(args, "only", None) or ())),
             act=bool(getattr(args, "reap", False)),
+            proofs=TipProofs(
+                branch_on_line=landed_proof_fn(repo_root, targets, live_heads_fn=live),
+                tip_on_line=landed_tip_proof_fn(repo_root, targets, live_heads_fn=live),
+                live_heads_fn=live,
+                delete_on_line=lambda branch, landed: delete_line_held_branch(
+                    repo_root, branch, landed, reap_config, live
+                ),
+                branch_refusal=functools.partial(
+                    _worktree_aside_refusal, repo_root, reap_config, resolved_default
+                ),
+            ),
         )
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.

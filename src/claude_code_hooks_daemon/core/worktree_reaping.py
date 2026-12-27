@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final, NamedTuple, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 from claude_code_hooks_daemon.constants.branch_guard import JUST_STARTED_FLOOR_SECONDS
@@ -1413,32 +1413,31 @@ def _delete_suffix(report: DeletionReport) -> str:
     return f" ({'; '.join(parts)})" if parts else ""
 
 
-def _delete_held_branch(
+class LineHeldDelete(NamedTuple):
+    """The delete of a branch a declared line holds: why it was kept, or the line."""
+
+    refusal: str | None
+    holder: str = ""
+
+
+def delete_line_held_branch(
     repo_root: Path,
-    state: WorktreeState,
+    branch: str,
     landed: LandedProof,
-    audit: str,
     branches: BranchesConfig,
     live_heads_fn: LiveHeadsFn,
-) -> ReapOutcome:
-    """Delete a branch the reap judged held by a declared line, on the same reading of it.
+) -> LineHeldDelete:
+    """Delete a branch a reap judged held by a declared line, on the same reading of it.
 
     The worktree was cleared while it held the branch, so only a pushed, declared
     integration line could be its holder (owner ruling Q33). With the worktree gone the
     decision is asked again of the same remote reading, still restricted to those lines,
     and the delete is conditional on the tip the reap proved.
     """
-    branch = state.branch or ""
-    kept = f"removed {state.path}{audit}, but kept the branch {branch}"
     live = live_heads_fn(branches.remote)
     default = default_of_targets(landed.targets, branches.remote)
     if live is None:
-        return ReapOutcome(
-            state.name,
-            removed=True,
-            branch_removed=False,
-            detail=f"{kept}: the remote could not be read live",
-        )
+        return LineHeldDelete("the remote could not be read live")
     try:
         decision = decide_deletions(
             repo_root,
@@ -1451,25 +1450,37 @@ def _delete_held_branch(
             holder_lines=branches.integration_lines,
         ).get(branch)
     except GIT_COMMAND_ERRORS as exc:
-        return ReapOutcome(
-            state.name, removed=True, branch_removed=False, detail=f"{kept}: git failed ({exc})"
-        )
+        return LineHeldDelete(f"git failed ({exc})")
     if (
         decision is None
         or not decision.allowed
         or decision.proof != HOLDER_TIER
         or decision.tip != landed.tip
     ):
-        reason = (decision.refusal if decision else None) or (
-            "no pushed, declared integration line holds the tip the reap proved"
+        return LineHeldDelete(
+            (decision.refusal if decision else None)
+            or "no pushed, declared integration line holds the tip the reap proved"
         )
-        return ReapOutcome(
-            state.name, removed=True, branch_removed=False, detail=f"{kept}: {reason}"
-        )
-    refusal = delete_local_branch(repo_root, branch, landed.tip)
+    return LineHeldDelete(delete_local_branch(repo_root, branch, landed.tip), str(decision.holder))
+
+
+def _delete_held_branch(
+    repo_root: Path,
+    state: WorktreeState,
+    landed: LandedProof,
+    audit: str,
+    branches: BranchesConfig,
+    live_heads_fn: LiveHeadsFn,
+) -> ReapOutcome:
+    """The outcome of a reap whose branch a declared line holds (:func:`delete_line_held_branch`)."""
+    branch = state.branch or ""
+    refusal, holder = delete_line_held_branch(repo_root, branch, landed, branches, live_heads_fn)
     if refusal is not None:
         return ReapOutcome(
-            state.name, removed=True, branch_removed=False, detail=f"{kept}: {refusal}"
+            state.name,
+            removed=True,
+            branch_removed=False,
+            detail=f"removed {state.path}{audit}, but kept the branch {branch}: {refusal}",
         )
     return ReapOutcome(
         state.name,
@@ -1477,7 +1488,7 @@ def _delete_held_branch(
         branch_removed=True,
         detail=(
             f"removed {state.path} and its branch {branch}, proven {landed.tier} "
-            f"(held by {decision.holder}){audit}; restore: git branch {branch} {landed.tip}"
+            f"(held by {holder}){audit}; restore: git branch {branch} {landed.tip}"
         ),
     )
 

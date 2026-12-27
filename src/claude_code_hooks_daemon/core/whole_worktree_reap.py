@@ -3,9 +3,9 @@
 The worktree rule of ``DESIGN-done-worktree-reap.md`` with its scratch half replaced by
 ``DESIGN-scratch-ttl.md``: a done worktree's leftover ``untracked/scratch`` entries are RENAMED
 (never copied) into the main checkout's ``untracked/scratch/ttl-24h/<now>-<name>``, the worktree is
-read again, then removed whole. Its other ignored files go with it and are counted, never named.
-Untracked files that are not ignored mean real work and keep it. Commits only the worktree's HEAD
-reflog holds are pinned under ``refs/reaped/<name>/<n>`` first and expire after 14 days.
+read again, then removed whole. Its other ignored files go with it: their number and folders are
+said, no file is named. Untracked files that are not ignored mean real work and keep it. Commits
+only the worktree's HEAD reflog holds are pinned under ``refs/reaped/<name>/<n>`` first and expire after 14 days.
 
 The automatic cleanup calls the same reap for one worktree at a time
 (:class:`AutomaticWholeReap`), which prints nothing and leaves the branch to its caller.
@@ -25,6 +25,7 @@ import os
 import shlex
 import shutil
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
+from claude_code_hooks_daemon.core.branch_delete_decision import HOLDER_TIER
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.conceded_removals import ConcededRemoval, conceded_removal_fn
 from claude_code_hooks_daemon.core.half_removed_worktree import (
@@ -66,6 +68,10 @@ from claude_code_hooks_daemon.core.submodule_names import worktree_note
 from claude_code_hooks_daemon.core.worktree_judging import unstarted_refusal
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_reaping import (
+    LandedFn,
+    LandedProof,
+    LandedTipFn,
+    LineHeldDelete,
     LiveReads,
     ProcessCwds,
     ProcessCwdsFn,
@@ -76,6 +82,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
 from claude_code_hooks_daemon.core.worktree_side import (
     JUDGE_FROM_OTHER_SIDE,
     ClassifiedWorktree,
+    LiveHeadsFn,
     WorktreeSide,
     classify_listing,
     gone_unique_commit_reason,
@@ -84,7 +91,10 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.core.worktree_snapshot import SnapshotError
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
-from claude_code_hooks_daemon.utils.cli_command import whole_reap_command
+from claude_code_hooks_daemon.utils.cli_command import (
+    daemon_cli_command_for_docs,
+    whole_reap_command,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_TIMED_OUT,
@@ -126,6 +136,8 @@ _IN_PROGRESS: Final[tuple[str, ...]] = (
 # left out too: another worktree's runs out on that worktree's day, not on this one's.
 _REACHABLE_FROM: Final[tuple[str, ...]] = ("refs/heads", "refs/tags")
 _SCRATCH: Final[Path] = Path("untracked") / "scratch"
+#: How many folders of ignored files a line names.
+_FOLDERS_NAMED: Final = 5
 #: What an agent must check before a whole removal, said before one and while one waits.
 WHOLE_WARNING: Final[str] = (
     "its git-ignored files are deleted with it, and its untracked/scratch/ entries move to the "
@@ -260,9 +272,60 @@ def _inside(
     ]
 
 
+@dataclass(frozen=True)
+class TipProofs:
+    """What else proves a tip the default does not hold, in a run a person typed.
+
+    The rules are in ``DESIGN-reap-remote-held-tip.md`` (GitHub #807). The automatic cleanup
+    and the prompt-time count are given none.
+    """
+
+    #: The proof that a pushed, declared line holds a branch, or a commit with no branch.
+    branch_on_line: LandedFn
+    tip_on_line: LandedTipFn
+    live_heads_fn: LiveHeadsFn
+    #: Why ``delete-branch`` would keep a branch no worktree held; None when it is safe or voted.
+    branch_refusal: Callable[[str], str | None]
+    #: Deletes the branch a line holds, once its worktree is gone.
+    delete_on_line: Callable[[str, LandedProof], LineHeldDelete]
+
+
+@dataclass(frozen=True)
+class HeldTip:
+    """A tip that is not merged and that the removal of its worktree does not lose."""
+
+    words: str
+    #: The local branch holds the tip and stays; otherwise the tip is pinned before anything moves.
+    branch_stays: bool = False
+    #: The proof that a line holds the branch, which its delete is judged by.
+    line: LandedProof | None = None
+
+
 @dataclass
 class _Walk:
     newest: float = 0.0
+
+
+def _ignored_words(names: tuple[str, ...], verb: str) -> str:
+    """How many ignored files go with a worktree, and how many of them in which top folder.
+
+    The folders with the fewest come first: a file somebody wrote is rarely among thousands.
+    """
+    files = "file" if len(names) == 1 else "files"
+    words = f"{len(names)} ignored {files} {verb} with the worktree"
+    if not names:
+        return words
+    counts = Counter(name.split("/", 1)[0] + "/" if "/" in name else "" for name in names)
+    ordered = sorted(counts.items(), key=lambda item: (item[1], item[0]))
+    parts = [
+        f"{count} in {(folder if folder.isprintable() else repr(folder)) or 'its top folder'}"
+        for folder, count in ordered[:_FOLDERS_NAMED]
+    ]
+    rest = ordered[_FOLDERS_NAMED:]
+    if rest:
+        noun = "folder" if len(rest) == 1 else "folders"
+        parts.append(f"and {sum(count for _, count in rest)} in {len(rest)} more {noun}")
+    return f"{words} ({', '.join(parts)})"
 
 
 @dataclass(frozen=True)
@@ -271,7 +334,8 @@ class _Judged:
 
     tip: str
     scratch: tuple[Path, ...]
-    ignored: int
+    #: The ignored files that go with it: not its scratch, not what a vote judged.
+    ignored: tuple[str, ...]
     unreadable_fds: int = 0
     #: The recorded no-value removal that covers ``tip``; None when the tip is merged.
     conceded: ConcededRemoval | None = None
@@ -279,14 +343,22 @@ class _Judged:
     top: LandedTop | None = None
     #: What the vote on its uncommitted changes covers; empty when it has none.
     voted: str = ""
+    #: What holds ``tip`` outside the default; None when another proof covers it.
+    held: HeldTip | None = None
 
     def proof(self) -> str:
         """What the removal rests on, as the lines of a reap name it."""
-        if self.conceded is None:
+        if self.held is not None:
+            tip = f"tip {self.tip[:_SHORT]}: {self.held.words}"
+        elif self.conceded is None:
             tip = f"tip {self.top.words() if self.top else f'{self.tip[:_SHORT]} merged'}"
         else:
             tip = f"tip {self.tip[:_SHORT]}: {self.conceded.describe()}"
         return f"{tip}; {self.voted}" if self.voted else tip
+
+    def pinned_too(self) -> tuple[str, ...]:
+        """The tip when only the remote is sure to hold it after the removal."""
+        return (self.tip,) if self.held is not None and not self.held.branch_stays else ()
 
 
 @dataclass(frozen=True)
@@ -318,8 +390,11 @@ class WholeReap:
         say: Callable[[str], None] = print,
         delete_branches: bool = True,
         clock: Callable[[], float] = time.monotonic,
+        proofs: TipProofs | None = None,
     ) -> None:
         self._say = say
+        #: The added proofs of a typed run; None keeps every tip the default does not hold.
+        self._proofs = proofs
         self._clock = clock
         #: Whether this run only says what it would do.
         self._planning = False
@@ -670,8 +745,11 @@ class WholeReap:
     def _reap(self, item: ClassifiedWorktree, linked: list[ClassifiedWorktree], name: str) -> str:
         path = item.record.path
         judged = self._judge(item, linked)
-        pins = self._pin(path, name)
+        pins = self._pin(path, name, judged.pinned_too())
         self._refuse_unpinned(path)
+        if judged.ignored and self._proofs is not None:
+            verb = "goes" if len(judged.ignored) == 1 else "go"
+            self._say(f"REMOVING {name}: {_ignored_words(judged.ignored, verb)}")
         moved = self._move_scratch(judged, scratch_root_for(self._repo)[0])
         if self._seams.before_reread_fn is not None:
             self._seams.before_reread_fn(path)
@@ -692,9 +770,10 @@ class WholeReap:
             parts.append(
                 f"{len(judged.scratch)} scratch {noun} would move to untracked/scratch/ttl-24h/"
             )
-        noun = "file" if judged.ignored == 1 else "files"
-        parts.append(f"{judged.ignored} ignored {noun} would go with the worktree")
-        return parts + self._plan_pins(path, path)
+        parts.append(_ignored_words(judged.ignored, "would go"))
+        if judged.held is not None and judged.held.branch_stays:
+            parts.append(f"branch {item.record.branch} would stay")
+        return parts + self._plan_pins(path, path, also=judged.pinned_too())
 
     def _plan_gone(self, item: ClassifiedWorktree) -> list[str]:
         """What :meth:`_reap_gone` would do with a registration it accepts, in parts."""
@@ -702,13 +781,15 @@ class WholeReap:
         parts = [f"directory gone; HEAD {landed}", "its registration would go"]
         return parts + self._plan_pins(admin, item.record.path, gone=True)
 
-    def _plan_pins(self, reads: Path, path: Path, *, gone: bool = False) -> list[str]:
+    def _plan_pins(
+        self, reads: Path, path: Path, *, gone: bool = False, also: tuple[str, ...] = ()
+    ) -> list[str]:
         """The commits the reap would pin first; with none, its last check for lone commits.
 
         ``reads`` is where git reads the reflog. The last check comes after the pins, so with a
         commit to pin only the run itself can make it.
         """
-        tips = self._lone_tips(reads)
+        tips = list(dict.fromkeys((*also, *self._lone_tips(reads))))
         if not tips:
             self._refuse_unpinned(path, gone=gone)
             return []
@@ -843,18 +924,31 @@ class WholeReap:
             parts.append(
                 f"{moved} scratch {noun} moved to untracked/scratch/ttl-24h/, removed after {due}"
             )
-        noun = "file" if judged.ignored == 1 else "files"
-        parts.append(f"{judged.ignored} ignored {noun} removed with the worktree")
+        parts.append(_ignored_words(judged.ignored, "removed"))
         if judged.unreadable_fds:
             many = "tables" if judged.unreadable_fds != 1 else "table"
             parts.append(f"{judged.unreadable_fds} process fd {many} could not be read")
-        parts.append(f"proved against {self._proof_ref} {self._proof_sha}")
+        if judged.held is None:
+            parts.append(f"proved against {self._proof_ref} {self._proof_sha}")
         if pins:
             until = time.strftime("%Y-%m-%d", time.gmtime(now + PIN_DAYS * _DAY))
             parts.append(f"pinned {', '.join(pins)} until {until}")
         # A branch whose tip is not merged is deleted by delete-branch alone.
-        deletes = self._delete_branches and judged.conceded is None
-        note = self._delete_branch(branch, judged.tip) if deletes else None
+        stays = judged.held is not None and judged.held.branch_stays
+        deletes = self._delete_branches and judged.conceded is None and not stays
+        line = judged.held.line if judged.held is not None else None
+        note: str | None
+        if deletes and branch is not None and line is not None and self._proofs is not None:
+            kept = self._proofs.delete_on_line(branch, line).refusal
+            restore = f"git branch {shlex.quote(branch)} {judged.tip}"
+            note = f"branch {branch} " + (
+                f"deleted (restore: {restore})" if kept is None else f"kept: {kept}"
+            )
+        else:
+            note = self._delete_branch(branch, judged.tip) if deletes else None
+        if stays and branch is not None:
+            delete = daemon_cli_command_for_docs("delete-branch", shlex.quote(branch))
+            note = f"branch {branch} stays; `{delete}` deletes it"
         if note:
             parts.append(note)
         return f"REAPED {name}: " + "; ".join(parts)
@@ -893,7 +987,7 @@ class WholeReap:
         self._refuse_git_state(path)
         tip = self._git_ok(path, "rev-parse", "HEAD").strip()
         top = self._landed_top(tip, record.branch)
-        conceded = None if top else self._refuse_unlanded(path, tip, record.branch)
+        proof = None if top else self._refuse_unlanded(path, tip, record.branch)
         ignored = self._refuse_changes(path)
         self._refuse_unstarted(record.branch, path)
         unreadable = self._refuse_in_use(path)
@@ -904,13 +998,16 @@ class WholeReap:
         return _Judged(
             tip=tip,
             scratch=scratch,
-            ignored=sum(
-                1 for name in ignored if not name.startswith(prefix) and name not in judged_by_vote
+            ignored=tuple(
+                name
+                for name in ignored
+                if not name.startswith(prefix) and name not in judged_by_vote
             ),
             unreadable_fds=unreadable,
-            conceded=conceded,
+            conceded=proof if isinstance(proof, ConcededRemoval) else None,
             top=top,
             voted=self._voted.describe() if self._voted is not None else "",
+            held=proof if isinstance(proof, HeldTip) else None,
         )
 
     def _half_removed(self, path: Path) -> HalfRemoved | None:
@@ -1019,10 +1116,12 @@ class WholeReap:
         """
         return landed_top(self._repo, tip, self._proof_sha, merges=branch is None)
 
-    def _refuse_unlanded(self, path: Path, tip: str, branch: str | None) -> ConcededRemoval | None:
-        """Refuse a tip that is neither merged nor covered by a recorded no-value removal.
+    def _refuse_unlanded(
+        self, path: Path, tip: str, branch: str | None
+    ) -> ConcededRemoval | HeldTip | None:
+        """Refuse a tip nothing proves; None for a merged one, else the proof.
 
-        The removal that covers it is returned, None for a merged tip.
+        The recorded no-value removal that covers it, or in a typed run what else holds it.
         """
         target = self._proof_ref
         code, _ = self._git(path, "merge-base", "--is-ancestor", tip, self._proof_sha)
@@ -1035,12 +1134,72 @@ class WholeReap:
         if conceded is not None:
             return conceded
         reason = f"its tip {tip[:_SHORT]} is not an ancestor of {target}"
+        if self._proofs is not None:
+            if branch is None:
+                return self._held_detached(self._proofs, tip, reason)
+            return self._held_branch(self._proofs, path, tip, branch, reason)
         if branch is not None:
             reason += (
                 f"; if a vote found that the branch holds no value, run "
                 f"`hooks-daemon delete-branch {shlex.quote(branch)}` first"
             )
         raise _Refusal(reason)
+
+    def _held_detached(self, proofs: TipProofs, tip: str, reason: str) -> HeldTip:
+        """The proof that a live remote branch holds the ``tip`` of a detached worktree."""
+        line = proofs.tip_on_line(tip)
+        if line is not None:
+            return HeldTip(line.detail)
+        live = proofs.live_heads_fn(self._remote)
+        if live is None:
+            raise _Refusal(f"{reason}, and {self._remote} could not be read live")
+        prefix = f"refs/remotes/{self._remote}/"
+        code, listed = self._git(
+            self._repo,
+            "for-each-ref",
+            "--contains",
+            tip,
+            "--format=%(objectname) %(refname)",
+            prefix,
+        )
+        if code != 0:
+            raise _Refusal(f"{reason}, and the branches of {self._remote} could not be listed")
+        for sha, _, ref in (entry.partition(" ") for entry in listed.splitlines()):
+            # A tracking ref that is not at the live tip says nothing about the remote now.
+            name = ref.removeprefix(prefix)
+            if live.get(name) == sha:
+                return HeldTip(f"held by the live remote branch {self._remote}/{name}")
+        raise _Refusal(f"{reason}, and no live branch of {self._remote} holds it")
+
+    def _held_branch(
+        self, proofs: TipProofs, path: Path, tip: str, branch: str, reason: str
+    ) -> HeldTip:
+        """The proof that lets the worktree of an unmerged ``branch`` go.
+
+        A declared line that holds it, or, for a worktree this run names, the judgement
+        ``delete-branch`` makes of the branch; the branch then stays.
+        """
+        line = proofs.branch_on_line(branch)
+        if isinstance(line, LandedProof) and line.tip == tip and line.tier == HOLDER_TIER:
+            return HeldTip(line.detail, line=line)
+        if not self._only:
+            delete = daemon_cli_command_for_docs("delete-branch", shlex.quote(branch))
+            raise _Refusal(
+                f"{reason}; when the branch is one `{delete}` may delete, "
+                f"`{whole_reap_command(path.name)}` removes the worktree and leaves the branch"
+            )
+        refusal = proofs.branch_refusal(branch)
+        if refusal is None:
+            return HeldTip("its branch holds it", branch_stays=True)
+        raise _Refusal(f"{reason}, and delete-branch would keep {refusal}{self._also(path)}")
+
+    def _also(self, path: Path) -> str:
+        """What the changes in ``path`` still need, said beside a refusal for its tip."""
+        try:
+            self._refuse_changes(path)
+        except _Refusal as also:
+            return f"; and {also.reason}"
+        return ""
 
     def _refuse_changes(self, path: Path) -> tuple[str, ...]:
         """Refuse a worktree that holds work of its own; the names of its ignored files.
@@ -1385,13 +1544,13 @@ class WholeReap:
             )
         ]
 
-    def _pin(self, path: Path, name: str) -> tuple[str, ...]:
-        """Pin the tips of the commits only the reflog holds; each pin with its commit.
+    def _pin(self, path: Path, name: str, also: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """Pin ``also`` and the tips of the commits only the reflog holds; each with its commit.
 
         One this worktree's name already pins (a reap that was refused later) keeps its ref, and
         its days start again.
         """
-        tips = self._lone_tips(path)
+        tips = list(dict.fromkeys((*also, *self._lone_tips(path))))
         if not tips:
             return ()
         ledger = self._read_ledger()
@@ -1428,10 +1587,17 @@ def run_whole_reap(
     branches: BranchesConfig,
     only: tuple[str, ...] = (),
     act: bool = True,
+    proofs: TipProofs | None = None,
 ) -> int:
     """Run the whole-worktree reap, or print its plan; 1 when a worktree was kept."""
     reap = WholeReap(
-        repo_root, seams, remote=remote, base_branch=base_branch, branches=branches, only=only
+        repo_root,
+        seams,
+        remote=remote,
+        base_branch=base_branch,
+        branches=branches,
+        only=only,
+        proofs=proofs,
     )
     return reap.run() if act else reap.plan()
 
