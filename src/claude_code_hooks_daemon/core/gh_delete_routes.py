@@ -1961,7 +1961,9 @@ def _without_text_fields_from_files(command: str) -> str:
 
 #: What may follow the heredoc operator of a sent message: its receipt, cut to a width.
 _RECEIPT: Final[re.Pattern[str]] = re.compile(r"(?: +2>&1)?(?: +\| +cut +-c *[0-9,-]+)? *\n")
-#: A substitution holding no other one, and the characters that open one.
+#: More substitutions than this in one message leave its text as it is.
+_MOST_SUBSTITUTIONS: Final[int] = 50
+#: A substitution holding no other one.
 _WHOLE_SUBSTITUTION: Final[re.Pattern[str]] = re.compile(
     r"\$\((?:[^()'\"`\\]|'[^'\n]*'|\"[^\"$`\\\n]*\")*\)"
 )
@@ -1990,6 +1992,8 @@ def _without_sent_prose(command: str) -> str:
         ):
             continue
         body = command[heredoc.body_start : heredoc.closer_start]
+        if body.count("$(") > _MOST_SUBSTITUTIONS:
+            continue
         prose = _WHOLE_SUBSTITUTION.sub("", body)
         if "$(" in prose or "`" in prose:
             continue
@@ -2238,15 +2242,19 @@ def _is_trigger_token(word: str) -> bool:
 #: output goes to the terminal or through programs that only print it. Nothing else counts.
 _XARGS: Final[re.Pattern[str]] = re.compile(r"\bxargs\b", re.IGNORECASE)
 _PLAIN_ARGUMENTS: Final[str] = r"(?:[ \t]+(?:[\w./{}=,:+%@-]+|'[^'\n]*'|\"[^\"$`\\\n]*\"))*"
+#: ``sort`` and ``uniq`` write a file with ``-o`` or a second name, so they take options only.
+_SORTS: Final[str] = r"(?:sort|uniq)(?:[ \t]+-[A-Za-np-z0-9,.]+(?:[ \t]+[0-9][0-9,.]*)?)*"
 _NO_FILE: Final[str] = r"(?:[ \t]+2>(?:&1|[ \t]*/dev/null))?"
 _ONLY_READING_XARGS: Final[re.Pattern[str]] = re.compile(
     r"xargs(?:[ \t]+(?:-0|-r|-t|-[nLP][ \t]*[0-9]+|-I[ \t]*\{\}|--null|--no-run-if-empty))*"
     r"[ \t]+(?:/usr)?(?:/bin/)?(?:ls|cat|wc|stat|file|du|head|tail|grep|md5sum|sha256sum)"
     r"(?=[\s;|&]|\Z)"
     rf"{_PLAIN_ARGUMENTS}{_NO_FILE}"
-    rf"(?:[ \t]*\|[ \t]*(?:head|tail|wc|sort|uniq|cat|cut|grep){_PLAIN_ARGUMENTS}{_NO_FILE})*"
+    rf"(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc|cat|cut|grep){_PLAIN_ARGUMENTS}|{_SORTS}){_NO_FILE})*"
     r"[ \t]*(?=[;\n]|&&|\|\||\Z)"
 )
+#: More calls than this are not read, since each may be read to the end of the command.
+_MOST_XARGS: Final[int] = 20
 #: A word that runs a text or a file as commands.
 _RUNS_TEXT: Final[re.Pattern[str]] = re.compile(
     r"\b(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b|(?:^|[\s;&|({])\.[ \t]"
@@ -2257,7 +2265,8 @@ def _xargs_may_run_gh(command: str) -> bool:
     """Whether an ``xargs`` of ``command`` could give ``gh`` words the guard cannot see."""
     calls = _XARGS.findall(command)
     return bool(calls) and (
-        _RUNS_TEXT.search(command) is not None
+        len(calls) > _MOST_XARGS
+        or _RUNS_TEXT.search(command) is not None
         or len(_ONLY_READING_XARGS.findall(command)) != len(calls)
     )
 

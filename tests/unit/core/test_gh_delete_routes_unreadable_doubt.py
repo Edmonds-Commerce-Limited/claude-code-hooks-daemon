@@ -40,6 +40,7 @@ _NOT_DELETES += [
     f"{_DOWNLOADS}find out -type f | xargs -n 1 -P 2 /usr/bin/sha256sum",
     f"{_DOWNLOADS}find out -type f | xargs grep -h 'a b' 2>/dev/null | sort | head -n 5",
     "gh run list; ls out | xargs wc -l",
+    "gh run list; ls out | xargs cat | sort -k 2,2 -u | uniq -c | sort -rn | wc -l",
     f"{_DOWNLOADS}find out -type f | xargs -I{{}} cat {{}}",
 ]
 
@@ -65,6 +66,11 @@ _DELETES = [
     "alias teamchat=bash\nteamchat say --team t <<EOF\n"
     "gh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
     "gh run list; ls d | xargs cat | sh",
+    "gh run list; ls d | xargs cat | sort -o x; ./x",
+    "gh run list; ls d | xargs cat | sort -uo x; ./x",
+    "gh run list; ls d | xargs cat | sort --output=x; ./x",
+    "gh run list; ls d | xargs cat | uniq - x; ./x",
+    "gh run list; ls d | xargs cat | uniq -c - x; ./x",
     "gh run list; ls d | xargs cat | xargs gh api",
     "gh run list; ls d | xargs cat > x; sh x",
     "gh run list; ls d | xargs cat > x; . ./x",
