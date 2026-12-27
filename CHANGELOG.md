@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.4] - 2026-12-27
+
+_Patch release: a script that keeps a table in a here-document may check a changed copy with `bash -n` (#1211)._
+
+### Changed
+
+- A script that writes a row's value to a file and runs that file with a shell is refused also when the shell gets an option with a word of its own, such as `bash -o pipefail`, or an option with a plus, such as `bash +e` (#1211).
+
+### Fixed
+
+- A row with a file pattern in a quoted here-document names no file when the loop that keeps it as text gives a file made from it to `bash -n`, which only checks the syntax (#1211).
+
+## [3.88.3] - 2026-12-27
+
+_Patch release: the daemon's log keeps records from INFO upwards when debug records fill it (#1214)._
+
+### Fixed
+
+- `hooks-daemon logs -l INFO` still shows records from INFO upwards when many debug records came after them: they have 1000 places of their own in the daemon's memory. `-n` counts the lines of the level asked for, and `--follow` goes on when the buffer is full and says how many lines it could not show (#1214).
+
+- For work on this repository: the half-second limit of a folder search is out of reach in every test, so a machine that stalls for a moment no longer fails a test through that limit.
+
 ## [3.88.2] - 2026-12-27
 
 _Patch release: `secret_file_guard` leaves alone rows a loop only keeps as text (#1211) and type names a script only prints (#1212), and judges again two forms v3.88.1 let pass (#1210)._
