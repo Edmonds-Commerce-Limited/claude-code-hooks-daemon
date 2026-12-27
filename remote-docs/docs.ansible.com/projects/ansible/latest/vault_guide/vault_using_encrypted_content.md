@@ -1,6 +1,6 @@
 ---
 source_url: https://docs.ansible.com/projects/ansible/latest/vault_guide/vault_using_encrypted_content.html
-fetched_at: '2026-12-27T08:41:51.670014+00:00'
+fetched_at: '2026-12-27T13:02:22.330933+00:00'
 fidelity: converted
 source_sha256: 684767527941a99e152b91b0c34437ed515fa097787d7f604ec29db0570c6978
 licence: unreviewed
