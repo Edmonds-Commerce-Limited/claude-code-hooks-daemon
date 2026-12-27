@@ -67,3 +67,21 @@ def test_a_picked_line_that_is_only_shown_is_allowed(project: Path, picks: str) 
 def test_a_filter_that_takes_lines_apart_leaves_the_text_unknown(parts: str, after: str) -> None:
     with pytest.raises(TooManyToEnumerateError):
         list(iter_normalised_shell_words(f"echo 'xcat *' | {parts} {after}| bash"))
+
+
+@pytest.mark.parametrize("shell", ["bash", "LC_ALL=C bash", "A=1 B='x y' sh -s"])
+@pytest.mark.parametrize(
+    "picks",
+    [
+        "LC_ALL=C sort",
+        "LC_ALL=C LANG=C sort -u",
+        "GREP_COLOR='1 2' grep cat",
+        "A=1 cat",
+        "B= tee f",
+    ],
+)
+def test_an_assignment_in_front_of_a_stage_changes_nothing(
+    project: Path, picks: str, shell: str
+) -> None:
+    assert _is_denied(project, "Bash", {"command": f"echo 'cat *' | {picks} | {shell}"})
+    assert not _is_denied(project, "Bash", {"command": f"echo 'make all' | {picks} | {shell}"})

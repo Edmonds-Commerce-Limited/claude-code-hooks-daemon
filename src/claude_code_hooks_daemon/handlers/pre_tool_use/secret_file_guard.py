@@ -65,10 +65,11 @@ import re
 import shlex
 import textwrap
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, NamedTuple
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -98,6 +99,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
@@ -134,6 +136,7 @@ from claude_code_hooks_daemon.utils.script_own_directory import (
 )
 from claude_code_hooks_daemon.utils.search_exclusions import without_search_exclusions
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    mask_quoted,
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
 )
@@ -510,9 +513,66 @@ _ADVISORY_CLOSING: Final[str] = (
 )
 
 
+_NOT_A_BREAK: Final = re.compile(r"[^\n]")
+
+
 def _is_authored_write(hook_input: dict[str, Any]) -> bool:
     """True for a Write or Edit: a call the guard warns about, never denies, when it gives up."""
     return hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT)
+
+
+def _lines_of(script: str) -> Counter[tuple[str, str]]:
+    """How often each line of ``script`` stands in it, without the blanks around it.
+
+    With each line goes what of it stands in no quoted text and no here-document, so a line
+    that moves out of such a text, and is a command from then on, is another line. A line that
+    a backslash joins to the next one is one line with it, so either of them alone is another.
+    """
+    code = script
+    for heredoc in scan_heredocs(script).heredocs:
+        start, body = heredoc.body_start, heredoc.body(script)
+        code = code[:start] + _NOT_A_BREAK.sub(" ", body) + code[start + len(body) :]
+    code = mask_quoted(code, keep_double=False)
+    lines: Counter[tuple[str, str]] = Counter()
+    start = 0
+    joined: list[tuple[str, str]] = []
+    for line in script.split("\n"):
+        end = start + len(line)
+        joined.append((line.strip(), code[start:end].strip()))
+        start = end + 1
+        # The masked text holds no line break behind a backslash that joins two lines.
+        goes_on = line.endswith("\\") and code[end : end + 1] not in ("", "\n")
+        if goes_on and not joined[0][0].startswith("#"):
+            continue
+        text, commands = (" ".join(parts).strip() for parts in zip(*joined, strict=True))
+        if text:
+            lines[text, commands] += 1
+        joined = []
+    return lines
+
+
+class _ChangedLines(NamedTuple):
+    """The command lines of a script that an Edit makes, puts in and takes out."""
+
+    #: Lines that stood in the script as well, but were text: in a here-document or in quotes,
+    #: or joined to another line by a backslash.
+    read_anew: str
+    put_in: str
+    taken_out: str
+
+
+def _changed_lines(before: str, edited: str) -> _ChangedLines:
+    """The lines that differ between a shell script ``before`` an Edit and as ``edited``."""
+    # A quote in a comment opens no string, so it moves no line below it into one.
+    before, edited = with_plain_comments(before), with_plain_comments(edited)
+    old, new = _lines_of(before), _lines_of(edited)
+    stood = {line.strip() for line in before.split("\n")}
+    added = [text for text, commands in new - old if commands]
+    return _ChangedLines(
+        read_anew="\n".join(text for text in added if text in stood),
+        put_in="\n".join(text for text in added if text not in stood),
+        taken_out="\n".join(text for text, commands in old - new if commands),
+    )
 
 
 def _script_not_judged(reason: str) -> str:
@@ -2871,8 +2931,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         thinner check made while the protected-file index was unavailable.
 
         Closes the write-then-execute route: a script that references a
-        protected path cannot be authored via Write/Edit. Only the ADDED text
-        is checked on Edit — removing a reference is never blocked.
+        protected path cannot be authored via Write/Edit. On Edit the ADDED
+        text is checked, and for a shell script whether the edit makes a
+        read of what stood in the file as text (GitHub #1205). Removing a
+        reference is never blocked.
 
         No encrypted-at-rest exemption here (Plan 00459): the script runs
         LATER, by a command that need not name the file, so nothing checks
@@ -2983,14 +3045,41 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if found is None:
             # A value let pass as printed text is judged again once it is not only printed.
             values = values_put_to_use(before, edited)
-            if not values:
-                return None
-            return judge(values + shown, is_whole=False, plain_comments=False)
+            if values:
+                found = judge(values + shown, is_whole=False, plain_comments=False)
+            if found is not None:
+                return found
+            # GitHub #1205: the added text names nothing, but it may make a read of a pattern
+            # that stood in the file as text. Only the lines the edit changes are judged: the
+            # whole file may be refused for a line that has nothing to do with the edit.
+            try:
+                changed = _changed_lines(before, edited)
+                found = judge(changed.read_anew, is_whole=False, plain_comments=True)
+                if found is None and not judge(
+                    changed.taken_out, is_whole=False, plain_comments=True
+                ):
+                    found = judge(changed.put_in, is_whole=False, plain_comments=True)
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="the lines around the edit could not be judged, so only the edited "
+                    "text was (allowed)",
+                    level=logging.INFO,
+                )
+            return found
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:
-            cleared = judge(edited, is_whole=True, plain_comments=True) is None
-            return None if cleared else found
+            after = judge(edited, is_whole=True, plain_comments=True)
+            if after is None:
+                return None
+            # GitHub #1203: lines that only move or go add no read to a file that was refused
+            # for the same mention already.
+            only_moved = not _lines_of(edited) - _lines_of(before)
+            if only_moved and judge(before, is_whole=True, plain_comments=True) == after:
+                return None
+            return found
         except Exception as exc:
             log_and_continue(
                 logger,
