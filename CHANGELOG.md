@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.7] - 2026-12-27
+
+_Patch release: a finished worktree goes when its branch may (#807)._
+
+### Fixed
+
+- `worktree-reap --reap --whole` also removes a finished worktree whose commit is on a declared integration line, a detached one whose commit a remote branch holds, and one named with `--only` whose branch `delete-branch` would delete. It says first how many git-ignored files go, and in which folders (#807, #1221).
+- `worktree-reap` without `--whole` names the command for the worktrees it skips (#807).
+- `delete-branch` says when the process in its way is the caller's own shell or session (#807).
+- A last vote on a branch that ended twice with no answer can be asked for again after a time (#1223).
+- False match narrowed: an edit of a shell script may repeat a line of the file while it adds a line that only tests, prints or returns (#1222).
+- False match narrowed: the quoted pattern of a `git grep` in a written script is text (#1222).
+- False match narrowed: the text of a quoted here-document that is written to a file, or read by another language, is not judged as a long-running command when another command stands behind it (#1224).
+- False match narrowed: an `awk` program in such a text is no file name pattern (#1125).
+- False match narrowed: listing, counting or printing files that `gh` downloaded, and a message about it, is not refused as a remote delete (#757).
+
 ## [3.88.6] - 2026-12-27
 
 _Patch release: words of a note are no file names (#1216)._
