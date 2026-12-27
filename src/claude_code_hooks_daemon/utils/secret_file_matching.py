@@ -4160,6 +4160,25 @@ def _token_is_pattern_operand(
     )
 
 
+#: An apostrophe in a single-quoted text: the quote closes, an escaped one, it opens again.
+_SPLICED_APOSTROPHE: Final[re.Pattern[str]] = re.compile(r"'\\''")
+
+
+@request_memoised()
+def _spliced_text_starts(command: str) -> dict[int, int]:
+    """Where the text begins that each quote opened behind a spliced apostrophe goes on with.
+
+    ``'It'\\''s done'`` is one word: its last quote maps to its first (GitHub #1216). One
+    reading serves every name in the command.
+    """
+    begins: dict[int, int] = {}
+    for splice in _SPLICED_APOSTROPHE.finditer(command):
+        opened = _shell_state_at(command, splice.start())[1]
+        if opened is not None and command[opened] == "'":
+            begins[splice.end() - 1] = begins.get(opened, opened)
+    return begins
+
+
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` may be an opened file."""
     segment_start, quote_index = _shell_state_at(command, start)
@@ -4182,6 +4201,8 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
             # spaced file NAME (`pr 'add x.secret.key'`), which only the whole
             # quoted word spells (Ledger 00474 N744/N760 review, blocker 1).
             word_start, word_end = quote_index, end
+            if start > quote_index + 1:
+                word_start = _spliced_text_starts(command).get(quote_index, quote_index)
     before = command[word_start - 1] if word_start > 0 else ""
     after_char = command[word_end] if word_end < len(command) else ""
     if before and not before.isspace() and before not in _COMMAND_SEPARATOR_CHARS:
