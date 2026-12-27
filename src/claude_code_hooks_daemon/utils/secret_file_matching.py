@@ -2391,6 +2391,8 @@ def _text_operand_spans(
     programs: list[tuple[int, int, bool]] = []
     silent: set[tuple[int, int]] = set()
     rereads = OperandRereads(text, inner_regions)
+    # What stands around the program of another shell is not shown here.
+    may_page = depth > 0 or _names_a_pager(text)
     # GitHub #842: a note is no script.
     noted = without_note_redirections(text) if whole_command else text
     output: PrintedOutput | None = None
@@ -2401,7 +2403,9 @@ def _text_operand_spans(
         shell_runs: _ShellRuns | None = None
         for position, (start, end) in enumerate(segments):
             segment = region[start:end]
-            head, spans = _segment_text_operands(segment, offset + region_start + start)
+            head, spans = _segment_text_operands(
+                segment, offset + region_start + start, may_page=may_page
+            )
             if head == _FIND_HEAD and not _only_text_consumers_follow(region, segments, position):
                 spans = []
             # N757: echo/printf operands ARE their output, so piped to a shell or
@@ -2611,11 +2615,16 @@ def _git_search_value_spans(segment: str) -> list[tuple[int, int]]:
     return found
 
 
+def _names_a_pager(text: str) -> bool:
+    """Whether ``text`` speaks of a pager, which may run what git prints."""
+    return "pager" in text.replace("--no-pager", "").lower()
+
+
 def _git_format_spans(segment: str) -> list[tuple[int, int]]:
     """``(start, end)`` within ``segment`` of each literal-quoted format with a blank and a glob.
 
-    git prints it (``git log --format='* %s'``) and opens no file by it (GitHub #1125). A
-    pager the command names itself may run what is printed, so nothing counts beside one.
+    git prints it (``git log --format='* %s'``) and opens no file by it (GitHub #1125).
+    Nothing counts where git writes to a file of its own.
     """
     spans = shell_word_spans(segment)
     words = [segment[start:end] for start, end in spans]
@@ -2626,7 +2635,7 @@ def _git_format_spans(segment: str) -> list[tuple[int, int]]:
         or found[1] not in _GIT_FORMAT_SUBCOMMANDS
         or not chain
         or chain[-1].rsplit("/", 1)[-1] != _GIT_HEAD
-        or "pager" in segment.replace("--no-pager", "").lower()
+        or any(_dequoted_word(word).startswith(_GIT_OUTPUT_PREFIX) for word in words)
     ):
         return []
     formats: list[tuple[int, int]] = []
@@ -2690,10 +2699,13 @@ def _behind_the_locale(segment: str) -> str:
     return segment[command_start:]
 
 
-def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[int, int]]]:
+def _segment_text_operands(
+    segment: str, offset: int, *, may_page: bool
+) -> tuple[str, list[tuple[int, int]]]:
     """The segment's command word and the absolute ``(start, end)`` of each
     text operand in it; ``segment`` begins at ``offset`` in the command. No
-    operands unless the command word is a pure text consumer."""
+    operands unless the command word is a pure text consumer. With ``may_page``
+    a pager the text names may run what git prints."""
     head = segment_command_word(segment) or ""
     command = _behind_the_locale(segment)
     if command != segment:
@@ -2701,7 +2713,7 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
         head = behind if behind in _TEXT_CONSUMER_HEADS else head
     if head == _GIT_HEAD:
         git_grep_spans = _git_grep_pattern_spans(segment) or _git_search_value_spans(segment)
-        if printed := _git_format_spans(segment):
+        if printed := [] if may_page else _git_format_spans(segment):
             # Such a format is what git prints, so all its texts are judged as those of echo.
             return _ECHO_HEAD, [(offset + s, offset + e) for s, e in (*git_grep_spans, *printed)]
         # git grep prints matched content, like grep, so it is judged as grep.
@@ -3620,9 +3632,21 @@ _GIT_SEARCH_ATTACHED_PREFIXES: Final = frozenset(
 
 #: The subcommands that print each entry in the form ``--format`` gives, and its spellings.
 _GIT_FORMAT_SUBCOMMANDS: Final = frozenset(
-    {"log", "show", "whatchanged", "reflog", "rev-list", "for-each-ref", "branch", "tag"}
+    {
+        "log",
+        "show",
+        "whatchanged",
+        "reflog",
+        "rev-list",
+        "for-each-ref",
+        "branch",
+        "tag",
+        "stash",
+    }
 )
-_GIT_FORMAT_PREFIXES: Final = ("--format=", "--pretty=format:", "--pretty=tformat:")
+_GIT_FORMAT_PREFIXES: Final = ("--format=", "--pretty=")
+#: ``--output``, also cut short: git writes what it prints to that file.
+_GIT_OUTPUT_PREFIX: Final = "--ou"
 #: The subcommands on which each option takes a search VALUE, probed against git
 #: 2.47. Elsewhere the same letters read a file (``git blame -S <revs-file>``),
 #: take no value (``git grep -G``) or mean something else (``git commit -S``).
@@ -11287,7 +11311,9 @@ def is_grep_pattern_only_mention(
         # a variable is expanded in another (`export x='*'; bash -c 'cat $x'`).
         return False
 
-    if _runs_what_awk_prints(normalised):
+    if _runs_what_awk_prints(normalised) or (
+        _names_a_pager(normalised) and any(_git_format_spans(text) for text, _ in statements)
+    ):
         return False  # the text stands in one statement below and is run by another
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))
