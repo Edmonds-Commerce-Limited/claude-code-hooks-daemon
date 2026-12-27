@@ -69,7 +69,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, NamedTuple
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -551,14 +551,28 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
     return lines
 
 
-def _lines_read_anew(before: str, edited: str) -> str:
-    """The lines that stood in ``before`` as well, but are commands only in ``edited``.
+class _ChangedLines(NamedTuple):
+    """The command lines of a script that an Edit makes, puts in and takes out."""
 
-    Such a line was in a here-document or a quoted text, or a backslash joined it to another.
-    """
+    #: Lines that stood in the script as well, but were text: in a here-document or in quotes,
+    #: or joined to another line by a backslash.
+    read_anew: str
+    put_in: str
+    taken_out: str
+
+
+def _changed_lines(before: str, edited: str) -> _ChangedLines:
+    """The lines that differ between a shell script ``before`` an Edit and as ``edited``."""
+    # A quote in a comment opens no string, so it moves no line below it into one.
+    before, edited = with_plain_comments(before), with_plain_comments(edited)
+    old, new = _lines_of(before), _lines_of(edited)
     stood = {line.strip() for line in before.split("\n")}
-    new = _lines_of(edited) - _lines_of(before)
-    return "\n".join(text for text, commands in new if commands and text in stood)
+    added = [text for text, commands in new - old if commands]
+    return _ChangedLines(
+        read_anew="\n".join(text for text in added if text in stood),
+        put_in="\n".join(text for text in added if text not in stood),
+        taken_out="\n".join(text for text, commands in old - new if commands),
+    )
 
 
 def _script_not_judged(reason: str) -> str:
@@ -3036,19 +3050,19 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if found is not None:
                 return found
             # GitHub #1205: the added text names nothing, but it may make a read of a pattern
-            # that stood in the file as text. In a file that was refused before, only the lines
-            # that are read in another way from now on count.
+            # that stood in the file as text. Only the lines the edit changes are judged: the
+            # whole file may be refused for a line that has nothing to do with the edit.
             try:
-                after = judge(edited, is_whole=True, plain_comments=True)
-                if after is None or judge(before, is_whole=True, plain_comments=True) is None:
-                    return after
-                reread = _lines_read_anew(before, edited)
-                return judge(reread, is_whole=False, plain_comments=True) if reread else None
+                changed = _changed_lines(before, edited)
+                found = judge(changed.read_anew, is_whole=False, plain_comments=True)
+                if found is None and judge(changed.taken_out, is_whole=False, plain_comments=True):
+                    return None
+                return found or judge(changed.put_in, is_whole=False, plain_comments=True)
             except Exception as exc:
                 log_and_continue(
                     logger,
                     exc,
-                    reason="the file around the edit could not be judged, so only the edited "
+                    reason="the lines around the edit could not be judged, so only the edited "
                     "text was (allowed)",
                     level=logging.INFO,
                 )

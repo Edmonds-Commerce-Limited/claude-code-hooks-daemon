@@ -78,3 +78,36 @@ def test_an_edit_that_adds_no_read_is_allowed(
     tmp_path: Path, text: str, old: str, new: str
 ) -> None:
     assert not _is_denied(tmp_path, text, old, new)
+
+
+_TEXT_ONLY = {
+    "compared-value": "pat='.*tok'\nif [[ $l =~ $pat ]]; then\n  echo yes\nfi\n",
+    "message": 'echo "no .*tok here"\n',
+    "list": 'names=(\'.*tok\' b)\nfor n in "${names[@]}"; do\n  [[ $l == "$n" ]] && echo yes\ndone\n',
+    "function": "say() { echo \"$1\"; }\nsay 'no .*tok'\n",
+    "case": "case $l in\n  .*tok) echo yes ;;\nesac\n",
+}
+_ELSEWHERE = [
+    ". ./lib.sh",
+    "bash ./b.sh",
+    "ssh h date",
+    "find . -name '*.sh'",
+    "cat n.txt | sh",
+    'eval "$x"',
+    "printf '%s\\n' \"$pat\"",
+    "cat <<'EOF'\na line\nEOF",
+    "exec >log.txt",
+    "# it's in front",
+    "echo 'two\nlines'",
+    "x=$(date)",
+]
+
+
+@pytest.mark.parametrize("line", _ELSEWHERE)
+@pytest.mark.parametrize("script", list(_TEXT_ONLY.values()), ids=list(_TEXT_ONLY))
+@pytest.mark.parametrize("in_front", [True, False], ids=["in-front", "behind"])
+def test_an_edit_beside_a_pattern_that_is_only_text_is_allowed(
+    tmp_path: Path, script: str, line: str, in_front: bool
+) -> None:
+    text = _HEAD + ("echo mark\n" + script if in_front else script + "echo mark\n")
+    assert not _is_denied(tmp_path, text, "echo mark", line)
