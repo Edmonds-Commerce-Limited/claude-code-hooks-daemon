@@ -28,7 +28,7 @@ _READS = [
     'p="x"; until x=$(gh api "$p"); do sleep 5; done',
     'p="x$(date)"; if gh api "$p" --jq .s; then echo "ok"; fi',
     'for p in "a" "b"; do x=$(gh api "$p"); echo "$x"; done',
-    "bash -c 'echo a'; x=$(gh api \"$p\"); echo \"$x\"",
+    'bash -c \'echo a\'; x=$(gh api "$p"); echo "$x"',
     f'bash -c \'set -euo pipefail; p={_E}; x=$(gh api "$p" --jq .x); echo "$x"\'',
     'bash -c \'p="x$(date)"; gh api "$p"\'',
     "sh -ec 'gh api \"$1\"' _ repos/O/R",
