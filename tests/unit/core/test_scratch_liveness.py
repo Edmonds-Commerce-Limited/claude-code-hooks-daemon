@@ -72,6 +72,30 @@ class TestReadProcessCwds:
         assert reading.unreadable == ()
 
 
+def _parents(proc: Path, parents: dict[int, int]) -> None:
+    for pid, parent in parents.items():
+        (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+        (proc / str(pid) / "status").write_text(f"Name:\tx\nPPid:\t{parent}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("parents", "callers"),
+    [
+        ({9: 7, 7: 3, 3: 0, 5: 3}, {7, 3}),
+        ({9: 7, 7: 9}, {7}),
+        ({9: 7}, {7}),
+        ({5: 3}, set()),
+    ],
+    ids=["up to the first process", "a circle ends", "a parent that is gone", "none known"],
+)
+def test_the_processes_the_reader_was_started_from_are_named(
+    tmp_path: Path, parents: dict[int, int], callers: set[int]
+) -> None:
+    _parents(tmp_path, parents)
+
+    assert read_process_cwds(proc_root=tmp_path, own_pid=9).callers == callers
+
+
 def _process(proc: Path, pid: int, cwd: Path) -> Path:
     entry = proc / str(pid)
     entry.mkdir(parents=True)

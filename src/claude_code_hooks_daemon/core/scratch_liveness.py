@@ -38,6 +38,8 @@ class ProcessCwdReading:
     #: pid -> printable command name (``/proc/<pid>/comm``): a name for each pid in ``unreadable``,
     #: ``?`` where it could not be read.
     names: Mapping[int, str] = field(default_factory=dict)
+    #: The processes the reader was started from (:func:`_callers`): its shell and those above it.
+    callers: frozenset[int] = frozenset()
 
 
 #: Where the kernel lists processes.
@@ -161,7 +163,36 @@ def read_process_cwds(
         skipped,
         tuple(sorted(unreadable_own)),
         names,
+        _callers(proc_root, me),
     )
+
+
+#: The ``/proc/<pid>/status`` line naming the parent process.
+_PARENT_LINE = "PPid:"
+
+
+def _callers(proc_root: Path, pid: int) -> frozenset[int]:
+    """The parent of ``pid`` and every process above it; those found when one cannot be read."""
+    found: set[int] = set()
+    current = pid
+    while True:
+        try:
+            text = (proc_root / str(current) / "status").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason=f"the parent of {current} is not known", level=logging.DEBUG
+            )
+            break
+        named = [line for line in text.splitlines() if line.startswith(_PARENT_LINE)]
+        value = named[0].removeprefix(_PARENT_LINE).strip() if named else ""
+        parent = int(value) if value.isdigit() else 0
+        if parent == 0 or parent == pid or parent in found:
+            break
+        found.add(parent)
+        current = parent
+    return frozenset(found)
 
 
 _UNNAMED = "?"

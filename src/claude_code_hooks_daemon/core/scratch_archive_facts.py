@@ -19,6 +19,12 @@ from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 #: The name prefix of a directory a removal had claimed by rename; a holder may still name it.
 CLAIM_PREFIX = ".sweeping-"
 
+#: Said of a process that names the entry and runs the very command that asks.
+_OWN_SHELL = (
+    " (this command was started from it: run this command alone, in a call that does not "
+    "name the path)"
+)
+
 
 def liveness_unknown(reading: ProcessCwdReading) -> str:
     """Why nothing can be concluded from ``reading``; "" when it can.
@@ -117,6 +123,8 @@ def entry_holders(
             command_names_path(text, needle, root=found, cwd=cwd) for needle, found in needles
         ):
             how.append("names it in its command line or environment")
+            if pid in reading.callers:
+                how[-1] += _OWN_SHELL
         if how:
             holders.append(f"process {pid} ({command_of(pid)}) {' and '.join(how)}")
     return EntryHolders(unknown=unknown, holders=tuple(holders))
