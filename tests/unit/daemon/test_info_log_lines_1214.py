@@ -69,7 +69,9 @@ class TestTheBuffer:
         assert handler.read()[0] == []
         assert handler.read(threshold=logging.INFO)[0] == []
 
-    @pytest.mark.parametrize(("count", "lines"), [(0, []), (1, ["slow"]), (9, ["index built", "slow"])])
+    @pytest.mark.parametrize(
+        ("count", "lines"), [(0, []), (1, ["slow"]), (9, ["index built", "slow"])]
+    )
     def test_the_count_applies_to_the_lines_of_the_level(
         self, count: int, lines: list[str]
     ) -> None:
@@ -153,6 +155,23 @@ class TestTheAnswerOfTheDaemon:
         assert "TRACE" in unknown["logs"][0]
         assert unknown["total"] == 1
         assert self._answer(None)["total"] == 1
+
+
+def test_the_heading_tells_how_many_lines_follow(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``logs -l INFO`` names the lines shown, not the records of every level."""
+    (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
+    (tmp_path / ".claude" / "hooks-daemon.yaml").write_text("version: '1.0'\n")
+    args = argparse.Namespace(project_root=tmp_path, count=None, level="INFO", follow=False)
+    answer = {"result": {"logs": ["a", "b"], "count": 1000, "total": 7, "run": "one"}}
+    cli = "claude_code_hooks_daemon.daemon.cli"
+    with (
+        patch(f"{cli}.read_pid_file", return_value=12345),
+        patch(f"{cli}.send_daemon_request", return_value=answer),
+    ):
+        assert cmd_logs(args) == 0
+    assert "(2 records)" in capsys.readouterr().out
 
 
 def _held(lines: str, total: int, run: str = "one") -> dict[str, Any]:
