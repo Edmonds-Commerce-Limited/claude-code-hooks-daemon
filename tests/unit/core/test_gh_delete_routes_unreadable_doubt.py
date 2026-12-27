@@ -31,7 +31,65 @@ _NOT_DELETES += [
     "gh api repos/o/r/issues -f X=* -X GET",
 ]
 
+_DOWNLOADS = 'for i in 1 2; do gh run download "$i" -D "out/$i"; done; '
+
+_NOT_DELETES += [
+    f"{_DOWNLOADS}find out -name '*.txt' | xargs ls",
+    f"{_DOWNLOADS}find out -type f | xargs ls -l",
+    f"{_DOWNLOADS}find out -type f -print0 | xargs -0 -r wc -l",
+    f"{_DOWNLOADS}find out -type f | xargs -n 1 -P 2 /usr/bin/sha256sum",
+    f"{_DOWNLOADS}find out -type f | xargs grep -h 'a b' 2>/dev/null | sort | head -n 5",
+    "gh run list; ls out | xargs wc -l",
+    "gh run list; ls out | xargs cat | sort -k 2,2 -u | uniq -c | sort -rn | wc -l",
+    f"{_DOWNLOADS}find out -type f | xargs -I{{}} cat {{}}",
+]
+
+#: A message whose text is written in a heredoc that bash expands.
+_SENT = "timeout 25 teamchat reply '$a' --team t <<EOF | cut -c 1-110\n"
+_CLOCK = "$(date -u +%T)Z, load $(cut -d' ' -f1-3 /proc/loadavg)"
+
+_NOT_DELETES += [
+    f"{_SENT}{_CLOCK}. It's a gh loop beside an xargs, no delete.\nEOF",
+    f"teamchat say --to s --team t <<EOF\n{_CLOCK}: gh pr merge 5 --delete-branch\nEOF",
+]
+
 _DELETES = [
+    f"{_SENT}$(gh api -X DELETE repos/o/r/git/refs/heads/x)\nEOF",
+    f"{_SENT}`gh api -X DELETE repos/o/r/git/refs/heads/x`\nEOF",
+    f'{_SENT}$(echo "$(gh api -X DELETE repos/o/r/git/refs/heads/x)")\nEOF',
+    f"{_SENT}it's $(gh api -X DELETE repos/o/r/git/refs/heads/x)\nEOF",
+    f"{_SENT}text\nEOF\ngh api -X DELETE repos/o/r/git/refs/heads/x",
+    "teamchat say --team t <<EOF | bash\ngh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
+    "bash <<EOF\ngh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
+    "teamchat() { bash; }\nteamchat say --team t <<EOF\n"
+    "gh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
+    "alias teamchat=bash\nteamchat say --team t <<EOF\n"
+    "gh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
+    "gh run list; ls d | xargs cat | sh",
+    "gh run list; ls d | xargs cat | sort -o x; ./x",
+    "gh run list; ls d | xargs cat | sort -uo x; ./x",
+    "gh run list; ls d | xargs cat | sort --output=x; ./x",
+    "gh run list; ls d | xargs cat | uniq - x; ./x",
+    "gh run list; ls d | xargs cat | uniq -c - x; ./x",
+    "gh run list; ls d | xargs cat | xargs gh api",
+    "gh run list; ls d | xargs cat > x; sh x",
+    "gh run list; ls d | xargs cat > x; . ./x",
+    "gh run list; ls d | xargs grep -h y | bash",
+    "gh run list; { ls d | xargs cat; } | sh",
+    "gh run list; $(ls d | xargs cat)",
+    'gh run list; eval "$(ls d | xargs cat)"',
+    "gh run list; ls d | xargs -I{} {} x",
+    "gh run list; ls d | xargs -I ls ls",
+    "gh run list; ls d | xargs gh api; ls d | xargs ls",
+    f"{_DOWNLOADS}cat args.txt | xargs gh api",
+    f"{_DOWNLOADS}cat args.txt | xargs -0 gh",
+    f"{_DOWNLOADS}cat args.txt | xargs env gh",
+    f"{_DOWNLOADS}cat args.txt | xargs -I{{}} sh -c {{}}",
+    f"{_DOWNLOADS}cat args.txt | xargs",
+    f"{_DOWNLOADS}cat args.txt | xargs $P",
+    f"{_DOWNLOADS}cat args.txt | xargs ./ls",
+    f"{_DOWNLOADS}cat args.txt | xargs ls-all",
+    f"{_DOWNLOADS}find out | xargs ls; cat args.txt | xargs gh api",
     "gh api -X DELETE repos/o/r/git/refs/heads/x",
     "gh api --method DELETE repos/o/r/git/refs/heads/x",
     "gh pr merge 5 --delete-branch",

@@ -5231,21 +5231,41 @@ _DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
 _DEFINES_AWK: Final = re.compile(r"\b[gm]?awk[ \t]*\([ \t]*\)|\bfunction[ \t]+[gm]?awk\b|\balias\b")
 
 
-def _without_quoted_extglob_text(command: str, *, whole_command: bool = False) -> str:
+def _quotes_close(script: str) -> bool:
+    """Whether every quote of ``script`` is closed, so that what is quoted is certain."""
+    closed = True
+    try:
+        linear_shlex.split(script)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a text whose quotes do not close stays judged as it is",
+            level=logging.DEBUG,
+        )
+        closed = False
+    return closed
+
+
+def _without_quoted_extglob_text(
+    command: str, *, whole_command: bool = False, is_body: bool = False
+) -> str:
     """``command`` with the text operands no shell reads blanked, for the extglob scan (#1125).
 
     ``!(a)`` in an awk program and ``.*(b|c)`` in a grep pattern are spelled like
     extended globs, but a quoted operand reaches awk, grep or echo as written.
     Nothing is blanked where something may pick the text up again: a here-string (``awk``
     and ``grep`` print it), or ``$_``. Beside a second shell only an ``awk`` program is that
-    cannot print its text, unless the command says what ``awk`` is. A heredoc body is left
-    as it is, so a script written by one stays judged, and it is hidden while
-    operands are looked for: an apostrophe in it opens no quote.
+    cannot print its text, unless the command says what ``awk`` is. A heredoc body is hidden
+    while operands are looked for: an apostrophe in it opens no quote. The body of a quoted
+    delimiter is then read as a script of its own (``is_body``), in which only such an
+    ``awk`` program is blanked; every other body is left as it is, so it stays judged.
     """
     if "<<<" in command or names_earlier_text(command):
         return command
-    second_shell = _names_a_second_shell(command, whole_command=whole_command)
-    if second_shell and _DEFINES_AWK.search(command) is not None:
+    second_shell = is_body or _names_a_second_shell(command, whole_command=whole_command)
+    defines_awk = _DEFINES_AWK.search(command) is not None
+    if second_shell and defines_awk:
         return command
     scan = scan_heredocs(command)
     if scan.stopped_at is not None:
@@ -5259,6 +5279,12 @@ def _without_quoted_extglob_text(command: str, *, whole_command: bool = False) -
         "".join(shown), 0, 0, never_reread=True, silent_only=second_shell
     ):
         out[start:end] = _UNEXPANDED_GLOB_STAND_IN * (end - start)
+    if not is_body and not defines_awk:
+        for heredoc in scan.heredocs:
+            start, end = heredoc.body_start, heredoc.closer_start
+            body = command[start:end]
+            if heredoc.terminated and heredoc.operator.quoted and _quotes_close(body):
+                out[start:end] = _without_quoted_extglob_text(body, is_body=True)
     if second_shell:
         return "".join(out)
     for offset in literal_group_offsets(command, whole_command=whole_command):

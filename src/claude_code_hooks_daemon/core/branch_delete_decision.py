@@ -453,6 +453,7 @@ def decide_deletions(
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    checkouts_gone: bool = False,
     word_stale_default: bool = True,
     holder_lines: Sequence[str] | None = None,
     own_copy_proves: bool = False,
@@ -488,6 +489,10 @@ def decide_deletions(
     no deletion may be made from such a verdict. A checked-out branch is still never
     proven by a holder.
 
+    ``checkouts_gone`` answers what a delete would say once no worktree holds the branch, so
+    every holder counts as it does for a branch that is not checked out. It is for a report
+    and for the removal of the worktree alone; no deletion of the branch may be made from it.
+
     ``refusals`` are per-branch keep rules (R3), each ``name -> reason or None``, asked
     after the built-in never-a-candidate names; the first reason refuses the branch.
 
@@ -519,6 +524,7 @@ def decide_deletions(
             tuple(refusals),
             live_check,
             ignore_checkouts,
+            checkouts_gone,
             word_stale_default,
             None if holder_lines is None else tuple(holder_lines),
             own_copy_proves,
@@ -612,7 +618,8 @@ def decide_deletions(
                 checkouts=checkouts,
                 live_check=check,
                 refusals=refusals,
-                ignore_checkouts=ignore_checkouts,
+                ignore_checkouts=ignore_checkouts or checkouts_gone,
+                checkouts_gone=checkouts_gone,
                 holder_lines=holder_lines,
                 own_copy_proves=own_copy_proves,
                 deadline=until,
@@ -909,6 +916,7 @@ def _decide_one(
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    checkouts_gone: bool = False,
     holder_lines: Sequence[str] | None = None,
     own_copy_proves: bool = False,
     deadline: float,
@@ -944,7 +952,7 @@ def _decide_one(
     until_merged = until_merged_reason(name, config)
     # A checked-out branch needs a holder as durable as the default: the live remote copy
     # of a declared integration line (owner ruling Q33), never an ordinary branch.
-    held_names = checkouts if scope is Scope.LOCAL else {}
+    held_names = checkouts if scope is Scope.LOCAL and not checkouts_gone else {}
     proof: str | None = None
     holder: str | None = None
     holder_tip: str | None = None

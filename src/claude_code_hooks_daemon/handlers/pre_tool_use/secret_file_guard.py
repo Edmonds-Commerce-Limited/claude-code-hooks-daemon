@@ -143,6 +143,7 @@ from claude_code_hooks_daemon.utils.script_own_directory import (
 from claude_code_hooks_daemon.utils.search_exclusions import without_search_exclusions
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     mask_quoted,
+    split_unquoted_spans,
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
 )
@@ -559,6 +560,67 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
             lines[text, commands] += 1
         joined = []
     return lines
+
+
+#: What an added line may do beside lines that are only carried along: test, print, leave.
+_CHECKS_OR_PRINTS: Final = frozenset(
+    {"[[", "[", "test", "echo", ":", "true", "false", "return", "exit", "break", "continue"}
+)
+_GIVES_A_CHECK_A_MEANING: Final = re.compile(
+    r"\b(?:test|echo|true|false|return|exit|break|continue)\s*\(\s*\)"
+    r"|\bfunction\s+(?:test|echo|true|false|return|exit|break|continue)\b|\balias\b"
+)
+#: The comment at the end of a line; one that holds a quote may be part of a text.
+_LAST_COMMENT: Final = re.compile(r"\s#[^'\"]*\Z")
+_TO_STANDARD_ERROR: Final = re.compile(r"(?<!\S)>&2(?!\S)|(?<!\S)>&2(?=;)")
+#: What gives a variable a value inside a check, in double quotes as well.
+_SETS_A_VALUE: Final = re.compile(
+    r"\$\{[^}]*(?:=|\+\+|--|@P\})|\$\[|\w\[[^\]]*(?:=|\+\+|--)"
+    r"|(?:=|\+\+|--).*\s-(?:eq|ne|lt|le|gt|ge)\b|\s-(?:eq|ne|lt|le|gt|ge)\b.*(?:=|\+\+|--)"
+)
+#: What computes, hands on or groups: none of it is a plain check.
+_MORE_THAN_A_CHECK: Final = re.compile(r"[`<>()]|(?<!\|)\|(?!\|)|(?<!&)&(?!&)|\\\Z")
+_COMMAND_ENDS: Final = ("&&", "||", ";")
+
+
+def _only_checks_or_prints(line: str, commands: str) -> bool:
+    """Whether an added shell ``line`` sets nothing, reads no file and starts no program.
+
+    ``commands`` is what of it stands in no quoted text and no here-document.
+    """
+    if commands.startswith("#"):
+        return True
+    plain = _TO_STANDARD_ERROR.sub(lambda found: " " * len(found[0]), line)
+    if not commands or "$(" in line or "`" in line or _SETS_A_VALUE.search(line) is not None:
+        return False
+    if _MORE_THAN_A_CHECK.search(_TO_STANDARD_ERROR.sub("", commands)) is not None:
+        return False
+    depth = 0
+    for start, end in split_unquoted_spans(plain, _COMMAND_ENDS):
+        words = plain[start:end].split()
+        if words[:1] == ["{"]:
+            depth += 1
+            words = words[1:]
+        elif words == ["}"]:
+            depth -= 1
+            words = []
+        if depth < 0 or (words and words[0] not in _CHECKS_OR_PRINTS):
+            return False
+    return depth == 0
+
+
+def _adds_only_checks(before: str, edited: str) -> bool:
+    """Whether every line that ``edited`` has and ``before`` has not only checks or prints."""
+    lines = _lines_of(edited)
+    added = lines - _lines_of(before)
+    if not added:
+        return True
+    commands = "\n".join(
+        _LAST_COMMENT.sub("", line) for line, code in lines if not code.startswith("#")
+    )
+    if _GIVES_A_CHECK_A_MEANING.search(commands) is not None:
+        return False
+    return all(_only_checks_or_prints(*line) for line in added)
 
 
 class _ChangedLines(NamedTuple):
@@ -3103,9 +3165,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if after is None:
                 return None
             # GitHub #1203: lines that only move or go add no read to a file that was refused
-            # for the same mention already.
-            only_moved = not _lines_of(edited) - _lines_of(before)
-            if only_moved and judge(before, is_whole=True, plain_comments=True) == after:
+            # for the same mention already, and nor does a check that is added beside them.
+            if (
+                _adds_only_checks(before, edited)
+                and judge(before, is_whole=True, plain_comments=True) == after
+                and not judge(
+                    _changed_lines(before, edited).put_in, is_whole=False, plain_comments=True
+                )
+            ):
                 return None
             return found
         except Exception as exc:

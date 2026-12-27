@@ -402,3 +402,49 @@ def test_the_text_of_a_message_is_no_command(head: str, tail: str) -> None:
 )
 def test_text_that_runs_is_still_judged(command: str) -> None:
     assert classify(command)
+
+
+_SCRIPT = "cat > run.sh <<'EOF'\npytest -q tests\nEOF"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{_SCRIPT}\nbash -n run.sh",
+        f"{_SCRIPT}\ngit status",
+        f"{_SCRIPT}\ntimeout 20 bash run.sh",
+        f"python3 - <<'PY'\nx = 1\nPY\n{_SCRIPT}\nbash -n run.sh",
+        "python3 - <<'PY'\npytest tests\nPY\nls",
+        "tee run.sh <<'EOF'\npytest -q tests\nEOF\nls",
+    ],
+)
+def test_the_text_of_a_heredoc_is_no_command_beside_another_one(command: str) -> None:
+    """GitHub #1224: a file is written or another language read, and nothing slow is run."""
+    findings = classify(command, POLICY)
+    assert all(finding.kind is FindingKind.UNBOUNDED for finding in findings), findings
+    assert not {finding.subject for finding in findings} & {"EOF", "PY", "x"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{_SCRIPT}\npytest -q tests",
+        f"{_SCRIPT}\nbash run.sh",
+        f"{_SCRIPT}\nbash -eu ./run.sh",
+        f"{_SCRIPT}\nchmod +x run.sh && ./run.sh",
+        f"{_SCRIPT}\n. ./run.sh",
+        f"{_SCRIPT}\nsource run.sh",
+        f"{_SCRIPT}\ncp run.sh b.sh; bash b.sh",
+        f"{_SCRIPT}\nbash -n run.sh && bash run.sh",
+        "cat <<'EOF' | bash\npytest -q tests\nEOF\nls",
+        "cat > run.sh <<EOF\npytest -q tests\nEOF\nbash -n run.sh",
+        "tee run.sh <<'EOF'\npytest -q tests\nEOF\nbash run.sh",
+        "bash <<'EOF'\npytest -q tests\nEOF\nls",
+    ],
+)
+def test_a_slow_program_that_runs_beside_a_heredoc_is_still_found(command: str) -> None:
+    """Not covered, allowed before #1224 and unchanged by it: a run of the written file by a
+    variable, after ``mv`` behind a wrapper, and by a shell that ``xargs`` starts.
+    """
+    findings = classify(command, POLICY)
+    assert "pytest" in {f.subject for f in findings if f.kind is FindingKind.SLOW_COMMAND}

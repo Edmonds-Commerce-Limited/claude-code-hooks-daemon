@@ -51,6 +51,39 @@ class TestEntryHolders:
         assert any("process 1" in line and "open" in line for line in found.holders)
         assert any("process 8" in line and "command line" in line for line in found.holders)
 
+    @pytest.mark.parametrize("callers", [frozenset({8}), frozenset()], ids=["caller", "other"])
+    def test_a_shell_this_command_runs_in_is_said_to_be_one_and_still_holds(
+        self, callers: frozenset[int]
+    ) -> None:
+        reading = ProcessCwdReading(
+            {1: Path("/elsewhere"), 8: Path("/elsewhere")},
+            (),
+            texts={8: f"bash -c run {ROOT / 'e'}"},
+            callers=callers,
+        )
+        found = holders_of(reading)
+        assert found.held is True
+        assert len(found.holders) == 1
+        assert found.holders[0].startswith("process 8 (bash) names it in its command line")
+        assert ("this command was started from it" in found.holders[0]) is bool(callers)
+
+    @pytest.mark.parametrize(
+        "advice",
+        [
+            "the shell of this call: run the command alone, in a call that does not name the path",
+            "a session started for this path: it has to end first",
+        ],
+        ids=["shell", "session"],
+    )
+    def test_the_advice_fits_each_kind_of_caller(self, advice: str) -> None:
+        reading = ProcessCwdReading(
+            {8: Path("/elsewhere")},
+            (),
+            texts={8: f"bash -c run {ROOT / 'e'}"},
+            callers=frozenset({8}),
+        )
+        assert advice in holders_of(reading).holders[0]
+
     @pytest.mark.parametrize(
         ("reading", "reason"),
         [

@@ -835,6 +835,7 @@ def classify_branch(
     protected_names: Sequence[str] = DEFAULT_PROTECTED_NAMES,
     targets: Sequence[str] | None = None,
     ignore_worktree: bool = False,
+    worktree_gone: bool = False,
     content_tier: bool = True,
     line_names: Sequence[str] = (),
     line_targets: Sequence[str] | None = None,
@@ -872,6 +873,9 @@ def classify_branch(
             never authorises a delete on its own: the delete step asks
             :func:`checked_out_refusal` again for a held branch, whatever the
             classification said.
+        worktree_gone: As ``ignore_worktree``, and a remote holder counts too: the verdict
+            the branch will get once its worktree is removed. It never authorises a
+            delete either.
         remote_listing: One ``ls-remote`` of the remote, made by the caller (never by a
             hook). A ref at or descending from the tip proves ``remote-held`` when
             ancestry into the default fails, for a typed local delete only: never for a
@@ -923,7 +927,8 @@ def classify_branch(
                 refusal=REFUSAL_PROTECTED,
                 detail=f"{_REFUSAL_DETAIL[REFUSAL_PROTECTED]}: {kept}",
             )
-    held = None if ignore_worktree else checked_out_refusal(repo, name)
+    aside = ignore_worktree or worktree_gone
+    held = None if aside else checked_out_refusal(repo, name)
     if held is not None:
         return BranchClassification(
             name=name,
@@ -969,6 +974,7 @@ def classify_branch(
         batch={name, *other_candidates},
         refusals=keep_rules,
         ignore_checkouts=ignore_worktree,
+        checkouts_gone=worktree_gone,
         own_copy_withheld=withheld,
     )
     decision = decide(listing)
@@ -1245,6 +1251,7 @@ def _local_decision(
     refusals: Sequence[Callable[[str], str | None]],
     own_copy_withheld: str | None,
     ignore_checkouts: bool = False,
+    checkouts_gone: bool = False,
 ) -> DeleteDecision:
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
@@ -1283,6 +1290,7 @@ def _local_decision(
         live_tips=heads,
         refusals=refusals,
         ignore_checkouts=ignore_checkouts,
+        checkouts_gone=checkouts_gone,
         # An agent branch goes to the no-value vote, so its own remote copy must not prove
         # it for delete-branch, branch-reject request or the sub-agent-stop filing alike
         # (GitHub #817).
@@ -1428,12 +1436,13 @@ def _explain_worktree_refusal(
 
     The refusal itself never changes: git will not delete a checked-out branch, and
     the delete re-proves with the worktree gone. ``proof`` is the same classification
-    made with ``ignore_worktree``; only a SAFE one earns a removal step, and never for
+    made with ``worktree_gone``; only a SAFE one earns a removal step, and never for
     the main checkout, which cannot be removed. The step is ``worktree-reap --reap
     --whole --only <name>``, not a bare ``git worktree remove``: the reaper accepts the same
     proof, moves the worktree's ``untracked/scratch/`` entries (which the force-removal guard
-    blocks a bare remove on) to the main checkout, and deletes the branch with the same
-    engine (#596).
+    blocks a bare remove on) to the main checkout, and deletes a merged branch with the same
+    engine (#596). It leaves a branch that only the remote holds, so that text names this verb
+    for it (#807).
     """
     if not proof.is_safe:
         return refused
@@ -1445,6 +1454,11 @@ def _explain_worktree_refusal(
     path, is_main = holding
     if is_main:
         step = f"switch the main checkout {path} to another branch, then run `{rerun}`"
+    elif proof.tier == TIER_REMOTE_HELD:
+        step = (
+            f"run `{whole_reap_command(path.name)}`, which {WHOLE_REAP_DOES}, "
+            f"then `{rerun}` if the branch is still there"
+        )
     else:
         reap = whole_reap_command(path.name)
         step = (
@@ -1550,6 +1564,7 @@ def delete_branches(
     reject_route: RejectRoute | None = None,
     skip_refused: bool = False,
     ignore_worktree: bool = False,
+    worktree_gone: bool = False,
     rerun_options: Sequence[str] = (),
     until_judged: bool = False,
     progress: Callable[[str], None] | None = None,
@@ -1607,18 +1622,25 @@ def delete_branches(
             run that only admits a review (``branch-reject request``). Only a dry run
             may pass it (``ValueError`` otherwise); a voted delete finds its own
             holder (detach, delete, re-attach), so it never needs it.
+        worktree_gone: Passed to :func:`classify_branch`, for a dry run that asks what a
+            delete would say once the worktree is removed.
         rerun_options: The options a printed ``delete-branch`` needs to judge as this run does.
 
     Raises:
-        ValueError: ``ignore_worktree`` without ``dry_run``.
+        ValueError: ``ignore_worktree`` or ``worktree_gone`` without ``dry_run``.
     """
-    if ignore_worktree and not dry_run:
+    if (ignore_worktree or worktree_gone) and not dry_run:
         raise ValueError("ignore_worktree is for a dry run only; a delete re-checks the holder")
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
     meta_branch = resolve_meta_branch(repo)
     keep_rules = standard_refusals(repo, remote=remote)
 
-    def classify(name: str, *, ignore_worktree: bool = ignore_worktree) -> BranchClassification:
+    def classify(
+        name: str,
+        *,
+        ignore_worktree: bool = ignore_worktree,
+        worktree_gone: bool = worktree_gone,
+    ) -> BranchClassification:
         return classify_branch(
             repo,
             name,
@@ -1626,6 +1648,7 @@ def delete_branches(
             protected_names=protected_names,
             targets=targets,
             ignore_worktree=ignore_worktree,
+            worktree_gone=worktree_gone,
             content_tier=content_tier,
             line_names=line_names,
             line_targets=line_targets,
@@ -1641,7 +1664,7 @@ def delete_branches(
         if verdict.refusal != REFUSAL_WORKTREE:
             return verdict
         try:
-            proof = classify(verdict.name, ignore_worktree=True)
+            proof = classify(verdict.name, worktree_gone=True)
         except GIT_COMMAND_ERRORS as exc:
             return replace(
                 verdict,
@@ -1715,7 +1738,10 @@ def delete_branches(
             raise _HolderRefused(f"the no-value route refused: {exc}") from exc
         judgement = judge_worktree_holder(repo, holding[0])
         if judgement.refusal is not None:
-            raise _HolderRefused(judgement.refusal)
+            raise _HolderRefused(
+                f"{judgement.refusal}; with nothing using it and a vote on any changes in it, "
+                f"`{whole_reap_command(holding[0].name)}` removes it and leaves the branch"
+            )
         warnings.extend(judgement.warnings)
         approvals[held.name] = approval
         voted_holders[held.name] = holding[0]

@@ -74,6 +74,14 @@ NOT_EXPANDED = {
     "awk-with-a-variable-spliced-in-beside-a-script": (
         "awk 'BEGIN{exit !('\"$l\"'<40)}' && bash s.bash\n"
     ),
+    # The text of a heredoc is a script of its own, with awk programs of its own.
+    "awk-in-a-script-a-heredoc-writes": (
+        "cat > s.bash <<'EOF'\nif awk '{exit !($2 > 20)}' f.txt; then\n  exit 3\nfi\nEOF\n"
+    ),
+    "awk-in-a-script-a-heredoc-writes-beside-a-check-of-it": (
+        "cat > s.bash <<'EOF'\nawk '{exit !($2 > 20)}' f.txt\nEOF\nbash -n s.bash\n"
+    ),
+    "awk-in-a-heredoc-a-shell-reads": "bash <<'EOF'\nawk '{exit !($1<40)}' f.txt\nEOF\n",
     # Quotes inside a substitution pair on their own, also when it is itself in quotes.
     "grep-group-in-a-quoted-substitution": ('echo "n: $(grep -ciE "^ *(PASS|ok)" <<< "$out")"\n'),
     "grep-group-with-an-escaped-bracket-in-a-quoted-substitution": (
@@ -122,6 +130,25 @@ EXPANDED = {
     "echo-written-to-a-script": "echo 'cat !(x)' > s.bash\n",
     "echo-output-run": "$(echo 'cat !(x)')\n",
     "heredoc-written-then-sourced": "cat > s <<'EOF'\ncat !(x)\nEOF\n. ./s\n",
+    "operand-beside-an-awk-program-in-a-heredoc": (
+        "cat > s <<'EOF'\nawk '{exit !($1<40)}' !(x)\nEOF\n. ./s\n"
+    ),
+    "awk-text-to-a-shell-in-a-heredoc": (
+        "cat > s <<'EOF'\nawk 'BEGIN { print \"cat !(x)\" }' | bash\nEOF\n. ./s\n"
+    ),
+    "awk-is-a-function-in-a-heredoc": (
+        "cat > s <<'EOF'\nawk() { eval \"$1\"; }; awk 'cat !(x)'\nEOF\n. ./s\n"
+    ),
+    "awk-in-an-unquoted-heredoc-with-an-operand": (
+        "cat > s <<EOF\nawk '{exit !(1<40)}' !(x)\nEOF\n. ./s\n"
+    ),
+    # Without the operand that text was allowed before, and still is.
+    "odd-quote-in-a-heredoc-beside-an-operand": (
+        "cat > s <<'EOF'\n# it's\nawk '{exit !($1<40)}' !(x)\nEOF\n. ./s\n"
+    ),
+    "awk-is-a-function-beside-a-heredoc": (
+        "awk() { eval \"$1\"; }; . /dev/stdin <<'EOF'\nawk 'cat !(x)'\nEOF\n"
+    ),
     "echo-in-a-heredoc-that-runs-it": "cat > s <<'EOF'\necho 'cat !(x)' | . /dev/stdin\nEOF\n",
     "apostrophe-in-a-heredoc": "cat <<'EOF'\nit's\nEOF\ngrep 'a' !(x) 'b'\n",
     "apostrophe-in-a-comment": "# it's\ngrep 'a' !(x) 'b'\n",

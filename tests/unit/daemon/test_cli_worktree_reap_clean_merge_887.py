@@ -85,14 +85,32 @@ def test_a_clean_merge_of_landed_commits_is_reaped(
 
 
 @_FORMS
-def test_a_checked_out_branch_at_a_clean_merge_is_left_to_the_delete_decision(
+def test_a_named_worktree_at_a_clean_merge_goes_and_its_branch_stays(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], whole: bool
 ) -> None:
     repo, path, other = _merged_sides(tmp_path)
     git(path, "merge", "--quiet", "--no-ff", "-m", "Bring in main", other)
+    tip = git(path, "rev-parse", "HEAD").strip()
     out = _verdict(repo, whole, capsys)
+    # The whole reap was told this name and delete-branch calls the branch safe (GitHub #807).
+    assert path.is_dir() is not whole, out
+    assert ("REAPED" if whole else "KEEP") in line_for(out), out
+    assert (f"delete-branch {NAME}` judges it" in line_for(out)) is whole, out
+    assert git(repo, "rev-parse", f"refs/heads/{NAME}").strip() == tip
+
+
+def test_a_whole_reap_that_names_no_worktree_keeps_the_branch_at_a_clean_merge(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, path, other = _merged_sides(tmp_path)
+    git(path, "merge", "--quiet", "--no-ff", "-m", "Bring in main", other)
+    tip = git(path, "rev-parse", "HEAD").strip()
+    capsys.readouterr()
+    run_reap(repo, base_branch="main", whole=True)
+    out = capsys.readouterr().out
     assert path.is_dir(), out
     assert "KEEP" in line_for(out), out
+    assert git(repo, "rev-parse", f"refs/heads/{NAME}").strip() == tip
 
 
 @_FORMS

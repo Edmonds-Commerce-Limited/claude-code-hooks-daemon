@@ -1710,7 +1710,8 @@ DEFENDERS_PER_VOTE = 1
 
 #: Times one vote of one piece of work may end with no verdict (failed, killed,
 #: withdrawn). The requesting thread re-dispatches below it; past it vote 2 counts
-#: as keep and vote 3 runs, and vote 3 leaves the branch as open work (Plan 00637 D6).
+#: as keep and vote 3 runs, and vote 3 leaves the branch as open work (Plan 00637 D6) until
+#: these attempts lapse (:func:`_standing_attempts`).
 MAX_UNRESOLVED_REVIEWS = 2
 
 
@@ -2068,8 +2069,39 @@ def unresolved_attempts(
     vote: int | None = None,
     since: float = 0.0,
 ) -> int:
-    """Reviews of this WORK, in this scope, that were dispatched and ended with no verdict.
+    """How many reviews of this work ended with no verdict (:func:`_unresolved_since`)."""
+    return len(
+        _unresolved_since(store, branch, tip, inventory, remote=remote, vote=vote, since=since)
+    )
 
+
+def _standing_attempts(asked: Sequence[float], *, now: float, lapse: float) -> list[float]:
+    """The attempts, by when each was asked for, that still count at ``now``.
+
+    All of them lapse together, ``lapse`` seconds after the latest one: an attempt made after
+    that starts a new count, so no period ever has more than its own.
+    """
+    standing: list[float] = []
+    for at in (*sorted(asked), now):
+        if standing and at >= standing[-1] + lapse:
+            standing = []
+        standing.append(at)
+    return standing[:-1]
+
+
+def _unresolved_since(
+    store: RejectStore,
+    branch: str,
+    tip: str,
+    inventory: Inventory,
+    *,
+    remote: str,
+    vote: int | None,
+    since: float,
+) -> list[float]:
+    """When each review of this WORK, in this scope, that ended with no verdict was asked for.
+
+    The date is the request's own: a failure record may be written long after the review died.
     ``remote`` is the scope (N763): a local review and a remote one are separate
     attempts. ``vote`` counts only that vote's requests; None counts every vote.
     Requests made before ``since`` (a lapsed decision's round, :func:`vote_epoch`) do
@@ -2083,7 +2115,7 @@ def unresolved_attempts(
     """
     candidates = {record.nonce: False for record in store.dispatches()}
     candidates.update((record.nonce, True) for record in store.failures())
-    unresolved = 0
+    unresolved: list[float] = []
     for nonce, failed in candidates.items():
         request = store.read_request(nonce)
         if request is None:
@@ -2098,7 +2130,7 @@ def unresolved_attempts(
             branch, tip, inventory.commits, request.branch, request.tip, request.inventory.commits
         )
         if related and (failed or not _resolved_by_own_verdict(store, request)):
-            unresolved += 1
+            unresolved.append(request.created_at)
     return unresolved
 
 
@@ -2307,14 +2339,8 @@ def plan_vote(
     way (:func:`spent_decision`). Without it every ``remove`` counts as usable.
     """
     now = datetime.now(tz=UTC).timestamp() if now is None else now
-    epoch = vote_epoch(
-        store,
-        tip,
-        inventory.commits,
-        remote=remote,
-        now=now,
-        days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
-    )
+    days = completion_days(BranchesConfig()) if keep_days is None else keep_days
+    epoch = vote_epoch(store, tip, inventory.commits, remote=remote, now=now, days=days)
     in_round = [
         v for v in store.verdicts_for(branch, tip, remote=remote) if v.issued_at >= epoch.since
     ]
@@ -2332,6 +2358,7 @@ def plan_vote(
         decider_required=decider_required,
         now=now,
         lifetime=lifetime_hours * _SECONDS_PER_HOUR,
+        failed_lapse=days * _SECONDS_PER_DAY,
         epoch=epoch,
         spent=spent,
     )
@@ -2368,6 +2395,7 @@ def _next_vote(
     decider_required: str,
     now: float,
     lifetime: float,
+    failed_lapse: float,
     epoch: VoteEpoch,
     spent: SpentDecision | None,
 ) -> VotePlan:
@@ -2380,8 +2408,9 @@ def _next_vote(
     (D5), after a withdrawn vote-2 verdict, which counts as keep, and once vote 2 has
     ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which also counts as keep (D6).
     A withdrawn vote-3 decision closes vote 3 on the tip: it is final, never re-rolled. Below that bound a failed vote is simply dispatched again. A
-    vote 3 that keeps failing leaves the branch as open work; no vote is routed to a
-    human. Earlier keeps on other tips of the same work never close the route: they
+    vote 3 that keeps failing leaves the branch as open work until its failed attempts lapse,
+    ``failed_lapse`` seconds after the latest one (:func:`_standing_attempts`); no vote is routed
+    to a human. A given decision never lapses that way. Earlier keeps on other tips of the same work never close the route: they
     prime the defender (D7 replaces the old two-keep lock).
     """
     since = epoch.since
@@ -2435,13 +2464,15 @@ def _next_vote(
         plan = VotePlan(
             VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
         )
-    failed_decisions = unresolved_attempts(
+    asked = _unresolved_since(
         store, branch, tip, inventory, remote=remote, vote=VOTE_DECIDE, since=since
     )
-    if failed_decisions >= MAX_UNRESOLVED_REVIEWS:
+    failed_decisions = _standing_attempts(asked, now=now, lapse=failed_lapse)
+    if len(failed_decisions) >= MAX_UNRESOLVED_REVIEWS:
         raise RejectRefusedError(
-            f"vote 3 ended with no verdict {failed_decisions} times for this work; the branch "
-            "stays open work in the pool: finish and merge it"
+            f"vote 3 ended with no verdict {len(failed_decisions)} times for this work; the branch "
+            "stays open work in the pool: finish and merge it, or ask again from "
+            f"{_utc(failed_decisions[-1] + failed_lapse)} on, when the failed attempts lapse"
         )
     return plan
 
