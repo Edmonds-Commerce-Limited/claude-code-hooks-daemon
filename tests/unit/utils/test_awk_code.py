@@ -47,6 +47,8 @@ _BARS_THAT_CHOOSE = {
     "awk '/[|x]\\.|b/ {print}; /c|d/' f": "awk '/[ x]\\. b/ {print}; /c d/' f",
     "awk '/a/{print \"|\"} /b|c/' f | sh": "awk '/a/{print \"|\"} /b c/' f | sh",
     "'/a/{print} /b|c/'": "'/a/{print} /b c/'",
+    "awk '/[^|]a|[^b]/{print}' f": "awk '/[^ ]a [^b]/{print}' f",
+    "awk '/a|[^]/{print}' f": "awk '/a [^]/{print}' f",
 }
 _BARS_THAT_STAY = {
     "a-pipe-of-the-shell": "awk '{print}' f | sh",
@@ -122,3 +124,13 @@ def test_a_long_program_is_read_in_linear_time(repeated: str) -> None:
     started = time.monotonic()
     without_choosing_bars(f"awk '{repeated * 5000}| x' f")
     assert time.monotonic() - started < scaled_cpu_seconds(5)
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize("bracket", ["[abc]", "[^.]"])
+def test_brackets_in_an_expression_that_never_ends_are_read_once(bracket: str) -> None:
+    # The short row comes first: with two readings of a bracket the long one never returns.
+    for count in (24, 5000):
+        started = time.monotonic()
+        without_choosing_bars(f"awk '/{bracket * count} | x' f")
+        assert time.monotonic() - started < scaled_cpu_seconds(1)
