@@ -26,7 +26,9 @@ mentions a file is not a dependency.
 
 A reach wider than ``MAX_IMPORT_SELECTION`` test files is the full suite by
 another name, and so is the root ``tests/conftest.py``: those are unmapped as
-``too-broad``. A selected directory counts as every test file under it, so a
+``too-broad``. Where its own tests alone pass the cap, those nearest to it still run (the
+declared ones, its mirror, then the tests beside its mirror that reach it) and the
+report names the ones left out. A selected directory counts as every test file under it, so a
 nested conftest's subtree is weighed by its size, not as one entry. A DELETED file maps to the tests that still refer to it, which
 are exactly the ones that now break. One that a source still refers to is
 unmapped, and one nothing refers to is verified rather than skipped. An
@@ -676,6 +678,7 @@ class _Cover:
     tests: set[str] = field(default_factory=set)
     tools: tuple[str, ...] = ()
     reason: tuple[str, str] | None = None
+    left_out: set[str] = field(default_factory=set)
 
 
 class _Mapper:
@@ -749,13 +752,38 @@ class _Mapper:
         mirrored = self.mirror_tests(relative)
         return (mirrored or set(self.referencing_tests(relative))), None
 
+    def nearest_tests(self, relative: str, declared: set[str]) -> set[str]:
+        """The tests of a file with too many of its own that still run, up to the cap.
+
+        The declared ones, its mirror, then the tests in the mirror's directory that refer
+        to it, and last those there that refer to a source that uses it.
+        """
+        path = PurePosixPath(relative)
+        ranked = [*sorted(declared), *sorted(self.mirror_tests(relative))]
+        area = _mirror_dir(path)
+        if area is not None and path.stem != _PACKAGE_INIT_STEM:
+            through = {
+                test
+                for module in self.referencing_modules(relative)
+                for test in self.referencing_tests(module)
+            }
+            for reached in (self.referencing_tests(relative), through):
+                ranked += sorted(
+                    test for test in reached if PurePosixPath(test).parent.as_posix() == area
+                )
+        kept: set[str] = set()
+        for test in ranked:
+            if self.test_file_count(kept | {test}) <= MAX_IMPORT_SELECTION:
+                kept.add(test)
+        return kept
+
     def cover(self, relative: str, exists: bool, rules: Sequence[DeclaredRule]) -> _Cover:
         """Every test a change to ``relative`` can break, or why that cannot be targeted.
 
         ``rules`` are every declared rule that matches; their tests and tools
         are all part of the cover. A file whose reach is too broad still runs
-        its OWN tests when they fit the cap, so the agent gets that signal, but
-        it stays unmapped: the rest of its reach is the coordinator's full gate.
+        its OWN tests when they fit the cap, and else the nearest of them, so the
+        agent gets that signal, but it stays unmapped: the rest of its reach is the coordinator's full gate.
         """
         cover = _Cover()
         path = PurePosixPath(relative)
@@ -780,7 +808,10 @@ class _Mapper:
         own_weight = self.test_file_count(cover.tests)
         if own_weight > MAX_IMPORT_SELECTION:
             cover.reason = (REASON_TOO_BROAD, self._too_broad(own_weight, "its own tests"))
-            cover.tests.clear()
+            declared = {test for rule in rules for test in rule.tests}
+            kept = self.nearest_tests(relative, declared)
+            cover.left_out = cover.tests - kept
+            cover.tests = kept
             return cover
 
         dependents = self.referencing_modules(relative)
@@ -884,6 +915,7 @@ def select_tests(
                 "reason": code,
                 "detail": detail,
                 "tests_run": sorted(cover.tests),
+                "left_out": sorted(cover.left_out),
             }
             continue
 
