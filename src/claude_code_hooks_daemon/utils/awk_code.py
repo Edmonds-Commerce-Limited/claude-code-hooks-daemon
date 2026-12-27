@@ -40,7 +40,7 @@ _QUOTED: Final = re.compile(r"\$?'(?P<single>[^']*)'|\"(?:[^\"\\]|\\.)*\"|\\.", 
 #: and neither is an expression with a slash of its own.
 _PLAIN_RULE: Final = re.compile(
     r"[\s;]*"
-    r"(?P<choice>/(?:[^/\\\n\[]|\\[^/\n]|\[\^?[^\]\[/\\\n]+\])+/[ \t]*)?"
+    r"(?P<choice>/(?:[^/\\\n\[]|\\[^/\n]|\[[^\]\[/\\\n]+\])+/[ \t]*)?"
     r"(?P<action>\{(?:\"(?:[^\"\\\n]|\\.)*\"|[^{}\"/#\\|>])*\})?"
 )
 _RULE_END: Final = re.compile(r"[ \t]*(?:[;\n]|\Z)")
