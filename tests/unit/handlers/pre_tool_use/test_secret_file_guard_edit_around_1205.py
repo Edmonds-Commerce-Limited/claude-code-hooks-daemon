@@ -18,7 +18,6 @@ def _is_denied(tmp_path: Path, text: str, old: str, new: str) -> bool:
     script = tmp_path / "a.sh"
     script.write_text(text)
     handler = SecretFileGuardHandler()
-    handler._workspace_root = tmp_path
     hook_input = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Edit",

@@ -2181,10 +2181,10 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
 
 
 #: A quoted text without a blank, a glob or a command in it, and a ``.*`` glued behind it.
-_NAME_BEFORE_A_GLOB: Final = re.compile(
-    r"(?<![^\s;|&(=])\"(?P<name>(?:[\w./-]|\$\w+|\$\{\w+\})+)\"(?=\.\*)"
-)
+#: One set of characters, not a choice of parts: two ways to read a part take exponential time.
+_NAME_BEFORE_A_GLOB: Final = re.compile(r"(?<![^\s;|&(=])\"(?P<name>[\w./${}-]+)\"(?=\.\*)")
 _PLAIN_EXPANSION: Final = re.compile(r"\$\w+|\$\{\w+\}")
+_EXPANSION_CHARACTERS: Final = frozenset("${}")
 
 
 def _begun_names_unquoted(text: str) -> str:
@@ -2195,8 +2195,11 @@ def _begun_names_unquoted(text: str) -> str:
     """
 
     def unquoted(found: re.Match[str]) -> str:
-        begun = _PLAIN_EXPANSION.sub("", found["name"].rpartition("/")[2])
-        return found["name"] if begun and not begun.startswith(".") else found[0]
+        plain = _PLAIN_EXPANSION.sub("", found["name"])
+        begun = plain.rpartition("/")[2]
+        if not begun or begun.startswith(".") or not _EXPANSION_CHARACTERS.isdisjoint(plain):
+            return found[0]
+        return found["name"]
 
     return _NAME_BEFORE_A_GLOB.sub(unquoted, text)
 
@@ -3154,18 +3157,64 @@ _SSH_COMMAND: Final = re.compile(r"(?:^|(?<=[\s;|&(]))ssh(?=[ \t])")
 _PIPE_AT_LINE_END: Final = re.compile(r"\|[ \t]*\n")
 
 
+#: An interpreter that reads a program in a language of its own, not as a shell.
+_OTHER_INTERPRETER: Final = re.compile(
+    r"(?:^|(?<=[\s/;|&(]))(?:python|pypy|perl|ruby|node|nodejs|deno|bun|php|lua|tclsh|expect"
+    r"|osascript|Rscript)[\d.]*(?=[\s;|&)]|$)"
+)
+_AWK: Final = re.compile(r"(?:^|(?<=[\s/]))[gmn]?awk(?=\s|$)")
+#: A text that is printed, or put in a variable, may reach a program that stands elsewhere.
+_HANDS_TEXT_ON: Final = re.compile(r"^\s*(?:echo|printf)\s|=$")
+#: A text behind an option (``-c '…'``, ``--eval='…'``) is a program for whatever stands before.
+_ENDS_IN_AN_OPTION: Final = re.compile(r"(?:^|(?<=\s))-\S*\s*$")
+_STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
+
+
 def _searched_in_quoted_programs(command: str) -> list[tuple[int, int]]:
     """What each ``grep`` in a quoted program of ``command`` searches for (GitHub #1202).
 
     The shell that reads the program sees that text quoted, so it expands no glob in it. Not in
-    a program that names a further shell, which may read the text once more.
+    a program that names a further shell, which may read the text once more, and not in one that
+    no shell reads.
     """
+    programs = _quoted_whole_programs(command, _SEARCH_OPENERS)
+    not_for_a_shell = _programs_not_for_a_shell(command, programs)
     return [
         (opened + 1 + start, opened + 1 + end)
-        for opened, closed in _quoted_whole_programs(command, _SEARCH_OPENERS)
-        if not _names_a_second_shell(command[opened + 1 : closed])
+        for opened, closed in programs
+        if opened not in not_for_a_shell and not _names_a_second_shell(command[opened + 1 : closed])
         for start, end in searched_text_spans(command[opened + 1 : closed])
     ]
+
+
+def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> set[int]:
+    """Where each of ``programs`` opens that its statement gives to another interpreter.
+
+    That is one behind the name of such an interpreter, or behind an option of anything but
+    ``bash -c``, and one that is printed or put in a variable where ``command`` names such an
+    interpreter anywhere. A name that says nothing (a function that runs its text on a host) is
+    a shell.
+    """
+    if not programs:
+        return set()
+    shown = mask_quoted(command, keep_double=False)
+    interpreter_elsewhere = _OTHER_INTERPRETER.search(shown) is not None
+    found: set[int] = set()
+    named = False
+    read_up_to = 0
+    for opened, _closed in programs:
+        # Each part is read once, however many programs one statement holds.
+        *earlier, statement = _STATEMENT_BREAK.split(shown[read_up_to:opened])
+        read_up_to = opened
+        named = (
+            (named and not earlier)
+            or _OTHER_INTERPRETER.search(statement) is not None
+            or _AWK.search(statement) is not None
+            or (interpreter_elsewhere and _HANDS_TEXT_ON.search(statement) is not None)
+        )
+        if named or _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement)):
+            found.add(opened)
+    return found
 
 
 def _quoted_whole_programs(command: str, openers: tuple[str, ...]) -> list[tuple[int, int]]:
