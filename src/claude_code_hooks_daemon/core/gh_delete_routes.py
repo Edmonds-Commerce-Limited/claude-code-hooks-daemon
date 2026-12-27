@@ -58,6 +58,8 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
     RefusedHost,
     resolve_ssh_host_for_proof,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.message_sink import MESSAGE_SINK_HEAD, is_message_sink_stage
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
@@ -67,6 +69,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_message_bodies,
     strip_unrun_heredoc_bodies,
     substitution_inner_spans,
+    teamchat_is_unshadowed,
     unquoted_characters,
 )
 
@@ -1956,6 +1959,49 @@ def _without_text_fields_from_files(command: str) -> str:
     return _TEXT_FIELD_FROM_A_FILE.sub(plain, command)
 
 
+#: What may follow the heredoc operator of a sent message: its receipt, cut to a width.
+_RECEIPT: Final[re.Pattern[str]] = re.compile(r"(?: +2>&1)?(?: +\| +cut +-c *[0-9,-]+)? *\n")
+#: A substitution holding no other one, and the characters that open one.
+_WHOLE_SUBSTITUTION: Final[re.Pattern[str]] = re.compile(
+    r"\$\((?:[^()'\"`\\]|'[^'\n]*'|\"[^\"$`\\\n]*\")*\)"
+)
+
+
+def _without_sent_prose(command: str) -> str:
+    """``command`` with each message sent from an unquoted heredoc cut to its substitutions.
+
+    Bash runs what a substitution in such a text holds and nothing else of it. A text
+    whose substitutions cannot all be read, a verb whose output goes anywhere but to a cut
+    receipt, and a command that says what ``teamchat`` is keep the text as it is.
+    """
+    if MESSAGE_SINK_HEAD not in command:
+        return command
+    kept: list[str] = []
+    copied_to = 0
+    for heredoc in scan_heredocs(command).heredocs:
+        operator = heredoc.operator
+        line_start = command.rfind("\n", 0, operator.start) + 1
+        if (
+            operator.quoted
+            or not heredoc.terminated
+            or line_start < copied_to
+            or not _RECEIPT.fullmatch(command, operator.end, heredoc.body_start)
+            or not is_message_sink_stage(command[line_start : operator.start])
+        ):
+            continue
+        body = command[heredoc.body_start : heredoc.closer_start]
+        prose = _WHOLE_SUBSTITUTION.sub("", body)
+        if "$(" in prose or "`" in prose:
+            continue
+        kept.append(command[copied_to : heredoc.body_start])
+        kept.extend(f"{found}\n" for found in _WHOLE_SUBSTITUTION.findall(body))
+        copied_to = heredoc.closer_start
+    if not kept:
+        return command
+    shown = "".join([*kept, command[copied_to:]])
+    return shown if teamchat_is_unshadowed(shown) else command
+
+
 def _without_inert_text(command: str) -> str:
     """``command`` with the text the shell cannot execute taken out of it.
 
@@ -1963,8 +2009,10 @@ def _without_inert_text(command: str) -> str:
     body, title and body-file path of a ``gh issue|pr`` comment, create or edit (same
     condition), the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
     that is piped on to a shell, sits in a substitution or feeds an interpreter), and a text field
-    of ``gh api`` filled from a file.
+    of ``gh api`` filled from a file. A message sent from an unquoted heredoc is cut to
+    what it substitutes.
     """
+    command = _without_sent_prose(command)
     stripped = strip_message_bodies(strip_unrun_heredoc_bodies(command, _TEXT_RECEIVERS))
     return _without_text_fields_from_files(
         stripped.replace(f"<{MESSAGE_BODY_WORD}>", MESSAGE_BODY_WORD)
@@ -2186,12 +2234,39 @@ def _is_trigger_token(word: str) -> bool:
     return lowered in _TRIGGER_WORDS or any(part in lowered for part in _TRIGGER_PARTS)
 
 
+#: An ``xargs`` that hands what it reads to a program that only reads files, where the
+#: output goes to the terminal or through programs that only print it. Nothing else counts.
+_XARGS: Final[re.Pattern[str]] = re.compile(r"\bxargs\b", re.IGNORECASE)
+_PLAIN_ARGUMENTS: Final[str] = r"(?:[ \t]+(?:[\w./{}=,:+%@-]+|'[^'\n]*'|\"[^\"$`\\\n]*\"))*"
+_NO_FILE: Final[str] = r"(?:[ \t]+2>(?:&1|[ \t]*/dev/null))?"
+_ONLY_READING_XARGS: Final[re.Pattern[str]] = re.compile(
+    r"xargs(?:[ \t]+(?:-0|-r|-t|-[nLP][ \t]*[0-9]+|-I[ \t]*\{\}|--null|--no-run-if-empty))*"
+    r"[ \t]+(?:/usr)?(?:/bin/)?(?:ls|cat|wc|stat|file|du|head|tail|grep|md5sum|sha256sum)"
+    r"(?=[\s;|&]|\Z)"
+    rf"{_PLAIN_ARGUMENTS}{_NO_FILE}"
+    rf"(?:[ \t]*\|[ \t]*(?:head|tail|wc|sort|uniq|cat|cut|grep){_PLAIN_ARGUMENTS}{_NO_FILE})*"
+    r"[ \t]*(?=[;\n]|&&|\|\||\Z)"
+)
+#: A word that runs a text or a file as commands.
+_RUNS_TEXT: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b|(?:^|[\s;&|({])\.[ \t]"
+)
+
+
+def _xargs_may_run_gh(command: str) -> bool:
+    """Whether an ``xargs`` of ``command`` could give ``gh`` words the guard cannot see."""
+    calls = _XARGS.findall(command)
+    return bool(calls) and (
+        _RUNS_TEXT.search(command) is not None
+        or len(_ONLY_READING_XARGS.findall(command)) != len(calls)
+    )
+
+
 _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"delete|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
     r"|\balias\b|\brepo\W+sync\b"
     r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
     r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
-    r"|\bxargs\b"
     r"|\bgh\s+[\"']?\$"
     r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
     re.IGNORECASE | re.DOTALL,
@@ -2529,6 +2604,7 @@ def _could_carry_a_ref_delete(command: str) -> bool:
     command = _without_certain_gets(_without_printed_arguments(command))
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
+        or _xargs_may_run_gh(command)
         or _gh_takes_a_substitution(command)
         or _api_takes_an_expansion_word(command)
         or (
