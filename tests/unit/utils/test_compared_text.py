@@ -242,3 +242,70 @@ class TestTextNoShellCouldRun:
     )
     def test_text_that_could_run_something_is_not(self, text: str) -> None:
         assert unrunnable_text_spans(f"run '{text}'") == []
+
+
+class TestGitGrepAndPrintingStages:
+    """The pattern of ``git grep``, and a pipe into a stage that only prints."""
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            f"git grep '{_NAME}'",
+            f"git grep -n -e 'a.*{_NAME}' -- src",
+            f"git --no-pager grep -q '{_NAME}' HEAD -- src",
+            f"git -C sub grep '{_NAME}'",
+            f"git -C \"$root\" grep '{_NAME}'",
+            f"git -c color.ui=never -c core.quotePath=off grep '{_NAME}'",
+            f"git grep '{_NAME}' | awk 'NR<=40'",
+            f"git grep '{_NAME}' | awk 'NR < 40 {{ print }}'",
+            f"grep '{_NAME}' log.txt | awk 'NR>=2 && NR<=9 {{print $0}}'",
+            f"grep '{_NAME}' log.txt | head -n 5",
+            f"grep '{_NAME}' log.txt | tail -5 | wc -l",
+            f"grep '{_NAME}' log.txt 2>/dev/null | head",
+        ],
+    )
+    def test_the_pattern_is_taken_out(self, script: str) -> None:
+        assert _NAME not in text_blanked(script)
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            # A file git opens, or a program it starts.
+            f"git grep x -- '{_NAME}'",
+            f"git grep -f '{_NAME}'",
+            f"git -C '{_NAME}' grep x",
+            f"git grep -O '{_NAME}'",
+            f"git grep --open-files-in-pager=cat '{_NAME}'",
+            f"git grep --textconv '{_NAME}'",
+            f"git grep --ext-diff '{_NAME}'",
+            f"git -c core.pager=x grep '{_NAME}'",
+            f"git -c diff.a.textconv=x grep '{_NAME}'",
+            f"git --git-dir=x grep '{_NAME}'",
+            f"git -C $root grep '{_NAME}'",
+            f"git -C \"$@\" grep '{_NAME}'",
+            f"git show grep '{_NAME}'",
+            f"GIT_PAGER=x git grep '{_NAME}'",
+            f"git() {{ cat \"$2\"; }}; git grep '{_NAME}'",
+            f"./git grep '{_NAME}'",
+            # What it prints is used again.
+            f"git grep -l '{_NAME}' | xargs cat",
+            f"git grep -l '{_NAME}' | head -5 | xargs cat",
+            f"git grep -l '{_NAME}' | while read -r f; do cat $f; done",
+            f"git grep -l '{_NAME}' | bash",
+            f"git grep '{_NAME}' > list",
+            f"cat $(git grep -l '{_NAME}')",
+            f"grep '{_NAME}' list | head -5 > l2",
+            f"grep '{_NAME}' list | head a",
+            f"grep '{_NAME}' list | tail -f",
+            f"grep '{_NAME}' list | awk '{{print $1}}'",
+            f"grep '{_NAME}' list | awk 'NR<5' a",
+            f"grep '{_NAME}' list | awk -f a",
+            f"grep '{_NAME}' list | awk 'NR<5 {{getline x < $0; print x}}'",
+            f"grep '{_NAME}' list | awk 'NR<5 {{print | $0}}'",
+            f"grep '{_NAME}' list | awk 'NR<5' FS=a",
+            f"head() {{ xargs cat; }}; grep '{_NAME}' list | head",
+            f"{{ grep '{_NAME}' list | head; }} | xargs cat",
+        ],
+    )
+    def test_it_is_left_in(self, script: str) -> None:
+        assert _NAME in text_blanked(script)

@@ -5,10 +5,11 @@ string: neither opens a file called that. :func:`text_blanked` takes such text o
 before the script is judged. The answer relaxes a guard, so each form is one the reader places in
 full:
 
-* the pattern of a ``grep``, ``egrep`` or ``fgrep`` command, quoted as one word in which bash
-  expands nothing, where every option is known. Either the ``grep`` prints no text of a file
-  (``-q``, ``-c``), or the script reads no command's output again: it holds no pipe, no
-  substitution and no redirection to a file. A script that gives ``grep`` another meaning, a
+* the pattern of a ``grep``, ``egrep``, ``fgrep`` or ``git grep`` command, quoted as one word in
+  which bash expands nothing, where every option is known. Either the ``grep`` prints no text of
+  a file (``-q``, ``-c``), or the script reads no command's output again: it holds no
+  substitution, no redirection to a file, and no pipe but into a ``head``, ``tail``, ``wc`` or
+  ``awk`` that prints lines by their number. A script that gives ``grep`` another meaning, a
   ``grep`` outside the system's directories and the words of an array are not looked at;
 * a word after ``==`` or ``!=`` inside ``[[ ]]`` that begins or ends with an unquoted ``*``. A
   whole name (``[[ $file == name ]]``) picks a file out, so it stays judged;
@@ -47,9 +48,35 @@ _GREP: Final = "grep"
 _SEARCHES: Final = frozenset({_GREP, "egrep", "fgrep"})
 #: Where a command named by its path is the system's own.
 _SYSTEM_DIRECTORIES: Final = frozenset({"", "/bin", "/usr/bin"})
-#: What gives the name ``grep`` another meaning.
+#: What gives the name ``grep`` or ``git`` another meaning.
 _RENAMES_GREP: Final = re.compile(
-    r"\b[ef]?grep\s*\(\s*\)|\bfunction\s+[ef]?grep\b|\balias\b|\bhash\s+-"
+    r"\b(?:[ef]?grep|git)\s*\(\s*\)|\bfunction\s+(?:[ef]?grep|git)\b|\balias\b|\bhash\s+-"
+)
+_GIT: Final = "git"
+_GIT_FLAGS: Final = frozenset({"--no-pager", "-P"})
+_GIT_FOLDER: Final = "-C"
+_GIT_SETTING: Final = "-c"
+#: A setting that names no program.
+_HARMLESS_SETTING: Final = re.compile(
+    r"(?:color\.\w+|core\.quotepath|grep\.(?:linenumber|column|fullname|patterntype))=[\w.-]*",
+    re.IGNORECASE,
+)
+#: One variable in double quotes: one word, whatever it holds.
+_ONE_VALUE: Final = re.compile(r'"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}|\d)"')
+#: Options with which ``git grep`` starts a program.
+_GIT_STARTS_A_PROGRAM: Final = frozenset({"-O", "--open-files-in-pager", "--textconv"})
+_LINE_NUMBER: Final = r"NR[ ]*(?:[<>]=?|==)[ ]*\d+"
+#: A stage of a pipe that prints lines of its input and reads nothing else.
+_PRINTING_STAGE: Final = re.compile(
+    r"\s*(?:"
+    r"(?:head|tail)(?:[ \t]+-(?:\d+|[nc][ \t]*[+-]?\d+))*"
+    r"|wc(?:[ \t]+-[clmwL]+)*"
+    rf"|[gmn]?awk[ \t]+'[ ]*{_LINE_NUMBER}(?:[ ]*&&[ ]*{_LINE_NUMBER})*"
+    r"[ ]*(?:\{[ ]*print(?:[ ]+\$0)?[ ]*;?[ ]*\}[ ]*)?'"
+    r")\s*"
+)
+_RENAMES_A_STAGE: Final = re.compile(
+    r"\b(?:head|tail|wc|[gmn]?awk)\s*\(\s*\)|\bfunction\s+(?:head|tail|wc|[gmn]?awk)\b"
 )
 _SEPARATORS: Final = ("&&", "||", ";", "|", "&", "\n")
 _PIPE: Final = "|"
@@ -175,6 +202,18 @@ def _output_is_read_again(code: _Code) -> bool:
     return _PASSES_ON.search(_KEEPS_NOTHING.sub("", code.text)) is not None
 
 
+def _without_printing_stages(script: str, code: _Code) -> _Code:
+    """``code`` without each pipe into a stage that only prints what it is given."""
+    if not code.certain or _RENAMES_A_STAGE.search(script) is not None:
+        return code
+    text = list(code.text)
+    for start, end in split_unquoted_spans(script, _SEPARATORS):
+        piped = script.endswith(_PIPE, 0, start) and not script.endswith(_EITHER, 0, start)
+        if piped and _PRINTING_STAGE.fullmatch(_KEEPS_NOTHING.sub("", script[start:end])):
+            text[start - 1] = " "
+    return code._replace(text="".join(text))
+
+
 def _array_spans(code: _Code) -> list[tuple[int, int]]:
     """Each ``name=( ... )``, up to the end of the script where its end is not certain."""
     spans: list[tuple[int, int]] = []
@@ -207,7 +246,8 @@ def _searched_for(script: str, *, only_a_glob: bool = False) -> list[tuple[int, 
     if _GREP not in script or _RENAMES_GREP.search(script) is not None:
         return []
     code = _code_of(script)
-    read_again = not only_a_glob and _output_is_read_again(code)
+    read_again = not only_a_glob and _output_is_read_again(_without_printing_stages(script, code))
+    commands = _SEARCHES if only_a_glob else _SEARCHES | {_GIT}
     arrays = _array_spans(code)
     found: list[tuple[int, int]] = []
     for start, end in split_unquoted_spans(script, _SEPARATORS):
@@ -215,7 +255,7 @@ def _searched_for(script: str, *, only_a_glob: bool = False) -> list[tuple[int, 
         if function is not None:
             start = function.end()
         segment = script[start:end]
-        if _GREP not in segment or segment_command_word(segment) not in _SEARCHES:
+        if _GREP not in segment or segment_command_word(segment) not in commands:
             continue
         if _is_inside(arrays, start, end):
             continue
@@ -234,21 +274,30 @@ def _patterns(segment: str, *, only_silent: bool) -> list[tuple[int, int]]:
     """
     words = shell_word_spans(segment)
     texts = [resolve_shell_word(segment[first:last]) for first, last in words]
+    git = segment_command_word(segment) == _GIT
+    names = {_GIT} if git else _SEARCHES
     after, directory = next(
         (
             (at, text.rpartition("/")[0])
             for at, text in enumerate(texts, 1)
-            if text and text.rsplit("/", 1)[-1] in _SEARCHES
+            if text and text.rsplit("/", 1)[-1] in names
         ),
         (len(texts), ""),
     )
     if directory not in _SYSTEM_DIRECTORIES:
         return []
+    unread = 0
+    if git:
+        if any(_ASSIGNS.match(segment, first) for first, _ in words[: after - 1]):
+            return []
+        unread = after = _after_git_grep(segment, words, texts, after)
     # A word bash computes may be any option, so nothing after one is a pattern for certain.
-    known = next((at for at, text in enumerate(texts) if text is None), len(texts))
+    known = next((at for at, text in enumerate(texts) if text is None and at >= unread), len(texts))
     arguments = [text or _BLANK for text in texts[after:]]
-    parsed = parse_arguments(grammar_for(_GREP), arguments)
+    parsed = parse_arguments(grammar_for(_GREP, git_grep=git), arguments)
     if parsed.uncertain or (only_silent and _PRINTS_NO_TEXT.isdisjoint(parsed.flags)):
+        return []
+    if git and not _GIT_STARTS_A_PROGRAM.isdisjoint(parsed.flags):
         return []
     if parsed.pattern_supplied:
         chosen = [
@@ -259,6 +308,30 @@ def _patterns(segment: str, *, only_silent: bool) -> list[tuple[int, int]]:
     else:
         chosen = parsed.operands[:1]
     return [words[after + at] for at in chosen if after + at < known]
+
+
+def _after_git_grep(
+    segment: str, words: list[tuple[int, int]], texts: list[str | None], at: int
+) -> int:
+    """Where the arguments of ``git grep`` begin; the end when another option or verb comes first.
+
+    ``at`` is the word after ``git``.
+    """
+    while at < len(texts):
+        text, value = texts[at], texts[at + 1] if at + 1 < len(texts) else None
+        if text == _GREP:
+            return at + 1
+        if text in _GIT_FLAGS:
+            at += 1
+        elif (
+            text == _GIT_FOLDER
+            and at + 1 < len(texts)
+            and (value is not None or _ONE_VALUE.fullmatch(segment, *words[at + 1]))
+        ) or (text == _GIT_SETTING and value is not None and _HARMLESS_SETTING.fullmatch(value)):
+            at += 2
+        else:
+            break
+    return len(texts)
 
 
 def _matched(script: str) -> list[tuple[int, int]]:
