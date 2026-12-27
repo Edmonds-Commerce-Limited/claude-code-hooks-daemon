@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.1] - 2026-12-27
+
+_Patch release: a `gh api` call that only reads is no longer refused as a remote delete (#1206), and `secret_file_guard` leaves alone regular expressions a script only compares (#1202) and edits that only move lines (#1203)._
+
+### Changed
+
+- An Edit of a shell script that turns a protected file pattern from plain text into a read is refused, as a Write of the resulting script already was (#1205).
+
+- A text that goes through a line filter with an assignment in front of it, such as `LC_ALL=C sort`, into a shell is judged like the same command without the assignment (#1107).
+
+### Fixed
+
+- A `gh api` call that only reads is allowed in a command substitution behind a quoted text, in the condition of an `if` or a loop, and in the program of `bash -c` (#1206).
+
+- A regular expression that begins with `.*` and is only compared in a bash script names no file, nor does the pattern of a `grep` in a quoted program (#1202).
+
+- An Edit that only moves or removes lines of a script is allowed beside a pattern the script already held (#1203).
+
+- A pattern whose file name begins with a quoted letter, such as `"$d/a$n".*.tok`, is read as the one name it is (#1203).
+
 ## [3.88.0] - 2026-12-26
 
 _Minor release: the uncommitted changes of a finished worktree can go to the no-value vote (#1199), the daemon's background work gives way on a busy machine (#1201), and what a pipe hands to `xargs` is judged more exactly (#1167)._
