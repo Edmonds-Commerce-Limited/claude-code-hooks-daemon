@@ -89,6 +89,7 @@ from claude_code_hooks_daemon.utils import (
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
+from claude_code_hooks_daemon.utils.braced_type_names import braced_names_blanked
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.comment_patterns import with_plain_comments
@@ -455,6 +456,8 @@ def _judged_bash_command(command: str) -> str:
     command = with_plain_comments(command)
     # GitHub #1211: so is a star in a row that a loop keeps as text.
     command = row_globs_blanked(command)
+    # GitHub #1212: a type name with empty braces that is only printed names no file.
+    command = braced_names_blanked(command)
     # A stored (git, gh) message can be read back by a later pipe and run, so
     # those kinds relax only when every piped stage of the command is a receiver.
     kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
@@ -3026,6 +3029,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     text = with_plain_comments(text)
                 # GitHub #737: what a `grep` searches for or a `[[ ]]` matches names no file.
                 text = text_blanked(text)
+                # GitHub #1212: nor does a type name with empty braces that is only printed.
+                text = braced_names_blanked(text)
                 if is_whole:
                     # GitHub #1211: only the whole file shows what its loop does with a row.
                     text = row_globs_blanked(text)
