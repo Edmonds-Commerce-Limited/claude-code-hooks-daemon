@@ -3055,9 +3055,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             try:
                 changed = _changed_lines(before, edited)
                 found = judge(changed.read_anew, is_whole=False, plain_comments=True)
-                if found is None and judge(changed.taken_out, is_whole=False, plain_comments=True):
-                    return None
-                return found or judge(changed.put_in, is_whole=False, plain_comments=True)
+                if found is None and not judge(
+                    changed.taken_out, is_whole=False, plain_comments=True
+                ):
+                    found = judge(changed.put_in, is_whole=False, plain_comments=True)
             except Exception as exc:
                 log_and_continue(
                     logger,
@@ -3066,7 +3067,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     "text was (allowed)",
                     level=logging.INFO,
                 )
-                return None
+            return found
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
         try:

@@ -2181,10 +2181,10 @@ def _is_text_operand(word: str, previous: str, head: str) -> bool:
 
 
 #: A quoted text without a blank, a glob or a command in it, and a ``.*`` glued behind it.
-_NAME_BEFORE_A_GLOB: Final = re.compile(
-    r"(?<![^\s;|&(=])\"(?P<name>(?:[\w./-]|\$\w+|\$\{\w+\})+)\"(?=\.\*)"
-)
+#: One set of characters, not a choice of parts: two ways to read a part take exponential time.
+_NAME_BEFORE_A_GLOB: Final = re.compile(r"(?<![^\s;|&(=])\"(?P<name>[\w./${}-]+)\"(?=\.\*)")
 _PLAIN_EXPANSION: Final = re.compile(r"\$\w+|\$\{\w+\}")
+_EXPANSION_CHARACTERS: Final = frozenset("${}")
 
 
 def _begun_names_unquoted(text: str) -> str:
@@ -2195,8 +2195,11 @@ def _begun_names_unquoted(text: str) -> str:
     """
 
     def unquoted(found: re.Match[str]) -> str:
-        begun = _PLAIN_EXPANSION.sub("", found["name"].rpartition("/")[2])
-        return found["name"] if begun and not begun.startswith(".") else found[0]
+        plain = _PLAIN_EXPANSION.sub("", found["name"])
+        begun = plain.rpartition("/")[2]
+        if not begun or begun.startswith(".") or not _EXPANSION_CHARACTERS.isdisjoint(plain):
+            return found[0]
+        return found["name"]
 
     return _NAME_BEFORE_A_GLOB.sub(unquoted, text)
 

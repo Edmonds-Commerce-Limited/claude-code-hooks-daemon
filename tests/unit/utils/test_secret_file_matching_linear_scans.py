@@ -39,6 +39,16 @@ def test_the_leading_assignment_pattern_keeps_its_matches(text: str, expected: s
     assert (None if found is None else found.group(0)) == expected
 
 
+@pytest.mark.parametrize("repeated", ["$00", "${a}0", "a$0", "$0/"])
+def test_a_quoted_name_before_a_glob_is_read_in_one_way(repeated: str) -> None:
+    # The short text comes first: two ways to read each part double the time with every repeat.
+    for count in (24, _LONG):
+        text = f'cat "{repeated * count}"'
+        started = time.perf_counter()
+        assert matching._begun_names_unquoted(text) == text
+        assert time.perf_counter() - started < scaled_cpu_seconds(_BOUND_SECONDS)
+
+
 @pytest.mark.perf_sweep
 @pytest.mark.parametrize("separator", [chr(0), chr(0x1C), chr(0xA0), " "])
 def test_the_leading_assignment_pattern_is_linear(separator: str) -> None:
