@@ -39,6 +39,11 @@ _DELETES = [
     f"bash -c 'a={_REF}; b=\"-X DELETE $a\"; gh api $b'",
     "bash -c 'gh api $1' _ '-X DELETE repos/O/R/git/refs/heads/'\"$b\"",
     f"echo a && bash -c 'gh api $1' _ '-X PATCH {_REF} -f sha=1'",
+    f"bash -c 'timeout 60 gh api \"$@\"' _ {_DELETE}",
+    f"bash -c 'env X=1 gh api \"$@\"' _ {_DELETE}",
+    f"bash -c 'command gh api \"$@\"' _ {_DELETE}",
+    f"bash -c '/usr/bin/gh api \"$@\"' _ {_DELETE}",
+    f"bash -c 'X=1 gh api \"$@\"' _ {_DELETE}",
 ]
 
 _NO_DELETES = [
@@ -60,6 +65,10 @@ _NO_DELETES = [
     f"bash -c 'echo \"$1\"; gh api $2' _ '{_DELETE}' repos/O/R",
     f"p='{_DELETE}' bash -c 'p=repos/O/R; gh api $p'",
     f"a='{_DELETE}'; bash -c 'b=$c; gh api $b'",
+    "bash -c 'timeout 60 gh api \"$@\"' _ repos/O/R",
+    "bash -c 'env X=1 gh api \"$@\"' _ repos/O/R",
+    "bash -c 'command gh api \"$@\"' _ repos/O/R",
+    "bash -c '/usr/bin/gh api \"$@\"' _ repos/O/R",
 ]
 
 

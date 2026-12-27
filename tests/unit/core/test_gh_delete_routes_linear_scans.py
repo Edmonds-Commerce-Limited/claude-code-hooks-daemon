@@ -15,6 +15,7 @@ _MANY = 1500
 _BOUND_SECONDS = 1.0
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("repeated", ["gh api a ", "$(gh api ", "gh pr a ", "$x-gh pr a "])
 def test_many_gh_words_in_one_quoted_text_are_judged_in_time(repeated: str) -> None:
     command = f'x "{repeated * _MANY}"'
