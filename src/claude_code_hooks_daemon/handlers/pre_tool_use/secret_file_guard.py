@@ -104,7 +104,10 @@ from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
-from claude_code_hooks_daemon.utils.message_sink import message_sink_view
+from claude_code_hooks_daemon.utils.message_sink import (
+    message_sink_view,
+    only_posts_literal_text,
+)
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
@@ -2747,7 +2750,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         without_bodies = split_heredocs(command)[0] if "<<" in command else command
         cwds = sfm.effective_cwds(command, cwd)
-        for text in escape_interpreted_texts(without_bodies):
+        # A message verb runs and opens nothing of the text it posts (GitHub #1216).
+        fed = [] if only_posts_literal_text(command) else escape_interpreted_texts(without_bodies)
+        for text in fed:
             mention = sfm.find_protected_mention_detail(
                 text, patterns, deadline=deadline, cwd=cwd, context="bash", cwds=cwds
             )

@@ -4184,30 +4184,6 @@ def _spliced_text_starts(command: str) -> Mapping[int, int]:
     return MappingProxyType(begins)
 
 
-#: A word of letters only, up to an apostrophe: the ``It`` of ``It's``, never ``X=`` or ``-c``.
-_WORD_BEFORE_APOSTROPHE: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s;|&(])[A-Za-z]+\Z")
-#: The longest such word that is looked for.
-_LONGEST_PROSE_WORD: Final = 64
-
-
-def _opens_after_an_apostrophe(
-    command: str, segment_start: int, quote_index: int, start: int, end: int
-) -> bool:
-    """Whether the name at ``command[start:end]``, in the text behind ``It'``, may be opened.
-
-    A shell takes the apostrophe for a quote, a reader of the note does not (GitHub #1216).
-    The name counts when either reading hands it to a command that opens files.
-    """
-    rg_config = RG_CONFIG_ENV in command
-    tail = _segment_tail(command, end)
-    before = _outside_substitutions(command, segment_start, command[segment_start:quote_index])
-    if before is None or _opens_files(before, tail, rg_config=rg_config):
-        return True
-    text = command[quote_index + 1 : start]
-    cut = max(text.rfind(separator) for separator in _COMMAND_SEPARATOR_CHARS)
-    return cut >= 0 and _opens_files(text[cut + 1 :], tail, rg_config=rg_config)
-
-
 def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` may be an opened file."""
     segment_start, quote_index = _shell_state_at(command, start)
@@ -4232,15 +4208,6 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
             word_start, word_end = quote_index, end
             if start > quote_index + 1:
                 word_start = _spliced_text_starts(command).get(quote_index, quote_index)
-                word = command[max(segment_start, word_start - _LONGEST_PROSE_WORD) : word_start]
-                if (
-                    quote_char == "'"
-                    and after != quote_char
-                    and _WORD_BEFORE_APOSTROPHE.search(word)
-                ):
-                    return _opens_after_an_apostrophe(
-                        command, segment_start, word_start, start, end
-                    )
     before = command[word_start - 1] if word_start > 0 else ""
     after_char = command[word_end] if word_end < len(command) else ""
     if before and not before.isspace() and before not in _COMMAND_SEPARATOR_CHARS:

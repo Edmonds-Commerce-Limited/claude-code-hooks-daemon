@@ -69,8 +69,9 @@ _BARE_WORD: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")
 _SINGLE_QUOTED_LINE: Final[re.Pattern[str]] = re.compile(r"'[^'\n]*'")
 #: One whole double-quoted word with nothing bash would expand or escape inside.
 _DOUBLE_QUOTED_LINE: Final[re.Pattern[str]] = re.compile(r'"[^"$`\\!\n]*"')
-#: The literal words a producer prints: single quotes may span lines.
-_PRODUCER_WORD: Final[re.Pattern[str]] = re.compile(r"'[^']*'|\"[^\"$`\\!]*\"")
+#: The literal words a producer prints: single quotes may span lines, and an apostrophe
+#: may be spliced in (``'It'\''s'``).
+_PRODUCER_WORD: Final[re.Pattern[str]] = re.compile(r"'[^']*'(?:\\''[^']*')*|\"[^\"$`\\!]*\"")
 #: A quoted heredoc operator ending the first line, and its delimiter.
 _HEREDOC_TAIL: Final[re.Pattern[str]] = re.compile(
     r" +<<(?:'(?P<single>[A-Za-z_][A-Za-z0-9_]*)'|\"(?P<double>[A-Za-z_][A-Za-z0-9_]*)\")$"

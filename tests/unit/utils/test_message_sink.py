@@ -323,3 +323,36 @@ class TestOnlyPostsLiteralText:
     )
     def test_anything_else(self, command: str) -> None:
         assert not only_posts_literal_text(command)
+
+
+_SPLICED = "'It'\\''s done: rows * read.'"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"printf '%s\\n' {_SPLICED} | teamchat say --to s",
+        f"echo {_SPLICED} | teamchat say --to s",
+        f"echo {_SPLICED} | timeout 25 teamchat say --to s | cut -c 1-90",
+        "echo 'a'\\''b'\\''c' 'd' | teamchat say --to s",
+    ],
+)
+def test_a_printed_word_may_hold_a_spliced_apostrophe(command: str) -> None:
+    """GitHub #1216: it is one literal word, like the same text without the apostrophe."""
+    assert only_posts_literal_text(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'It'\\''s'* | teamchat say --to s",
+        "echo 'It'\\'* | teamchat say --to s",
+        "echo 'It'\\''s'$(date) | teamchat say --to s",
+        "echo 'It'\\''s' > a.sh | teamchat say --to s",
+        "echo 'It'\\''s'; sh a.sh | teamchat say --to s",
+        "echo 'It'\\\\''s' | teamchat say --to s",
+        f"echo {_SPLICED} | sh",
+    ],
+)
+def test_text_behind_a_spliced_word_that_expands_or_runs_is_none(command: str) -> None:
+    assert not only_posts_literal_text(command)

@@ -27,6 +27,9 @@ def _note(*lines: str, target: str = "note.txt") -> str:
 
 NOTES = {
     "piped-to-a-sender": "printf '%s\\n' 'It'\\''s done: NAME is read.' | teamchat say --to one",
+    "to-a-sender-with-a-limit": "printf '%s\\n' 'It'\\''s done: NAME is read.'"
+    " | timeout 25 teamchat say --to one | cut -c 1-90",
+    "to-a-sender-first": "printf '%s\\n' 'NAME is read.' | timeout 25 teamchat say --to one",
     "in-front": _note("It's done: NAME is read."),
     "around": _note("It's done: NAME isn't read."),
     "behind": _note("All done: NAME isn't read."),
@@ -63,6 +66,16 @@ RUN = {
     "a-glued-text-with-an-escape": "printf x'\\ncat NAME y\\n' | sh",
     "a-glued-substitution": 'echo x"y $(cat NAME z)"',
 }
+#: The quote opens behind letters: the text goes on with the word in front of it.
+JOINED = {
+    "into-a-shell": "echo cat' NAME x' | bash",
+    "over-a-connection": "ssh h cat' NAME x'",
+    "into-a-script": "echo cat' NAME x' > r.sh; bash r.sh",
+    "a-loop": "for f in it' NAME x'; do cat $f; done",
+    "a-letter-behind-the-quote": "echo ca't NAME x' | bash",
+    "a-letter-over-a-connection": "ssh h ca't NAME x'",
+    "a-letter-into-a-script": "echo ca't NAME x' > r.sh; bash r.sh",
+}
 #: The name is written to a list first, and the command opens what the list names.
 LISTED = {
     "a-substitution": _note("NAME", target="l.txt") + "\ncat $(cat l.txt)",
@@ -92,13 +105,15 @@ OPENED = {
 }
 
 
-def _decide(folder: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> Decision:
+def _decide(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, command: str, name: str = _NAME
+) -> Decision:
     monkeypatch.chdir(folder)
     handler = SecretFileGuardHandler()
     monkeypatch.setattr(handler, "_protected_paths", ["*zztok*"])
     hook_input = {
         "tool_name": "Bash",
-        "tool_input": {"command": command.replace("NAME", _NAME)},
+        "tool_input": {"command": command.replace("NAME", name)},
         "cwd": str(folder),
     }
     return handler.handle(hook_input).decision if handler.matches(hook_input) else Decision.ALLOW
@@ -144,6 +159,14 @@ def test_a_name_a_shell_may_open_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     assert _decide(tmp_path, monkeypatch, command) == Decision.DENY
+
+
+@pytest.mark.parametrize("name", [_NAME, "zztok_rows"])
+@pytest.mark.parametrize("command", JOINED.values(), ids=JOINED)
+def test_a_text_joined_to_a_word_is_judged_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, name: str
+) -> None:
+    assert _decide(tmp_path, monkeypatch, command, name) == Decision.DENY
 
 
 @pytest.mark.parametrize("command", LISTED.values(), ids=LISTED)
