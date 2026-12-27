@@ -2869,8 +2869,14 @@ def _redirects_to_a_file(text: str) -> bool:
 _RUNS_SHELL_CODE: Final[re.Pattern[str]] = re.compile(
     r"\s*(?:\.|source|(?:/[^\s'\"]*/)?(?:ba|da|k|z)?sh)(?=\s|$)"
 )
-#: The file an output redirection names, when it is written out without quotes.
-_WRITTEN_FILE: Final[re.Pattern[str]] = re.compile(r"(?<![0-9<>&])1?>{1,2}\|?[ \t]*([\w./-]+)")
+#: An output redirection, and the file it names when that is written out.
+_WRITES: Final[re.Pattern[str]] = re.compile(r"(?<![0-9<>&])1?>{1,2}\|?[ \t]*")
+_WRITTEN_FILE: Final[re.Pattern[str]] = re.compile(r"[\"']?([\w./-]+)")
+
+
+def _file_run(word: str) -> str:
+    """The file ``word`` names, without quotes and without the folder it stands in."""
+    return word.strip("'\"").removeprefix("./")
 
 
 class _ShellRuns:
@@ -2887,24 +2893,40 @@ class _ShellRuns:
         self._last = -1
         self._runs: dict[str, int] = {}
         for position, (start, end) in enumerate(segments):
-            words = [word.removeprefix("./") for word in region[start:end].split()]
+            words = [_file_run(word) for word in region[start:end].split()]
             runs = self._is_shell(position)
             if runs:
                 self._last = position
             self._runs.update(dict.fromkeys(words if runs else words[:1], position))
-        #: Whether a shell stands behind each command in its pipe.
+        #: Whether a shell stands behind each command in its pipe, or behind its braces.
         self._piped = [False] * len(segments)
-        for position in range(len(segments) - 2, -1, -1):
-            separator = region[segments[position][1] : segments[position + 1][0]]
-            self._piped[position] = (
-                "|" in separator
-                and "||" not in separator
-                and (self._is_shell(position + 1) or self._piped[position + 1])
-            )
+        groups: list[bool] = []
+        for position in range(len(segments) - 1, -1, -1):
+            text = region[slice(*segments[position])].strip()
+            piped = self._before_a_shell(position) or (bool(groups) and groups[-1])
+            if text.startswith("}"):
+                groups.append(piped)
+            elif groups and text.startswith("{"):
+                groups.pop()
+            self._piped[position] = piped
+
+    def _before_a_shell(self, position: int) -> bool:
+        """Whether the pipe behind the command at ``position`` leads to a shell."""
+        if position + 1 == len(self._segments):
+            return False
+        separator = self._region[self._segments[position][1] : self._segments[position + 1][0]]
+        return (
+            "|" in separator
+            and "||" not in separator
+            and (self._is_shell(position + 1) or self._piped[position + 1])
+        )
 
     def _is_shell(self, position: int) -> bool:
         start, end = self._segments[position]
-        return _RUNS_SHELL_CODE.match(self._region, start, end) is not None
+        return (
+            _RUNS_SHELL_CODE.match(self._region, start, end) is not None
+            or segment_command_word(self._region[start:end]) in _SHELL_PROGRAM_HEADS
+        )
 
     def take_output_of(self, position: int) -> bool:
         """Whether a shell runs what the ``awk`` command at ``position`` prints.
@@ -2915,8 +2937,11 @@ class _ShellRuns:
             return True
         start, end = self._segments[position]
         segment = self._region[start:end]
-        files = _WRITTEN_FILE.findall(mask_quoted(segment, keep_double=False))
-        if any(self._runs.get(name.removeprefix("./"), -1) > position for name in files):
+        files = [
+            _WRITTEN_FILE.match(segment, found.end())
+            for found in _WRITES.finditer(mask_quoted(segment, keep_double=False))
+        ]
+        if any(self._runs.get(_file_run(name[1]), -1) > position for name in files if name):
             return True
         programs = " ".join(segment[first:last] for first, last in _quoted_spans(segment))
         return self._last > position and _awk_hands_text_on(programs)

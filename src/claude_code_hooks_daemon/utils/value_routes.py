@@ -39,6 +39,15 @@ _LAST_WORD: Final = "__last_word_"
 _WRAPPERS: Final = frozenset({"builtin", "command"})
 _PRINTS: Final = frozenset({"echo", "printf"})
 _PRINTF: Final = "printf"
+_AWKS: Final = frozenset({"awk", "gawk", "mawk"})
+#: What a statement of ``awk`` prints, and each string with a glob in it.
+_AWK_PRINTS: Final = re.compile(r"\bprintf?\b((?:\"(?:[^\"\\]|\\.)*\"|[^;}\"\n])*+)")
+_AWK_STRING: Final = re.compile(r"\"((?:[^\"\\]|\\.)*)\"")
+_GIT: Final = "git"
+#: The option that gives the form in which git prints each entry.
+_GIT_FORMAT: Final = re.compile(r"--(?:format|pretty)=(?:t?format:)?(.*)", re.DOTALL)
+_AWK_BLANK: Final = re.compile(r"\\[nrt]")
+_GLOB: Final = frozenset("*?[")
 _READ: Final = "read"
 _READS_LINES: Final = frozenset({"mapfile", "readarray"})
 _SET: Final = "set"
@@ -226,6 +235,10 @@ class ValueRoutes(Generic[_Part]):
         elif name in _PRINTS:
             output = self._printed(name, words)
             self._texts += texts
+        elif name in _AWKS or name == _GIT:
+            strings = _git_formats(texts) if name == _GIT else _awk_strings(texts)
+            output = [*([self._quote(string)] for string in strings), *given]
+            self._texts += strings
         elif name == _EXEC and command.input:
             self._give_each(level.input, command.input)
         elif name is not None and name in self._functions:
@@ -331,6 +344,23 @@ class ValueRoutes(Generic[_Part]):
         for value in values:
             self._give(name, value)
         return [[self._refer(name)]]
+
+
+def _awk_strings(texts: Sequence[str]) -> list[str]:
+    """The strings with a glob that the ``awk`` program in ``texts`` prints."""
+    return [
+        _AWK_BLANK.sub(" ", string)
+        for text in texts
+        for printed in _AWK_PRINTS.findall(text)
+        for string in _AWK_STRING.findall(printed)
+        if not _GLOB.isdisjoint(string)
+    ]
+
+
+def _git_formats(texts: Sequence[str]) -> list[str]:
+    """The formats with a glob in which the ``git`` command of ``texts`` prints."""
+    formats = [found[1] for found in map(_GIT_FORMAT.fullmatch, texts) if found is not None]
+    return [form for form in formats if not _GLOB.isdisjoint(form)]
 
 
 def is_made_up(name: str) -> bool:
