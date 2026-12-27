@@ -39,6 +39,7 @@ def test_the_leading_assignment_pattern_keeps_its_matches(text: str, expected: s
     assert (None if found is None else found.group(0)) == expected
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("repeated", ["$00", "${a}0", "a$0", "$0/"])
 def test_a_quoted_name_before_a_glob_is_read_in_one_way(repeated: str) -> None:
     # The short text comes first: two ways to read each part double the time with every repeat.

@@ -87,6 +87,10 @@ _SEARCHED_IN_A_PROGRAM = {
     "quiet": "on_host 'bootlist -v | grep -q \".*abc\"' || exit 1\n",
     "with-an-option-for-the-pattern": "on_host \"grep -e '.*abc' log\"\n",
     "for-bash": "bash -c \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
+    "for-bash-with-a-path-and-options": "/bin/bash -e -uc 'bootlist | grep -E \".*abc\"'\n",
+    "with-an-option-before-the-host": "on_host -q h 'bootlist | grep -E \".*abc\"'\n",
+    "read-by-awk": "on_host 'bootlist | grep -E \".*abc\"' | awk '{print $1}'\n",
+    "beside-python": "on_host 'bootlist | grep -E \".*abc\"'\npython3 other.py\n",
     "over-ssh": "ssh h \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
     "over-ssh-with-options": "ssh -p 22 u@h 'bootlist -v | grep -E \".*abc[.]efi\"'\n",
 }
@@ -110,6 +114,20 @@ _READ_IN_A_PROGRAM = {
     "a-shell-in-the-program": "on_host \"echo x | sh -c 'cat .*abc'\"\n",
     "a-shell-behind-the-grep": "on_host \"grep '.*abc' list | sh\"\n",
     "a-grep-of-its-own": "on_host \"grep() { cat .*abc; }; grep '.*abc'\"\n",
+    "for-python": "python3 -c 'grep -E \".*abc\" log'\n",
+    "for-python-with-a-path": "/usr/bin/python3.13 -I -c 'grep -E \".*abc\" log'\n",
+    "for-python-behind-a-wrapper": "timeout 5 python3 -c 'grep -E \".*abc\" log'\n",
+    "for-python-in-a-variable": "$PY -c 'grep -E \".*abc\" log'\n",
+    "for-perl": "perl -ne 'grep \".*abc\" log'\n",
+    "for-ruby": "ruby -e 'grep \".*abc\" log'\n",
+    "for-node": "node --eval='grep \".*abc\" log'\n",
+    "for-perl-behind-a-host": "on_host 'grep \".*abc\" log'; perl -e 'grep \".*efg\" log'\n",
+    "printed-for-python": "echo 'grep \".*abc\" log' | python3\n",
+    "printed-for-perl": "printf '%s' 'grep \".*abc\" log' | perl\n",
+    "in-a-variable-for-a-substitution": 'p=\'grep ".*abc" log\'\nx=$(python3 -c "$p")\n',
+    "here-string-for-python": "python3 <<< 'grep \".*abc\" log'\n",
+    "in-a-variable-for-python": 'p=\'grep ".*abc" log\'\npython3 -c "$p"\n',
+    "for-php": "php -r 'grep \".*abc\" log'\n",
 }
 
 
