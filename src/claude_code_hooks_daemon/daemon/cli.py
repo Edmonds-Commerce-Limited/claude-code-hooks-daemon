@@ -2091,13 +2091,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
     # Print logs
     result = response.get("result", {})
     logs = result.get("logs", [])
-    count = result.get("count", 0)
 
     if not logs:
         print("No logs in buffer")
         return 0
 
-    print(f"=== Daemon Logs ({count} records) ===\n")
+    print(f"=== Daemon Logs ({len(logs)} records) ===\n")
     for log_line in logs:
         print(log_line)
 
