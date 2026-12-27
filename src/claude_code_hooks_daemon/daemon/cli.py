@@ -7505,8 +7505,8 @@ def cmd_scratch_new(
 def cmd_scratch_remove_clone(args: argparse.Namespace) -> int:
     """``scratch remove-clone <path> [--dry-run]``: one finished clone, when nothing is only there.
 
-    Its linked worktrees go with it. It lies in an expired scratch entry, or anywhere else in
-    the project once nothing was written to it for the quiet time.
+    Its linked worktrees and submodules go with it. It lies in an expired scratch entry, or
+    anywhere else in the project once nothing was written to it for the quiet time.
 
     Returns:
         0 when the clone was deleted (or would be), 1 when it was refused or could not be
@@ -16586,9 +16586,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
     parser_scratch_remove_clone = scratch_verbs.add_parser(
         "remove-clone",
-        help="Delete one finished git clone with its linked worktrees, in an expired scratch "
-        "entry or elsewhere in the project, only when every commit is held by a live remote or "
-        "the main checkout, no file would be lost and nothing uses it",
+        help="Delete one finished git clone with its linked worktrees and submodules, in an "
+        "expired scratch entry or elsewhere in the project, only when every commit is held by a "
+        "live remote or the main checkout, no file would be lost and nothing uses it",
     )
     parser_scratch_remove_clone.add_argument("path", help="The clone's directory")
     parser_scratch_remove_clone.add_argument(
