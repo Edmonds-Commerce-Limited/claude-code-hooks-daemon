@@ -3065,7 +3065,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
     ) -> str:
         """GitHub #1229: a quoted text a script hands to its own function names no file by itself.
 
-        It is judged like any other when a protected file fits it, or when that is not known.
+        It is judged like any other when a protected file fits it, when that is not known, and
+        when it is a protected name but for its pattern letters.
         The index may be older than a file, so the folders the script most likely starts in are
         listed anew: the project's root, the current one and the script's own.
         """
@@ -3085,8 +3086,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 names_now.append(NamesNow(index, (root, cwd or root, str(own)), links))
             return names_now[0].has_component(glob)
 
+        def is_protected(name: str) -> bool:
+            return sfm.protecting_pattern(name, patterns) is not None
+
         functions = function_bodies(_lines_in_order(script))
-        return handed_texts_blanked(script, _without_texts(script), functions, fits)
+        code = _without_texts(script)
+        return handed_texts_blanked(script, code, functions, fits, is_protected)
 
     def _handed_text_let_through(
         self, path: str, tool_input: dict[str, Any], patterns: tuple[str, ...], cwd: str | None

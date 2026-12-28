@@ -19,7 +19,11 @@ def _blanked(
         return any(fnmatchcase(name, pattern) for name in files)
 
     code = mask_quoted(script, keep_double=False)
-    return handed_texts_blanked(script, code, functions, fits)
+
+    def is_protected(name: str) -> bool:
+        return name.endswith(".zz")
+
+    return handed_texts_blanked(script, code, functions, fits, is_protected)
 
 
 @pytest.mark.parametrize(
@@ -124,11 +128,60 @@ def test_a_text_that_may_name_a_file_stays(text: str, file: str) -> None:
     assert _blanked(script, files=("q.qq",)) != script
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("q*.zz", "q?.zz", "q[ab].zz", "[q].zz", "*.zz", "q.z*z", "q.*\\.zz", "q[.zz"),
+        *("cat q*.zz", "n=q*.zz", "a,q*.zz", "a.*b;q*.zz", "(cat q*.zz)", "{q*.zz,b}"),
+    ],
+)
+def test_a_text_that_names_a_protected_file_by_itself_stays(text: str) -> None:
+    script = f"{_CHECK}check '{text}'\n"
+    assert _blanked(script, files=("q.qq",)) == script
+    plain = script.replace("zz", "yy").replace("z*z", "y*y")
+    assert _blanked(plain, files=("q.qq",)) != plain
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("q.[z]z", "q.[yz]z", "q.[x-z]z", "q.[!a]z", "q.[^a]z", "q.z[z]", "[qr].[az]z"),
+        *("q.[z,]z", "q.[z;]z", "q.[[:alpha:]]z", "q.[[.z.]]z", "q.[]z]z", "q.[[z]z"),
+        # More names than are asked for.
+        *("[a-z][a-z]k", "[0-9][0-9][0-9]", "[\u0100-\u0500]k"),
+    ],
+)
+def test_a_group_stands_for_each_letter_it_holds(text: str) -> None:
+    script = f"{_CHECK}check '{text}'\n"
+    assert _blanked(script, files=("q.qq",)) == script
+
+
+@pytest.mark.parametrize("text", ["a[bc]d", "q.[xy]z", "q.[!z]z.b", "v[0-9]+.[0-9]+", "[a-z]*k"])
+def test_a_group_without_such_a_letter_is_taken_out(text: str) -> None:
+    script = f"{_CHECK}check '{text}'\n"
+    after = f"{_CHECK}check '{' ' * len(text)}'\n"
+    assert _blanked(script, files=("q.qq",)) == after
+
+
 @pytest.mark.parametrize("between", [";", "|", ",", " "])
 def test_a_name_written_in_full_beside_such_a_part_stays(between: str) -> None:
-    script = f"{_CHECK}check 'k.zz{between}a.*b{between}k.zz'\n"
-    after = f"{_CHECK}check 'k.zz{between}    {between}k.zz'\n"
+    script = f"{_CHECK}check 'k.zz{between}a.*b'\n"
+    after = f"{_CHECK}check 'k.zz{between}    '\n"
     assert _blanked(script) == after
+
+
+@pytest.mark.parametrize("between", [";", "|", ","])
+def test_a_text_that_is_a_name_from_end_to_end_stays_whole(between: str) -> None:
+    script = f"{_CHECK}check 'k.zz{between}a.*b{between}k.zz'\n"
+    assert _blanked(script) == script
+
+
+def test_a_very_long_word_stays() -> None:
+    longest = "a.*" + "b" * 253
+    script = f"{_CHECK}check '{longest}'\n"
+    assert _blanked(script) == f"{_CHECK}check '{' ' * len(longest)}'\n"
+    script = f"{_CHECK}check '{longest}b'\n"
+    assert _blanked(script) == script
 
 
 def test_a_function_that_is_not_known_in_full_keeps_its_texts() -> None:
@@ -152,4 +205,23 @@ def test_the_time_grows_with_the_length_only(between: str) -> None:
     script = _CHECK + between + "check 'a.*b'\n"
     before = time.process_time()
     assert _blanked(script) == _CHECK + between + "check '    '\n"
+    assert time.process_time() - before < scaled_cpu_seconds(1.0)
+
+
+@pytest.mark.parametrize("word", ["IFS=", "IFS=''", "IFS=+", "IFS=a ", "IFS=(", "IFS={"])
+@pytest.mark.perf_sweep
+def test_a_long_assignment_is_read_once(word: str) -> None:
+    script = f"{_CHECK}{word * 8000} read -r n\ncheck 'a.*b'\n"
+    before = time.process_time()
+    _blanked(script)
+    assert time.process_time() - before < scaled_cpu_seconds(1.0)
+
+
+@pytest.mark.parametrize(
+    "text", ["[" * 20_000, "[a" * 10_000, "[a]" * 8000, "[:a" * 8000, "a.*b " * 8000]
+)
+@pytest.mark.perf_sweep
+def test_a_long_text_is_read_once(text: str) -> None:
+    before = time.process_time()
+    _blanked(f"{_CHECK}check '{text}'\n")
     assert time.process_time() - before < scaled_cpu_seconds(1.0)

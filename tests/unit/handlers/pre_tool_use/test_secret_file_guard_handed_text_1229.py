@@ -30,8 +30,12 @@ from claude_code_hooks_daemon.utils import protected_file_index
 
 _CHECK = 'check() {\n  grep -q "$1" out.txt\n}\n'
 #: Fits no file of the root, and fits the name that ``_FITTING`` has.
-_TEXT = f"q.*{_SUFFIX}"
-_FITTING = f"q.a{_SUFFIX}"
+_TEXT = ".*does"
+_FITTING = f"q.does{_SUFFIX}"
+#: Names a protected file by its own letters, wherever that file is.
+_NAMING = f"q*{_SUFFIX}"
+#: The same with one of these letters in a bracket group.
+_NAMING_IN_A_GROUP = f"q.[{_SUFFIX[1]}]{_SUFFIX[2:]}"
 _ROOT = 'root="$(cd "$(dirname "$0")/.." && pwd)"\n'
 
 _HANDED = {
@@ -49,12 +53,24 @@ _HANDED = {
 }
 _JUDGED = {
     "no-quotes": f"check {_TEXT}\n",
-    "another-program": f"cat '{_TEXT}'x*\n",
+    "another-program": f"cat 'q.'*'{_SUFFIX}'\n",
     "read-beside-it": f"check '{_TEXT}'\ncat {_TEXT}\n",
     "folder-changed": f"cd real\ncheck '{_TEXT}'\n",
     "folder-changed-in-a-function": f"go() {{\n  cd real\n}}\ngo\ncheck '{_TEXT}'\n",
     "read-in-another-folder": f"cd real\ncheck '{_TEXT}'\ncat *\n",
     "name-in-full-beside-it": f"check '{_TEXT};y{_SUFFIX}'\n",
+}
+
+#: Functions that read in another place than this project, and the text each is given.
+_ELSEWHERE = {
+    "on-another-machine": ('run() {\n  ssh h "$1"\n}\n', "run 'cat {}'\n"),
+    "in-a-container": ('run() {\n  podman exec c sh -c "$1"\n}\n', "run 'cat {}'\n"),
+    "by-a-search": ('look() {\n  find /srv -name "$1" -exec cat {} +\n}\n', "look '{}'\n"),
+    "behind-a-folder": ("show() {\n  cat /srv/$1\n}\n", "show '{}'\n"),
+    "in-the-folder-above": ("show() {\n  cat ../$1\n}\n", "show '{}'\n"),
+    "folder-changed-in-brackets": ("show() {\n  (cd /srv && cat $1)\n}\n", "show '{}'\n"),
+    "folder-of-another-program": ("show() {\n  env -C /srv cat $1\n}\n", "show '{}'\n"),
+    "through-a-list": ('add() {\n  echo "$1" >> list\n}\n', "add '{}'\ncat $(cat list)\n"),
 }
 
 
@@ -79,6 +95,32 @@ def test_the_same_text_is_refused_once_a_file_fits(project: Path, call: str, fol
         index_project(project, SecretFileGuardHandler()._patterns())
     assert _write(project, _CHECK + call) == Decision.DENY
     assert _edit(project, _CHECK + "echo z\n", "echo z\n", call) == Decision.DENY
+
+
+@pytest.mark.parametrize(("function", "call"), _ELSEWHERE.values(), ids=_ELSEWHERE)
+def test_a_text_that_names_a_protected_file_by_itself_is_refused(
+    project: Path, function: str, call: str
+) -> None:
+    named = call.replace("{}", _NAMING)
+    assert _write(project, function + named) == Decision.DENY
+    assert _edit(project, function + "echo z\n", "echo z\n", named) == Decision.DENY
+
+
+@pytest.mark.parametrize(("function", "call"), _ELSEWHERE.values(), ids=_ELSEWHERE)
+def test_a_group_that_holds_a_letter_of_the_name_is_refused(
+    project: Path, function: str, call: str
+) -> None:
+    named = call.replace("{}", _NAMING_IN_A_GROUP)
+    assert _write(project, function + named) == Decision.DENY
+
+
+@pytest.mark.parametrize(("function", "call"), _ELSEWHERE.values(), ids=_ELSEWHERE)
+def test_a_text_that_names_none_may_go_to_the_same_function(
+    project: Path, function: str, call: str
+) -> None:
+    plain = call.replace("{}", _TEXT)
+    assert _write(project, function + plain) == Decision.ALLOW
+    assert _edit(project, function + "echo z\n", "echo z\n", plain) == Decision.ALLOW
 
 
 @pytest.mark.parametrize("call", _JUDGED.values(), ids=_JUDGED)

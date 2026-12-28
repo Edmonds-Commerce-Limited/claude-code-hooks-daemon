@@ -7,7 +7,9 @@ protected file fits it. The answer relaxes a guard, so each place is one the rea
 
 * the text stands whole in quotes, without a slash, a tilde or anything bash replaces;
 * it is an argument of a call of a function that is written out once in the same script;
-* nothing in the script changes the folder, except in brackets the call does not stand in.
+* nothing in the script changes the folder, except in brackets the call does not stand in;
+* without its pattern letters no part of the text is a protected name, since the function may
+  read in another place, where nobody here knows the files.
 
 Only a part of the text with a pattern letter in it is taken out; a name written in full stays.
 
@@ -15,20 +17,25 @@ The function may put something in front of the text or behind it, so a part fits
 holds what it matches. Known limits, which come with taking a text out at all: a protected
 file that is made after the script was written is not seen, one made shortly before may be missed
 until the caller's list of files is renewed, and what a function reads after it has rewritten its
-text is not seen either. A text with a bracket behind one of ``?*+@!``
-may be an extended pattern and stays, so some regular expressions do.
+text, outside of the project or on another machine is not seen either. A text with a bracket
+behind one of ``?*+@!`` may be an extended pattern and stays, so some regular expressions do.
 """
 
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Callable, Collection, Iterator
+from functools import cache
+from itertools import chain, product
 from typing import Final
 
 from claude_code_hooks_daemon.utils.assigned_variables import value_end
 
 #: Whether a protected file may be named by a pattern without a slash.
 Fits = Callable[[str], bool]
+#: Whether a name is one of a protected file, whether that file is there or not.
+IsProtected = Callable[[str], bool]
 
 #: A blank, so that what stands on both sides does not become one name.
 _BLANK: Final = " "
@@ -38,6 +45,19 @@ _PATTERN: Final = re.compile(r"[*?\[]")
 _WORD: Final = re.compile(r"[^\s;|&<>]+")
 _PART: Final = re.compile(r"[^\s;|&<>(){},=:\"']+")
 _EXTENDED: Final = re.compile(r"[?*+@!]\(")
+_PATTERN_LETTERS: Final = re.compile(r"[]*?\[\\]")
+#: What a pattern letter may stand for in a name: nothing, or one letter.
+_STANDS_FOR: Final = ("", "x")
+_GROUP: Final = re.compile(r"\[[^\[\]]+\]")
+_RANGE: Final = re.compile(r"(?P<first>.)-(?P<last>.)|.", re.DOTALL)
+#: A group inside of a group, such as ``[:alpha:]``.
+_CLASS: Final = re.compile(r"\[([:.=])[^\[\]]+\1\]")
+_NAME_LETTERS: Final = frozenset(string.ascii_letters + string.digits + "._-")
+#: A text that could stand for more names than this is not looked at: it stays.
+MAX_NAMES: Final = 256
+#: A text with a longer word stays: a bracket that is never closed is looked for to the end of
+#: its word, so many of them would cost the square of its length.
+MAX_LETTERS: Final = 256
 _BACKSLASH: Final = "\\"
 _CASE: Final = re.compile(r"(?<![\w-])case(?![\w-])")
 _ONLY_SETS_OPTIONS: Final = re.compile(
@@ -48,8 +68,10 @@ _CHANGES_THE_MEANING: Final = re.compile(
     r"(?<![\w$./-])(?:cd|pushd|popd|eval|source|set|shopt|alias)(?![\w./=-])"
     r"|(?:\A|[\s;&|({])\.\s"
     # In front of a read it holds for that read alone.
+    # Only the first one of a word sets it, so each word is read once.
     r"|(?<![\w$./-])IFS\+?="
-    r"(?!(?:[^\s;&|'\"]|'[^'\n]*'|\"[^\"\n]*\")*[ \t]+read(?![\w-]))"
+    r"(?:(?<=[^\s;&|(]IFS=)|(?<=[^\s;&|(]IFS\+=)"
+    r"|(?!(?:[^\s;&|('\"]|'[^'\n]*'|\"[^\"\n]*\")*[ \t]+read(?![\w-])))"
 )
 #: The same for a command that needs a second word for it.
 _CHANGES_WITH: Final = (
@@ -65,7 +87,9 @@ _BEFORE_A_CALL: Final = (
 _COMMAND_END: Final = re.compile(r"[;&|()<>#]|(?<!\\)\n")
 
 
-def handed_texts_blanked(script: str, code: str, functions: Collection[str], fits: Fits) -> str:
+def handed_texts_blanked(
+    script: str, code: str, functions: Collection[str], fits: Fits, is_protected: IsProtected
+) -> str:
     """``script`` with each such text replaced, offsets kept.
 
     ``code`` is ``script`` with quoted text and here-documents blanked, of the same length, and
@@ -78,6 +102,8 @@ def handed_texts_blanked(script: str, code: str, functions: Collection[str], fit
         return script
     out = list(script)
     asked: set[str] = set()
+    # A script may hand on the same text many times.
+    fits, is_protected = cache(fits), cache(is_protected)
     for start, end in _arguments(script, code, outside, functions):
         if _LITERAL.fullmatch(script, start, end) is None:
             continue
@@ -85,11 +111,16 @@ def handed_texts_blanked(script: str, code: str, functions: Collection[str], fit
         parts = [part for part in _PART.finditer(text) if _PATTERN.search(part.group())]
         words = {word for word in _WORD.findall(text) if _PATTERN.search(word)}
         words |= {part.group() for part in parts}
+        words |= {word for word in text.split() if _PATTERN.search(word)}
         asked |= words
         if len(asked) > MAX_WORDS:
             return script
-        if _EXTENDED.search(text) is not None or any(
-            _may_name_a_file(word, fits) for word in words
+        if (
+            any(len(word) > MAX_LETTERS for word in words)
+            or _EXTENDED.search(text) is not None
+            or _CLASS.search(text) is not None
+            or any(_names_one_by_itself(word, is_protected) for word in words)
+            or any(_may_name_a_file(word, fits) for word in words)
         ):
             continue
         for part in parts:
@@ -100,6 +131,39 @@ def handed_texts_blanked(script: str, code: str, functions: Collection[str], fit
 
 def _may_name_a_file(word: str, fits: Fits) -> bool:
     return any(fits(f"*{form}*") for form in {word, word.replace(_BACKSLASH, "")})
+
+
+def _names_one_by_itself(word: str, is_protected: IsProtected) -> bool:
+    """Whether a protected name is left when something stands in for the pattern letters.
+
+    A bracket group stands for each letter it holds, or for nothing. Also true when that
+    makes more names than are asked for.
+    """
+    groups = [_letters_of(found.group()) for found in _GROUP.finditer(word)]
+    names = len(_STANDS_FOR)
+    for letters in groups:
+        names *= len(letters)
+        if names > MAX_NAMES:
+            return True
+    between = _GROUP.split(word)
+    for chosen in product(*groups):
+        filled = "".join(chain.from_iterable(zip(between, (*chosen, ""), strict=True)))
+        if any(is_protected(_PATTERN_LETTERS.sub(letter, filled)) for letter in _STANDS_FOR):
+            return True
+    return False
+
+
+def _letters_of(group: str) -> frozenset[str]:
+    held = group[1:-1]
+    is_negated = len(held) > 1 and held[0] in "!^"
+    letters: set[str] = set()
+    for found in _RANGE.finditer(held[1:] if is_negated else held):
+        first, last = found.group("first", "last")
+        if first is None:
+            letters.add(found.group())
+        else:
+            letters.update(map(chr, range(ord(first), ord(last) + 1)[: MAX_NAMES + 1]))
+    return (_NAME_LETTERS - letters if is_negated else frozenset(letters)) | {""}
 
 
 def _changes_the_meaning(code: str) -> bool:
@@ -156,4 +220,4 @@ def _arguments(
             at = behind
 
 
-__all__ = ["MAX_WORDS", "Fits", "handed_texts_blanked"]
+__all__ = ["MAX_LETTERS", "MAX_NAMES", "MAX_WORDS", "Fits", "IsProtected", "handed_texts_blanked"]
