@@ -1,10 +1,13 @@
 """The file patterns a program in a command hands to its own language's glob (GitHub #1160)."""
 
 import time
+from unittest.mock import patch
 
 import pytest
 
+from claude_code_hooks_daemon.utils import program_constants, program_texts
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
+from claude_code_hooks_daemon.utils.request_memo import request_memo_scope
 from tests.load_scaling import scaled_cpu_seconds
 
 _FOUND = {
@@ -55,6 +58,49 @@ def test_a_pattern_that_spells_part_of_a_name_is_found(command: str, patterns: l
 @pytest.mark.parametrize("command", _NONE.values(), ids=_NONE.keys())
 def test_what_names_no_file_is_not(command: str) -> None:
     assert program_glob_patterns(command) == []
+
+
+def test_a_command_is_cut_into_its_texts_once() -> None:
+    command = "python3 -c \"import glob; W='dem*'; glob.glob(W)\""
+    reader = program_texts._Reader
+    with patch.object(program_texts, "_Reader", wraps=reader) as cutting:
+        assert program_glob_patterns(command) == ["dem*"]
+    assert cutting.call_count == 1
+
+
+def test_the_two_readers_of_a_request_share_the_texts_and_the_programs() -> None:
+    command = "python3 -c \"import glob; W='dem*'; glob.glob(W)\""
+    reader, read = program_texts._Reader, program_constants.ProgramConstants
+    with (
+        request_memo_scope(),
+        patch.object(program_texts, "_Reader", wraps=reader) as cutting,
+        patch.object(program_constants, "ProgramConstants", wraps=read) as reading,
+    ):
+        assert program_glob_patterns(command) == ["dem*"]
+        assert len(program_constants.constant_uses(command).globs) == 1
+    assert (cutting.call_count, reading.call_count) == (1, 1)
+
+
+_WORDS = {
+    "glob-without-a-text": ("glob('a')", 0),
+    "run-without-a-text": ("run('a')", 0),
+    "the-same-program": ("\"glob('a')\"", 1),
+    "other-programs": ("\"glob('a{}')\"", 200),
+    "other-texts-for-a-shell": ("\"system('a{}')\"", 200),
+}
+
+
+@pytest.mark.parametrize(("word", "programs"), _WORDS.values(), ids=_WORDS)
+def test_a_word_is_parsed_if_it_holds_a_text_and_only_once(word: str, programs: int) -> None:
+    """The shell takes the quotes of the first two. The command itself is parsed as well.
+
+    Once is meant for equal words of one text, in one shell.
+    """
+    words = " ".join(word.replace("{}", str(at)) for at in range(200))
+    read = program_constants.parsed
+    with patch.object(program_constants, "parsed", wraps=read) as parsing:
+        program_constants.constant_uses(f"python3 -c {words}")
+    assert parsing.call_count == 1 + programs
 
 
 @pytest.mark.perf_sweep

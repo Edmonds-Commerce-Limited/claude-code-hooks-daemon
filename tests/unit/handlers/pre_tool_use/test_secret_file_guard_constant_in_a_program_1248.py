@@ -979,6 +979,52 @@ def test_a_name_that_is_often_given_the_same_text_has_one_value(project: Path) -
         assert _of_a_script(project, program) is expected
 
 
+_ONE_WORD = {
+    "escaped": r"import\ glob\;W=\"{}\"\;print\(glob.glob\(W\)\)",
+    "ansi-c": r"$'import glob\nW=\"{}\"\nprint(glob.glob(W))'",
+    "quotes-by-number": r"$'import glob\nprint(glob.glob(\x22{}\x22))'",
+}
+
+
+@pytest.mark.parametrize("word", _ONE_WORD.values(), ids=_ONE_WORD)
+def test_a_program_in_one_word_is_judged_in_any_quoting(project: Path, word: str) -> None:
+    answers = [
+        _verdict(project, "Bash", {"command": f"python3 -c {word.format(pattern)}"})
+        for pattern in ("a-*-*", "src/*.py")
+    ]
+    assert answers == [Decision.DENY, Decision.ALLOW]
+
+
+#: Ways to write the text of a call, with a text that reaches a protected file and a harmless one.
+_ANOTHER_SPELLING = {
+    "three-quotes": ('import glob\nprint(glob.glob("""<>"""))', "a-*-*", "src/*.py"),
+    "brackets-of-its-own": ('import glob\nprint(glob.glob(("<>")))', "a-*-*", "src/*.py"),
+    "comment-between": ('import glob\nprint(glob.glob(  # all\n    "<>"))', "a-*-*", "src/*.py"),
+    "line-end-between": ('import glob\nprint(glob.glob(\\\n    "<>"))', "a-*-*", "src/*.py"),
+    "letter-by-its-number": ('import glob\nprint(glob.glob("<>"))', r"\x61-*-*", r"\x73rc/*.py"),
+    "folder-with-a-prefix": (
+        'from pathlib import Path\nprint(*Path(r"<>").glob("k*"))',
+        "deep",
+        "src",
+    ),
+    "folder-in-three-quotes": (
+        'from pathlib import Path\nprint(*Path("""<>""").glob("k*"))',
+        "deep",
+        "src",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("program", "reaching", "harmless"), _ANOTHER_SPELLING.values(), ids=_ANOTHER_SPELLING
+)
+def test_a_text_is_judged_in_any_spelling(
+    project: Path, program: str, reaching: str, harmless: str
+) -> None:
+    answers = [_of_a_command(project, program.replace("<>", text)) for text in (reaching, harmless)]
+    assert answers == [Decision.DENY, Decision.ALLOW]
+
+
 @pytest.mark.parametrize("program", _STAR_BEFORE_A_BRACKET.values(), ids=_STAR_BEFORE_A_BRACKET)
 def test_a_star_directly_before_a_bracket_is_refused(project: Path, program: str) -> None:
     """A known false match for the first program, whatever its texts are."""
