@@ -29,6 +29,9 @@ _TESTED = 'if [[ -z "$n" ]]; then\n'
 _GOES = "go() {\n  echo a\n  cd real\n}\n"
 _SAYS = 'say() {\n  echo "$1"\n}\n'
 _TELLS = 'tell() {\n  echo "$2"\n}\n'
+_MATCH = "[[ $a =~ ^(.*)$ ]]\n"
+_ANOTHER_MATCH = "[[ $n =~ ^[a-z]+$ ]] && echo b\n"
+_READS_THE_MATCH = 'cat "${BASH_REMATCH[1]}"/*\n'
 
 _LOST = {
     "moved-into-block": (
@@ -44,6 +47,14 @@ _LOST = {
     "folders-in-another-order": (
         f"cd scripts\ncd ..\n{_FOLDER}{_READS}",
         f"cd scripts\n{_FOLDER}cd ..\n{_READS}",
+    ),
+    "folder-set-twice": (
+        f'd=.\nd=real\ncd "$d"\n{_READS}',
+        f'd=real\nd=.\ncd "$d"\n{_READS}',
+    ),
+    "folder-from-a-value": (
+        f'n=real\nd=./$n\ncd "$d"\n{_READS}',
+        f'd=./$n\nn=real\ncd "$d"\n{_READS}',
     ),
     "call-behind-read": (f"{_GOES}go\n{_READS}", f"{_GOES}{_READS}go\n"),
     "called-before-defined": (f"{_GOES}go\n{_READS}", f"go\n{_GOES}{_READS}"),
@@ -76,6 +87,29 @@ _LOST = {
         f"(\n  echo a\n  cd ..\n)\n{_FOLDER}{_READS}",
         f"(\n  echo a\n)\n{_FOLDER}cd ..\n{_READS}",
     ),
+    "in-a-text-that-bash-runs": (
+        f"bash <<'EOF'\n{_FOLDER}{_READS}EOF\n",
+        f"bash <<'EOF'\n{_READS}{_FOLDER}EOF\n",
+    ),
+    "in-quotes-that-bash-runs": (
+        f"bash -c '\n{_FOLDER}{_READS}'\n",
+        f"bash -c '\n{_READS}{_FOLDER}'\n",
+    ),
+    "value-the-read-names": (f'n=real\ncd "$n"\n{_READS}', f'cd "$n"\nn=real\n{_READS}'),
+    "value-named-in-a-run-text": (f"n=real\neval 'cd $n'\n{_READS}", f"eval 'cd $n'\n{_READS}"),
+    "block-that-moves": (f"{_TESTED}  {_FOLDER}fi\n{_READS}", f"{_READS}{_TESTED}  {_FOLDER}fi\n"),
+    "block-that-sets": (
+        f'{_TESTED}  n=real\nfi\ncd "$n"\n{_READS}',
+        f'cd "$n"\n{_READS}{_TESTED}  n=real\nfi\n',
+    ),
+    "another-match-put-in-between": (
+        f"{_FOLDER}{_MATCH}{_READS_THE_MATCH}{_READS}",
+        f"{_FOLDER}{_MATCH}{_ANOTHER_MATCH}{_READS_THE_MATCH}{_READS}",
+    ),
+    "another-match-moved-in-between": (
+        f"{_FOLDER}{_ANOTHER_MATCH}{_MATCH}{_READS_THE_MATCH}{_READS}",
+        f"{_FOLDER}{_MATCH}{_ANOTHER_MATCH}{_READS_THE_MATCH}{_READS}",
+    ),
     "read-into-another-arm": (
         f'case "$n" in\na)\n  {_FOLDER}  {_READS}  ;;\nb)\n  echo a\n  ;;\nesac\n',
         f'case "$n" in\na)\n  {_FOLDER}  ;;\nb)\n  echo a\n  {_READS}  ;;\nesac\n',
@@ -103,6 +137,34 @@ _KEPT = {
     "values-behind-the-last-read": (
         f"{_FOLDER}{_READS}n=a\nm=b\n",
         f"{_FOLDER}{_READS}m=b\nn=a\n",
+    ),
+    "values-in-front": (f"n=a\nm=b\n{_FOLDER}{_READS}", f"m=b\nn=a\n{_FOLDER}{_READS}"),
+    "values-sorted": (
+        f"n=a\nl=$HOME\nm='b c'\n{_FOLDER}{_READS}",
+        f"l=$HOME\nm='b c'\nn=a\n{_FOLDER}{_READS}",
+    ),
+    "unused-value-taken-out": (f"n=1\n{_FOLDER}{_READS}", _FOLDER + _READS),
+    "unused-local-taken-out": (
+        f"go() {{\n  local n\n  {_FOLDER}  {_READS}}}\ngo\n",
+        f"go() {{\n  {_FOLDER}  {_READS}}}\ngo\n",
+    ),
+    "unused-export-taken-out": (f"export N=1\n{_FOLDER}{_READS}", _FOLDER + _READS),
+    "value-behind-a-read-that-does-not-name-it": (
+        f'n=1\n{_FOLDER}{_READS}echo "$n"\n',
+        f'{_FOLDER}{_READS}n=1\necho "$n"\n',
+    ),
+    "printing-block-taken-out": (f"{_TESTED}  echo a\nfi\n{_FOLDER}{_READS}", _FOLDER + _READS),
+    "printing-block-to-behind": (
+        f"{_TESTED}  echo a\nfi\n{_FOLDER}{_READS}",
+        f"{_FOLDER}{_READS}{_TESTED}  echo a\nfi\n",
+    ),
+    "print-beside-a-library": (
+        f"source lib.sh\necho 'a'\n{_FOLDER}{_READS}",
+        f"source lib.sh\n{_FOLDER}{_READS}echo 'a'\n",
+    ),
+    "another-match-in-front-of-the-one-that-is-read": (
+        f"{_FOLDER}{_MATCH}{_READS_THE_MATCH}{_READS}",
+        f"{_FOLDER}{_ANOTHER_MATCH}{_MATCH}{_READS_THE_MATCH}{_READS}",
     ),
     "print-to-in-front": (f"{_FOLDER}{_READS}echo a\n", f"{_FOLDER}echo a\n{_READS}"),
     "print-to-behind": (f"echo a\n{_FOLDER}{_READS}", f"{_FOLDER}{_READS}echo a\n"),

@@ -3,19 +3,24 @@
 An edit that adds no line may still change what a line reads: a change of the folder that stood in
 front of it stands behind it now, or in a block that does not always run. This module compares, for
 each line that may read, the lines in front of it that matter to it: those that change the folder,
-set a value, open or close a block, or leave. All other lines may pass each other.
+set a value, open or close a block, or leave. All other lines may pass each other, and so may
+plain values that stand together and do not name each other. A plain value that every line which
+names it still has in front of it is not looked at, nor is a block that only checks and prints.
 
 A function is compared by itself, so it may move as a whole when it is defined only once.
 
-Known limits: a call of a name that this script does not define is a line like any other;
-two values that change places in front of a read count as changed.
+Known limits: a call of a name that this script does not define is a line like any other; a call
+of a function that makes a match of its own is not taken for one;
+a value that is not plain counts as changed when it passes a line which may read, whatever that
+line uses; two names that a file read into the script links with each other are taken for two.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.added_checks import (
@@ -29,6 +34,11 @@ from claude_code_hooks_daemon.utils.added_checks import (
     skips_a_move,
 )
 from claude_code_hooks_daemon.utils.printing_functions import DEFINES, Line, name_of
+from claude_code_hooks_daemon.utils.value_order import (
+    free_lines,
+    links_names,
+    reaches_any_name,
+)
 
 _COMMENT: Final = "#"
 _DONE: Final = "done"
@@ -41,6 +51,8 @@ _BLOCK_WORDS: Final = frozenset(
         *("until", "do", _DONE),
     }
 )
+#: The words of every other block than one with ``if``.
+_NO_IF_WORDS: Final = _BLOCK_WORDS - {"if", "then", "elif", "else", "fi"}
 _SETS: Final = frozenset(
     {
         *("read", "mapfile", "readarray", "getopts", "let", "unset", "shift", "exec", "trap"),
@@ -51,11 +63,28 @@ _SETS: Final = frozenset(
 _LEAVES: Final = frozenset({"return", "break", "continue", "exit"})
 _LOCAL: Final = "local"
 _TRAP: Final = "trap"
-_ASSIGNS: Final = re.compile(r"(?<![\w$./-])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
-_SETS_INSIDE: Final = re.compile(r"\$\{[^}]*=|\$?\(\(|\$\[|\bprintf\s+-v")
+_ASSIGNS: Final = re.compile(r"(?<![\w$./-])[A-Za-z_]\w*(?:\[[^\]\[]*\])?\+?=")
+_SETS_INSIDE: Final = re.compile(r"\$?\(\(|\$\[|\bprintf\s+-v")
+_BRACED: Final = re.compile(r"\$\{[^}]*")
+#: What runs a here-document or a quoted text as commands.
+_RUNS_A_TEXT: Final = re.compile(
+    r"(?<![\w.$-])(?:(?:ba|da|z|k)?sh|eval|source|ssh|su)(?![\w./-])|(?:\A|[\s;&|({])\.\s"
+)
+#: One value and nothing else on the line, with nothing computed or set inside it.
+_PLAIN_VALUE: Final = re.compile(
+    r"""(?P<name>[A-Za-z_]\w*)=(?P<value>(?:[\w./:,@%+-]|\$\w|\$\{\w+\}|'[^']*'"""
+    r"""|"(?:[^"`\\$]|\$\w|\$\{\w+\})*")*)"""
+)
+_CONTINUES: Final = "\\"
+_WORD: Final = re.compile(r"\w+")
+_LAST_WORD: Final = "$_"
+_MATCHES: Final = "=~"
+_PARTS_OF_A_MATCH: Final = "BASH_REMATCH"
 _BRACKETS: Final = re.compile(r"[(){}]")
 _GOES_ON: Final = "|"
 _NEXT_CASE: Final = ";;"
+#: Stands for the commands of a line of a text that may be run: it changes what is behind it.
+_TEXT_LINE: Final = "eval"
 _OTHER_BRANCH: Final = frozenset({"else", "elif", "esac"})
 _PAIRS: Final = (("if", "fi"), ("do", _DONE), ("case", "esac"))
 
@@ -101,15 +130,24 @@ def checks_moved_in_front(before: Sequence[Line], edited: Sequence[Line]) -> Cou
     in another order, one of the held lines in front of it.
     """
     before, edited = _whole_commands(before), _whole_commands(edited)
+    is_closed = reaches_any_name(before) or reaches_any_name(edited)
+    before, edited = _with_run_texts(before), _with_run_texts(edited)
     if before == edited:
         return Counter()
+    if not _keeps_its_match(before, edited):
+        return None
     was, now = _functions(before), _functions(edited)
     if _is_called_too_early(before, edited, was, now):
         return None
     if _is_gone_but_named(edited, was, now):
         return None
     holding = any_of(_holding_names(before, was) | _holding_names(edited, now))
-    old, new = _scopes(before, was, holding), _scopes(edited, now, holding)
+    old_lines, new_lines = _by_function(before, was), _by_function(edited, now)
+    free: frozenset[str] = frozenset()
+    if not is_closed:
+        free = free_lines(old_lines, new_lines, lambda line: _matters(line, holding))
+    old = _scopes(before, old_lines, holding, free)
+    new = _scopes(edited, new_lines, holding, free)
     put_in = Counter(edited) - Counter(before)
     moved: Counter[Line] = Counter()
     for scope, places in new.items():
@@ -120,6 +158,33 @@ def checks_moved_in_front(before: Sequence[Line], edited: Sequence[Line]) -> Cou
     if moved and skips_a_move(edited, moved, changed_window(before, edited)):
         return None
     return moved
+
+
+def _keeps_its_match(before: Sequence[Line], edited: Sequence[Line]) -> bool:
+    """Whether each line that stays and reads the parts of a match reads those of the same one."""
+    old, new = _by_match(before), _by_match(edited)
+    added = Counter(edited) - Counter(before)
+    for (line, _), times in (new - old).items():
+        if added[line] < times:
+            return False
+        added[line] -= times
+    return True
+
+
+def _by_match(lines: Sequence[Line]) -> Counter[tuple[Line, Line]]:
+    """The lines that read the parts of a match, each with the line in front that made it."""
+    found: Counter[tuple[Line, Line]] = Counter()
+    last = _END
+    for line in lines:
+        text, commands = line
+        if commands.startswith(_COMMENT):
+            continue
+        matches = _MATCHES in text
+        if _PARTS_OF_A_MATCH in text and not matches:
+            found[line, last] += 1
+        if matches:
+            last = line
+    return found
 
 
 def _compare(
@@ -135,71 +200,104 @@ def _compare(
     held = [place.line for place in old if place.is_held]
     stood = _reads_by_place(old)
     lasting = _lasting(old)
-    front: list[Line] = []
-    #: How much of ``front`` it takes to hold the first lines of ``held``, by their number.
-    reached = [0]
-    depth = 0
-    extra: Counter[Line] = Counter()
+    front = _Front(held, lasting)
     for line, is_held, holding in new:
         if line == _END:
-            if lasting >= len(reached):
+            if not front.note_the_end():
                 return None
-            at = reached[lasting]
-            extra |= Counter(front[:at]) - Counter(held[:lasting])
-            extra |= Counter(front[at:]) - Counter(held[lasting:])
         elif _reads(_Place(line, is_held, holding)):
-            found = _put_in_front(line, stood, held, front, reached)
-            if found is not None:
-                extra |= found
+            place = front.place_for(stood.get(line, []))
+            if place is not None:
+                front.note(place)
             elif put_in[line] > 0:
                 put_in[line] -= 1
             else:
                 return None
-        if not is_held:
-            continue
-        front.append(line)
-        matched = len(reached) - 1
-        if depth == 0 and matched < len(held) and held[matched] == line:
-            reached.append(len(front))
-        else:
-            depth += blocks_left_open(line[1])
-            if depth < 0:
-                return None
-    return extra
+        if is_held and not front.put(line):
+            return None
+    return front.extra
 
 
-def _put_in_front(
-    line: Line,
-    stood: dict[Line, list[int]],
-    held: Sequence[Line],
-    front: Sequence[Line],
-    reached: Sequence[int],
-) -> Counter[Line] | None:
-    """The lines of ``front`` that are new in front of ``line``, or None if one is missing."""
-    places = stood.get(line, [])
-    for place in reversed(places):
-        if place >= len(reached):
-            continue
-        at = reached[place]
-        if _ends_where_it_begins(front[at:]):
-            places.remove(place)
-            if at == len(front) == place:
-                return Counter()
-            return Counter(front) - Counter(held[:place])
-    return None
+class _Front:
+    """The held lines in front of the place that is looked at, next to those of before."""
 
+    def __init__(self, held: Sequence[Line], lasting: int) -> None:
+        self._held = held
+        self._lasting = lasting
+        #: How many of the first lines of ``held`` stand here, in their order.
+        self._matched = 0
+        #: The branch each of them ended in: a line in another one does not run after it.
+        self._reached = [0]
+        self._branches = [0]
+        self._next_branch = 1
+        self._depth = 0
+        #: The lines that stand here beside the matched ones.
+        self._loose: Counter[Line] = Counter()
+        #: Those of them in front of the last line that matters behind a call, once it is here.
+        self._loose_in_front: Counter[Line] | None = None if lasting else Counter()
+        #: The earliest place noted since the last line was put here.
+        self._noted: int | None = None
+        self.extra: Counter[Line] = Counter()
 
-def _ends_where_it_begins(lines: Iterable[Line]) -> bool:
-    """Whether what follows the lines is in the same branch of the same blocks as they are."""
-    depth = 0
-    for _, commands in lines:
+    def note_the_end(self) -> bool:
+        """Remember what is new here for the lines behind a call; False when they lost one."""
+        in_front = self._loose_in_front
+        if in_front is None:
+            return False
+        behind = self._loose - in_front - Counter(self._held[self._matched :])
+        self.extra |= in_front
+        self.extra |= behind
+        return True
+
+    def place_for(self, places: list[int]) -> int | None:
+        """The last of ``places`` that has what it had in front of it; it is taken out."""
+        for at in range(bisect_right(places, self._matched) - 1, -1, -1):
+            if self._reached[places[at]] == self._branches[-1]:
+                return places.pop(at)
+        return None
+
+    def note(self, place: int) -> None:
+        """Remember what stands here and did not stand in front of ``place``."""
+        if self._noted is not None and self._noted <= place:
+            return
+        self._noted = place
+        if self._loose or place < self._matched:
+            self.extra |= self._loose + Counter(self._held[place : self._matched])
+
+    def put(self, line: Line) -> bool:
+        """Put a held line here; False when it closes a block that nothing opened."""
+        self._noted = None
+        self._follow(line[1])
+        if (
+            self._depth == 0
+            and self._matched < len(self._held)
+            and self._held[self._matched] == line
+        ):
+            self._matched += 1
+            self._reached.append(self._branches[-1])
+            if self._matched == self._lasting:
+                self._loose_in_front = self._loose.copy()
+            return True
+        self._loose[line] += 1
+        self._depth += blocks_left_open(line[1])
+        return self._depth >= 0
+
+    def _follow(self, commands: str) -> None:
+        """Keep the branch that is open after a line."""
         changes = blocks_left_open(commands)
-        if depth == 0 and changes == 0 and _begins_another_branch(commands):
-            return False
-        depth += changes
-        if depth < 0:
-            return False
-    return depth == 0
+        for _ in range(changes):
+            self._open()
+        for _ in range(-changes):
+            self._branches.pop()
+            if not self._branches:
+                self._open()
+        if changes == 0 and _begins_another_branch(commands):
+            self._branches.pop()
+            self._open()
+
+    def _open(self) -> None:
+        self._branches.append(self._next_branch)
+        self._next_branch += 1
 
 
 def _begins_another_branch(commands: str) -> bool:
@@ -273,6 +371,20 @@ def _whole_commands(lines: Sequence[Line]) -> list[Line]:
     return joined
 
 
+def _with_run_texts(lines: list[Line]) -> list[Line]:
+    """The lines; when the script runs a text, each line of a text is marked as a command.
+
+    Which text is run is not asked: all of them keep their order then.
+    """
+    if not any(
+        _RUNS_A_TEXT.search(commands) is not None
+        for _, commands in lines
+        if not commands.startswith(_COMMENT)
+    ):
+        return lines
+    return [(text, commands or _TEXT_LINE) for text, commands in lines]
+
+
 def _functions(lines: Sequence[Line]) -> list[_Function]:
     """The plain definitions that stand in no block and hold no other definition."""
     found: list[_Function] = []
@@ -306,33 +418,141 @@ def _closing_line(lines: Sequence[Line], start: int) -> int | None:
     return None
 
 
-def _scopes(
-    lines: Sequence[Line], functions: Sequence[_Function], holding: re.Pattern[str] | None
-) -> dict[tuple[str, int], list[_Place]]:
+def _by_function(
+    lines: Sequence[Line], functions: Sequence[_Function]
+) -> dict[tuple[str, int], list[Line]]:
     """The lines of the script outside its functions, and those of each function."""
     inside = {at for function in functions for at in function.lines}
     twice = {function.name for function in functions if function.nth > 0}
     # Which definition counts depends on the place, when there is more than one.
     inside -= {function.lines.start for function in functions if function.name in twice}
-    script = _places([line for at, line in enumerate(lines) if at not in inside], holding)
-    if any(_TRAP in commands_begun(commands) for _, commands in lines):
-        script.append(_Place(_END, is_held=False, holding=holding))
-    scopes = {_SCRIPT: script}
+    parts: dict[tuple[str, int], list[Line]] = {}
+    parts[_SCRIPT] = [line for at, line in enumerate(lines) if at not in inside]
     for name, nth, whole in functions:
-        places = _places([lines[at] for at in whole], holding)
-        if holding is not None and holding.fullmatch(name) is not None:
-            # What it holds matters to the lines behind each call.
+        parts[name, nth] = [lines[at] for at in whole]
+    return parts
+
+
+def _scopes(
+    lines: Sequence[Line],
+    parts: Mapping[tuple[str, int], Sequence[Line]],
+    holding: re.Pattern[str] | None,
+    free: frozenset[str],
+) -> dict[tuple[str, int], list[_Place]]:
+    has_trap = any(_TRAP in commands_begun(commands) for _, commands in lines)
+    scopes = {scope: _places(part, holding, free) for scope, part in parts.items()}
+    for scope, places in scopes.items():
+        # What a function holds matters to the lines behind each call.
+        if has_trap if scope == _SCRIPT else holding is not None and holding.fullmatch(scope[0]):
             places.append(_Place(_END, is_held=False, holding=holding))
-        scopes[name, nth] = places
-    return scopes
+    if has_trap or any(links_names(text) for text, _ in lines):
+        # A trap may run between any two lines, and a linked name changes another one.
+        return scopes
+    return {scope: _values_in_order(places) for scope, places in scopes.items()}
 
 
-def _places(lines: Sequence[Line], holding: re.Pattern[str] | None) -> list[_Place]:
-    return [
+def _sets_inside(text: str) -> bool:
+    return _SETS_INSIDE.search(text) is not None or any(
+        "=" in inside for inside in _BRACED.findall(text)
+    )
+
+
+def _values_in_order(places: Sequence[_Place]) -> list[_Place]:
+    """The places, each group of values that may change places in one fixed order."""
+    ordered = list(places)
+    group: list[int] = []
+    names: set[str] = set()
+    used: set[str] = set()
+    for at, place in enumerate(places):
+        value = _plain_value(places, at)
+        if value is None:
+            if place.is_held or _reads(place):
+                _put_in_order(ordered, group)
+                group, names, used = [], set(), set()
+            continue
+        name = value["name"]
+        uses = set(_WORD.findall(value["value"])) if "$" in value["value"] else set()
+        if name in names | used or not names.isdisjoint(uses):
+            _put_in_order(ordered, group)
+            group, names, used = [], set(), set()
+        group.append(at)
+        names.add(name)
+        used |= uses
+    _put_in_order(ordered, group)
+    return ordered
+
+
+def _plain_value(places: Sequence[_Place], at: int) -> re.Match[str] | None:
+    if not places[at].is_held or (at > 0 and places[at - 1].line[0].endswith(_CONTINUES)):
+        return None
+    value = _PLAIN_VALUE.fullmatch(places[at].line[0])
+    return None if value is None or _LAST_WORD in value["value"] else value
+
+
+def _put_in_order(places: list[_Place], group: Sequence[int]) -> None:
+    values = sorted((places[at] for at in group), key=lambda place: place.line)
+    for at, place in zip(group, values, strict=True):
+        places[at] = place
+
+
+def _places(
+    lines: Sequence[Line], holding: re.Pattern[str] | None, free: frozenset[str]
+) -> list[_Place]:
+    places = [
         _Place(line, _is_held(line, holding), holding)
         for line in lines
         if line[0] and not line[1].startswith(_COMMENT)
     ]
+    printing = _printing_blocks(places)
+    return [
+        place._replace(is_held=False) if at in printing or place.line[0] in free else place
+        for at, place in enumerate(places)
+    ]
+
+
+def _printing_blocks(places: Sequence[_Place]) -> set[int]:
+    """The lines of each ``if`` block that only checks and prints, from its start to its end."""
+    free: set[int] = set()
+    opened: list[tuple[int, bool]] = []
+    for at, place in enumerate(places):
+        changes = blocks_left_open(place.line[1])
+        prints = _only_checks_or_prints(place)
+        if changes > 1 or changes < -1:
+            return free
+        if changes == 1:
+            opened.append((at, prints))
+        elif not opened:
+            if changes == 0 and prints:
+                free.add(at)
+        else:
+            start, all_print = opened.pop()
+            if changes == 0:
+                opened.append((start, all_print and prints))
+            elif all_print and prints:
+                free.update(range(start, at + 1))
+            elif opened:
+                opened[-1] = (opened[-1][0], False)
+    return free
+
+
+def _only_checks_or_prints(place: _Place) -> bool:
+    text, commands = place.line
+    words = set(commands_begun(commands))
+    return (
+        not _reads(place)
+        and commands != ""
+        and not moves(commands, place.holding)
+        and words.isdisjoint(_NO_IF_WORDS | _SETS | _LEAVES)
+        and _ASSIGNS.search(commands) is None
+        and not _sets_inside(text)
+        and _NEXT_CASE not in commands
+        and not _leaves_a_bracket_open(commands)
+    )
+
+
+def _matters(line: Line, holding: re.Pattern[str] | None) -> bool:
+    """Whether a line does more than print or check; a line of a text may be given to a program."""
+    return not line[1] or _is_held(line, holding) or not _is_quiet(*line)
 
 
 def _is_held(line: Line, holding: re.Pattern[str] | None) -> bool:
@@ -342,7 +562,7 @@ def _is_held(line: Line, holding: re.Pattern[str] | None) -> bool:
         moves(commands, holding)
         or not words.isdisjoint(_BLOCK_WORDS | _SETS | _LEAVES)
         or _ASSIGNS.search(commands) is not None
-        or _SETS_INSIDE.search(text) is not None
+        or _sets_inside(text)
         or _NEXT_CASE in commands
         or _leaves_a_bracket_open(commands)
     )
@@ -380,7 +600,7 @@ def _lasts(line: Line, holding: re.Pattern[str] | None) -> bool:
         moves(commands, holding)
         or not words.isdisjoint(_SETS | {"exit", "for", "select"})
         or _ASSIGNS.search(commands) is not None
-        or _SETS_INSIDE.search(text) is not None
+        or _sets_inside(text)
     )
 
 
