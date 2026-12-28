@@ -82,6 +82,9 @@ _NOT_FOLLOWED = {
     "no-argument": 'W = "a*"\nglob.glob()',
     "another-call": 'W = "a*"\nprint(W)',
     "product": "W = a * b\nglob.glob(W)",
+    # A program without a text is not parsed, so these two hold one.
+    "number-beside-a-text": 'W = 3\nprint("a*")\nglob.glob(W)',
+    "product-beside-a-text": 'W = a * b\nprint("a*")\nglob.glob(W)',
 }
 
 _SHELL_TEXTS = {
@@ -215,6 +218,7 @@ def test_a_value_built_in_many_steps_is_given_up(program: str) -> None:
         'for x in y:\n    W{} = "a*"\n    W{} = "b*"\nglob.glob(W{})\n',
         'def f{}():\n    w = "a*"\n    return glob.glob(w)\n',
         "V{} = V{} + V{}\nglob.glob(V{})\n",
+        'V{} = V{} + V{} + "a"\nglob.glob(V{})\n',
     ],
 )
 def test_a_long_program_is_read_in_linear_time(line: str) -> None:
