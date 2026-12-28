@@ -776,9 +776,7 @@ def test_what_depends_on_when_a_function_runs_is_not_looked_at(
 
 
 @pytest.mark.parametrize(("harmless", "reaching"), _WAYS.values(), ids=_WAYS)
-def test_a_name_stands_for_what_can_still_hold(
-    project: Path, harmless: str, reaching: str
-) -> None:
+def test_a_name_stands_for_what_can_still_hold(project: Path, harmless: str, reaching: str) -> None:
     assert _of_a_command(project, harmless) is Decision.ALLOW
     assert _of_a_script(project, harmless) is Decision.ALLOW
     assert _of_a_command(project, reaching) is Decision.DENY
