@@ -1,19 +1,22 @@
-"""What the constants of a Python program put into its calls (GitHub #1248).
+"""What a Python program puts into its globs and its shell texts (GitHub #1248).
 
 ``W = "dem*"`` and then ``glob.glob(W)`` reads what ``glob.glob("dem*")`` reads. The calls of a
 program that expand a pattern, or hand a text to a shell, are given back here with each constant
-in them written out, so they are judged as if the text stood there.
+in them written out, so they are judged as if the text stood there. So is one whose pattern or
+folder stands in a keyword, or in an argument a shell text reads.
 
-A constant is a name the whole program binds once, by a plain assignment, to a text, to a sum of
-texts or to an f-string of them. Any other value is not known, and a call that uses one is not
-given back. Nor is a call without a constant: its text stands in it and is judged there.
+A constant is a name that its scope binds by plain assignments alone, to a text, to a sum of
+texts or to an f-string of them. With several assignments it may stand for each of the texts.
+Any other value is not known, and a call that uses one is not given back.
 """
 
 import ast
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator, Sequence
 from contextlib import suppress
+from itertools import product
+from math import prod
 from pathlib import PurePosixPath
 from typing import Final, NamedTuple
 
@@ -40,11 +43,20 @@ _LONG_OPTION: Final = "--"
 _COMMAND_LETTER: Final = "c"
 #: A text longer than this is not put together: a sum that doubles itself grows without end.
 _LONGEST_TEXT: Final = 4000
+#: A value that may be more texts than this is not known: they multiply in a sum.
+_MOST_TEXTS: Final = 16
 #: Sums and names deeper than this are not read.
 _DEEPEST: Final = 40
 _PYTHON: Final = re.compile(r"\bpython")
 #: Where a shell text reads the arguments it is given, one of them or all.
 _ARGUMENT_READ: Final = re.compile(r"\$(?:\{(?P<braced>[0-9]|[@*])\}|(?P<name>[0-9@*]))")
+#: An option whose last letter is one of these takes the next word, as ``-euo pipefail`` does.
+_TAKE_A_WORD: Final = ("o", "O")
+_LONG_ONES_THAT_DO: Final = frozenset({"--init-file", "--rcfile"})
+#: Programs that start the one behind them.
+_START_ANOTHER: Final = frozenset(
+    {"env", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo", "time", "timeout"}
+)
 #: How many shells deep a program is looked for (``bash -c "python3 -c '...'"``).
 _SHELLS_DEEP: Final = 3
 
@@ -77,7 +89,7 @@ class ShellText(NamedTuple):
 
 
 class ConstantUses(NamedTuple):
-    """The calls of all Python programs of a command that use a constant, each once."""
+    """The calls of all Python programs of a command, each once."""
 
     globs: tuple[GlobCall, ...]
     shell_texts: tuple[ShellText, ...]
@@ -85,8 +97,8 @@ class ConstantUses(NamedTuple):
 
 @request_memoised()
 def constant_uses(command: str) -> ConstantUses:
-    """What the Python programs that ``command`` may run put into a glob or a shell by constants."""
-    if _PYTHON.search(command) is None or "=" not in command:
+    """What the Python programs that ``command`` may run put into a glob or a shell."""
+    if _PYTHON.search(command) is None or "(" not in command:
         return ConstantUses((), ())
     programs = [
         ProgramConstants(tree)
@@ -130,9 +142,9 @@ def _programs_in(text: str, shells: int) -> Iterator[ast.Module]:
         yield tree
     elif shells:
         for word in iter_shell_words(text):
-            # A program that sets a constant holds more than a word, so it stands in quotes.
-            inner = normalise_word(word) if word and "=" in word else ""
-            if inner != word and "=" in inner:
+            # A program with a call holds a bracket, so it stands in quotes.
+            inner = normalise_word(word) if word and "(" in word else ""
+            if inner != word and "(" in inner:
                 yield from _programs_in(inner, shells - 1)
 
 
@@ -144,100 +156,190 @@ def parsed(source: str) -> ast.Module | None:
     return None
 
 
+class _Scope:
+    """What a module, a function, a class body or a comprehension binds."""
+
+    def __init__(self, parent: "_Scope | None" = None, node: ast.AST | None = None) -> None:
+        self.parent = parent
+        self._is_class = isinstance(node, ast.ClassDef)
+        self._is_comprehension = isinstance(node, _COMPREHENSIONS)
+        #: How often each name is bound, in whatever way.
+        self.bound: Counter[str] = Counter()
+        #: The values that plain assignments give to a name.
+        self.set_to: defaultdict[str, list[ast.expr]] = defaultdict(list)
+
+    def add(self, node: ast.AST) -> None:
+        """Note what ``node`` binds."""
+        self.bound.update(names_bound_by(node))
+        for target, value in _plain_assignments(node):
+            self.set_to[target.id].append(value)
+        if isinstance(node, ast.NamedExpr):
+            # ``:=`` in a comprehension binds the name outside of it.
+            scope = self
+            while scope._is_comprehension and scope.parent:
+                scope = scope.parent
+            scope.bound[node.target.id] += 1
+
+    def scope_of(self, name: str) -> "_Scope | None":
+        """The scope ``name`` is read from here; a class body is not seen from inside of it."""
+        scope: _Scope | None = self
+        while scope and (name not in scope.bound or (scope._is_class and scope is not self)):
+            scope = scope.parent
+        return scope
+
+
 class ProgramConstants:
     """The constants of one program, and the calls that use them."""
 
     def __init__(self, tree: ast.Module) -> None:
-        self._nodes = list(ast.walk(tree))
-        bound = Counter(name for node in self._nodes for name in names_bound_by(node))
-        self._set_to: dict[str, ast.expr] = {
-            target.id: value
-            for node in self._nodes
-            for target, value in _plain_assignments(node)
-            if bound[target.id] == 1
-        }
-        self._texts: dict[str, str | None] = {}
+        self._calls: list[tuple[ast.Call, _Scope]] = []
+        #: Names a function declares as another scope's: what sets them where is not followed.
+        self._shared: set[str] = set()
+        self._known: dict[tuple[int, str, int], tuple[str, ...]] = {}
+        waiting: deque[tuple[ast.AST, _Scope]] = deque([(tree, _Scope())])
+        while waiting:
+            node, scope = waiting.popleft()
+            scope.add(node)
+            if isinstance(node, ast.Call):
+                self._calls.append((node, scope))
+            elif isinstance(node, ast.Global | ast.Nonlocal):
+                self._shared.update(node.names)
+            inner = _Scope(scope, node) if isinstance(node, _WITH_A_SCOPE) else scope
+            waiting.extend((part, inner if own else scope) for part, own in _parts(node))
 
     def glob_calls(self) -> Iterator[GlobCall]:
-        """Each call of a glob with a constant in its pattern or its folder."""
-        for call in self._calls():
+        """Each call of a glob whose pattern the program shows."""
+        for call, scope in self._calls:
             name = _called(call)
-            if name not in _GLOBS:
+            pattern = _first(call, _PATTERN_KEYWORDS) if name in _GLOBS else None
+            if pattern is None:
                 continue
-            pattern = _first(call, _PATTERN_KEYWORDS)
             folder = _folder_of(call)
-            if pattern is None or not _names_one([pattern, *([folder] if folder else [])]):
-                continue
-            text = self._text(pattern)
-            if text is not None:
-                yield GlobCall(name, (self._text(folder) if folder else None) or "", text)
+            patterns = self._texts(pattern, scope)
+            folders = (self._texts(folder, scope) if folder else ()) or ("",)
+            if len(patterns) * len(folders) > _MOST_TEXTS:
+                folders = ("",)
+            for within, text in product(folders, patterns):
+                yield GlobCall(name, within, text)
 
     def shell_texts(self) -> Iterator[ShellText]:
-        """Each text with a constant in it, or beside it as an argument, that a shell runs."""
-        for call in self._calls():
+        """Each text that a shell runs, if the program shows it."""
+        for call, scope in self._calls:
             name = _called(call)
             given = _first(call, frozenset({_ARGUMENTS_KEYWORD}))
-            if given is None or not _names_one([given]):
+            if given is None:
                 continue
             if name in _READ_BY_A_SHELL or (name in _START_A_PROGRAM and _asks_for_a_shell(call)):
                 words: Sequence[ast.expr] = [given]
             elif name in _START_A_PROGRAM and isinstance(given, ast.List | ast.Tuple):
-                words = self._behind_the_command_option(given.elts)
+                words = self._behind_the_command_option(given.elts, scope)
             else:
                 continue
-            text = self._text(words[0]) if words else None
-            if text is not None:
-                yield ShellText(text, tuple(self._text(word) or "" for word in words[1:]))
+            texts = [self._texts(word, scope) or ("",) for word in words]
+            if prod(map(len, texts)) > _MOST_TEXTS:
+                texts[1:] = [("",)] * len(texts[1:])
+            for text, *arguments in product(*texts) if texts else ():
+                if text:
+                    yield ShellText(text, tuple(arguments))
 
-    def _calls(self) -> Iterator[ast.Call]:
-        return (node for node in self._nodes if isinstance(node, ast.Call))
-
-    def _behind_the_command_option(self, words: Sequence[ast.expr]) -> Sequence[ast.expr]:
+    def _behind_the_command_option(
+        self, words: Sequence[ast.expr], scope: _Scope
+    ) -> Sequence[ast.expr]:
         """The words behind ``sh -c``, or none if ``words`` start no shell with a text."""
-        program = self._text(words[0]) if words else None
-        if program is None or PurePosixPath(program).name not in _SHELLS:
+        named = [{PurePosixPath(text).name for text in self._texts(word, scope)} for word in words]
+        shell = next((at for at, names in enumerate(named) if names & _SHELLS), None)
+        if shell is None or (shell and not named[0] & _START_ANOTHER):
             return ()
-        for position, word in enumerate(words[1:], start=2):
-            option = self._text(word) or ""
-            if not option.startswith("-"):
-                return ()
-            if not option.startswith(_LONG_OPTION) and option.endswith(_COMMAND_LETTER):
-                return words[position:]
+        reads_a_text = takes_a_word = False
+        for position, word in enumerate(words[shell + 1 :], start=shell + 1):
+            option = "".join(self._texts(word, scope)[:1])
+            if takes_a_word:
+                takes_a_word = False
+            elif not option.startswith(("-", "+")):
+                return words[position:] if reads_a_text else ()
+            elif option.startswith(_LONG_OPTION):
+                takes_a_word = option in _LONG_ONES_THAT_DO
+            else:
+                reads_a_text = reads_a_text or _COMMAND_LETTER in option
+                takes_a_word = option.endswith(_TAKE_A_WORD)
         return ()
 
-    def _text(self, node: ast.expr, depth: int = 0) -> str | None:
-        """The text ``node`` stands for, if the program shows it."""
-        text: str | None = None
+    def _texts(self, node: ast.expr, scope: _Scope, depth: int = 0) -> tuple[str, ...]:
+        """The texts ``node`` may stand for, none if the program does not show them."""
+        texts: tuple[str, ...] = ()
         if depth > _DEEPEST:
-            return None
+            return ()
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text = node.value
+            texts = (node.value,)
         elif isinstance(node, ast.Name):
-            text = self._text_of_a_name(node.id, depth)
+            texts = self._texts_of_a_name(node.id, scope, depth)
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            text = self._joined([node.left, node.right], depth)
+            texts = self._joined([node.left, node.right], scope, depth)
         elif isinstance(node, ast.JoinedStr):
-            text = self._joined(node.values, depth)
+            texts = self._joined(node.values, scope, depth)
         elif (
             isinstance(node, ast.FormattedValue)
             and node.conversion == -1
             and node.format_spec is None
         ):
-            text = self._text(node.value, depth + 1)
-        return text if text is None or len(text) <= _LONGEST_TEXT else None
+            texts = self._texts(node.value, scope, depth + 1)
+        return tuple(text for text in texts if len(text) <= _LONGEST_TEXT)
 
-    def _text_of_a_name(self, name: str, depth: int) -> str | None:
-        if name not in self._texts:
-            # Not known while it is being read: a name may be set to itself.
-            self._texts[name] = None
-            if name in self._set_to:
-                self._texts[name] = self._text(self._set_to[name], depth + 1)
-        return self._texts[name]
+    def _texts_of_a_name(self, name: str, scope: _Scope, depth: int) -> tuple[str, ...]:
+        home = scope.scope_of(name)
+        if home is None or name in self._shared or home.bound[name] > len(home.set_to[name]):
+            return ()
+        # What a name stands for is cut at the deepest step, so it is kept for the step it is
+        # read at. A name that is set to itself ends there as well.
+        key = (id(home), name, depth)
+        if key not in self._known:
+            values = home.set_to[name]
+            texts = dict.fromkeys(
+                text for value in values for text in self._texts(value, home, depth + 1)
+            )
+            self._known[key] = tuple(texts) if len(texts) <= _MOST_TEXTS else ()
+        return self._known[key]
 
-    def _joined(self, parts: Sequence[ast.expr], depth: int) -> str | None:
-        texts = [self._text(part, depth + 1) for part in parts]
-        known = [text for text in texts if text is not None]
-        return "".join(known) if len(known) == len(texts) else None
+    def _joined(self, parts: Sequence[ast.expr], scope: _Scope, depth: int) -> tuple[str, ...]:
+        """Each text that ``parts`` give one behind the other."""
+        whole: tuple[str, ...] = ("",)
+        for part in parts:
+            texts = self._texts(part, scope, depth + 1)
+            if len(whole) * len(texts) > _MOST_TEXTS:
+                return ()
+            joined = (first + second for first, second in product(whole, texts))
+            whole = tuple(dict.fromkeys(text for text in joined if len(text) <= _LONGEST_TEXT))
+            if not whole:
+                return ()
+        return whole
+
+
+_COMPREHENSIONS: Final = (ast.DictComp, ast.GeneratorExp, ast.ListComp, ast.SetComp)
+_WITH_A_SCOPE: Final = (
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.FunctionDef,
+    ast.Lambda,
+    *_COMPREHENSIONS,
+)
+
+
+def _parts(node: ast.AST) -> Iterator[tuple[ast.AST, bool]]:
+    """Each part of ``node``, and whether it stands in the scope that ``node`` opens.
+
+    A default value, a decorator, a base class and what a comprehension goes through first are
+    read outside of it.
+    """
+    is_comprehension = isinstance(node, _COMPREHENSIONS)
+    first = node.generators[0].iter if isinstance(node, _COMPREHENSIONS) else None
+    is_expression = is_comprehension or isinstance(node, ast.Lambda)
+    has_a_scope = isinstance(node, _WITH_A_SCOPE)
+    for child in ast.iter_child_nodes(node):
+        if has_a_scope and isinstance(child, ast.arguments | ast.comprehension):
+            for part in ast.iter_child_nodes(child):
+                yield part, isinstance(part, ast.arg) or (is_comprehension and part is not first)
+        else:
+            yield child, has_a_scope and (is_expression or isinstance(child, ast.stmt))
 
 
 def _plain_assignments(node: ast.AST) -> Iterator[tuple[ast.Name, ast.expr]]:
@@ -248,11 +350,6 @@ def _plain_assignments(node: ast.AST) -> Iterator[tuple[ast.Name, ast.expr]]:
                 yield target, node.value
     elif isinstance(node, ast.AnnAssign) and node.value and isinstance(node.target, ast.Name):
         yield node.target, node.value
-
-
-def _names_one(nodes: Sequence[ast.expr]) -> bool:
-    """Whether a name stands anywhere in ``nodes``."""
-    return any(isinstance(inner, ast.Name) for node in nodes for inner in ast.walk(node))
 
 
 def _called(call: ast.Call) -> str:
