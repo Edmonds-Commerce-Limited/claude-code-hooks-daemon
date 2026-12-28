@@ -99,6 +99,21 @@ class TestTheResolverIsAuthoritative:
         assert "untracked/venv/bin/python" in message
         assert "no usable venv found" in message
 
+    def test_a_checkout_without_an_environment_is_told_what_makes_one(self, tmp_path: Path) -> None:
+        """The resolver tells a checkout without an environment how to make one."""
+        resolver = _fake_resolver(tmp_path, answer="")
+        real = PROJECT_ROOT / "scripts" / "lib" / "resolve_venv.sh"
+        resolver.write_text(f'exec bash "{real}" "$@"\n')
+        (tmp_path / "untracked").mkdir()
+
+        with pytest.raises(llm_qa.VenvResolutionError) as excinfo:
+            llm_qa.resolve_venv_python(tmp_path)
+
+        message = str(excinfo.value)
+        repair = f"{tmp_path}/bin/hooks-daemon repair"
+        assert f"no usable venv found under {tmp_path}/untracked/" in message
+        assert f"Build the venv for this project path with: {repair}" in message
+
 
 class TestTheLegacyPathIsTheDeploymentGapFallback:
     def test_it_is_used_when_the_resolver_is_absent(self, tmp_path: Path) -> None:
