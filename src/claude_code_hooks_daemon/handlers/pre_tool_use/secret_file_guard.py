@@ -125,12 +125,12 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 from claude_code_hooks_daemon.utils.printed_loops import without_printed_again
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.printing_functions import Line, function_bodies
+from claude_code_hooks_daemon.utils.program_constants import uses_added
 from claude_code_hooks_daemon.utils.protected_file_index import (
     NamesNow,
     ProtectedFileIndex,
     TreeView,
 )
-from claude_code_hooks_daemon.utils.program_constants import uses_added
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (

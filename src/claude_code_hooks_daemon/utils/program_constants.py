@@ -43,6 +43,8 @@ _LONGEST_TEXT: Final = 4000
 #: Sums and names deeper than this are not read.
 _DEEPEST: Final = 40
 _PYTHON: Final = re.compile(r"\bpython")
+#: Where a shell text reads the arguments it is given, one of them or all.
+_ARGUMENT_READ: Final = re.compile(r"\$(?:\{(?P<braced>[0-9]|[@*])\}|(?P<name>[0-9@*]))")
 #: How many shells deep a program is looked for (``bash -c "python3 -c '...'"``).
 _SHELLS_DEEP: Final = 3
 
@@ -60,6 +62,18 @@ class ShellText(NamedTuple):
 
     text: str
     arguments: tuple[str, ...] = ()
+
+    def with_arguments(self) -> str:
+        """The text with the arguments it is given in the places it reads them."""
+
+        def value(read: re.Match[str]) -> str:
+            name = read["braced"] or read["name"]
+            if not name.isdigit():
+                return " ".join(self.arguments[1:])
+            number = int(name)
+            return self.arguments[number] if number < len(self.arguments) else read[0]
+
+        return _ARGUMENT_READ.sub(value, self.text)
 
 
 class ConstantUses(NamedTuple):
@@ -99,10 +113,11 @@ def uses_added(before: str, edited: str) -> str:
         for call in now.globs
         if call not in globs
     ]
-    for number, (text, arguments) in enumerate(now.shell_texts):
-        if (text, arguments) not in shell_texts:
-            words = "".join(f", {argument!r}" for argument in arguments)
-            lines += [f"C{number} = {text!r}", f'run(["sh", "-c", C{number}{words}])']
+    for number, shell_text in enumerate(now.shell_texts):
+        if shell_text not in shell_texts:
+            # An argument beside the text would be judged by itself, read or not.
+            text = shell_text.with_arguments()
+            lines += [f"C{number} = {text!r}", f'run(["sh", "-c", C{number}])']
     return "\n".join(["python3 - <<'PY'", *lines, "PY\n"]) if lines else ""
 
 

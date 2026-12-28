@@ -77,6 +77,9 @@ _IN_THE_CALL = {
     "output-of-a-shell": 'import subprocess\nsubprocess.getoutput("cat a-*-*")',
 }
 
+#: What stands where an edit puts the last line of a program.
+_PLACE = "\nprint(1)"
+
 _REACHES_NONE = {
     "compared": 'W = "*-*-* 06:00:00"\nprint(input() == W)',
     "compared-without-a-blank": 'W = "*-*-*"\nprint(input() == W)',
@@ -272,6 +275,27 @@ def test_an_edit_that_completes_the_use_is_refused(
     edit = {"file_path": str(script), "old_string": old, "new_string": new}
 
     assert _verdict(project, "Edit", edit) is Decision.DENY
+
+
+def _of_an_edit_that_brings_the_last_line(root: Path, program: str) -> Decision:
+    script = root / "list.sh"
+    rest, _, last = program.rpartition("\n")
+    script.write_text(f"#!/usr/bin/env bash\n{_written(rest + _PLACE)}", encoding="utf-8")
+    edit = {"file_path": str(script), "old_string": _PLACE, "new_string": f"\n{last}"}
+    return _verdict(root, "Edit", edit)
+
+
+@_HARMLESS
+def test_an_edit_that_brings_the_use_of_a_harmless_one_is_allowed(
+    project: Path, program: str
+) -> None:
+    assert _of_an_edit_that_brings_the_last_line(project, program) is Decision.ALLOW
+
+
+def test_an_edit_that_brings_an_argument_the_text_reads_is_refused(project: Path) -> None:
+    program = _REACHES_A_PROTECTED_FILE["argument-of-a-shell-text"]
+
+    assert _of_an_edit_that_brings_the_last_line(project, program) is Decision.DENY
 
 
 def test_an_edit_elsewhere_in_a_script_with_such_a_use_is_allowed(project: Path) -> None:

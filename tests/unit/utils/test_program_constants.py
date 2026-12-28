@@ -109,6 +109,15 @@ def test_an_edit_adds_the_uses_it_completes() -> None:
     assert constant_uses(added).shell_texts == (ShellText("cat a*"),)
 
 
+def test_an_edit_brings_only_the_arguments_the_text_reads() -> None:
+    call = 'run(["sh", "-c", "cat $1 \\"$2\\"", "sh", W, V, "c*"])'
+
+    added = uses_added(_command("print(1)"), _command(f'W = "a*"\nV = "b*"\n{call}'))
+
+    assert constant_uses(added).shell_texts == (ShellText('cat a* "b*"'),)
+    assert "c*" not in added
+
+
 def test_an_edit_that_adds_no_use_adds_nothing() -> None:
     used = 'W = "a*"\nglob.glob(W)'
     assert uses_added(_command(used), _command(f"{used}\nprint(W)")) == ""

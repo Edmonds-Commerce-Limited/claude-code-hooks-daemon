@@ -102,7 +102,7 @@ from claude_code_hooks_daemon.utils.process_search_pattern import (
     PROCESS_SEARCH_HEADS,
     process_pattern_index,
 )
-from claude_code_hooks_daemon.utils.program_constants import ShellText, constant_uses
+from claude_code_hooks_daemon.utils.program_constants import constant_uses
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
@@ -3181,8 +3181,6 @@ def _names_a_second_shell(command: str, *, whole_command: bool = False) -> bool:
 
 #: How many shells deep a quoted text is read as a program (``bash -c "sh -c '…'"``).
 _PROGRAM_DEPTH: Final = 3
-#: Where a shell text reads the arguments it is given, one of them or all.
-_ARGUMENT_READ: Final = re.compile(r"\$(?:\{(?P<braced>[0-9]|[@*])\}|(?P<name>[0-9@*]))")
 #: A quoted text holding none of these is one word, not a command with an operand.
 _PROGRAM_BREAKS: Final = frozenset(" \t\n<>;|&(`")
 
@@ -3216,24 +3214,11 @@ def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -
 def _globs_of_shell_texts(command: str) -> Iterator[str]:
     """Each pattern a shell expands in a text that a Python program puts together (GitHub #1248)."""
     for shell_text in constant_uses(command).shell_texts:
-        text = _with_arguments(shell_text)
+        text = shell_text.with_arguments()
         masked = _quoted_text_masked(unexpanded_globs_masked(text))
         for start, end in shell_word_spans(text):
             if not _GLOB_CHARACTERS.isdisjoint(masked[start:end]):
                 yield shell_expansion.normalise_word(text[start:end])
-
-
-def _with_arguments(shell_text: ShellText) -> str:
-    """The text with the arguments it is given in the places it reads them."""
-
-    def value(read: re.Match[str]) -> str:
-        name = read["braced"] or read["name"]
-        if not name.isdigit():
-            return " ".join(shell_text.arguments[1:])
-        number = int(name)
-        return shell_text.arguments[number] if number < len(shell_text.arguments) else read[0]
-
-    return _ARGUMENT_READ.sub(value, shell_text.text)
 
 
 def _quoted_text_masked(text: str) -> str:
