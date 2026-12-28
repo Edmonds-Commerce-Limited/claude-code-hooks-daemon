@@ -14,8 +14,8 @@ An entry directly in scratch, from before the time-limit folders, has no time in
 counts as expired once nothing in the clone was written for the quiet time. So does a clone
 elsewhere in the project (GitHub #1135), but for the installed daemon and what the project tracks.
 
-The clone's linked worktrees go with it: each is judged like the clone, one that has to stay
-keeps everything.
+The clone's linked worktrees and submodules go with it: each is judged like the clone, one that
+has to stay keeps everything. A submodule in a linked worktree is not judged, so it stays.
 
 Repositories that borrow the clone's objects are looked for in the main checkout, beside the
 clone, and in scratch, to two directory levels in an entry; one elsewhere is not seen.
@@ -36,6 +36,11 @@ from typing import Final
 from claude_code_hooks_daemon.constants.paths import ProjectPath
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
+from claude_code_hooks_daemon.core.clone_submodules import (
+    Submodule,
+    repositories_below,
+    submodules,
+)
 from claude_code_hooks_daemon.core.clone_worktrees import LinkedTree, holds_only, linked_trees
 from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading, read_process_cwds
 from claude_code_hooks_daemon.core.scratch_ttl import (
@@ -75,9 +80,10 @@ _UNFINISHED: Final[tuple[str, ...]] = (
 )
 #: Directories in ``.git`` that hold more than the commits this judges, and what to say of each.
 _HOLDS_MORE: Final[tuple[tuple[str, str], ...]] = (
-    ("modules", "it has a submodule's repository, which is not judged"),
     ("lfs/objects", "it holds large file objects, which no remote listing shows"),
 )
+#: Where a submodule's repository names its folder, which `Submodule.problem` judges.
+_OWN_FOLDER: Final[str] = "core.worktree"
 #: Settings of the clone itself that run a program, read another file, or hide a change.
 _UNTRUSTED_SETTING: Final[re.Pattern[str]] = re.compile(
     r"filter\..*\.(?:clean|smudge|process)|core\.(?:fsmonitor|worktree|ignorestat)"
@@ -330,11 +336,17 @@ def _judge(
     changed in them since is told by the time of the change: a file moved in with an old time
     between the last two checks is not seen.
     """
+    git_dir = clone / ".git"
+    inner, strays = submodules(git_dir, clone)
     reasons = [*_in_use(clone, entry, seams), *_borrowers(known_as or clone, clone, main)]
-    if seams.now_fn() - last_git_write(clone / ".git") < QUIET_HOURS * _SECONDS_PER_HOUR:
-        reasons.append(f"git wrote to it in the last {QUIET_HOURS} hours")
+    reasons += _git_wrote_lately(git_dir, seams)
     holders: tuple[str, ...] = ()
-    untrusted = [*_own_state(clone / ".git"), *_own_settings(clone)]
+    untrusted = [
+        *_own_state(git_dir),
+        *_own_settings(clone, git_dir),
+        *(f"{stray} is no submodule's repository, so it is not judged" for stray in strays),
+        *(reason for one in inner for reason in _submodule_state(one, clone, seams)),
+    ]
     if untrusted:
         # With one of these git may run the clone's own programs or see too little.
         return CloneVerdict(clone, (*reasons, *untrusted))
@@ -350,15 +362,46 @@ def _judge(
             for reason in _tree_reasons(tree, main, seams, git_answers=known_as is None)
         ]
         reasons += in_trees
-        reasons += _files(clone, places)
+        folders = frozenset(one.place for one in inner)
+        reasons += _files(clone, places, folders)
         live = _live_remotes(clone, main, seams)
         holders = live.holders
         reasons += live.unread
         if holders and not in_trees:
-            reasons += _unheld(clone, trees, main, live)
+            reasons += _unheld(clone, git_dir, trees, main, live)
+        for one in inner:
+            of_it = f"its submodule {one.name}"
+            reasons += [f"{of_it}: {reason}" for reason in _files(one.place, (), folders)]
+            live = _live_remotes(one.place, main, seams)
+            holders += tuple(f"{holder} of {of_it}" for holder in live.holders)
+            left = _unheld(one.place, one.git_dir, (), main, live) if live.holders else live.unread
+            reasons += [f"{of_it}: {reason}" for reason in left]
     except _UnreadableError as exc:
         reasons.append(str(exc))
     return CloneVerdict(clone, tuple(reasons), holders, places)
+
+
+def _submodule_state(one: Submodule, clone: Path, seams: CloneSeams) -> list[str]:
+    """Every reason to keep ``one`` that is found without asking git in it for its files."""
+    problem = one.problem(clone)
+    if problem is not None:
+        return [f"its submodule {one.name} {problem}"]
+    reasons = [
+        *_git_wrote_lately(one.git_dir, seams),
+        *_own_state(one.git_dir),
+        *_own_settings(one.place, one.git_dir, allowed=_OWN_FOLDER),
+    ]
+    if (one.git_dir / "index.lock").exists():
+        reasons.append("its index is locked")
+    if linked_trees(one.git_dir):
+        reasons.append("it has linked worktrees, which are not judged")
+    return [f"its submodule {one.name}: {reason}" for reason in reasons]
+
+
+def _git_wrote_lately(git_dir: Path, seams: CloneSeams) -> list[str]:
+    if seams.now_fn() - last_git_write(git_dir) < QUIET_HOURS * _SECONDS_PER_HOUR:
+        return [f"git wrote to it in the last {QUIET_HOURS} hours"]
+    return []
 
 
 def _tree_reasons(
@@ -373,10 +416,11 @@ def _tree_reasons(
     reasons = _in_use(tree.place, _entry_of(tree.place, main) if in_scratch else None, seams)
     if seams.now_fn() - _newest_write(tree.place) < QUIET_HOURS * _SECONDS_PER_HOUR:
         reasons.append(f"it was written to in the last {QUIET_HOURS} hours")
-    if seams.now_fn() - last_git_write(tree.admin) < QUIET_HOURS * _SECONDS_PER_HOUR:
-        reasons.append(f"git wrote to it in the last {QUIET_HOURS} hours")
+    reasons += _git_wrote_lately(tree.admin, seams)
     if any(names for _directory, _below, names in os.walk(tree.admin / "refs")):
         reasons.append("it has refs of its own, which are not judged")
+    if any(repositories_below(tree.admin)):
+        reasons.append("it has a submodule's repository, which is not judged")
     reasons += _own_state(tree.admin)
     if git_answers:
         reasons += _files(tree.place)
@@ -415,7 +459,9 @@ def _in_use(clone: Path, entry: Path | None, seams: CloneSeams) -> list[str]:
 
 
 def _borrowers(known_as: Path, clone: Path, main: Path) -> list[str]:
-    lent = {known_as / ".git" / "objects", clone / ".git" / "objects"}
+    git_dir = clone / ".git"
+    lenders = [path_relative_to(own, clone) for own in (git_dir, *repositories_below(git_dir)[0])]
+    lent = {top / own / "objects" for top in (known_as, clone) for own in lenders}
     return [
         f"{place} borrows its objects"
         for place in dict.fromkeys((*_repositories(main), *_directories(known_as.parent)))
@@ -452,9 +498,15 @@ def _directories(directory: Path) -> list[Path]:
 
 
 def _alternates(place: Path) -> set[Path]:
-    """The object directories the repository at ``place`` borrows from."""
+    """The object directories the repository at ``place`` borrows from, or a submodule there.
+
+    A submodule of a linked worktree keeps its repository below the record of that worktree.
+    """
     found: set[Path] = set()
-    for git_dir in (place / ".git", place):
+    own = [top for top in (place / ".git", place) if (top / "HEAD").is_file()]
+    holders = [*own, *(record for top in own for record in _directories(top / "worktrees"))]
+    below = [inner for holder in holders for inner in repositories_below(holder)[0]]
+    for git_dir in (place / ".git", place, *below):
         listed = git_dir / _ALTERNATES
         if listed.is_file():
             text = listed.read_text(encoding="utf-8", errors="surrogateescape")
@@ -490,28 +542,32 @@ def _is_our_hook(hook: Path) -> bool:
     return hook.is_file() and is_daemon_hook(hook.read_text(encoding="utf-8", errors="replace"))
 
 
-def _own_settings(clone: Path) -> list[str]:
-    """Each setting of the clone that keeps git's answers from being trusted."""
+def _own_settings(clone: Path, git_dir: Path, *, allowed: str = "") -> list[str]:
+    """Each setting of the clone that keeps git's answers from being trusted, but ``allowed``."""
     listed = run_git(clone, "config", "--local", "--no-includes", "--list", "--name-only", "-z")
     if listed.returncode != 0:
         return ["its git config could not be read"]
-    named = sorted({key for key in listed.stdout.split("\0") if _UNTRUSTED_SETTING.fullmatch(key)})
+    keys = set(listed.stdout.split("\0")) - {allowed}
+    named = sorted(key for key in keys if _UNTRUSTED_SETTING.fullmatch(key))
     reasons = [
         f"its own git config sets {key}, so git's answers there are not trusted" for key in named
     ]
     folder = run_git(clone, "config", "--local", "--type=path", "--get", "core.hooksPath")
     if folder.returncode == 0:
-        git_dir = Path(os.path.realpath(clone / ".git"))
+        real = Path(os.path.realpath(git_dir))
         hooks = Path(os.path.realpath(clone / folder.stdout.rstrip("\n")))
-        if hooks != git_dir / "hooks" and path_is_relative_to(hooks, git_dir):
+        if hooks != real / "hooks" and path_is_relative_to(hooks, real):
             reasons.append("core.hooksPath names a folder in .git, which no commit holds")
     return reasons
 
 
-def _files(clone: Path, trees: tuple[Path, ...] = ()) -> list[str]:
+def _files(
+    clone: Path, trees: tuple[Path, ...] = (), judged: frozenset[Path] = frozenset()
+) -> list[str]:
     """Changed, untracked and ignored files a removal would lose, and marks that hide a change.
 
-    A folder that holds only linked worktrees (``trees``) is none: each is judged itself.
+    A folder that holds only linked worktrees (``trees``) is none: each is judged itself, as is
+    a submodule in one of the folders ``judged``.
     """
     marked = [
         line for line in _git(clone, "ls-files", "-v").splitlines() if line[0] in "S" + _LOWER
@@ -523,13 +579,28 @@ def _files(clone: Path, trees: tuple[Path, ...] = ()) -> list[str]:
         entry, _tab, name = line.partition("\t")
         inner = clone / name
         # Status is silent on it while its HEAD is the recorded commit, held or not.
-        if entry.startswith(_REPOSITORY_MODE) and inner.is_dir() and any(inner.iterdir()):
+        if not entry.startswith(_REPOSITORY_MODE) or inner in judged:
+            continue
+        if inner.is_dir() and any(inner.iterdir()):
             reasons.append(f"it holds the repository {name}, which is not judged")
+    if judged:
+        reasons += _moved_submodules(clone)
     lost = [name for name in removal_blockers(clone) if not holds_only(clone / name, trees)]
     if lost:
         more = f" and {len(lost) - _LISTED} more" if len(lost) > _LISTED else ""
         reasons.append(f"it would lose {', '.join(lost[:_LISTED])}{more}")
     return reasons
+
+
+def _moved_submodules(clone: Path) -> list[str]:
+    """Each submodule at another commit than ``HEAD`` records, whatever a setting says to hide."""
+    asked = ("diff-index", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty", "HEAD")
+    fields = _git(clone, *asked).split("\0")
+    return [
+        f"its submodule {name} is at another commit than the one recorded"
+        for change, name in zip(fields[::2], fields[1::2], strict=False)
+        if _REPOSITORY_MODE in change
+    ]
 
 
 _LOWER: Final[str] = "abcdefghijklmnopqrstuvwxyz"
@@ -597,12 +668,12 @@ def _is_main(clone: Path, url: str, main: Path) -> bool:
 
 
 def _unheld(
-    clone: Path, trees: tuple[LinkedTree, ...], main: Path, live: _LiveRemotes
+    clone: Path, git_dir: Path, trees: tuple[LinkedTree, ...], main: Path, live: _LiveRemotes
 ) -> list[str]:
     """The commits and tags of the clone and its linked worktrees that no live ref holds."""
     reasons: list[str] = []
     tips = live.tips
-    starts = {_git(clone, "rev-parse", "HEAD").strip(), *_reflog_shas(clone / ".git/logs", live)}
+    starts = {_git(clone, "rev-parse", "HEAD").strip(), *_reflog_shas(git_dir / "logs", live)}
     for tree in trees:
         starts |= _reflog_shas(tree.admin / "logs", live)
         head = (tree.admin / "HEAD").read_text(encoding="utf-8").strip()

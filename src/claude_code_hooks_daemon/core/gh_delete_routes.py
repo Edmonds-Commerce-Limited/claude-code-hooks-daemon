@@ -2520,6 +2520,18 @@ _CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
     rf"(?:[ \t]+{_GET_OPTION})*"
     rf"(?:[ \t]*(?:2>&1|{_TO_A_FILE}))*[ \t]*(?=\Z|[\n;|)]|&&)"
 )
+#: The commit of one plain name, asked of git in an address that begins with plain text. Git
+#: prints one word for it, or the name itself, so the address stays one word without quotes.
+_COMMIT_IN_AN_ADDRESS: Final[re.Pattern[str]] = re.compile(
+    rf"(?<=[ \t]){_PLAIN_WORD}"
+    # Two dots make a range of the name, for which git prints more than one word.
+    r"\$\(git rev-parse (?![^\s)]*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\)"
+    r"[A-Za-z0-9_./-]*(?![^\s;|&)])"
+)
+#: What gives ``git`` another meaning, or may cut its answer into words.
+_CHANGES_GIT: Final[re.Pattern[str]] = re.compile(
+    r"\bgit\s*\(\s*\)|\bfunction\b|\balias\b|\bhash\b|\bPATH\b|\benable\b|\bIFS\b"
+)
 #: Text before a call that could leave it inside a quote, an escape or a comment.
 _QUOTING: Final[re.Pattern[str]] = re.compile(r"['\"\\#]")
 
@@ -2588,6 +2600,24 @@ def _with_quoted_programs_read(command: str) -> str:
     return command
 
 
+def _with_commits_as_words(command: str) -> str:
+    """``command`` with each word that holds the commit of a plain name in double quotes."""
+    if _CHANGES_GIT.search(command) is not None or _RUNS_TEXT.search(command) is not None:
+        return command
+    found = list(_COMMIT_IN_AN_ADDRESS.finditer(command))
+    if not found:
+        return command
+    # Inside a longer quoted text the added quotes would end that text.
+    word_starts = {start for start, _end in _shell_words(command)}
+    pieces: list[str] = []
+    position = 0
+    for word in found:
+        if word.start() in word_starts:
+            pieces += [command[position : word.start()], f'"{word.group()}"']
+            position = word.end()
+    return "".join([*pieces, command[position:]])
+
+
 def _without_certain_gets(command: str) -> str:
     """``command`` with each ``gh api`` call that is a GET for certain made one neutral word.
 
@@ -2597,7 +2627,7 @@ def _without_certain_gets(command: str) -> str:
     """
     if "<<" in command:
         return command
-    command = _with_quoted_programs_read(command)
+    command = _with_commits_as_words(_with_quoted_programs_read(command))
     word_starts = {start for start, _end in _shell_words(command)}
     kept = ""
     position = 0

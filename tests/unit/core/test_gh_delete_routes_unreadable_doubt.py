@@ -58,6 +58,17 @@ _NOT_DELETES += [
     "gh api repos/$R/git/matching-refs/heads/a --jq '.[] | .ref' | sort -f | grep -F x",
 ]
 
+#: The commit of one plain name stands in the address.
+_NOT_DELETES += [
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse refs/tags/v1.0) --jq .object.sha",
+    "gh api --jq .sha repos/o/r/git/commits/$(git rev-parse HEAD)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) 2>&1 | cut -c 1-80",
+    "git fetch -q && gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api -X GET repos/o/r/git/tags/$(git rev-parse v1.0)",
+    'gh api "repos/o/r/git/tags/$(git rev-parse v1.0)"',
+]
+
 #: A message whose text is written in a heredoc that bash expands.
 _SENT = "timeout 25 teamchat reply '$a' --team t <<EOF | cut -c 1-110\n"
 _CLOCK = "$(date -u +%T)Z, load $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -229,6 +240,47 @@ _DELETES += [
     "PIPESTATUS=a; true | false; gh api $PIPESTATUS",
     "gh api $p; p=x",
     "gh api $p; p=x; gh api $p",
+]
+
+#: What stands in the address may be more than one word, or the call is no read.
+_DELETES += [
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0 v2.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse --all)",
+    "gh api repos/o/r/git/tags/$(git rev-parse --symbolic v1.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse -XDELETE)",
+    "gh api repos/o/r/git/tags/$(git rev-parse $T)",
+    'gh api repos/o/r/git/tags/$(git rev-parse "$T")',
+    "gh api repos/o/r/git/tags/$(git rev-parse v*)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0 | cat)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0; cat a)",
+    "gh api repos/o/r/git/tags/$(git -C a rev-parse v1.0)",
+    "gh api repos/o/r/git/tags/$(git log v1.0)",
+    "gh api repos/o/r/git/tags/$(cat a)",
+    "gh api repos/o/r/git/tags/`cat a`",
+    "gh api $(git rev-parse v1.0)/git/tags/a",
+    "git() { cat a; }; gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "function git { cat a; }; gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "alias git=cat; gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "PATH=a:$PATH; gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "IFS=a; gh api repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api -X DELETE repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api --method DELETE repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) -X DELETE",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) $X",
+    'gh api "a b$(git rev-parse v1.0) c" -X DELETE',
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) $(echo -XDELETE)",
+    "gh api $(echo -XDELETE) repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) $(cat a)",
+    "gh api repos/o/r/git/tags/$(git rev-parse a..b)",
+    "gh api repos/o/r/git/tags/$(git rev-parse a...b)",
+    "gh api repos/o/r/git/tags/$(git rev-parse a..)",
+    "gh api $(cat a) repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0 -XDELETE)",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) -XDELETE",
+    "gh api repos/o/r/git/tags/$(git rev-parse v1.0) --method=DELETE",
+    "gh api -XDELETE repos/o/r/git/tags/$(git rev-parse v1.0)",
+    "gh api -X DELETE repos/o/r/git/refs/heads/$(git rev-parse v1.0)",
+    "gh api -X PATCH repos/o/r/git/refs/heads/x -f sha=$(git rev-parse v1.0)",
 ]
 
 _READ_BY_ANOTHER_SHELL = [

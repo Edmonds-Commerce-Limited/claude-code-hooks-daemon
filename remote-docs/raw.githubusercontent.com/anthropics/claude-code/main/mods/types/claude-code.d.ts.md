@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-27T23:07:15.159034+00:00'
+fetched_at: '2026-12-28T01:34:01.865280+00:00'
 fidelity: converted
-source_sha256: e9435b81472f20e79cb1a9fb05c4001c57ec3c126898027e8fded7d4c4f3ea04
+source_sha256: 2c9b840efe769d78bcf8801ecb0696e0e8eca4f2778f53df14038943acc7f7b3
 licence: unreviewed
-stale_after: '2027-03-27'
+stale_after: '2027-03-28'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -8479,6 +8479,7 @@ declare module 'claude-code' {
        * Drawn that tall whatever it holds, its site's window at most; a longer
        * text scrolls within. Enter submits; a newline is typed as in the prompt
        * box. Up and Down walk its rows, then go to the element before or after.
+       * In a pane with no other element they scroll a Box above or below it.
        */
       rows?: number;
       /**

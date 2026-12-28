@@ -218,3 +218,220 @@ def test_a_comment_gives_no_check_another_meaning(tmp_path: Path, line: str) -> 
 )
 def test_a_check_that_sets_a_value_is_judged_as_before(tmp_path: Path, line: str) -> None:
     assert _is_denied(tmp_path, _OLD, f"{line}\n{_OLD}")
+
+
+_FAIL = 'fail() { echo "$1" >&2; }\n'
+_FAIL_ON_LINES = 'fail() {\n  printf "%s\\n" "$1" >&2\n  return 1\n}\n'
+_OF_NAME = 'if ! [[ "$n" =~ ^[A-Za-z0-9_-]+$ ]]; then\n'
+
+
+def _block(*inside: str, test: str = _OF_NAME) -> str:
+    """A comment, a check of ``$n`` with ``inside`` as its lines, and an empty line."""
+    lines = "".join(f"  {line}\n" for line in inside)
+    return f"# a name is one plain word\n{test}{lines}fi\n\n"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _block("echo 'no name' >&2", "return 1"),
+        _block("printf '%s\\n' 'no name' >&2", "return 1"),
+        _block('printf "no name: %s\\n" "$n" >&2', "return 1"),
+        _block("echo a", "return 1", "else", "echo b"),
+        _block("return 1", test="if [ -z $n ]; then\n"),
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { echo a >&2; return 1; }\n',
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { printf a >&2; return 1; }\n',
+        "if [[ -n $n ]]; then return 1; fi\n",
+    ],
+)
+def test_a_block_that_only_checks_and_prints_may_come_with_the_loop(
+    tmp_path: Path, block: str
+) -> None:
+    assert not _is_denied(tmp_path, _OLD, block + _OLD)
+
+
+@pytest.mark.parametrize("function", [_FAIL, _FAIL_ON_LINES], ids=["one-line", "lines"])
+@pytest.mark.parametrize(
+    "block",
+    [
+        _block('fail "no name: $n"', "return 1"),
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { fail "no name"; return 1; }\n',
+        "[[ -n $n ]] || fail 'no name'\n",
+    ],
+    ids=["block", "one-line", "alone"],
+)
+def test_a_function_of_the_script_that_only_prints_may_be_called(
+    tmp_path: Path, function: str, block: str
+) -> None:
+    text = _FILE.replace("pick()", f"{function}pick()")
+    assert not _is_denied(tmp_path, _OLD, block + _OLD, text=text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'cat "$d"/.*abc',
+        'cat "$n"',
+        "read -r n",
+        "n=b",
+        "local d=b",
+        "cd b",
+        "printf -v d b",
+        "printf '-v' d b",
+        "printf $n d b",
+        'printf "$n" d b',
+        "echo a > b",
+        "fail 'no name'",
+        "done",
+        "while true; do",
+        "if cat b; then",
+        "! cat b",
+    ],
+)
+def test_another_line_inside_the_block_is_judged_as_before(tmp_path: Path, line: str) -> None:
+    assert _is_denied(tmp_path, _OLD, _block(line, "return 1") + _OLD)
+
+
+@pytest.mark.parametrize(
+    "functions",
+    [
+        'fail() { cat "$1"; }\n',
+        'fail() { echo "$1" >&2; cat b; }\n',
+        'fail() {\n  echo "$1"\n  d=$1\n}\n',
+        'fail() { echo "$1" > b; }\n',
+        'fail() { echo "$1" | use; }\n',
+        'fail() { echo "$(use "$1")"; }\n',
+        'fail() { printf -v d "$1"; }\n',
+        "fail() { use b; }\nuse() { echo a; }\n",
+        _FAIL + _FAIL,
+        _FAIL + 'fail() { cat "$1"; }\n',
+        _FAIL + "unset -f fail\n",
+        _FAIL + "alias fail=cat\n",
+        _FAIL + 'echo() { cat -- "$1"; }\n',
+    ],
+)
+def test_a_function_that_does_more_or_is_not_certain_is_judged_as_before(
+    tmp_path: Path, functions: str
+) -> None:
+    text = _FILE.replace("pick()", f"{functions}pick()")
+    assert _is_denied(tmp_path, _OLD, _block("fail a", "return 1") + _OLD, text=text)
+
+
+def test_a_function_the_same_edit_changes_or_adds_is_judged_as_before(tmp_path: Path) -> None:
+    text = _FILE.replace("pick()", f"{_FAIL}pick()")
+    old = f"{_FAIL}pick() {{\n{_OLD}"
+    check = "[[ -n $n ]] || fail 'no name'\n"
+    assert not _is_denied(tmp_path, old, f"{_FAIL}pick() {{\n{check}{_OLD}", text=text)
+
+    changed = _FAIL.replace("echo", "printf '%s'")
+    assert _is_denied(tmp_path, old, f"{changed}pick() {{\n{check}{_OLD}", text=text)
+    added = f"{_FAIL}pick() {{\n{check}{_OLD}"
+    assert _is_denied(tmp_path, f"pick() {{\n{_OLD}", added)
+
+
+_FOLDER = "cd tests\n"
+_READS = 'cat "$d"/.*tok\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", ""),
+        ("", "else\n  echo a\n"),
+        ("  echo a\n", ""),
+        ("  echo a\nelse\n", ""),
+        ("  if true; then\n    echo a\n  fi\n", ""),
+    ],
+    ids=["alone", "else-behind", "print-in-front", "else-in-front", "block-in-front"],
+)
+def test_a_block_put_around_a_line_that_stays_is_judged_as_before(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    old = _FOLDER + _READS
+    new = f'if [[ -z "$n" ]]; then\n{before}{_FOLDER}{after}fi\n{_READS}'
+    assert _is_denied(tmp_path, old, new, text=f"#!/usr/bin/env bash\n{old}")
+
+
+@pytest.mark.parametrize("end", ["&&", "||"])
+def test_a_check_that_goes_on_in_a_line_that_stays_is_judged_as_before(
+    tmp_path: Path, end: str
+) -> None:
+    old = _FOLDER + _READS
+    new = f"[[ -n $n ]] {end}\n{old}"
+    assert _is_denied(tmp_path, old, new, text=f"#!/usr/bin/env bash\n{old}")
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        _block("echo a", "return 0"),
+        "[[ -n $n ]] || return 0\n",
+        "[[ -n $n ]] || { echo a; return 0; }\n",
+        "[[ -n $n ]] ||\n  return 0\n",
+    ],
+    ids=["block", "one-line", "group", "two-lines"],
+)
+@pytest.mark.parametrize("move", [_FOLDER, "pushd tests\n", "go\n"], ids=["cd", "pushd", "called"])
+def test_leaving_in_front_of_a_change_of_folder_is_judged_as_before(
+    tmp_path: Path, check: str, move: str
+) -> None:
+    head = "#!/usr/bin/env bash\ngo() { cd tests; }\npick() {\n"
+    old = f"{_LOOP}{move}"
+    text = f"{head}{old}}}\npick\n{_READS}"
+    assert _is_denied(tmp_path, old, check + old, text=text)
+
+
+def test_a_change_of_folder_elsewhere_keeps_a_check_allowed(tmp_path: Path) -> None:
+    text = f"#!/usr/bin/env bash\n{_FOLDER}pick() {{\n{_OLD}}}\ngo() {{\n{_FOLDER}}}\n"
+    block = _block("echo a", "return 0")
+    assert not _is_denied(tmp_path, _OLD, block + _OLD, text=text)
+    assert not _is_denied(tmp_path, _OLD, "[[ -n $n ]] || exit 2\n" + _OLD, text=text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "eval 'fail() { cat a; }'",
+        "eval 'fail() {\n  cat a\n}'",
+        "eval 'unset -f fail'",
+        "more='fail() { cat a; }'\neval \"$more\"",
+    ],
+    ids=["one-line", "lines", "taken-away", "value"],
+)
+def test_a_function_named_in_a_text_that_is_run_is_judged_as_before(
+    tmp_path: Path, line: str
+) -> None:
+    text = _FILE.replace("pick()", f"{_FAIL}{line}\npick()")
+    assert _is_denied(tmp_path, _OLD, _block("fail a", "return 1") + _OLD, text=text)
+
+
+def test_a_text_that_is_run_and_names_no_function_changes_nothing(tmp_path: Path) -> None:
+    text = _FILE.replace("pick()", f"{_FAIL}eval 'n=a'\npick()")
+    assert not _is_denied(tmp_path, _OLD, _block("fail a", "return 1") + _OLD, text=text)
+
+
+@pytest.mark.parametrize("check", [_block("continue"), "[[ -n $n ]] || break\n"])
+@pytest.mark.parametrize("body", ["{check}use a\n" + _FOLDER, _FOLDER + "{check}use a\n"])
+def test_leaving_a_loop_that_changes_the_folder_is_judged_as_before(
+    tmp_path: Path, check: str, body: str
+) -> None:
+    text = f"#!/usr/bin/env bash\nfor n in a b; do\n{body}done\n{_READS}"
+    old, new = f"{body}done\n{_READS}".format(check=""), f"{body}done\n{_READS}".format(check=check)
+    assert _is_denied(tmp_path, old, new, text=text.format(check=""))
+
+
+@pytest.mark.parametrize("added", ["else\n  echo a\n", "  echo a\nelse\n"])
+def test_an_else_added_to_a_block_that_stays_is_judged_as_before(
+    tmp_path: Path, added: str
+) -> None:
+    opening, rest = "if [[ -n $n ]]; then\n", f"fi\n{_READS}"
+    before_it, behind_it = (_FOLDER, "") if added.startswith("else") else ("", _FOLDER)
+    old = f"{opening}{before_it}{behind_it}{rest}"
+    new = f"{opening}{before_it}{added}{behind_it}{rest}"
+    assert _is_denied(tmp_path, old, new, text=f"#!/usr/bin/env bash\n{old}")
+
+
+def test_a_line_that_stays_moved_into_an_added_block_is_judged_as_before(tmp_path: Path) -> None:
+    old = f"{_FOLDER}echo a\n{_READS}"
+    new = f"echo a\nif [[ -n $n ]]; then\n{_FOLDER}fi\n{_READS}"
+    assert _is_denied(tmp_path, old, new, text=f"#!/usr/bin/env bash\n{old}")
