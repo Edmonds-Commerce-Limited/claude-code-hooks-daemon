@@ -133,6 +133,26 @@ _IN_ITS_SCOPE = {
         'import glob\ntry:\n    W = "a-*-*"\n    print(x)\nexcept NameError:\n'
         '    W = "src/*.py"\nprint(glob.glob(W))'
     ),
+    "in-the-test-of-a-while": 'import glob\nW = "src/*.py"\nwhile glob.glob(W):\n    W = "a-*-*"',
+    "in-a-comprehension-in-the-test": (
+        'import glob\nW = "src/*.py"\nwhile any([glob.glob(W) for at in [1]]):\n    W = "a-*-*"'
+    ),
+    "break-before-it-is-set-anew": (
+        'import glob\nfor at in range(2):\n    W = "a-*-*"\n    if at:\n        break\n'
+        '    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "try-that-may-end-before-it-is-set-anew": (
+        'import glob\ntry:\n    W = "a-*-*"\n    print(x)\n    W = "src/*.py"\n'
+        "except NameError:\n    print(1)\nprint(glob.glob(W))"
+    ),
+    "suppress-that-may-end-before-it-is-set-anew": (
+        "import glob\nfrom contextlib import suppress\nwith suppress(NameError):\n"
+        '    W = "a-*-*"\n    print(x)\n    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "brought-back-by-a-continue": (
+        'import glob\nW = "src/*.py"\nfor at in range(2):\n    print(glob.glob(W))\n'
+        '    W = "a-*-*"\n    if at < 1:\n        continue\n    W = "src/*.py"'
+    ),
     "one-of-sixteen-texts": (
         "import glob, sys\n"
         + _either("W", *(f"src/{at}*.py" for at in range(15)), "a-*-*")
@@ -194,6 +214,54 @@ _IN_ITS_SCOPE_REACHES_NONE = {
         'import glob, sys\nif sys.argv[1:]:\n    W = "a-*-*"\n    print(W)\nelse:\n'
         '    W = "src/*.py"\n    print(glob.glob(W))'
     ),
+    "set-anew-inside-an-if": (
+        'import glob, sys\nW = "src/*.md"\nif sys.argv[1:]:\n    W = "a-*-*"\n    print(W)\n'
+        '    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "set-anew-inside-a-with": (
+        'import glob\nwith open("notes.txt") as notes:\n    W = "a-*-*"\n    print(W)\n'
+        '    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "set-anew-inside-a-loop": (
+        'import glob\nfor at in range(2):\n    W = "a-*-*"\n    print(W)\n'
+        '    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "set-anew-in-a-finally": (
+        'import glob\ntry:\n    W = "a-*-*"\n    print(W)\nfinally:\n    W = "src/*.py"\n'
+        "print(glob.glob(W))"
+    ),
+    "set-in-the-other-branch": (
+        'import glob, sys\nW = "src/*.py"\nif sys.argv[1:]:\n    W = "a-*-*"\n    print(W)\n'
+        "else:\n    print(glob.glob(W))"
+    ),
+    "read-first-and-set-later-in-a-branch": (
+        'import glob, sys\nW = "src/*.py"\nif sys.argv[1:]:\n    print(glob.glob(W))\n'
+        '    W = "a-*-*"\n    print(W)'
+    ),
+    "branch-that-ends-the-program": (
+        'import glob, sys\nW = "src/*.py"\nif sys.argv[1:]:\n    W = "a-*-*"\n    print(W)\n'
+        "    sys.exit()\nprint(glob.glob(W))"
+    ),
+    "branch-that-ends-the-function": (
+        'import glob, sys\ndef f():\n    w = "src/*.py"\n    if sys.argv[1:]:\n'
+        '        w = "a-*-*"\n        return w\n    return glob.glob(w)\nprint(f())'
+    ),
+    "branch-that-goes-on-with-the-loop": (
+        'import glob\nfor at in range(2):\n    W = "src/*.py"\n    if at:\n'
+        '        W = "a-*-*"\n        print(W)\n        continue\n    print(glob.glob(W))'
+    ),
+    "set-anew-in-both-branches": (
+        'import glob, sys\nW = "a-*-*"\nprint(W)\nif sys.argv[1:]:\n    W = "src/*.py"\n'
+        'else:\n    W = "src/*.md"\nprint(glob.glob(W))'
+    ),
+    "set-anew-in-an-endless-loop-with-a-break": (
+        'import glob\nW = "a-*-*"\nprint(W)\nwhile True:\n    W = "src/*.py"\n    break\n'
+        "print(glob.glob(W))"
+    ),
+    "read-in-an-except-and-set-behind-it": (
+        'import glob\nW = "src/*.py"\ntry:\n    print(x)\nexcept NameError:\n'
+        '    print(glob.glob(W))\n    W = "a-*-*"\n    print(W)'
+    ),
     "set-anew-where-it-is-declared": (
         'import glob\nW = "a-*-*"\nprint(W)\ndef f():\n    global W\n    W = "src/*.py"\n'
         "    return glob.glob(W)\nprint(f())"
@@ -226,6 +294,90 @@ _WHEN_IT_RUNS = {
         '        w = "src/*.py"\n    g()\n    print(glob.glob(w))\nf()',
         'import glob\ndef f():\n    w = "a-*-*"\n    def g():\n        nonlocal w\n'
         '        w = "src/*.py"\n    print(glob.glob(w))\n    g()\nf()',
+    ),
+}
+
+_NEAR = 'W = "a-*-*"'
+_FAR = 'W = "src/*.py"'
+_SHOW = "print(W)"
+_READ = "print(glob.glob(W))"
+
+
+def _lines(*lines: str) -> str:
+    return "\n".join(["import glob, subprocess, sys", *lines])
+
+
+#: The ways through a program: on those of the first of each pair the glob reaches no protected
+#: file, on one of the second it does.
+_WAYS = {
+    "match-with-a-case-for-the-rest": (
+        _lines(_NEAR, _SHOW, "match sys.argv:", f"    case []:\n        {_FAR}")
+        + f"\n    case _:\n        {_FAR}\n{_READ}",
+        _lines(_NEAR, _SHOW, "match sys.argv:", f"    case []:\n        {_FAR}")
+        + f"\n    case [_]:\n        {_FAR}\n{_READ}",
+    ),
+    "else-of-a-try": (
+        _lines(_NEAR, _SHOW, "try:\n    print(1)", f"except NameError:\n    {_FAR}")
+        + f"\nelse:\n    {_FAR}\n{_READ}",
+        _lines(f"try:\n    {_NEAR}\n    print(1)", f"except NameError:\n    {_FAR}")
+        + f"\nelse:\n    print(2)\n{_READ}",
+    ),
+    "finally-behind-a-break": (
+        _lines(f"while True:\n    try:\n        {_NEAR}\n        {_SHOW}\n        break")
+        + f"\n    finally:\n        {_FAR}\n{_READ}",
+        _lines(_FAR, "while True:\n    try:\n        break")
+        + f"\n    finally:\n        {_NEAR}\n{_READ}",
+    ),
+    "break-in-a-finally": (
+        _lines(f"for at in [1, 2]:\n    try:\n        {_NEAR}\n        continue")
+        + f"\n    finally:\n        {_FAR}\n        break\n{_READ}",
+        _lines(f"for at in [1, 2]:\n    try:\n        {_NEAR}\n        sys.exit()")
+        + f"\n    finally:\n        break\nelse:\n    {_FAR}\n{_READ}",
+    ),
+    "else-of-a-loop": (
+        _lines(_NEAR, _SHOW, f"for at in [1]:\n    print(at)\nelse:\n    {_FAR}", _READ),
+        _lines(_NEAR, "for at in [1]:\n    if at:\n        break", f"else:\n    {_FAR}", _READ),
+    ),
+    "raise-in-a-branch": (
+        _lines(_FAR, f"if sys.argv[1:]:\n    {_NEAR}\n    raise SystemExit(W)", _READ),
+        _lines(_FAR, f"if sys.argv[1:]:\n    {_NEAR}\nelse:\n    raise SystemExit(W)", _READ),
+    ),
+    "assert-in-a-branch": (
+        _lines(_FAR, f"if sys.argv[1:]:\n    {_NEAR}\n    assert False, W", _READ),
+        _lines(_FAR, f"if sys.argv[1:]:\n    {_NEAR}\n    assert sys.argv, W", _READ),
+    ),
+    "return-between-two-settings": (
+        _lines("def f():", f"    {_NEAR}\n    if sys.argv[1:]:\n        return W\n    {_FAR}")
+        + "\n    return glob.glob(W)\nprint(f())",
+        _lines("def f():", f"    {_FAR}\n    if sys.argv[1:]:\n        return W\n    {_NEAR}")
+        + "\n    return glob.glob(W)\nprint(f())",
+    ),
+    "import-of-every-name": (
+        _lines(_FAR, "from names import *", _READ),
+        _lines(_NEAR, "from names import *", _READ),
+    ),
+}
+
+#: Ways that are not followed, so both programs of a pair are let through: a manager that may
+#: swallow an error, a name set by ``:=`` or deleted, and a program in the text of another.
+_WAYS_NOT_FOLLOWED = {
+    "manager-of-its-own": (
+        _lines("with quiet():", f"    {_NEAR}\n    {_SHOW}\n    {_FAR}", _READ),
+        _lines("with quiet():", f"    {_NEAR}\n    print(x)\n    {_FAR}", _READ),
+    ),
+    "set-in-a-test": (
+        _lines(_NEAR, _SHOW, f'if (W := "src/*.py"):\n    {_READ}'),
+        _lines(_FAR, _SHOW, f'if (W := "a-*-*"):\n    {_READ}'),
+    ),
+    "deleted": (
+        _lines(_NEAR, _SHOW, "del W", _FAR, _READ),
+        _lines(_FAR, _SHOW, "del W", _NEAR, _READ),
+    ),
+    "handed-to-another-program": (
+        _lines(_FAR, 'P = "import glob, sys; print(glob.glob(sys.argv[1]))"')
+        + '\nsubprocess.run(["python3", "-c", P, W])',
+        _lines(_NEAR, 'P = "import glob, sys; print(glob.glob(sys.argv[1]))"')
+        + '\nsubprocess.run(["python3", "-c", P, W])',
     ),
 }
 
@@ -536,6 +688,7 @@ def test_an_edit_that_completes_the_use_is_refused(
 
 _IN_A_FOLDER = 'print(*Path(D).glob("a-*-*"))'
 _BY_KEYWORD = 'print(glob.glob("a-*-*", root_dir=D))'
+_OF_SOURCES = 'print(*Path("src").glob("a-*-*"))'
 
 
 def _of_an_edit_of(root: Path, lines: tuple[str, str], old: str, new: str) -> Decision:
@@ -559,8 +712,17 @@ def test_an_edit_after_which_the_folder_is_not_known_is_allowed(project: Path, c
         ("sys.argv[1]", _IN_A_FOLDER.replace("a-*-*", "src-*"), '"src-*"', '"a-*-*"'),
         ('"src"', _BY_KEYWORD, ", root_dir=D", ""),
         ("sys.argv[1]", _BY_KEYWORD, ", root_dir=D", ""),
+        ('"src"', _OF_SOURCES, 'Path("src")', "Path()"),
+        ('"src"', _OF_SOURCES, 'Path("src")', "Path.cwd()"),
     ],
-    ids=["current-folder", "brings-the-pattern", "takes-it-away", "takes-an-unknown-one-away"],
+    ids=[
+        "current-folder",
+        "brings-the-pattern",
+        "takes-it-away",
+        "takes-an-unknown-one-away",
+        "path-without-a-folder",
+        "path-of-the-current-folder",
+    ],
 )
 def test_an_edit_after_which_the_glob_reaches_a_protected_file_is_refused(
     project: Path, folder: str, call: str, old: str, new: str
@@ -608,6 +770,28 @@ def test_what_depends_on_when_a_function_runs_is_not_looked_at(
     project: Path, harmless: str, reaching: str
 ) -> None:
     """A known limit: the two cannot be told apart, so the harmless one decides."""
+    for program in (harmless, reaching):
+        assert _of_a_command(project, program) is Decision.ALLOW
+        assert _of_a_script(project, program) is Decision.ALLOW
+
+
+@pytest.mark.parametrize(("harmless", "reaching"), _WAYS.values(), ids=_WAYS)
+def test_a_name_stands_for_what_can_still_hold(
+    project: Path, harmless: str, reaching: str
+) -> None:
+    assert _of_a_command(project, harmless) is Decision.ALLOW
+    assert _of_a_script(project, harmless) is Decision.ALLOW
+    assert _of_a_command(project, reaching) is Decision.DENY
+    assert _of_a_script(project, reaching) is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    ("harmless", "reaching"), _WAYS_NOT_FOLLOWED.values(), ids=_WAYS_NOT_FOLLOWED
+)
+def test_a_way_that_is_not_followed_is_let_through(
+    project: Path, harmless: str, reaching: str
+) -> None:
+    """Known limits, each by name."""
     for program in (harmless, reaching):
         assert _of_a_command(project, program) is Decision.ALLOW
         assert _of_a_script(project, program) is Decision.ALLOW

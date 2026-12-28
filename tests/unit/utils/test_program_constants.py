@@ -211,6 +211,8 @@ def test_a_value_built_in_many_steps_is_given_up(program: str) -> None:
         "W{} = '\n",
         'W = "a{}*"\nglob.glob(W)\n',
         'if x:\n    W = "a{}*"\nglob.glob(W)\n',
+        'if x:\n    W{} = "a*"\nelse:\n    W{} = "b*"\nglob.glob(W{})\n',
+        'for x in y:\n    W{} = "a*"\n    W{} = "b*"\nglob.glob(W{})\n',
         'def f{}():\n    w = "a*"\n    return glob.glob(w)\n',
         "V{} = V{} + V{}\nglob.glob(V{})\n",
     ],
