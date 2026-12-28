@@ -107,9 +107,11 @@ def uses_added(before: str, edited: str) -> str:
     stood, now = constant_uses(before), constant_uses(edited)
     globs, shell_texts = frozenset(stood.globs), frozenset(stood.shell_texts)
     lines = [
-        f"Path({call.folder!r}).{call.name}({call.pattern!r})"
-        if call.folder
-        else f"glob.{call.name}({call.pattern!r})"
+        (
+            f"Path({call.folder!r}).{call.name}({call.pattern!r})"
+            if call.folder
+            else f"glob.{call.name}({call.pattern!r})"
+        )
         for call in now.globs
         if call not in globs
     ]

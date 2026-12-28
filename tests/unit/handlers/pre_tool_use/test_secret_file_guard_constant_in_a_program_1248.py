@@ -39,9 +39,7 @@ _REACHES_A_PROTECTED_FILE = {
     "set-in-the-function": 'import glob\ndef f():\n    w = "a-*-*"\n    return glob.glob(w)\nf()',
     "used-in-a-function": 'import glob\nW = "a-*-*"\ndef f():\n    return glob.glob(W)\nf()',
     "folder-by-keyword": 'import glob\nW = "k*"\nprint(glob.glob(W, root_dir="deep"))',
-    "folder-constant-by-keyword": (
-        'import glob\nD = "deep"\nprint(glob.glob("k*", root_dir=D))'
-    ),
+    "folder-constant-by-keyword": ('import glob\nD = "deep"\nprint(glob.glob("k*", root_dir=D))'),
     "module-by-another-name": 'import glob as g\nW = "a-*-*"\nprint(g.glob(W))',
     "text-for-a-shell": 'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", "cat " + W])',
     "text-for-a-shell-f-string": (
@@ -206,7 +204,7 @@ def test_a_constant_that_reaches_none_is_allowed_in_a_script(project: Path, prog
         "python3 -c 'import glob; W=\"a-*-*\"; print(glob.glob(W))'",
         "cat > w.py <<'PY'\nimport glob\nW = \"a-*-*\"\nprint(glob.glob(W))\nPY\npython3 w.py",
         "python3 -I - <<'PY'\nimport glob\nW = \"a-*-*\"\nprint(glob.glob(W))\nPY",
-        "bash -c \"python3 -c 'import glob; W=\\\"a-*-*\\\"; print(glob.glob(W))'\"",
+        'bash -c "python3 -c \'import glob; W=\\"a-*-*\\"; print(glob.glob(W))\'"',
     ],
     ids=["double-quotes", "single-quotes", "written-and-run", "isolated", "in-a-second-shell"],
 )
