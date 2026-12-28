@@ -9,4 +9,5 @@ refused for those lines when the check is an `if` block, or calls a function of 
 prints. A line that reads, sets a value or starts another program is judged as before, and so is a
 block that is put around a line the script already holds.
 
-Newly refused beside such lines: a check that leaves a function or a loop which changes the folder.
+Newly refused beside such lines: a check that leaves a function or a loop which changes the folder,
+and a check that goes on in the next line, when that line was in the script already.
