@@ -14,7 +14,7 @@ _Patch release: finished clones with submodules can go._
 ### Changed
 
 - `scratch remove-clone` takes a clone with submodules: each submodule is judged like the clone itself, and one that holds something that is only there keeps everything.
-- Newly refused, beside lines a shell script already holds: a check that leaves a function or a loop which changes the folder, and a check that goes on in the next line.
+- Newly refused, beside lines a shell script already holds: a check that leaves a function or a loop which changes the folder, and a check that goes on in a next line that was there before.
 
 ### Fixed
 
