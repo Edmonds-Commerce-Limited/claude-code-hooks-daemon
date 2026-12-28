@@ -61,6 +61,15 @@ _REFUSED = {
     "set-in-a-function": "pick() {\n  d=.\n}\npick\n" + _READ,
     "dot-in-front-of-a-block": 'd=.\nif [[ -n "$n" ]]; then\n  d=tests\nfi\n' + _READ,
     "never-called": "d=.\n" + _IN_A_FUNCTION,
+    "set-in-front-of-a-return": (
+        f"pick() {{\n  {_TESTED}d=.\nreturn\nfi\nd=tests\n}}\npick\n{_READ}"
+    ),
+    "exit-in-brackets": f"d=tests\n{_TESTED}d=.\n( exit 1 )\nfi\n{_READ}",
+    "exit-at-times": f"d=tests\n{_TESTED}d=.\ntest -f x || exit 1\nfi\n{_READ}",
+    "exit-in-a-pipe": f"d=tests\n{_TESTED}d=.\nexit 1 | cat\nfi\n{_READ}",
+    "exit-in-a-group-at-times": f"d=.\ntest -f x || {{ echo a; exit 1; }}\n{_READ}",
+    "exit-that-is-a-function": f"exit() {{\n  echo a\n}}\nd=.\nexit 1\n{_READ}",
+    "harmless-at-times": f"d=.\n[[ -n $1 ]] && d=tests\n{_READ}",
 }
 _ALLOWED = {
     "no-star-that-fits": 'd=.\ncat "$d"/*.log\ngrep -l x "$d"/*.md\n',
@@ -84,6 +93,12 @@ _ALLOWED = {
     "for-one-command": "d=. true\n" + _READ,
     "in-brackets": "(\n  d=.\n)\n" + _READ,
     "after-the-last-call": _IN_A_FUNCTION + "show\nd=.\n",
+    "branch-that-exits": f'd=tests\n{_TESTED}d=.\necho "$d"\nexit 1\nfi\n{_READ}',
+    "branch-that-returns": (
+        f"show() {{\n  local d=tests\n  {_TESTED}d=.\nreturn 1\nfi\n{_READ}}}\nshow\n"
+    ),
+    "group-that-exits": f"d=tests\ntest -f x || {{ d=.; exit 1; }}\n{_READ}",
+    "function-that-exits": (f"stop() {{\n  exit 1\n}}\nd=tests\n{_TESTED}d=.\nstop\nfi\n{_READ}"),
     "bare-local": "d=.\nshow() {\n  local d\n  " + _READ + "}\nshow\n",
 }
 _FOLDER_WORD = ('"$d"', '"${d}"', "$d")

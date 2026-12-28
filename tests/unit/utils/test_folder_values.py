@@ -1,6 +1,7 @@
 """Which folders a variable in front of a star may hold in a script (GitHub #1228)."""
 
 import time
+from collections import Counter
 
 import pytest
 
@@ -14,6 +15,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import mask_quoted
 from tests.load_scaling import scaled_cpu_seconds
 
 _READ = 'cat "$d"/*\n'
+_SECONDS = 1.0
 
 
 def _code(script: str) -> str:
@@ -72,6 +74,32 @@ def _folders(script: str) -> list[tuple[str, ...]]:
         ("d=.\nif t; then d=tests; fi; " + _READ, (".", "tests")),
         ("d=.\nx=${#d}\n" + _READ, (".",)),
         ('d=.\n[[ "$n" =~ ^(a|b)$ ]] || exit 1\n' + _READ, (".",)),
+        ("d=a\nif t; then\n  d=b\n  exit 1\nfi\n" + _READ, ("a",)),
+        ("d=a\nif t; then\n  d=b\n  exit\nelse\n  d=c\nfi\n" + _READ, ("c",)),
+        ("d=a\nif t; then\n  d=b\n  exit $?\nfi\n" + _READ, ("a",)),
+        ('d=a\nif t; then\n  d=b\n  exit "$n" # it ends\nfi\n' + _READ, ("a",)),
+        ("d=a\nif t; then\n  d=b\n  exit 1 2\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  exit 1 &\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  t | exit 1\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  t |& exit 1\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  t && exit 1\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  t ||\n    exit 1\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  { exit 1; } 2>&1 | u\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nif t; then\n  d=b\n  { exit 1; }\nfi\n" + _READ, ("a",)),
+        ("d=a\nif t; then\n  d=b\n  if u; then exit 1; fi | v\nfi\n" + _READ, ("a", "b")),
+        ("d=a\nt && d=b\n" + _READ, ("a", "b")),
+        ("d=a\nt && { d=b; }\n" + _READ, ("a", "b")),
+        ("d=a\nt || if u; then d=b; else d=c; fi\n" + _READ, ("a", "b", "c")),
+        ("d=a\nfor n in 1 2; do\n  d=b\n  exit\ndone\n" + _READ, ("a",)),
+        ("d=a\ncase $1 in\nx) d=b; exit 1 ;;\n*) d=c ;;\nesac\n" + _READ, ("c",)),
+        ("f() {\n  if t; then d=b; return; fi\n  d=a\n}\nf\n" + _READ, ("a", "b")),
+        ("f() {\n  d=b\n  return\n  d=a\n}\nf\n" + _READ, ("b",)),
+        ("f() {\n  exit 1\n}\nd=a\nif t; then d=b; f; fi\n" + _READ, ("a",)),
+        ("f() {\n  exit 1\n}\nd=a\nif t; then d=b; f | u; fi\n" + _READ, ("a", "b")),
+        ("exit() {\n  u\n}\nd=a\nexit 1\n" + _READ, ("a",)),
+        ("d=a\nexit 1\n" + _READ, ()),
+        ("d=a # not d=b; if (this)\n" + _READ, ("a",)),
+        ("d=a\ncase in in\nin) d=b ;;\n*) d=c ;;\nesac\n" + _READ, ("b", "c")),
     ],
 )
 def test_the_folders_at_the_read_are_named(script: str, folders: tuple[str, ...]) -> None:
@@ -124,3 +152,25 @@ def test_a_long_script_is_read_in_little_time() -> None:
     began = time.process_time()
     assert len(spelled_out(script, _code(script), folders_named("", ""))) <= MAX_VALUES
     assert time.process_time() - began < scaled_cpu_seconds(1.0)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "d=.\ncase" + " " * 2000 + "\n" + _READ,
+        "d=.\ncase '" + "a" * 60_000 + "' on\n" + _READ,
+        "d=.\nfunction f" + " " * 20_000 + "\n" + _READ,
+        "".join(f"v{at}=a\nif t; then u; fi\n" for at in range(4000)) + "d=.\n" + _READ,
+        "".join(f'v{at}=a\nif t; then u; fi\ncat "$v{at}"/*\n' for at in range(1500)),
+        "d=.\ncat " + '"$d"/* ' * 4000 + "\n",
+    ],
+    ids=["blanks", "quoted-word", "name", "values-nobody-reads", "values-read", "one-line"],
+)
+@pytest.mark.perf_sweep
+def test_the_time_grows_with_the_length_only(script: str) -> None:
+    code = _code(script)
+    before = time.process_time()
+    copies = spelled_out(script, code, Counter())
+    assert time.process_time() - before < scaled_cpu_seconds(_SECONDS)
+    # A copy holds each line once, however many folders are written into it.
+    assert all(len(copy.lines) <= len(copy.script) for copy in copies)
