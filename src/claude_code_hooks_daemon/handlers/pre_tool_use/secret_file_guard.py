@@ -100,6 +100,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
 )
+from claude_code_hooks_daemon.utils.folder_values import folders_named, spelled_out
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
@@ -541,6 +542,15 @@ def _lines_of(script: str) -> Counter[Line]:
     return Counter(_lines_in_order(script))
 
 
+def _without_texts(script: str) -> str:
+    """``script`` with quoted text and here-documents blanked, of the same length."""
+    code = script
+    for heredoc in scan_heredocs(script).heredocs:
+        start, body = heredoc.body_start, heredoc.body(script)
+        code = code[:start] + _NOT_A_BREAK.sub(" ", body) + code[start + len(body) :]
+    return mask_quoted(code, keep_double=False)
+
+
 def _lines_in_order(script: str) -> list[Line]:
     """Each line of ``script`` that is not empty, without the blanks around it.
 
@@ -548,11 +558,7 @@ def _lines_in_order(script: str) -> list[Line]:
     that moves out of such a text, and is a command from then on, is another line. A line that
     a backslash joins to the next one is one line with it, so either of them alone is another.
     """
-    code = script
-    for heredoc in scan_heredocs(script).heredocs:
-        start, body = heredoc.body_start, heredoc.body(script)
-        code = code[:start] + _NOT_A_BREAK.sub(" ", body) + code[start + len(body) :]
-    code = mask_quoted(code, keep_double=False)
+    code = _without_texts(script)
     lines: list[Line] = []
     start = 0
     joined: list[tuple[str, str]] = []
@@ -2567,9 +2573,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
 
         if tool_name in (ToolName.WRITE, ToolName.EDIT):
             unavailable: list[str] = []
-            script_mention = self._script_content_mention(
-                path, tool_input, patterns, cwd, unavailable
-            )
+            script_mention = self._script_mention(path, tool_input, patterns, cwd, unavailable)
             if script_mention is None:
                 return _identifier_not_fully_judged(unavailable)
             return (script_mention[0], script_mention[1], "script")
@@ -3043,6 +3047,43 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             or _is_ci_yaml_path(path)
             or (_may_be_shebang_script(path) and _has_shell_shebang(content))
         )
+
+    def _script_mention(
+        self,
+        path: str,
+        tool_input: dict[str, Any],
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        index_unavailable: list[str],
+    ) -> tuple[str, str] | None:
+        """:meth:`_script_content_mention`, also with each folder a variable holds written out.
+
+        GitHub #1228: ``"$d"/*`` reads what ``./*`` reads when ``d`` is a dot. Nothing is judged
+        here: the script with the folder in place of the variable decides, and of an Edit only
+        the lines that got such a folder by it.
+        """
+
+        def judge(**text: str) -> tuple[str, str] | None:
+            return self._script_content_mention(path, text, patterns, cwd, index_unavailable)
+
+        found = self._script_content_mention(path, tool_input, patterns, cwd, index_unavailable)
+        if found is not None or not path.endswith(_SHELL_SCRIPT_EXTENSIONS):
+            return found
+        content = tool_input.get(_FIELD_CONTENT)
+        around = self._file_around_edit(path, tool_input)
+        if isinstance(content, str) and content:
+            before, edited = "", content
+        elif around is not None:
+            before, edited = around
+        else:
+            return None
+        before, edited = with_plain_comments(before), with_plain_comments(edited)
+        stood = folders_named(before, _without_texts(before))
+        for spelled in spelled_out(edited, _without_texts(edited), stood):
+            whole = judge(**{_FIELD_CONTENT: spelled.script})
+            if whole is not None and judge(**{_FIELD_NEW_STRING: spelled.lines}) is not None:
+                return whole
+        return None
 
     def _script_content_mention(
         self,

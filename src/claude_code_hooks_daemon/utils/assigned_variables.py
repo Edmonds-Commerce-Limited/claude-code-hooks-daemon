@@ -112,7 +112,7 @@ def _ansi_c_end(command: str, start: int) -> int:
     return len(command)
 
 
-def _value_end(command: str, start: int) -> int:
+def value_end(command: str, start: int) -> int:
     """The end of the shell word whose value starts at ``start``."""
     i = start
     while i < len(command):
@@ -130,9 +130,9 @@ def _value_end(command: str, start: int) -> int:
     return len(command)
 
 
-def _plain_value(command: str, start: int) -> str | None:
+def plain_value(command: str, start: int) -> str | None:
     """The literal value of the word starting at ``start``, or None when it is not plain."""
-    value = normalise_word(command[start : _value_end(command, start)])
+    value = normalise_word(command[start : value_end(command, start)])
     return value if _PLAIN_VALUE_RE.fullmatch(value) is not None else None
 
 
@@ -228,13 +228,13 @@ def _subshell_scopes(command: str, positions: list[int]) -> dict[int, int]:
     return scopes
 
 
-def _is_prefix(command: str, value_end: int) -> bool:
-    """True when the assignment ending at ``value_end`` only prefixes a command.
+def _is_prefix(command: str, end: int) -> bool:
+    """True when the assignment ending at ``end`` only prefixes a command.
 
     In ``NAME=value cmd`` the value is given to ``cmd`` alone; the shell's
     own ``NAME`` is unchanged afterwards.
     """
-    i = value_end
+    i = end
     while True:
         while i < len(command) and command[i] in " \t":
             i += 1
@@ -243,7 +243,7 @@ def _is_prefix(command: str, value_end: int) -> bool:
         following = _ASSIGNMENT_RE.match(command, i)
         if following is None:
             return True
-        i = _value_end(command, following.end())
+        i = value_end(command, following.end())
 
 
 @dataclass(frozen=True)
@@ -259,18 +259,18 @@ def _assigned_values(command: str) -> _Assignments:
     """Each name the command assigns, with its plain values and where each is visible."""
     raw: list[tuple[int, str, bool, str | None, bool]] = []
     for match in _ASSIGNMENT_RE.finditer(command):
-        value_end = _value_end(command, match.end())
+        end = value_end(command, match.end())
         raw.append(
             (
                 match.start(),
                 match.group(1),
                 match.group(2) == "+",
-                _plain_value(command, match.end()),
-                _is_prefix(command, value_end),
+                plain_value(command, match.end()),
+                _is_prefix(command, end),
             )
         )
     for match in _PRINTF_V_RE.finditer(command):
-        value = _plain_value(command, match.end())
+        value = plain_value(command, match.end())
         raw.append(
             (
                 match.start(),
