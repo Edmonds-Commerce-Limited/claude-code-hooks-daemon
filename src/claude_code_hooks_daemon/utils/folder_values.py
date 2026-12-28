@@ -15,7 +15,8 @@ Known limits, all of which give nothing: a value handed on through a second vari
 argument of a function (``$1``), one set by ``read`` or ``printf -v``, ``d+=``, an expansion that
 changes the value (``${d:-.}``, ``${d%/}``), a read inside a here-document, and what a text that is
 run, another file or a name defined twice sets. A value set by a substitution whose command goes on
-into a pipe replaces the one before, though the pipe sets it in another shell.
+into a pipe replaces the one before, though the pipe sets it in another shell, and one set in a
+group that goes into a pipe counts behind the group as well.
 """
 
 from __future__ import annotations
