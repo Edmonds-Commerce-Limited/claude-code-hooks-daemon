@@ -31,11 +31,12 @@ import string
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
@@ -64,6 +65,9 @@ RETRY_AFTER_FAILURE_SECONDS: Final[float] = 30.0
 
 #: Indexes kept at once (one per project and pattern set; a daemon serves one project).
 MAX_CACHED_INDEXES: Final[int] = 8
+
+#: Folders with more names than this are not judged by their names.
+MAX_NAMES_NOW: Final[int] = 2048
 
 _HIDDEN_PREFIX: Final[str] = "."
 _RECURSIVE_COMPONENT: Final[str] = "**"
@@ -295,6 +299,35 @@ class ProtectedFileIndex:
                 continue
             return entry.pattern
         return None
+
+    def has_component(self, glob: str) -> bool:
+        """Whether ``glob`` matches the name of an indexed file, or of a folder on its path.
+
+        Wider than the shell: a name with a leading dot is matched like any other.
+        """
+        pattern = _component_pattern(glob)
+        return any(
+            pattern.fullmatch(name) is not None
+            for entry in self.files
+            for name in _components(entry.relpath)
+        )
+
+    def leads_to_one(self, path: str) -> bool:
+        """Whether ``path`` is protected as it stands, or a link to a file or folder that counts.
+
+        A link to a folder counts when an indexed file lies in it, and when it leads out of the
+        project, where this index knows nothing.
+        """
+        from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+
+        if sfm.protecting_pattern(path, self.patterns) is not None:
+            return True
+        if not Path(path).is_symlink() or not path_is_dir(path, unreadable_means=True):
+            return False
+        real, root = os.path.realpath(path), os.path.realpath(self.project_root)
+        return not _is_under(real, root) or any(
+            _is_under(f"{root}/{entry.relpath}", real) for entry in self.files
+        )
 
     @fails_closed
     def glob_matches(
@@ -561,6 +594,57 @@ def _escape_glob(component: str) -> str:
 
 def _has_glob_syntax(component: str) -> bool:
     return any(char in component for char in _GLOB_CHARACTERS)
+
+
+class NamesNow:
+    """The names in a few folders as they are now, and links, to ask beside an older index."""
+
+    def __init__(
+        self, index: ProtectedFileIndex, folders: Iterable[str], links: Iterable[str] = ()
+    ) -> None:
+        self._index = index
+        listed = _names_in(folders)
+        self._paths = None if listed is None else tuple({*listed, *links})
+        self._answers: dict[str, bool] = {}
+
+    def has_component(self, glob: str) -> bool:
+        """Whether ``glob`` matches the name of a protected file here, or of a link to one.
+
+        Also when a folder could not be listed, or more names match than are looked at.
+        """
+        if self._paths is None:
+            return True
+        pattern = _component_pattern(glob)
+        fitting = [path for path in self._paths if pattern.fullmatch(path.rpartition("/")[2])]
+        return len(fitting) > MAX_NAMES_NOW or any(map(self._counts, fitting))
+
+    def _counts(self, path: str) -> bool:
+        known = self._answers.get(path)
+        if known is None:
+            known = self._answers[path] = self._index.leads_to_one(path)
+        return known
+
+
+def _names_in(folders: Iterable[str]) -> set[str] | None:
+    """The path of each entry of ``folders``; None when one cannot be listed or holds too many."""
+    paths: set[str] = set()
+    is_known = True
+    for folder in dict.fromkeys(folders):
+        try:
+            if Path(folder).exists():
+                with os.scandir(folder) as entries:
+                    found = [entry.path for entry in islice(entries, MAX_NAMES_NOW + 1)]
+                paths.update(found)
+                is_known = is_known and len(found) <= MAX_NAMES_NOW
+        except OSError as exc:
+            is_known = False
+            log_and_continue(
+                logger,
+                exc,
+                reason="a folder could not be listed, so the text is judged like any other",
+                level=logging.DEBUG,
+            )
+    return paths if is_known else None
 
 
 def _is_under(path: str, base: str) -> bool:

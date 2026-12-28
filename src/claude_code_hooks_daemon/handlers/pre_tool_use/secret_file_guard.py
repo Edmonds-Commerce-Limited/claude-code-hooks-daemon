@@ -102,6 +102,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
 )
 from claude_code_hooks_daemon.utils.folder_values import folders_named, spelled_out
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.handed_texts import handed_texts_blanked
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
 from claude_code_hooks_daemon.utils.kept_order import checks_moved_in_front
@@ -124,7 +125,11 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 from claude_code_hooks_daemon.utils.printed_loops import without_printed_again
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
 from claude_code_hooks_daemon.utils.printing_functions import Line, function_bodies
-from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
+from claude_code_hooks_daemon.utils.protected_file_index import (
+    NamesNow,
+    ProtectedFileIndex,
+    TreeView,
+)
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (
@@ -528,6 +533,11 @@ _ADVISORY_CLOSING: Final[str] = (
     "enter context by any route."
 )
 
+
+_HANDED_TEXT_NOTE: Final[str] = (
+    "a quoted text that the script hands to its own function, because no protected file fits it "
+    "now; one that is made later is not seen when the script runs"
+)
 
 _NOT_A_BREAK: Final = re.compile(r"[^\n]")
 
@@ -2575,7 +2585,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             unavailable: list[str] = []
             script_mention = self._script_mention(path, tool_input, patterns, cwd, unavailable)
             if script_mention is None:
-                return _identifier_not_fully_judged(unavailable)
+                return _identifier_not_fully_judged(unavailable) or self._handed_text_let_through(
+                    path, tool_input, patterns, cwd
+                )
             return (script_mention[0], script_mention[1], "script")
         return None
 
@@ -3048,6 +3060,65 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             or (_may_be_shebang_script(path) and _has_shell_shebang(content))
         )
 
+    def _without_handed_texts(
+        self, script: str, path: str, patterns: tuple[str, ...], cwd: str | None
+    ) -> str:
+        """GitHub #1229: a quoted text a script hands to its own function names no file by itself.
+
+        It is judged like any other when a protected file fits it, or when that is not known.
+        The index may be older than a file, so the folders the script most likely starts in are
+        listed anew: the project's root, the current one and the script's own.
+        """
+        root = resolve_project_root()
+        index = self._index(patterns)
+        if root is None or index is None:
+            return script
+        names_now: list[NamesNow] = []
+
+        def fits(glob: str) -> bool:
+            if index.has_component(glob):
+                return True
+            if not names_now:
+                own = Path(sfm.resolve_against_cwd(path, cwd) or path).parent
+                scan = link_index.link_scan_for(root)
+                links = () if scan is None else scan.value.links
+                names_now.append(NamesNow(index, (root, cwd or root, str(own)), links))
+            return names_now[0].has_component(glob)
+
+        functions = function_bodies(_lines_in_order(script))
+        return handed_texts_blanked(script, _without_texts(script), functions, fits)
+
+    def _handed_text_let_through(
+        self, path: str, tool_input: dict[str, Any], patterns: tuple[str, ...], cwd: str | None
+    ) -> tuple[str, str, str] | None:
+        """The note on a call that is allowed only because no protected file fits such a text.
+
+        Of an Edit, only a text on a line that the edit adds or changes counts.
+        """
+        content = tool_input.get(_FIELD_CONTENT)
+        around = self._file_around_edit(path, tool_input)
+        before, edited = around or ("", content if isinstance(content, str) else "")
+        if not path.endswith(_SHELL_SCRIPT_EXTENSIONS) and not (
+            _may_be_shebang_script(path) and _has_shell_shebang(edited)
+        ):
+            return None
+
+        def lines_with_one(script: str) -> set[str]:
+            plain = with_plain_comments(script)
+            judged = self._without_handed_texts(plain, path, patterns, cwd)
+            pairs = zip(plain.split("\n"), judged.split("\n"), strict=True)
+            return {line for line, in_judged in pairs if line != in_judged}
+
+        if not lines_with_one(edited) - lines_with_one(before):
+            return None
+        fields = {_FIELD_CONTENT: edited}
+        as_written = self._script_content_mention(
+            path, fields, patterns, cwd, [], keeps_handed_texts=True
+        )
+        if as_written is None or self._script_content_mention(path, fields, patterns, cwd, []):
+            return None
+        return (_NOT_JUDGED_PATTERN, _HANDED_TEXT_NOTE, _ADVISORY_ROUTE)
+
     def _script_mention(
         self,
         path: str,
@@ -3092,11 +3163,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         patterns: tuple[str, ...],
         cwd: str | None,
         index_unavailable: list[str],
+        *,
+        keeps_handed_texts: bool = False,
     ) -> tuple[str, str] | None:
         """Protected mention inside authored SCRIPT content (Task 4.3), or None.
 
         ``index_unavailable`` collects the dotted identifiers let through on the
         thinner check made while the protected-file index was unavailable.
+        ``keeps_handed_texts`` judges a whole script without :meth:`_without_handed_texts`.
 
         Closes the write-then-execute route: a script that references a
         protected path cannot be authored via Write/Edit. On Edit the ADDED
@@ -3189,6 +3263,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 text = text_blanked(text)
                 # GitHub #1212: nor does a type name with empty braces that is only printed.
                 text = braced_names_blanked(text)
+                if is_whole and not keeps_handed_texts:
+                    text = self._without_handed_texts(text, path, patterns, cwd)
                 if is_whole:
                     # GitHub #1211: only the whole file shows what its loop does with a row.
                     text = row_globs_blanked(text)
