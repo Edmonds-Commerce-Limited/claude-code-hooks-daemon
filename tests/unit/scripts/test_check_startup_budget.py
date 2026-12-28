@@ -603,6 +603,193 @@ class TestBaselineCheckout:
         assert "startup-baseline" in str(caught.value)
 
 
+_VERSION = "3.13.18 (main) [GCC]"
+
+
+def _told(probe_import: int) -> str:
+    return (
+        "import time: self [us] | cumulative | imported package\n"
+        "import time:       250 |        250 |   json\n"
+        f"import time: {probe_import:9} |      90000 | claude_code_hooks_daemon.daemon.cli\n"
+    )
+
+
+class TestDiagnosis:
+    """What is printed below a failed verdict; it never changes the verdict."""
+
+    @staticmethod
+    def _main(
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        *,
+        candidate: float = 3.0,
+        load: float = 0.1,
+        breaks: bool = False,
+    ) -> int:
+        source = tmp_path / "source"
+        (source / ".claude").mkdir(parents=True, exist_ok=True)
+        (source / mod.EXAMPLE_CONFIG_RELATIVE).write_text("version: '1.0'\n", encoding="utf-8")
+        starts: list[Path] = []
+
+        def measured(python: str, project: Path, side: Path) -> float:
+            starts.append(side)
+            if breaks and len(starts) > 2:  # behind the two that only warm the cache
+                raise mod.MeasurementError("probe exited 1")
+            return 1.0 if side == source else candidate
+
+        monkeypatch.setattr(mod, "load_per_core", lambda: load)
+        monkeypatch.setattr(mod, "measure_start_cpu", measured)
+        budget = _write_budget(tmp_path / "b.json")
+        return int(mod.main(["--budget-file", str(budget), "--baseline-source", str(source)]))
+
+    def _failed_without_it(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> str:
+        """What a failed check prints when the diagnosis does nothing."""
+        with monkeypatch.context() as patched:
+            patched.setattr(mod, "diagnosis", lambda *args: "")
+            assert self._main(mod, patched, tmp_path) == mod.EXIT_FAIL
+        out = capsys.readouterr().out
+        assert out.startswith("startup-budget: FAIL")
+        return out.rstrip("\n")
+
+    def test_it_names_phases_collections_and_imports_of_each_side(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        old, new = tmp_path / "old", tmp_path / "new"
+
+        def probe(
+            python: str, project: Path, source: Path, probe: str = "", options: tuple[str, ...] = ()
+        ) -> tuple[str, str]:
+            if options:
+                return "1.0", _told(5000 if source == old else 65000)
+            if probe != mod._DIAGNOSIS_PROBE:
+                assert probe.startswith(mod._PROBE)
+                return "0.9", f"a warning\n[121, 11, {1 if source == old else 2}]\n"
+            full = [] if source == old else [[3, 2, 0.06]]
+            ends = [0.02, 0.52, 0.55, 0.85 if source == old else 0.91]
+            reading = {"python": _VERSION, "ends": ends, "collections": [[1, 0, 0.001], *full]}
+            return json.dumps(reading), ""
+
+        monkeypatch.setattr(mod, "_run_probe", probe)
+        text = mod.diagnosis(
+            "python", mod.Side("baseline v1", old, old), mod.Side("candidate", new, new), 3
+        )
+
+        lines = text.splitlines()
+        assert all(line.startswith("startup-budget: diagnosis: ") for line in lines)
+        assert _VERSION in lines[0]
+        phases = "interpreter 0.020, import 0.500, config 0.030, controller"
+        assert f"baseline v1: CPU by phase: {phases} 0.300, total 0.850 s" in text
+        assert f"candidate: CPU by phase: {phases} 0.360, total 0.910 s" in text
+        assert "generations 0/1/2: 0.900 s with 121/11/1; 0.900 s with 121/11/1;" in text
+        assert "generations 0/1/2: 0.900 s with 121/11/2; 0.900 s with 121/11/2;" in text
+        assert (
+            "candidate: collections of generation 2: import 0, config 0, controller 1; "
+            "their CPU: import 0.000, config 0.000, controller 0.060 s"
+        ) in text
+        assert "baseline v1: collections of generation 2: import 0, config 0, controller 0" in text
+        assert (
+            "candidate: imports that cost more than before: "
+            "claude_code_hooks_daemon.daemon.cli 60.0 ms"
+        ) in text
+
+    def test_a_failed_check_prints_it_below_the_same_verdict(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        verdict = self._failed_without_it(mod, monkeypatch, tmp_path, capsys)
+        monkeypatch.setattr(mod, "_diagnose", lambda *args: ["where the time went"])
+
+        assert self._main(mod, monkeypatch, tmp_path) == mod.EXIT_FAIL
+        told = "startup-budget: diagnosis: where the time went"
+        assert capsys.readouterr().out == f"{verdict}\n{told}\n"
+
+    @pytest.mark.parametrize(
+        "error", [subprocess.TimeoutExpired("python", 1), OSError("no python"), KeyError("ends")]
+    )
+    def test_its_own_failure_is_told_below_the_same_verdict(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        error: Exception,
+    ) -> None:
+        def broken(*args: object) -> list[str]:
+            raise error
+
+        verdict = self._failed_without_it(mod, monkeypatch, tmp_path, capsys)
+        monkeypatch.setattr(mod, "_diagnose", broken)
+
+        assert self._main(mod, monkeypatch, tmp_path) == mod.EXIT_FAIL
+        told = f"FAILED, the verdict above stands: {type(error).__name__}: {error}"
+        assert capsys.readouterr().out == f"{verdict}\nstartup-budget: diagnosis: {told}\n"
+
+    @pytest.fixture()
+    def never(self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+        def explode(*args: object) -> str:
+            raise AssertionError("diagnosed a check that did not fail")
+
+        monkeypatch.setattr(mod, "diagnosis", explode)
+
+    @pytest.mark.usefixtures("never")
+    def test_a_passed_check_prints_the_verdict_alone(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._main(mod, monkeypatch, tmp_path, candidate=1.0) == mod.EXIT_PASS
+        _, verdict = mod.gate(
+            _budget(mod, tmp_path),
+            measure_baseline=lambda: 1.0,
+            measure_candidate=lambda: 1.0,
+            baseline_label=str(tmp_path / "source"),
+        )
+        assert capsys.readouterr().out == f"{verdict}\n"
+
+    @pytest.mark.usefixtures("never")
+    def test_a_check_that_could_not_measure_does_not_run_it(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        code = self._main(mod, monkeypatch, tmp_path, breaks=True)
+        assert code == mod.EXIT_MEASUREMENT_FAILED
+        told = "startup-budget: MEASUREMENT FAILED: probe exited 1\n"
+        assert capsys.readouterr().err == told
+
+    @pytest.mark.usefixtures("never")
+    def test_a_check_on_a_loaded_host_does_not_run_it(
+        self,
+        mod: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._main(mod, monkeypatch, tmp_path, load=0.9) == mod.EXIT_TOO_LOADED
+        assert capsys.readouterr().out == ""
+
+    def test_a_reading_that_cannot_be_read_is_told(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(mod, "_run_probe", lambda *args, **options: ("no json", ""))
+        side = mod.Side("candidate", tmp_path, tmp_path)
+        assert "diagnosis: FAILED" in mod.diagnosis("python", side, side, 1)
+
+
 class _Completed:
     def __init__(self, stdout: str, returncode: int = 0) -> None:
         self.stdout = stdout
