@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/hooks.md
-fetched_at: '2026-12-27T23:07:01.423830+00:00'
+fetched_at: '2026-12-28T01:33:47.934788+00:00'
 fidelity: converted
 source_sha256: 4237df4569ca986ad5c37198f91979f31dcbeda5681e5538cb293a6afec8f744
 licence: unreviewed
-stale_after: '2027-03-27'
+stale_after: '2027-03-28'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
