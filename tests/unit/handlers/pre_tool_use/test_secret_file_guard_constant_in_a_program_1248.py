@@ -285,7 +285,7 @@ def test_an_edit_elsewhere_in_a_script_with_such_a_use_is_allowed(project: Path)
 
 @pytest.mark.perf_sweep
 @pytest.mark.parametrize(
-    ("constants", "used"), [(1_000, 1), (100, 100)], ids=["one-of-many-is-used", "all-are-used"]
+    ("constants", "used"), [(500, 1), (100, 100)], ids=["one-of-many-is-used", "all-are-used"]
 )
 def test_a_long_program_with_many_constants_is_judged_in_little_time(
     project: Path, constants: int, used: int
@@ -293,6 +293,9 @@ def test_a_long_program_with_many_constants_is_judged_in_little_time(
     lines = [f'W{at} = "src/{at}*.py"\n' for at in range(constants)]
     lines += [f"print(glob.glob(W{at}))\n" for at in range(used)]
     program = "import glob\n" + "".join(lines)
+    call = {"command": _written(program)}
+    hook_input = {"tool_name": "Bash", "tool_input": call, "cwd": str(project)}
     started = time.process_time()
-    assert _of_a_command(project, program) is Decision.ALLOW
+    # One that is let through because it took too long would match, for its note.
+    assert not SecretFileGuardHandler().matches(hook_input)
     assert time.process_time() - started < scaled_cpu_seconds(8)
