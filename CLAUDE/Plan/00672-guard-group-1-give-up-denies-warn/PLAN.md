@@ -94,7 +94,8 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 
 ### Phase 4: Later units
 
-- [ ] ⬜ **Task 4.1**: An edit that only moves lines a script already holds, or puts one of them into a block, is judged by what the script does afterwards. Five rows as tests first, each seen red, then the change; the strict rows of today stay.
+- [ ] ⬜ **Task 4.1**: An edit that only moves lines a script already holds, or puts one of them into a block, is judged by what the script does afterwards. Three rows as tests first, each seen red, then the change; the strict rows of today stay.
+- [ ] ⬜ **Task 4.2**: A script is judged for each way it can run. Two rows as tests first, each seen red, then the change; the strict rows of today stay.
 
 ## Success Criteria
 
