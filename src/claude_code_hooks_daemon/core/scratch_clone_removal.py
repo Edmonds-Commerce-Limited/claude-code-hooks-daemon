@@ -498,9 +498,15 @@ def _directories(directory: Path) -> list[Path]:
 
 
 def _alternates(place: Path) -> set[Path]:
-    """The object directories the repository at ``place`` or a submodule of it borrows from."""
+    """The object directories the repository at ``place`` borrows from, or a submodule there.
+
+    A submodule of a linked worktree keeps its repository below the record of that worktree.
+    """
     found: set[Path] = set()
-    for git_dir in (place / ".git", place, *repositories_below(place / ".git")[0]):
+    own = [top for top in (place / ".git", place) if (top / "HEAD").is_file()]
+    holders = [*own, *(record for top in own for record in _directories(top / "worktrees"))]
+    below = [inner for holder in holders for inner in repositories_below(holder)[0]]
+    for git_dir in (place / ".git", place, *below):
         listed = git_dir / _ALTERNATES
         if listed.is_file():
             text = listed.read_text(encoding="utf-8", errors="surrogateescape")

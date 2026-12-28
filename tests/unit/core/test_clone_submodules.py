@@ -408,23 +408,24 @@ class TestARemovalWithOne:
 
 
 class TestWhoBorrowsFromOne:
-    @pytest.mark.parametrize("borrower_is_one", [False, True])
+    @pytest.mark.parametrize("borrower", ["", "modules/inner", "worktrees/tree/modules/inner"])
     def test_keeps_it(
         self,
         project: Path,
         held: Path,
         lib: Path,
         online: CloneSeams,
-        borrower_is_one: bool,
+        borrower: str,
     ) -> None:
         lent = held / ".git/modules/inner/objects"
         place = _entry(project, "other") / "o"
         run_git(project, "clone", "-q", str(project), str(place))
-        git_dir = place / ".git"
-        if borrower_is_one:
+        git_dir = place / ".git" / borrower
+        if borrower:
             _identity(place)
-            _add(place, lib, "inner", _LIB_URL)
-            git_dir = git_dir / "modules/inner"
+            tree = place.parent / "tree"
+            run_git(place, "worktree", "add", "-q", "-b", "tree", str(tree))
+            _add(tree if "tree" in borrower else place, lib, "inner", _LIB_URL)
         (git_dir / "objects/info/alternates").write_text(f"{lent}\n", encoding="utf-8")
 
         assert f"{place} borrows its objects" in _kept(held, project, online)
