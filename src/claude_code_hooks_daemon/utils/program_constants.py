@@ -5,9 +5,9 @@ program that expand a pattern, or hand a text to a shell, are given back here wi
 in them written out, so they are judged as if the text stood there. So is one whose pattern or
 folder stands in a keyword, or in an argument a shell text reads.
 
-A constant is a name that its scope binds by plain assignments alone, to a text, to a sum of
-texts or to an f-string of them. Of several assignments, those count that may still hold where
-the name is read. Any other value is not known, and a call that uses one is not given back.
+A constant is a name to which its scope gives one text, by plain assignments alone: a text, a
+sum of texts or an f-string of them. A name that is given more than one value is not known, and
+a call that uses one is not given back.
 """
 
 import ast
@@ -15,21 +15,17 @@ import re
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
-from itertools import product
-from math import prod
-from operator import attrgetter
 from pathlib import PurePosixPath
 from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.program_texts import program_texts
 from claude_code_hooks_daemon.utils.python_text_globs import names_bound_by
-from claude_code_hooks_daemon.utils.reaching_assignments import ReachingAssignments
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_expansion import normalise_word
 from claude_code_hooks_daemon.utils.shell_segmentation import iter_shell_words
 
 _GLOBS: Final = frozenset({"glob", "iglob", "rglob"})
+_GLOB_MODULE: Final = "glob"
 _PATTERN_KEYWORDS: Final = frozenset({"pathname", "pattern"})
 _PATH: Final = "Path"
 _CURRENT_FOLDER: Final = "cwd"
@@ -48,10 +44,6 @@ _LONG_OPTION: Final = "--"
 _COMMAND_LETTER: Final = "c"
 #: A text longer than this is not put together: a sum that doubles itself grows without end.
 _LONGEST_TEXT: Final = 4000
-#: A value that may be more texts than this is not known: they multiply in a sum.
-_MOST_TEXTS: Final = 16
-#: A shell text is written out with each of its arguments; past this many in all, without.
-_MOST_USES: Final = 256
 #: Sums and names deeper than this are not read.
 _DEEPEST: Final = 40
 _PYTHON: Final = re.compile(r"\bpython")
@@ -169,209 +161,132 @@ def parsed(source: str) -> ast.Module | None:
     return None
 
 
-@dataclass(frozen=True)
-class _Place:
-    """A statement, and where it begins, or the outermost loop around it."""
-
-    statement: ast.stmt
-    begins: tuple[int, int]
-    is_in_a_loop: bool
-
-
-class _Assignment(NamedTuple):
-    """One plain assignment of a name."""
-
-    place: _Place
-    value: ast.expr
-
-
-_START: Final = attrgetter("place.statement.lineno", "place.statement.col_offset")
-
-
 class _Scope:
     """What a module, a function, a class body or a comprehension binds."""
 
-    def __init__(
-        self,
-        parent: "_Scope | None" = None,
-        node: ast.AST | None = None,
-        stands_in: _Place | None = None,
-    ) -> None:
+    def __init__(self, parent: "_Scope | None" = None, node: ast.AST | None = None) -> None:
         self.parent = parent
         self._is_class = isinstance(node, ast.ClassDef)
         self._is_comprehension = isinstance(node, _COMPREHENSIONS)
-        #: The statement of the parent this stands in; a function runs there or later.
-        self._stands_in = stands_in
-        self._runs_later = isinstance(node, _RUN_LATER)
         #: How often each name is bound, in whatever way.
-        self.bound: Counter[str] = Counter()
-        self.set_to: defaultdict[str, list[_Assignment]] = defaultdict(list)
+        self._bound: Counter[str] = Counter()
+        #: What the plain assignments set each name to.
+        self._set_to: defaultdict[str, list[ast.expr]] = defaultdict(list)
         #: The names declared here as another scope's: global or not, and that scope.
         self._declared: dict[str, bool] = {}
         self._belongs_to: dict[str, _Scope] = {}
-        #: The names to look up at a statement, by its ``id``.
-        self._wanted: defaultdict[int, set[str]] = defaultdict(set)
-        self._body = node.body if isinstance(node, _WITH_STATEMENTS) else []
-        self._reaching: ReachingAssignments | None = None
 
-    def add(self, node: ast.AST, place: _Place | None) -> None:
-        """Note what ``node`` binds, a part of the statement ``place``."""
+    def add(self, node: ast.AST) -> None:
+        """Note what ``node`` binds."""
         if isinstance(node, ast.Global | ast.Nonlocal):
             self._declared |= dict.fromkeys(node.names, isinstance(node, ast.Global))
             return
-        self.bound.update(names_bound_by(node))
-        if place:
-            for target, value in _plain_assignments(node):
-                self.set_to[target.id].append(_Assignment(place, value))
+        self._bound.update(names_bound_by(node))
+        for target, value in _plain_assignments(node):
+            self._set_to[target.id].append(value)
         if isinstance(node, ast.NamedExpr):
             # ``:=`` in a comprehension binds the name outside of it.
             scope = self
             while scope._is_comprehension and scope.parent:
                 scope = scope.parent
-            scope.bound[node.target.id] += 1
+            scope._bound[node.target.id] += 1
 
     def settle(self) -> None:
-        """Put the assignments in their order, and find the scopes of the declared names."""
-        for assignments in self.set_to.values():
-            assignments.sort(key=_START)
+        """Find the scopes of the declared names."""
         for name, is_global in self._declared.items():
             home = self._home_of_a_declared(name, is_global)
             if home is self:
                 continue
             if home:
                 self._belongs_to[name] = home
-            if home is None or self.bound[name]:
-                # When this runs is not seen, so what the name holds elsewhere is not known.
-                (home or self).bound[name] += 1
+            if home is None or self._bound[name]:
+                # What this sets it to is one more value in the scope the name belongs to.
+                (home or self)._bound[name] += 1
 
     def _home_of_a_declared(self, name: str, is_global: bool) -> "_Scope | None":
         scope = self if is_global else self.parent
         while scope and scope.parent:
-            if not is_global and not scope._is_class and name in scope.bound:
+            if not is_global and not scope._is_class and name in scope._bound:
                 return scope._belongs_to.get(name, scope)
             scope = scope.parent
         return scope if is_global else None
 
-    def home_of(
-        self, name: str, place: _Place | None
-    ) -> "tuple[_Scope | None, _Place | None, bool]":
-        """The scope ``name`` is read from in the statement ``place``, and the statement there.
+    def home_of(self, name: str) -> "_Scope | None":
+        """The scope ``name`` is read from here, or ``None`` where that is not known.
 
-        The last value says whether that is read there or, by a function, at some time later. A
-        class body is not seen from inside of it.
+        A class body is not seen from inside of it. It may read a name from around it before it
+        sets its own.
         """
         scope: _Scope | None = self
-        wanted: _Scope | None = None
-        is_later = False
         while scope:
-            if wanted is None and name in scope._belongs_to:
-                if scope is self and name in scope.set_to:
-                    return scope, place, False
-                wanted = scope._belongs_to[name]
-            elif (
-                wanted in (None, scope)
-                and name in scope.bound
-                and (scope is self or not scope._is_class)
-            ):
-                return scope, place, is_later
-            is_later = is_later or scope._runs_later
-            place, scope = scope._stands_in, scope.parent
-        return None, None, is_later
+            if name in scope._belongs_to:
+                return scope._belongs_to[name]
+            if name in scope._bound and (scope is self or not scope._is_class):
+                around = scope.parent if scope._is_class else None
+                return None if around and around.home_of(name) else scope
+            scope = scope.parent
+        return None
 
-    def want(self, name: str, place: _Place | None) -> None:
-        """Note that ``name`` is read in ``place``, here or in a scope that stands there."""
-        home, place, _ = self.home_of(name, place)
-        if home and place and not home._is_the_only_one(name) and home.shows(name):
-            home._wanted[id(place.statement)].add(name)
-
-    def follow(self) -> None:
-        """Go through the statements for the names that are wanted."""
-        if not self._wanted:
-            return
-        sets: defaultdict[int, list[tuple[str, int]]] = defaultdict(list)
-        for name, assignments in self.set_to.items():
-            for number, one in enumerate(assignments):
-                sets[id(one.place.statement)].append((name, number))
-        # Blocks deeper than Python goes down are not followed.
-        with suppress(RecursionError):
-            self._reaching = ReachingAssignments(self._body, sets, self._wanted)
-
-    def shows(self, name: str) -> bool:
-        """Whether plain assignments are all that binds ``name``."""
-        return 0 < self.bound[name] <= len(self.set_to.get(name, ()))
-
-    def _is_the_only_one(self, name: str) -> bool:
-        return name not in self._belongs_to and len(self.set_to.get(name, ())) == 1
-
-    def assignments_at(self, name: str, place: _Place, is_later: bool) -> tuple[int, ...]:
-        """The numbers of the assignments of ``name`` that may hold in ``place``.
-
-        A function that stands in ``place`` may run after any assignment behind it, or after one
-        that a loop around both brings back: with one it is not known which holds.
-        """
-        if self._is_the_only_one(name):
-            return (0,)
-        if self._reaching is None or (is_later and _START(self.set_to[name][-1]) > place.begins):
-            return ()
-        return self._reaching.held_at(place.statement, name, is_set_here=name in self._belongs_to)
+    def values_of(self, name: str) -> Sequence[ast.expr]:
+        """What ``name`` is set to here, none if it is bound in another way as well."""
+        values = self._set_to.get(name, ())
+        return values if len(values) == self._bound[name] else ()
 
 
 class ProgramConstants:
     """The constants of one program, and the calls that use them."""
 
     def __init__(self, tree: ast.Module) -> None:
-        #: Each call, its scope, and the statement it stands in.
-        self._calls: list[tuple[ast.Call, _Scope, _Place | None]] = []
-        self._known: dict[tuple[int, str, tuple[int, ...], int], tuple[str, ...]] = {}
-        scopes = [_Scope(node=tree)]
-        read: list[tuple[str, _Scope, _Place | None]] = []
-        waiting: deque[tuple[ast.AST, _Scope, _Place | None]] = deque([(tree, scopes[0], None)])
+        #: Each call and its scope.
+        self._calls: list[tuple[ast.Call, _Scope]] = []
+        #: The names of the ``glob`` module and its functions.
+        self._globs = set(_GLOBS)
+        self._known: dict[tuple[int, str, int], str | None] = {}
+        scopes = [_Scope()]
+        waiting: deque[tuple[ast.AST, _Scope]] = deque([(tree, scopes[0])])
         while waiting:
-            node, scope, place = waiting.popleft()
-            scope.add(node, place)
+            node, scope = waiting.popleft()
+            scope.add(node)
             if isinstance(node, ast.Call):
-                self._calls.append((node, scope, place))
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                read.append((node.id, scope, place))
+                self._calls.append((node, scope))
+            elif isinstance(node, ast.Import):
+                self._globs |= {
+                    name.asname for name in node.names if name.asname and name.name == _GLOB_MODULE
+                }
             inner = scope
             if isinstance(node, _WITH_A_SCOPE):
-                inner = _Scope(scope, node, place)
+                inner = _Scope(scope, node)
                 scopes.append(inner)
-            for part, own in _parts(node):
-                around = None if own else place
-                if isinstance(part, ast.stmt):
-                    around = _place_of(part, around)
-                waiting.append((part, inner if own else scope, around))
+            waiting.extend((part, inner if own else scope) for part, own in _parts(node))
         for scope in scopes:
             scope.settle()
-        for name, scope, place in read:
-            scope.want(name, place)
-        for scope in scopes:
-            scope.follow()
 
     def glob_calls(self) -> Iterator[GlobCall]:
         """Each call of a glob whose pattern the program shows."""
-        # Many calls may use the same names, so their texts are written out once.
-        uses: dict[tuple[str, tuple[str | None, ...], tuple[str, ...]], None] = {}
-        for call, scope, place in self._calls:
+        for call, scope in self._calls:
             name = _called(call)
             pattern = _first(call, _PATTERN_KEYWORDS) if name in _GLOBS else None
-            if pattern is None:
+            text = self._text(pattern, scope) if pattern else None
+            if pattern is None or text is None:
                 continue
-            patterns = self._texts(pattern, scope, place)
             folder = _folder_of(call)
-            folders: tuple[str | None, ...] = self._texts(folder, scope, place) if folder else ()
-            if not folders:
-                folders = ("",) if folder is None and _is_in_the_current_folder(call) else (None,)
-            uses[name, folders, patterns] = None
-        for name, folders, patterns in uses:
-            for within, text in product(folders, patterns):
+            within = self._text(folder, scope) if folder else self._folder_without_a_name(call)
+            # In a folder that is not known, only a pattern written in the call is looked at.
+            if within is not None or isinstance(pattern, ast.Constant):
                 yield GlobCall(name, within, text)
+
+    def _folder_without_a_name(self, call: ast.Call) -> str | None:
+        """The current folder for ``glob(...)``, ``glob.glob(...)`` and ``Path().glob(...)``."""
+        of = call.func.value if isinstance(call.func, ast.Attribute) else None
+        if isinstance(of, ast.Call) and not of.args:
+            is_cwd = isinstance(of.func, ast.Attribute) and of.func.attr == _CURRENT_FOLDER
+            return "" if is_cwd or _called(of) == _PATH else None
+        is_a_glob = isinstance(of, ast.Name) and of.id in self._globs
+        return "" if of is None or is_a_glob else None
 
     def shell_texts(self) -> Iterator[ShellText]:
         """Each text that a shell runs, if the program shows it."""
-        uses: dict[tuple[tuple[str, ...], ...], None] = {}
-        for call, scope, place in self._calls:
+        for call, scope in self._calls:
             name = _called(call)
             given = _first(call, _TEXT_KEYWORDS)
             if given is None:
@@ -379,39 +294,26 @@ class ProgramConstants:
             if name in _READ_BY_A_SHELL or (name in _START_A_PROGRAM and _asks_for_a_shell(call)):
                 words: Sequence[ast.expr] = [given]
             elif name in _START_A_PROGRAM and isinstance(given, ast.List | ast.Tuple):
-                words = self._behind_the_command_option(given.elts, scope, place)
+                words = self._behind_the_command_option(given.elts, scope)
             else:
                 continue
-            texts = [self._texts(word, scope, place) or ("",) for word in words]
-            if prod(map(len, texts)) > _MOST_USES:
-                texts[1:] = [("",)] * len(texts[1:])
-            if texts:
-                uses[tuple(texts)] = None
-        for use in uses:
-            for text, *arguments in product(*use):
-                if text:
-                    yield ShellText(text, tuple(arguments))
+            text, *arguments = [self._text(word, scope) or "" for word in words] or [""]
+            if text:
+                yield ShellText(text, tuple(arguments))
 
     def _behind_the_command_option(
-        self, words: Sequence[ast.expr], scope: _Scope, place: _Place | None
+        self, words: Sequence[ast.expr], scope: _Scope
     ) -> Sequence[ast.expr]:
         """The words behind ``sh -c``, or none if ``words`` start no shell with a text."""
+        texts = [self._text(word, scope) or "" for word in words]
         # ``env`` may be given a setting whose value is the path of a shell.
-        named = [
-            {
-                PurePosixPath(text).name
-                for text in self._texts(word, scope, place)
-                if "=" not in text
-            }
-            for word in words
-        ]
-        shell = next((at for at, names in enumerate(named) if names & _SHELLS), None)
-        if shell is None or (shell and not named[0] & _START_ANOTHER):
+        named = ["" if "=" in text else PurePosixPath(text).name for text in texts]
+        shell = next((at for at, name in enumerate(named) if name in _SHELLS), None)
+        if shell is None or (shell and named[0] not in _START_ANOTHER):
             return ()
         reads_a_text = False
         taken = 0
-        for position, word in enumerate(words[shell + 1 :], start=shell + 1):
-            option = "".join(self._texts(word, scope, place)[:1])
+        for position, option in enumerate(texts[shell + 1 :], start=shell + 1):
             if taken:
                 taken -= 1
             elif not option.startswith(("-", "+")):
@@ -423,62 +325,50 @@ class ProgramConstants:
                 taken = len(_TAKE_A_WORD.findall(option))
         return ()
 
-    def _texts(
-        self, node: ast.expr, scope: _Scope, place: _Place | None, depth: int = 0
-    ) -> tuple[str, ...]:
-        """The texts ``node`` may stand for in the statement ``place``, none if not shown."""
-        texts: tuple[str, ...] = ()
+    def _text(self, node: ast.expr, scope: _Scope, depth: int = 0) -> str | None:
+        """The text ``node`` stands for in ``scope``, or ``None`` if the program shows none."""
+        text: str | None = None
         if depth > _DEEPEST:
-            return ()
+            return None
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            texts = (node.value,)
+            text = node.value
         elif isinstance(node, ast.Name):
-            texts = self._texts_of_a_name(node.id, scope, place, depth)
+            text = self._text_of_a_name(node.id, scope, depth)
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            texts = self._joined([node.left, node.right], scope, place, depth)
+            text = self._joined([node.left, node.right], scope, depth)
         elif isinstance(node, ast.JoinedStr):
-            texts = self._joined(node.values, scope, place, depth)
+            text = self._joined(node.values, scope, depth)
         elif (
             isinstance(node, ast.FormattedValue)
             and node.conversion == -1
             and node.format_spec is None
         ):
-            texts = self._texts(node.value, scope, place, depth + 1)
-        return tuple(text for text in texts if len(text) <= _LONGEST_TEXT)
+            text = self._text(node.value, scope, depth + 1)
+        return text if text is not None and len(text) <= _LONGEST_TEXT else None
 
-    def _texts_of_a_name(
-        self, name: str, scope: _Scope, place: _Place | None, depth: int
-    ) -> tuple[str, ...]:
-        home, place, is_later = scope.home_of(name, place)
-        if home is None or place is None or not home.shows(name):
-            return ()
-        numbers = home.assignments_at(name, place, is_later)
+    def _text_of_a_name(self, name: str, scope: _Scope, depth: int) -> str | None:
+        home = scope.home_of(name)
+        if home is None:
+            return None
         # What a name stands for is cut at the deepest step, so it is kept for the step it is
         # read at. A name that is set to itself ends there as well.
-        key = (id(home), name, numbers, depth)
+        key = (id(home), name, depth)
         if key not in self._known:
-            texts: dict[str, None] = {}
-            for one in (home.set_to[name][number] for number in numbers):
-                texts |= dict.fromkeys(self._texts(one.value, home, one.place, depth + 1))
-                if len(texts) > _MOST_TEXTS:
-                    texts.clear()
+            texts: set[str | None] = set()
+            for value in home.values_of(name):
+                texts.add(self._text(value, home, depth + 1))
+                if len(texts) > 1:
                     break
-            self._known[key] = tuple(texts)
+            self._known[key] = texts.pop() if len(texts) == 1 else None
         return self._known[key]
 
-    def _joined(
-        self, parts: Sequence[ast.expr], scope: _Scope, place: _Place | None, depth: int
-    ) -> tuple[str, ...]:
-        """Each text that ``parts`` give one behind the other."""
-        whole: tuple[str, ...] = ("",)
+    def _joined(self, parts: Sequence[ast.expr], scope: _Scope, depth: int) -> str | None:
+        whole = ""
         for part in parts:
-            texts = self._texts(part, scope, place, depth + 1)
-            if len(whole) * len(texts) > _MOST_TEXTS:
-                return ()
-            joined = (first + second for first, second in product(whole, texts))
-            whole = tuple(dict.fromkeys(text for text in joined if len(text) <= _LONGEST_TEXT))
-            if not whole:
-                return ()
+            text = self._text(part, scope, depth + 1)
+            if text is None or len(whole) + len(text) > _LONGEST_TEXT:
+                return None
+            whole += text
         return whole
 
 
@@ -490,16 +380,6 @@ _WITH_A_SCOPE: Final = (
     ast.Lambda,
     *_COMPREHENSIONS,
 )
-_WITH_STATEMENTS: Final = (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef, ast.Module)
-_RUN_LATER: Final = (ast.AsyncFunctionDef, ast.FunctionDef, ast.GeneratorExp, ast.Lambda)
-
-
-def _place_of(node: ast.stmt, around: _Place | None) -> _Place:
-    """The place of ``node``, which stands in the statement ``around``."""
-    if around and around.is_in_a_loop:
-        return _Place(node, around.begins, is_in_a_loop=True)
-    is_a_loop = isinstance(node, ast.AsyncFor | ast.For | ast.While)
-    return _Place(node, (node.lineno, node.col_offset), is_a_loop)
 
 
 def _parts(node: ast.AST) -> Iterator[tuple[ast.AST, bool]]:
@@ -552,17 +432,6 @@ def _folder_of(call: ast.Call) -> ast.expr | None:
     if isinstance(path, ast.Call) and _called(path) == _PATH and len(path.args) == 1:
         return path.args[0]
     return None
-
-
-def _is_in_the_current_folder(call: ast.Call) -> bool:
-    """Whether ``call`` is ``glob(...)`` or one of ``glob``, ``Path()`` or ``Path.cwd()``."""
-    if not isinstance(call.func, ast.Attribute):
-        return True
-    of = call.func.value
-    if isinstance(of, ast.Call) and not of.args:
-        is_cwd = isinstance(of.func, ast.Attribute) and of.func.attr == _CURRENT_FOLDER
-        return is_cwd or _called(of) == _PATH
-    return isinstance(of, ast.Name) and of.id in _GLOBS
 
 
 def _asks_for_a_shell(call: ast.Call) -> bool:
