@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.12] - 2026-12-29
+
+_Patch release: the guard for protected files refuses more: a file pattern kept in a constant of a Python program is judged like the pattern in the call._
+
 ### Changed
 
-- Judged more closely: the secret file guard reads a file pattern in a constant of a Python program like the same pattern in the call that uses it, also one given by keyword or as an argument to a text that a shell runs. One that reaches a protected file is refused.
+- The secret file guard judges a file pattern that a Python program keeps in a constant like the same pattern in the call that uses it. A command or a script that was allowed before may be refused now if the pattern reaches a protected file. The callout in the release notes names the limits.
+
+### Fixed
+
+- Development only: a QA script that a test starts uses the environment that runs the tests, also in a checkout that has none of its own.
 
 ## [3.88.11] - 2026-12-28
 
