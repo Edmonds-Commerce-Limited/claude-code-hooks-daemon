@@ -203,6 +203,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
     whole_plan_command,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.garbage_collection import collections_paused
 from claude_code_hooks_daemon.utils.git_checkouts import (
     CheckoutUndecidableError,
     enclosing_checkout,
@@ -4992,6 +4993,7 @@ def _build_handler_config_mapping(config: Config) -> dict[str, dict[str, Any]]:
     return build_handler_config_mapping(config)
 
 
+@collections_paused()
 def _build_initialised_controller(
     config: Config,
     project_path: Path,

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,7 @@ def test_an_unplanted_candidate_passes_against_the_baseline(tmp_path: Path) -> N
     result = _run(tmp_path, plant=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS" in result.stdout
+    assert "startup-budget: diagnosis:" not in result.stdout
 
 
 def test_a_planted_slowdown_in_the_candidate_fails_against_an_unslowed_baseline(
@@ -102,3 +104,9 @@ def test_a_planted_slowdown_in_the_candidate_fails_against_an_unslowed_baseline(
     result = _run(tmp_path, plant=True)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "FAIL" in result.stdout
+    # The burn sits in the interpreter's own start, and the diagnosis finds it there.
+    phases = re.findall(r"diagnosis: (\w+).*: CPU by phase: interpreter (\S+),", result.stdout)
+    spent = {side: float(cpu) for side, cpu in phases}
+    assert spent["candidate"] >= PLANTED_BURN_SECONDS > spent["baseline"], result.stdout
+    assert "candidate: collections of generation 2: import " in result.stdout
+    assert "slowest imports by themselves: none" not in result.stdout
