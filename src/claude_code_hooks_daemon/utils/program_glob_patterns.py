@@ -7,12 +7,15 @@ language with a call of that name; escaped quotes are read as quotes.
 
 A pattern of stars alone (``glob('*')``, ``Path('lib').rglob('*')``) lists a folder, as
 ``os.listdir`` and ``find`` do, and spells no name: it is left out. So is a pattern the program
-computes.
+computes. A pattern that a Python program keeps in a constant is written out in the call
+(:func:`~claude_code_hooks_daemon.utils.program_constants.constant_uses`, GitHub #1248).
 """
 
 import re
+from collections.abc import Iterator
 from typing import Final
 
+from claude_code_hooks_daemon.utils.program_constants import constant_uses
 from claude_code_hooks_daemon.utils.program_texts import program_texts
 
 _INTERPRETER: Final = re.compile(r"\b(?:python|ruby|node|deno|bun|perl|php)")
@@ -40,15 +43,21 @@ def program_glob_patterns(command: str) -> list[str]:
     found: dict[str, None] = {}
     programs = "\n;\n".join(program_texts(command))
     for call in _CALL.finditer(_ESCAPED_QUOTE.sub("", programs)):
-        pattern = call["pattern"]
-        if call["name"] == _EVERY_FOLDER_CALL:
-            pattern = _EVERY_FOLDER + pattern
-        if not pattern.rpartition("/")[2].strip(_SPELLS_NOTHING):
-            continue
-        if _GLOB_CHARACTERS.isdisjoint(pattern):
-            continue
-        folder = f"{call['folder'].rstrip('/')}/" if call["folder"] else ""
-        # Two stars stand for no folder or for some; a shell word spells one of them.
-        for spelled in (pattern.replace(_EVERY_FOLDER, ""), pattern.replace(_EVERY_FOLDER, "*/")):
-            found[folder + spelled] = None
+        found.update(dict.fromkeys(_spelled(call["name"], call["folder"], call["pattern"])))
+    for name, folder, pattern in constant_uses(command).globs:
+        found.update(dict.fromkeys(_spelled(name, folder, pattern)))
     return list(found)
+
+
+def _spelled(name: str | None, folder: str | None, pattern: str) -> Iterator[str]:
+    """``pattern`` as shell words, none if it spells no part of a name."""
+    if name == _EVERY_FOLDER_CALL:
+        pattern = _EVERY_FOLDER + pattern
+    if not pattern.rpartition("/")[2].strip(_SPELLS_NOTHING):
+        return
+    if _GLOB_CHARACTERS.isdisjoint(pattern):
+        return
+    within = f"{folder.rstrip('/')}/" if folder else ""
+    # Two stars stand for no folder or for some; a shell word spells one of them.
+    yield within + pattern.replace(_EVERY_FOLDER, "")
+    yield within + pattern.replace(_EVERY_FOLDER, "*/")

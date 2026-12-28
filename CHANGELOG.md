@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Judged more closely: the secret file guard reads a file pattern in a constant of a Python program like the same pattern in the call that uses it. One that reaches a protected file is refused.
+
 ## [3.88.11] - 2026-12-28
 
 _Patch release: the guard for protected files refuses less._

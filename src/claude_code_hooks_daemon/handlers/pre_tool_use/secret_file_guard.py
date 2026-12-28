@@ -130,6 +130,7 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
     ProtectedFileIndex,
     TreeView,
 )
+from claude_code_hooks_daemon.utils.program_constants import uses_added
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
 from claude_code_hooks_daemon.utils.resolution_failure import (
@@ -3137,6 +3138,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         GitHub #1228: ``"$d"/*`` reads what ``./*`` reads when ``d`` is a dot. Nothing is judged
         here: the script with the folder in place of the variable decides, and of an Edit only
         the lines that got such a folder by it.
+
+        GitHub #1248: a use of a constant that an Edit completes is judged by itself, since the
+        constant or the call may stand in the file already.
         """
 
         def judge(**text: str) -> tuple[str, str] | None:
@@ -3153,13 +3157,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             before, edited = around
         else:
             return None
+        added = uses_added(before, edited) if around is not None else ""
         before, edited = with_plain_comments(before), with_plain_comments(edited)
         stood = folders_named(before, _without_texts(before))
         for spelled in spelled_out(edited, _without_texts(edited), stood):
             whole = judge(**{_FIELD_CONTENT: spelled.script})
             if whole is not None and judge(**{_FIELD_NEW_STRING: spelled.lines}) is not None:
                 return whole
-        return None
+        return judge(**{_FIELD_NEW_STRING: added}) if added else None
 
     def _script_content_mention(
         self,
