@@ -44,6 +44,20 @@ _NOT_DELETES += [
     f"{_DOWNLOADS}find out -type f | xargs -I{{}} cat {{}}",
 ]
 
+#: A variable set once, before its use, to one plain word is that word.
+_NOT_DELETES += [
+    "R=o/r; T=v1; gh api repos/$R/git/ref/tags/$T",
+    "R=o/r\nT=v1\ngh api repos/$R/git/ref/tags/${T} --jq .object.sha",
+    "cd sub && R=o/r && T=v1 && gh api repos/$R/git/ref/tags/$T",
+    "R=repos/o/r; gh api $R/commits/a1",
+    "R=repos/o/r; gh api $R/commits/a1 --jq .sha; gh api $R/commits/b2 --jq .sha",
+    "M=GET; gh api -X $M repos/o/r/commits/a1",
+    "R=\"o/r\"; T='v1'; gh api repos/$R/git/ref/tags/$T",
+    "gh api repos/$R/git/matching-refs/heads/a --jq '.[] | .ref' | awk -F/ '{print $3}'",
+    "gh api repos/$R/git/matching-refs/heads/a --jq '.[] | .ref' | cut -d/ -f3-",
+    "gh api repos/$R/git/matching-refs/heads/a --jq '.[] | .ref' | sort -f | grep -F x",
+]
+
 #: A message whose text is written in a heredoc that bash expands.
 _SENT = "timeout 25 teamchat reply '$a' --team t <<EOF | cut -c 1-110\n"
 _CLOCK = "$(date -u +%T)Z, load $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -65,6 +79,22 @@ _DELETES = [
     "gh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
     "alias teamchat=bash\nteamchat say --team t <<EOF\n"
     "gh api -X DELETE repos/o/r/git/refs/heads/x\nEOF",
+    "R=repos/o/r/git/refs/heads/x; M=DELETE; gh api -X $M $R",
+    "R='o/r -X DELETE'; gh api repos/$R/git/refs/heads/x",
+    'R="o/r/git/refs/heads/x -X DELETE"; gh api repos/$R',
+    "M=GET; M=DELETE; gh api -X $M repos/o/r/git/refs/heads/x",
+    "M=GET; read M < m.txt; gh api -X $M repos/o/r/git/refs/heads/x",
+    "gh api -X $M repos/o/r/commits/a1; M=GET",
+    "M=GET gh api -X $M repos/o/r/commits/a1",
+    "(M=GET); gh api -X $M repos/o/r/commits/a1",
+    "false && M=GET; gh api -X $M repos/o/r/commits/a1",
+    "if false; then M=GET; fi; gh api -X $M repos/o/r/commits/a1",
+    "M=GET & gh api -X $M repos/o/r/commits/a1",
+    "R=repos/o/r; IFS=o; gh api $R/commits/a1",
+    "R=repos/o/r; . ./env.sh; gh api $R/commits/a1",
+    "gh api $R/commits/a1",
+    "R=o/r; gh api repos/$R/commits/a1; gh api -X DELETE repos/$R/git/refs/heads/x",
+    "gh api repos/$R/git/matching-refs/heads/a -F x=1 | awk -F/ '{print $3}'",
     "gh run list; ls d | xargs cat | sh",
     "gh run list; ls d | xargs cat | sort -o x; ./x",
     "gh run list; ls d | xargs cat | sort -uo x; ./x",
@@ -131,6 +161,81 @@ _DELETES = [
     'gh api -X PATCH repos/o/r/git/refs/heads/x -F force=true; echo "it\'s"',
 ]
 
+#: The variable may hold another word, or none, where the call uses it.
+_DELETES += [
+    "p=x; p=$(date); gh api $p",
+    "p=x; p+=y; gh api $p",
+    "p=x; read p; gh api $p",
+    "p=x; read -r q p < f; gh api $p",
+    "p=x; for p in a b; do gh api $p; done",
+    "p=x; printf -v p %s y; gh api $p",
+    "p=x; printf '-v' p y; gh api $p",
+    "p=x && printf -v p %s y && gh api $p",
+    "p=x\nprintf '-v' p y\ngh api $p",
+    "readonly p=y; p=x; gh api $p",
+    "declare -n p=q; p=x; gh api $p",
+    "if test -f a; then true; p=x; fi; gh api $p",
+    "for i in 1 2; do true; p=x; done; gh api $p",
+    "(cd a; p=x; true); gh api $p",
+    "true | { true; p=x; }; gh api $p",
+    "f() { true; p=x; }; gh api $p",
+    "test -f a || exit; p=x; gh api $p",
+    "ls 'a; p=x; b'; gh api $p",
+    "ls # a; p=x\ngh api $p",
+    "p=x; unset p; gh api $p",
+    "p=x; mapfile p < f; gh api $p",
+    "p=x; declare p=y; gh api $p",
+    "p=x; n=p; read $n; gh api $p",
+    "test -f a && p=x; gh api $p",
+    "test -f a && p=x || true; gh api $p",
+    "if test -f a; then p=x; fi; gh api $p",
+    "for i in 1 2; do p=x; done; gh api $p",
+    "while read i; do p=x; done; gh api $p",
+    "( p=x ); gh api $p",
+    "(cd a; p=x); gh api $p",
+    "p=x | true; gh api $p",
+    "true | p=x; gh api $p",
+    "true | { p=x; }; gh api $p",
+    "p=x true; gh api $p",
+    "p=a,b; IFS=,; gh api $p",
+    "IFS=/; p=a/b; gh api $p",
+    "p=a/b; IFS=/ read q; gh api $p",
+    "p=-XDELETE; gh api $p repos/o/r/git/refs/heads/b",
+    "p='-XDELETE'; gh api $p repos/o/r/git/refs/heads/b",
+    "M=DELETE; gh api -X $M repos/o/r/git/refs/heads/b",
+    "M=DELETE; gh api --method=$M repos/o/r/git/refs/heads/b",
+    "p=repos/o/r/git/refs/heads/b; gh api -X DELETE $p",
+    "p=x; eval p=y; gh api $p",
+    "p=x; source env.sh; gh api $p",
+    "f() { p=y; }; p=x; f; gh api $p",
+    "p=x; f() { p=y; }; f; gh api $p",
+    "alias g='p=y'; p=x; g; gh api $p",
+    "cat <<E\np=x\nE\ngh api $p",
+    # Bash fills these itself.
+    "_=a; echo x; gh api $_",
+    "REPLY=a; read < f; gh api $REPLY",
+    "PWD=a; cd sub; gh api $PWD",
+    "OLDPWD=a; cd sub; gh api $OLDPWD",
+    "MAPFILE=a; mapfile < f; gh api $MAPFILE",
+    "OPTARG=a; getopts x: o; gh api $OPTARG",
+    "OPTIND=1; getopts x: o; gh api $OPTIND",
+    "COPROC=a; coproc cat; gh api $COPROC",
+    "RANDOM=1; gh api $RANDOM",
+    "SECONDS=1; gh api $SECONDS",
+    "LINENO=1; gh api $LINENO",
+    "BASHPID=1; gh api $BASHPID",
+    "BASH_REMATCH=a; [[ $x =~ y ]]; gh api $BASH_REMATCH",
+    "EPOCHSECONDS=1; gh api $EPOCHSECONDS",
+    "PIPESTATUS=a; true | false; gh api $PIPESTATUS",
+    "gh api $p; p=x",
+    "gh api $p; p=x; gh api $p",
+]
+
+_READ_BY_ANOTHER_SHELL = [
+    "p=x; ssh h 'gh api $p' && c=$(gh api $p)",
+    "p=x; bash -c 'gh api $p' && c=$(gh api $p)",
+]
+
 _ALIAS_DELETES = [
     "gh mm 5",
     "gh rr",
@@ -185,6 +290,11 @@ def test_a_harmless_alias_or_builtin_beside_a_redirect_is_no_delete(
 @pytest.mark.parametrize("command", _NOT_DELETES)
 def test_unreadable_text_without_delete_markers_is_no_delete(command: str) -> None:
     assert names_a_gh_delete(command) is False
+
+
+@pytest.mark.parametrize("command", _READ_BY_ANOTHER_SHELL)
+def test_a_variable_read_by_another_shell_is_judged_as_before(command: str) -> None:
+    assert names_a_gh_delete(command) is True
 
 
 @pytest.mark.parametrize("command", _DELETES)

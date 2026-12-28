@@ -156,6 +156,7 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     stdin_is_judged,
 )
 from claude_code_hooks_daemon.utils.string_pattern_spans import marked_for_an_unknown_shell
+from claude_code_hooks_daemon.utils.substituted_listing import with_listings_as_patterns
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
     WHY_GIT_MESSAGE,
@@ -2549,7 +2550,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         views = assigned_variable_views(
             command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
         )
-        for view in views:
+        listed = with_listings_as_patterns(command)
+        for view in [*views, listed] if listed != command else views:
             in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
             if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
                 return in_view

@@ -71,12 +71,48 @@ _NO_DELETES = [
     "bash -c '/usr/bin/gh api \"$@\"' _ repos/O/R",
 ]
 
+_VALUE_IN_THE_SAME_COMMAND = [
+    f"export p='{_DELETE}'; bash -c 'gh api $p'",
+    f"export p='{_REF} -X DELETE'; bash -c 'gh api $p'",
+    f"export p='{_DELETE}'\nbash -c 'gh api $p'",
+    f"declare -x p='{_DELETE}'; bash -c 'gh api $p'",
+    f"export m=DELETE; bash -c 'gh api -X $m {_REF}'",
+    f"export m=DELETE; export r={_REF}; bash -c 'gh api -X $m $r'",
+    f"ssh h \"p='{_DELETE}'; gh api \\$p\"",
+    f"ssh h 'gh api {_DELETE}'",
+]
+_BRANCH_ADDRESS_WITH_AN_UNKNOWN_METHOD = [
+    f"bash -c 'gh api -X $m {_REF}'",
+    f"ssh h 'gh api -X $m {_REF}'",
+]
+_NEITHER_A_VALUE_NOR_A_BRANCH_ADDRESS = [
+    "p=x; bash -c 'gh api $p'",
+    "bash -c 'gh api -X $m $r'",
+    "export p=\"$(cat f)\"; bash -c 'gh api $p'",
+    "ssh h 'gh api $p'",
+]
+
 
 @pytest.mark.parametrize("command", _DELETES)
 def test_a_delete_the_command_shows_is_refused(command: str) -> None:
     assert names_a_gh_delete(command) is True
     with pytest.raises(GhDeleteUnreadable):
         gh_delete_routes(command)
+
+
+@pytest.mark.parametrize("command", _VALUE_IN_THE_SAME_COMMAND)
+def test_a_delete_whose_value_stands_in_the_same_command_is_refused(command: str) -> None:
+    assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize("command", _BRANCH_ADDRESS_WITH_AN_UNKNOWN_METHOD)
+def test_a_branch_address_with_an_unknown_method_is_refused(command: str) -> None:
+    assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize("command", _NEITHER_A_VALUE_NOR_A_BRANCH_ADDRESS)
+def test_a_call_that_shows_neither_a_value_nor_a_branch_address_is_allowed(command: str) -> None:
+    assert names_a_gh_delete(command) is False
 
 
 @pytest.mark.parametrize("command", _NO_DELETES)
