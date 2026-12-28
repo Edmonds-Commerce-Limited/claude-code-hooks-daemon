@@ -26,6 +26,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.heredoc_operators import Heredoc, scan_heredocs
+from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     UnplaceableSubstitutionError,
@@ -64,6 +65,7 @@ _WRITTEN_FILE: Final = re.compile(r"(?:>>?|\btee(?:[ \t]+-a)?)[ \t]*(?P<file>[^\
 _PUNCTUATION: Final = "(){}'\""
 
 
+@request_memoised(copy=copy_list)
 def program_texts(command: str) -> list[str]:
     """Each text of ``command`` that is not known to be text alone."""
     texts = [command]

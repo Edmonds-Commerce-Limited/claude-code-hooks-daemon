@@ -8,14 +8,14 @@ language with a call of that name; escaped quotes are read as quotes.
 A pattern of stars alone (``glob('*')``, ``Path('lib').rglob('*')``) lists a folder, as
 ``os.listdir`` and ``find`` do, and spells no name: it is left out. So is a pattern the program
 computes. A pattern that a Python program keeps in a constant is written out in the call
-(:func:`~claude_code_hooks_daemon.utils.program_constants.constant_uses`, GitHub #1248).
+(:func:`~claude_code_hooks_daemon.utils.program_constants.constant_uses_in`, GitHub #1248).
 """
 
 import re
 from collections.abc import Iterator
 from typing import Final
 
-from claude_code_hooks_daemon.utils.program_constants import constant_uses
+from claude_code_hooks_daemon.utils.program_constants import constant_uses_in
 from claude_code_hooks_daemon.utils.program_texts import program_texts
 
 _INTERPRETER: Final = re.compile(r"\b(?:python|ruby|node|deno|bun|perl|php)")
@@ -41,10 +41,11 @@ def program_glob_patterns(command: str) -> list[str]:
     ):
         return []
     found: dict[str, None] = {}
-    programs = "\n;\n".join(program_texts(command))
+    texts = program_texts(command)
+    programs = "\n;\n".join(texts)
     for call in _CALL.finditer(_ESCAPED_QUOTE.sub("", programs)):
         found.update(dict.fromkeys(_spelled(call["name"], call["folder"], call["pattern"])))
-    for name, folder, pattern in constant_uses(command).globs:
+    for name, folder, pattern in constant_uses_in(command, tuple(texts)).globs:
         found.update(dict.fromkeys(_spelled(name, folder, pattern)))
     return list(found)
 

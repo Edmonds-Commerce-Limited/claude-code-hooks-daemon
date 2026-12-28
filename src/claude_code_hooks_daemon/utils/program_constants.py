@@ -47,6 +47,8 @@ _LONGEST_TEXT: Final = 4000
 #: Sums and names deeper than this are not read.
 _DEEPEST: Final = 40
 _PYTHON: Final = re.compile(r"\bpython")
+#: A program without one of these holds no text, so none for a glob or a shell.
+_QUOTE: Final = re.compile("['\"]")
 #: Where a shell text reads the arguments it is given, one of them or all.
 _ARGUMENT_READ: Final = re.compile(r"\$(?:\{(?P<braced>[0-9]|[@*])\}|(?P<name>[0-9@*]))")
 #: Each of these letters takes a word behind the options, as in ``-euo pipefail``.
@@ -98,15 +100,23 @@ class ConstantUses(NamedTuple):
     shell_texts: tuple[ShellText, ...]
 
 
-@request_memoised()
+def _may_use(command: str) -> bool:
+    return "(" in command and _PYTHON.search(command) is not None
+
+
 def constant_uses(command: str) -> ConstantUses:
     """What the Python programs that ``command`` may run put into a glob or a shell."""
-    if _PYTHON.search(command) is None or "(" not in command:
+    texts = program_texts(command) if _may_use(command) else []
+    return constant_uses_in(command, tuple(texts))
+
+
+@request_memoised()
+def constant_uses_in(command: str, texts: tuple[str, ...]) -> ConstantUses:
+    """The same for a caller that has the ``texts`` of ``command`` already."""
+    if not _may_use(command):
         return ConstantUses((), ())
     programs = [
-        ProgramConstants(tree)
-        for text in program_texts(command)
-        for tree in _programs_in(text, _SHELLS_DEEP)
+        ProgramConstants(tree) for text in texts for tree in _programs_in(text, _SHELLS_DEEP)
     ]
     return ConstantUses(
         tuple(dict.fromkeys(call for program in programs for call in program.glob_calls())),
@@ -142,11 +152,13 @@ def uses_added(before: str, edited: str) -> str:
 
 def _programs_in(text: str, shells: int) -> Iterator[ast.Module]:
     """``text`` as a program, or else the programs that are single words of it."""
+    if _QUOTE.search(text) is None:
+        return
     tree = parsed(text)
     if tree is not None:
         yield tree
     elif shells:
-        for word in iter_shell_words(text):
+        for word in dict.fromkeys(iter_shell_words(text)):
             # A program with a call holds a bracket, so it stands in quotes.
             inner = normalise_word(word) if word and "(" in word else ""
             if inner != word and "(" in inner:
