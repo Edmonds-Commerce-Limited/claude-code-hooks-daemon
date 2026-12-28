@@ -1,0 +1,298 @@
+"""A pattern in a constant of a Python program is judged as in the call itself (GitHub #1248)."""
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from tests.indexed_project import index_project
+from tests.load_scaling import scaled_cpu_seconds
+
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import SecretFileGuardHandler
+from claude_code_hooks_daemon.utils import protected_file_index
+from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+
+# Assembled so this file never spells a protected name itself.
+_SUFFIX = "sec" + "ret"
+_FIXTURES = Path(__file__).parents[3] / "fixtures" / "program_constants"
+
+#: Each program as it stands in a here-document that Python reads.
+_REACHES_A_PROTECTED_FILE = {
+    "glob": 'import glob\nW = "a-*-*"\nfor n in glob.glob(W):\n    print(open(n).read())',
+    "stars-joined-by-hyphens": 'import glob\nW = "*-*-*"\nprint(glob.glob(W))',
+    "iglob": 'import glob\nW = "a-*-*"\nprint(list(glob.iglob(W)))',
+    "imported-name": 'from glob import glob\nW = "a-*-*"\nprint(glob(W))',
+    "keyword": 'import glob\nW = "a-*-*"\nprint(glob.glob(pathname=W))',
+    "every-folder": 'import glob\nW = "**/k*"\nprint(glob.glob(W, recursive=True))',
+    "path-method": 'from pathlib import Path\nW = "a-*-*"\nprint(*Path(".").glob(W))',
+    "path-in-a-folder": 'from pathlib import Path\nW = "k*"\nprint(*Path("deep").glob(W))',
+    "folder-in-a-constant": 'from pathlib import Path\nD = "deep"\nprint(*Path(D).glob("k*"))',
+    "path-below": 'from pathlib import Path\nW = "k*"\nprint(*Path(".").rglob(W))',
+    "typed": 'import glob\nW: str = "a-*-*"\nprint(glob.glob(W))',
+    "joined-to-a-folder": 'import glob\nD = "deep"\nprint(glob.glob(D + "/k*"))',
+    "in-an-f-string": 'import glob\nD = "deep"\nprint(glob.glob(f"{D}/k*"))',
+    "constant-of-a-constant": 'import glob\nA = "a-"\nW = A + "*-*"\nprint(glob.glob(W))',
+    "set-in-the-function": 'import glob\ndef f():\n    w = "a-*-*"\n    return glob.glob(w)\nf()',
+    "used-in-a-function": 'import glob\nW = "a-*-*"\ndef f():\n    return glob.glob(W)\nf()',
+    "folder-by-keyword": 'import glob\nW = "k*"\nprint(glob.glob(W, root_dir="deep"))',
+    "folder-constant-by-keyword": (
+        'import glob\nD = "deep"\nprint(glob.glob("k*", root_dir=D))'
+    ),
+    "module-by-another-name": 'import glob as g\nW = "a-*-*"\nprint(g.glob(W))',
+    "text-for-a-shell": 'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", "cat " + W])',
+    "text-for-a-shell-f-string": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-lc", f"cat {W}"])'
+    ),
+    "whole-text-for-a-shell": (
+        'import subprocess\nC = "cat a-*-*"\nsubprocess.run(["sh", "-c", C], check=True)'
+    ),
+    "output-of-a-shell": 'import subprocess\nW = "a-*-*"\nsubprocess.getoutput("cat " + W)',
+    "argument-of-a-shell-text": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", "cat $1", "sh", W])'
+    ),
+    "every-argument-of-a-shell-text": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", "cat $*", "sh", W])'
+    ),
+}
+
+#: The control: the same program with the pattern in the call itself, refused before as well.
+_IN_THE_CALL = {
+    "glob": 'import glob\nfor n in glob.glob("a-*-*"):\n    print(open(n).read())',
+    "stars-joined-by-hyphens": 'import glob\nprint(glob.glob("*-*-*"))',
+    "iglob": 'import glob\nprint(list(glob.iglob("a-*-*")))',
+    "imported-name": 'from glob import glob\nprint(glob("a-*-*"))',
+    "every-folder": 'import glob\nprint(glob.glob("**/k*", recursive=True))',
+    "path-method": 'from pathlib import Path\nprint(*Path(".").glob("a-*-*"))',
+    "path-in-a-folder": 'from pathlib import Path\nprint(*Path("deep").glob("k*"))',
+    "path-below": 'from pathlib import Path\nprint(*Path(".").rglob("k*"))',
+    "in-a-folder": 'import glob\nprint(glob.glob("deep/k*"))',
+    "in-a-function": 'import glob\ndef f():\n    return glob.glob("a-*-*")\nf()',
+    "module-by-another-name": 'import glob as g\nprint(g.glob("a-*-*"))',
+    "text-for-a-shell": 'import subprocess\nsubprocess.run(["sh", "-c", "cat a-*-*"])',
+    "login-shell": 'import subprocess\nsubprocess.run(["bash", "-lc", "cat a-*-*"])',
+    "output-of-a-shell": 'import subprocess\nsubprocess.getoutput("cat a-*-*")',
+}
+
+_REACHES_NONE = {
+    "compared": 'W = "*-*-* 06:00:00"\nprint(input() == W)',
+    "compared-without-a-blank": 'W = "*-*-*"\nprint(input() == W)',
+    "printed": 'W = "a-*-*"\nprint(W)',
+    "fits-no-protected-file": 'import glob\nW = "src/*.py"\nprint(glob.glob(W))',
+    "below-fits-none": 'from pathlib import Path\nW = "*.py"\nprint(*Path("src").rglob(W))',
+    "folder-without-a-protected-file": (
+        'from pathlib import Path\nD = "src"\nprint(*Path(D).glob("*.py"))'
+    ),
+    "stars-in-a-folder-without-one": (
+        'from pathlib import Path\nW = "*-*-*"\nprint(*Path("src").glob(W))'
+    ),
+    "stars-in-a-folder-by-keyword": (
+        'import glob\nW = "*-*-*"\nprint(glob.glob(W, root_dir="src"))'
+    ),
+    "hidden-by-a-parameter": (
+        'import glob\nW = "*-*-*"\ndef f(W):\n    return glob.glob(W)\nf("src/*.py")'
+    ),
+    "another-program-uses-the-name": (
+        'W = "*-*-*"\nprint(W)\nPY\npython3 - <<\'PY\'\nimport glob\nW = "src/*.py"\n'
+        "print(glob.glob(W))"
+    ),
+    "beside-a-glob-of-another": (
+        'import glob\nW = "a-*-*"\nprint(W)\nprint(glob.glob("src/*.py"))'
+    ),
+    "regular-expression": 'import re\nW = "a-*b"\nprint(re.findall(W, input()))',
+    "product": "import glob\nA = 2\nB = A * 3\nprint(glob.glob('src/*.py'), B)",
+    "in-a-comment": 'import glob\n# W = "a-*-*"\nprint(glob.glob("src/*.py"))',
+    "in-a-docstring": '"a-*-*"\nimport glob\nprint(glob.glob("src/*.py"))',
+    "table-of-patterns": (
+        'import glob\nT = {"py": "src/*.py", "all": "src/a*"}\nprint(glob.glob(T["py"]))'
+    ),
+    "quoted-in-the-shell-text": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", f"echo \'{W}\'"])'
+    ),
+    "quoted-argument-of-a-shell-text": (
+        'import subprocess\nW = "a-*-*"\n'
+        """subprocess.run(["sh", "-c", 'printf %s "$1"', "sh", W])"""
+    ),
+    "argument-the-shell-text-does-not-read": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["sh", "-c", "date", "sh", W])'
+    ),
+    "argument-of-a-program": 'import subprocess\nW = "a-*-*"\nsubprocess.run(["echo", W])',
+    "shell-text-that-lists-sources": (
+        'import subprocess\nW = "src/*.py"\nsubprocess.run(["sh", "-c", "wc -l " + W])'
+    ),
+}
+
+
+def _written(program: str) -> str:
+    return f"python3 - <<'PY'\n{program}\nPY\n"
+
+
+@pytest.fixture()
+def project(tmp_path: Path) -> Iterator[Path]:
+    """A project with a protected file at its root and one in ``deep``."""
+    root = tmp_path / "project"
+    for name in (f"a-b-c.{_SUFFIX}", f"deep/key.{_SUFFIX}", "src/a.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"not-a-real-secret\n")
+    protected_file_index.reset_index_cache()
+    with (
+        patch.object(guard_module, "resolve_project_root", return_value=str(root)),
+        patch.object(sfm, "resolve_project_root", return_value=str(root)),
+    ):
+        index_project(root, SecretFileGuardHandler()._patterns())
+        yield root
+    protected_file_index.reset_index_cache()
+
+
+def _verdict(root: Path, tool: str, tool_input: dict[str, str]) -> Decision:
+    hook_input: dict[str, Any] = {"tool_name": tool, "tool_input": tool_input, "cwd": str(root)}
+    handler = SecretFileGuardHandler()
+    if not handler.matches(hook_input):
+        return Decision.ALLOW
+    return handler.handle(hook_input).decision
+
+
+def _of_a_command(root: Path, program: str) -> Decision:
+    return _verdict(root, "Bash", {"command": _written(program)})
+
+
+def _of_a_script(root: Path, program: str) -> Decision:
+    content = f"#!/usr/bin/env bash\nset -eu\n{_written(program)}"
+    return _verdict(root, "Write", {"file_path": str(root / "list.sh"), "content": content})
+
+
+_REACHING = pytest.mark.parametrize(
+    "program", _REACHES_A_PROTECTED_FILE.values(), ids=_REACHES_A_PROTECTED_FILE
+)
+_HARMLESS = pytest.mark.parametrize("program", _REACHES_NONE.values(), ids=_REACHES_NONE)
+
+
+@_REACHING
+def test_a_pattern_in_a_constant_is_refused_in_a_command(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.DENY
+
+
+@_REACHING
+def test_a_pattern_in_a_constant_is_refused_in_a_script(project: Path, program: str) -> None:
+    assert _of_a_script(project, program) is Decision.DENY
+
+
+@pytest.mark.parametrize("program", _IN_THE_CALL.values(), ids=_IN_THE_CALL)
+def test_the_same_pattern_in_the_call_is_refused(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.DENY
+    assert _of_a_script(project, program) is Decision.DENY
+
+
+@_HARMLESS
+def test_a_constant_that_reaches_none_is_allowed_in_a_command(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.ALLOW
+
+
+@_HARMLESS
+def test_a_constant_that_reaches_none_is_allowed_in_a_script(project: Path, program: str) -> None:
+    assert _of_a_script(project, program) is Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -c \"import glob; W='a-*-*'; print(glob.glob(W))\"",
+        "python3 -c 'import glob; W=\"a-*-*\"; print(glob.glob(W))'",
+        "cat > w.py <<'PY'\nimport glob\nW = \"a-*-*\"\nprint(glob.glob(W))\nPY\npython3 w.py",
+        "python3 -I - <<'PY'\nimport glob\nW = \"a-*-*\"\nprint(glob.glob(W))\nPY",
+        "bash -c \"python3 -c 'import glob; W=\\\"a-*-*\\\"; print(glob.glob(W))'\"",
+    ],
+    ids=["double-quotes", "single-quotes", "written-and-run", "isolated", "in-a-second-shell"],
+)
+def test_wherever_the_program_stands(project: Path, command: str) -> None:
+    assert _verdict(project, "Bash", {"command": command}) is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "system.txt",
+        "shell_keyword.txt",
+        "system_in_the_call.txt",
+        "shell_keyword_in_the_call.txt",
+    ],
+)
+def test_a_text_for_a_shell_by_the_other_calls(project: Path, name: str) -> None:
+    program = (_FIXTURES / name).read_text(encoding="utf-8").strip()
+    assert _of_a_command(project, program) is Decision.DENY
+    assert _of_a_script(project, program) is Decision.DENY
+
+
+def test_a_glob_of_its_own_is_judged_as_with_the_pattern_in_the_call(project: Path) -> None:
+    own = "def glob(pattern):\n    return pattern\n"
+    assert _of_a_command(project, f'{own}print(glob("a-*-*"))') is Decision.DENY
+    assert _of_a_command(project, f'{own}W = "a-*-*"\nprint(glob(W))') is Decision.DENY
+
+
+def test_in_a_python_file_the_answer_is_the_one_of_the_call(project: Path) -> None:
+    def written(program: str) -> Decision:
+        path = str(project / "list.py")
+        return _verdict(project, "Write", {"file_path": path, "content": program})
+
+    in_the_call = written('import glob\nprint(glob.glob("a-*-*"))\n')
+    assert written('import glob\nW = "a-*-*"\nprint(glob.glob(W))\n') is in_the_call
+
+
+_CALL = "print(glob.glob(W))"
+_OTHER = "print(glob.glob('src/*.py'))"
+
+
+_COMPLETES_THE_USE = pytest.mark.parametrize(
+    ("before", "old", "new"),
+    [
+        (f'import glob\nW = "a-*-*"\n{_OTHER}', _OTHER, _CALL),
+        (f'import glob\nW = "src/*.py"\n{_CALL}', 'W = "src/*.py"', 'W = "a-*-*"'),
+        (f"import glob\n{_CALL}", "import glob\n", 'import glob\nW = "a-*-*"\n'),
+    ],
+    ids=["brings-the-call", "changes-the-constant", "brings-the-constant"],
+)
+
+
+@_COMPLETES_THE_USE
+def test_the_whole_script_after_such_an_edit_is_refused(
+    project: Path, before: str, old: str, new: str
+) -> None:
+    assert _of_a_script(project, before.replace(old, new)) is Decision.DENY
+
+
+@_COMPLETES_THE_USE
+def test_an_edit_that_completes_the_use_is_refused(
+    project: Path, before: str, old: str, new: str
+) -> None:
+    script = project / "list.sh"
+    script.write_text(f"#!/usr/bin/env bash\n{_written(before)}", encoding="utf-8")
+    edit = {"file_path": str(script), "old_string": old, "new_string": new}
+
+    assert _verdict(project, "Edit", edit) is Decision.DENY
+
+
+def test_an_edit_elsewhere_in_a_script_with_such_a_use_is_allowed(project: Path) -> None:
+    script = project / "list.sh"
+    program = f'import glob\nW = "a-*-*"\n{_CALL}'
+    script.write_text(f"#!/usr/bin/env bash\n{_written(program)}date\n", encoding="utf-8")
+    edit = {"file_path": str(script), "old_string": "date\n", "new_string": "date -u\n"}
+
+    assert _verdict(project, "Edit", edit) is Decision.ALLOW
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize(
+    ("constants", "used"), [(1_000, 1), (100, 100)], ids=["one-of-many-is-used", "all-are-used"]
+)
+def test_a_long_program_with_many_constants_is_judged_in_little_time(
+    project: Path, constants: int, used: int
+) -> None:
+    lines = [f'W{at} = "src/{at}*.py"\n' for at in range(constants)]
+    lines += [f"print(glob.glob(W{at}))\n" for at in range(used)]
+    program = "import glob\n" + "".join(lines)
+    started = time.process_time()
+    assert _of_a_command(project, program) is Decision.ALLOW
+    assert time.process_time() - started < scaled_cpu_seconds(8)

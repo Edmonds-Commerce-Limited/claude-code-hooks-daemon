@@ -1,0 +1,157 @@
+"""What the constants of a Python program put into its calls (GitHub #1248)."""
+
+import time
+
+import pytest
+
+from claude_code_hooks_daemon.utils.program_constants import (
+    GlobCall,
+    ShellText,
+    constant_uses,
+    uses_added,
+)
+from tests.load_scaling import scaled_cpu_seconds
+
+_GLOBS = {
+    "constant": ('W = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "folder": ('D = "lib"\nPath(D).glob("a*")', GlobCall("glob", "lib", "a*")),
+    "pattern-in-a-folder": ('W = "a*"\nPath("lib").rglob(W)', GlobCall("rglob", "lib", "a*")),
+    "folder-not-known": ('W = "a*"\nPath(d).glob(W)', GlobCall("glob", "", "a*")),
+    "sum": ('D = "lib/"\nglob.iglob(D + "a" + "*")', GlobCall("iglob", "", "lib/a*")),
+    "f-string": ('D = "lib"\nglob.glob(f"{D}/a*")', GlobCall("glob", "", "lib/a*")),
+    "folder-by-keyword": (
+        'W = "a*"\nglob.glob(W, root_dir="lib")',
+        GlobCall("glob", "lib", "a*"),
+    ),
+    "two-steps": ('A = "a"\nW = A + "*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+}
+
+#: What is not followed is judged as it stands, as without this reading.
+_NOT_FOLLOWED = {
+    "no-constant": 'x = 1\nglob.glob("a*")',
+    "bound-twice": 'W = "a*"\nW = "b*"\nglob.glob(W)',
+    "argument-of-a-function": 'W = "a*"\ndef f(W):\n    glob.glob(W)',
+    "loop-variable": 'for w in ["a*"]:\n    glob.glob(w)',
+    "added-to": 'W = "a"\nW += "*"\nglob.glob(W)',
+    "unknown-part": 'W = "a*"\nglob.glob(d + W)',
+    "formatted-part": 'D = "lib"\nglob.glob(f"{D:>9}/a*")',
+    "set-to-itself": 'W = W + "*"\nglob.glob(W)',
+    "number": "W = 3\nglob.glob(W)",
+    "renamed-function": 'from glob import glob as g\nW = "a*"\ng(W)',
+    "path-in-a-name": 'P = Path("lib")\nP.glob("a*")',
+    "joined-path": 'W = "a*"\nglob.glob(os.path.join(d, W))',
+    "format": 'D = "lib"\nglob.glob("{}/a*".format(D))',
+    "percent": 'D = "lib"\nglob.glob("%s/a*" % D)',
+    "no-argument": 'W = "a*"\nglob.glob()',
+    "another-call": 'W = "a*"\nprint(W)',
+    "product": "W = a * b\nglob.glob(W)",
+}
+
+_SHELL_TEXTS = {
+    "sum": ('W = "a*"\nrun(["sh", "-c", "cat " + W])', ShellText("cat a*")),
+    "whole-text": ('C = "cat a*"\nrun(("/bin/bash", "-ec", C))', ShellText("cat a*")),
+    "long-option-in-front": (
+        'C = "cat a*"\nrun(["bash", "--norc", "-c", C])',
+        ShellText("cat a*"),
+    ),
+    "arguments": (
+        'W = "a*"\nrun(["sh", "-c", "cat $1", "sh", W, x])',
+        ShellText("cat $1", ("sh", "a*", "")),
+    ),
+    "output": ('W = "a*"\nsubprocess.getoutput("cat " + W)', ShellText("cat a*")),
+    "keyword": ('C = "cat a*"\nrun(args=["sh", "-c", C])', ShellText("cat a*")),
+}
+
+_NO_SHELL_TEXT = {
+    "no-constant": 'x = 1\nrun(["sh", "-c", "cat a*"])',
+    "argument-of-a-program": 'W = "a*"\nrun(["cat", W])',
+    "file-of-a-shell": 'W = "a*"\nrun(["sh", W])',
+    "options-without-a-text": 'W = "a*"\nrun(["sh", "-e", W])',
+    "command-option-alone": 'S = "sh"\nrun([S, "-c"])',
+    "empty-list": 'W = "a*"\nrun([])',
+    "unknown-program": 'W = "a*"\nrun([p, "-c", W])',
+    "another-run": 'W = "a*"\nasyncio.run(main(W))',
+    "shell-not-asked-for": 'C = "cat a*"\nrun(C, shell=False)',
+}
+
+
+def _command(program: str) -> str:
+    return f"python3 - <<'PY'\n{program}\nPY"
+
+
+@pytest.mark.parametrize(("program", "call"), _GLOBS.values(), ids=_GLOBS)
+def test_a_constant_is_written_into_the_glob_that_uses_it(program: str, call: GlobCall) -> None:
+    assert constant_uses(_command(program)).globs == (call,)
+
+
+@pytest.mark.parametrize("program", _NOT_FOLLOWED.values(), ids=_NOT_FOLLOWED)
+def test_a_value_the_program_does_not_show_is_not_followed(program: str) -> None:
+    assert constant_uses(_command(program)).globs == ()
+
+
+@pytest.mark.parametrize(("program", "text"), _SHELL_TEXTS.values(), ids=_SHELL_TEXTS)
+def test_a_constant_is_written_into_the_text_of_a_shell(program: str, text: ShellText) -> None:
+    assert constant_uses(_command(program)).shell_texts == (text,)
+
+
+@pytest.mark.parametrize("program", _NO_SHELL_TEXT.values(), ids=_NO_SHELL_TEXT)
+def test_what_no_shell_reads_is_no_text_of_one(program: str) -> None:
+    assert constant_uses(_command(program)).shell_texts == ()
+
+
+def test_an_edit_adds_the_uses_it_completes() -> None:
+    call = "\nglob.glob(W)\nrun(['sh', '-c', 'cat ' + W])"
+    before = _command('W = "a*"')
+
+    added = uses_added(before, _command(f'W = "a*"{call}'))
+
+    assert "glob.glob('a*')" in added
+    assert constant_uses(added).shell_texts == (ShellText("cat a*"),)
+
+
+def test_an_edit_that_adds_no_use_adds_nothing() -> None:
+    used = 'W = "a*"\nglob.glob(W)'
+    assert uses_added(_command(used), _command(f"{used}\nprint(W)")) == ""
+
+
+def test_a_command_without_python_has_none() -> None:
+    assert constant_uses("W='a*'; cat $W") == ((), ())
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        'W = "a"\nglob.glob(W' + ' + "a"' * 2_000 + ")",
+        "\n".join(f'V{step} = V{step + 1} + "a"' for step in range(2_000)) + "\nglob.glob(V0)",
+        'V0 = "a" + "a"\n'
+        + "\n".join(f"V{step + 1} = V{step} + V{step}" for step in range(60))
+        + "\nglob.glob(V60)",
+    ],
+    ids=["long-sum", "long-chain", "doubling"],
+)
+def test_a_value_built_in_many_steps_is_given_up(program: str) -> None:
+    assert constant_uses(_command(program)).globs == ()
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize(
+    "line", ['W{} = "a*"\nglob.glob(W{})\n', 'run(["sh", "-c", "cat " + W{}])\n', "W{} = '\n"]
+)
+def test_a_long_program_is_read_in_linear_time(line: str) -> None:
+    program = "".join(line.replace("{}", str(number)) for number in range(4_000))
+    started = time.process_time()
+    constant_uses(_command(program))
+    assert time.process_time() - started < scaled_cpu_seconds(3)
+
+
+@pytest.mark.perf_sweep
+def test_an_edit_of_a_long_program_is_read_in_linear_time() -> None:
+    def program(name: str) -> str:
+        return _command(
+            "".join(f'W{at} = "{name}{at}*"\nglob.glob(W{at})\n' for at in range(4_000))
+        )
+
+    before, edited = program("a"), program("b")
+    started = time.process_time()
+    assert uses_added(before, edited).count("glob.glob(") == 4_000
+    assert time.process_time() - started < scaled_cpu_seconds(6)
