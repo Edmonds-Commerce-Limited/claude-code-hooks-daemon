@@ -132,7 +132,6 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
-from claude_code_hooks_daemon.utils.repeated_checks import repeated_calls
 from claude_code_hooks_daemon.utils.resolution_failure import (
     ComputedGroupError,
     IncompleteScanWithCauseError,
@@ -680,7 +679,6 @@ def _adds_only_checks(before: str, edited: str) -> bool:
         return False
     if all(_only_checks_or_prints(*line) for line in judged):
         return True
-    judged -= repeated_calls(stood, lines)
     printing = _printing_functions(before, lines)
     return all(_only_checks_or_prints(*line, printing) for line in judged)
 

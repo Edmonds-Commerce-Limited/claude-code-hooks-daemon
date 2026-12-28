@@ -76,11 +76,6 @@ class _Mention(NamedTuple):
     is_value: bool
 
 
-def is_known_to_the_shell(name: str) -> bool:
-    """Whether the shell itself uses the name, or it tells the usual programs where to look."""
-    return _KNOWN_TO_THE_SHELL.fullmatch(name) is not None
-
-
 def reaches_any_name(lines: Sequence[Line]) -> bool:
     """Whether the script may read or set a name that it does not write out."""
     return any(
@@ -167,7 +162,7 @@ def _names_not_followed(sides: Iterable[Scopes]) -> set[str]:
                     exported.add(value["name"])
                 elif _GIVES_AWAY.search(commands) is not None:
                     closed |= words
-        closed |= {word for word in times if is_known_to_the_shell(word)}
+        closed |= {word for word in times if _KNOWN_TO_THE_SHELL.fullmatch(word) is not None}
         closed |= {name for name in exported if times[name] > 1}
         if starts_a_script:
             # What stands in capitals may be exported by whoever starts this script.
@@ -342,10 +337,4 @@ def _by_values(
     return values, needs
 
 
-__all__ = [
-    "Scopes",
-    "changes_other_names",
-    "free_lines",
-    "is_known_to_the_shell",
-    "reaches_any_name",
-]
+__all__ = ["Scopes", "changes_other_names", "free_lines", "reaches_any_name"]
