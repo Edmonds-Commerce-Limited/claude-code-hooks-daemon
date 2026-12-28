@@ -103,6 +103,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.heredoc_rows import row_globs_blanked, rows_put_to_use
+from claude_code_hooks_daemon.utils.kept_order import checks_moved_in_front
 from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.literal_variable_values import literal_value_views
 from claude_code_hooks_daemon.utils.message_sink import (
@@ -644,20 +645,26 @@ def _printing_functions(before: str, edited: list[Line]) -> frozenset[str]:
 
 
 def _adds_only_checks(before: str, edited: str) -> bool:
-    """Whether every line that ``edited`` has and ``before`` has not only checks or prints."""
-    lines = _lines_in_order(edited)
-    added = lines_added_beside(_lines_in_order(before), lines)
-    if not added:
-        return added is not None
+    """Whether the lines that ``edited`` adds or puts in front of others only check or print."""
+    stood, lines = _lines_in_order(before), _lines_in_order(edited)
+    added = lines_added_beside(stood, lines)
+    if added is None:
+        return False
+    moved = checks_moved_in_front(stood, lines)
+    if moved is None:
+        return False
+    judged = added | moved
+    if not judged:
+        return True
     commands = "\n".join(
         _LAST_COMMENT.sub("", line) for line, code in lines if not code.startswith("#")
     )
-    if _GIVES_A_CHECK_A_MEANING.search(commands) is not None:
+    if added and _GIVES_A_CHECK_A_MEANING.search(commands) is not None:
         return False
-    if all(_only_checks_or_prints(*line) for line in added):
+    if all(_only_checks_or_prints(*line) for line in judged):
         return True
     printing = _printing_functions(before, lines)
-    return all(_only_checks_or_prints(*line, printing) for line in added)
+    return all(_only_checks_or_prints(*line, printing) for line in judged)
 
 
 class _ChangedLines(NamedTuple):
