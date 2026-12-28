@@ -24,7 +24,8 @@ _GLOBS = {
     "constant": ('W = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
     "folder": ('D = "lib"\nPath(D).glob("a*")', GlobCall("glob", "lib", "a*")),
     "pattern-in-a-folder": ('W = "a*"\nPath("lib").rglob(W)', GlobCall("rglob", "lib", "a*")),
-    "folder-not-known": ('W = "a*"\nPath(d).glob(W)', GlobCall("glob", "", "a*")),
+    "folder-not-known": ('W = "a*"\nPath(d).glob(W)', GlobCall("glob", None, "a*")),
+    "path-in-a-name": ('P = Path("lib")\nP.glob("a*")', GlobCall("glob", None, "a*")),
     "sum": ('D = "lib/"\nglob.iglob(D + "a" + "*")', GlobCall("iglob", "", "lib/a*")),
     "f-string": ('D = "lib"\nglob.glob(f"{D}/a*")', GlobCall("glob", "", "lib/a*")),
     "folder-by-keyword": (
@@ -67,7 +68,6 @@ _NOT_FOLLOWED = {
     "set-to-itself": 'W = W + "*"\nglob.glob(W)',
     "number": "W = 3\nglob.glob(W)",
     "renamed-function": 'from glob import glob as g\nW = "a*"\ng(W)',
-    "path-in-a-name": 'P = Path("lib")\nP.glob("a*")',
     "joined-path": 'W = "a*"\nglob.glob(os.path.join(d, W))',
     "format": 'D = "lib"\nglob.glob("{}/a*".format(D))',
     "percent": 'D = "lib"\nglob.glob("%s/a*" % D)',

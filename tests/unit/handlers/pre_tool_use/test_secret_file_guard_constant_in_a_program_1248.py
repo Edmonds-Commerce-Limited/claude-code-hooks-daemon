@@ -534,6 +534,40 @@ def test_an_edit_that_completes_the_use_is_refused(
     assert _verdict(project, "Edit", edit) is Decision.DENY
 
 
+_IN_A_FOLDER = 'print(*Path(D).glob("a-*-*"))'
+_BY_KEYWORD = 'print(glob.glob("a-*-*", root_dir=D))'
+
+
+def _of_an_edit_of(root: Path, lines: tuple[str, str], old: str, new: str) -> Decision:
+    program = "\n".join(["import glob, sys", "from pathlib import Path", *lines])
+    script = root / "list.sh"
+    script.write_text(f"#!/usr/bin/env bash\n{_written(program)}", encoding="utf-8")
+    edit = {"file_path": str(script), "old_string": old, "new_string": new}
+    return _verdict(root, "Edit", edit)
+
+
+@pytest.mark.parametrize("call", [_IN_A_FOLDER, _BY_KEYWORD], ids=["path", "keyword"])
+def test_an_edit_after_which_the_folder_is_not_known_is_allowed(project: Path, call: str) -> None:
+    lines = ('D = "src"', call)
+    assert _of_an_edit_of(project, lines, 'D = "src"', "D = sys.argv[1]") is Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("folder", "call", "old", "new"),
+    [
+        ('"src"', _IN_A_FOLDER, 'D = "src"', 'D = "."'),
+        ("sys.argv[1]", _IN_A_FOLDER.replace("a-*-*", "src-*"), '"src-*"', '"a-*-*"'),
+        ('"src"', _BY_KEYWORD, ", root_dir=D", ""),
+        ("sys.argv[1]", _BY_KEYWORD, ", root_dir=D", ""),
+    ],
+    ids=["current-folder", "brings-the-pattern", "takes-it-away", "takes-an-unknown-one-away"],
+)
+def test_an_edit_after_which_the_glob_reaches_a_protected_file_is_refused(
+    project: Path, folder: str, call: str, old: str, new: str
+) -> None:
+    assert _of_an_edit_of(project, (f"D = {folder}", call), old, new) is Decision.DENY
+
+
 def _of_an_edit_that_brings_the_last_line(root: Path, program: str) -> Decision:
     script = root / "list.sh"
     rest, _, last = program.rpartition("\n")
