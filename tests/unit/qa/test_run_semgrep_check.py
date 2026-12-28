@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.running_environment import running_environment
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WRAPPER = _REPO_ROOT / "scripts" / "qa" / "run_semgrep_check.sh"
 
@@ -54,6 +56,7 @@ def _run_gate(
     output_dir = tmp_path / "qa"
     env = {
         **os.environ,
+        **running_environment(),
         "QA_SEMGREP_RULES_DIR": str(rules),
         "QA_SEMGREP_TARGETS": str(target),
         "QA_SEMGREP_OUTPUT_DIR": str(output_dir),
@@ -86,7 +89,12 @@ _PYTHON_FILE = _REPO_ROOT / "scripts" / "qa" / "semgrep-python.txt"
 def _run_unobtainable(tmp_path: Path, **overrides: str) -> tuple[int, dict, str]:
     """Run the wrapper with semgrep resolution broken by ``overrides``."""
     output_dir = tmp_path / "qa"
-    env = {**os.environ, "QA_SEMGREP_OUTPUT_DIR": str(output_dir), **overrides}
+    env = {
+        **os.environ,
+        **running_environment(),
+        "QA_SEMGREP_OUTPUT_DIR": str(output_dir),
+        **overrides,
+    }
     completed = subprocess.run(
         ["bash", str(_WRAPPER)],
         capture_output=True,
@@ -256,6 +264,7 @@ def _run_test_rules(
     output_dir = tmp_path / "qa"
     env = {
         **os.environ,
+        **running_environment(),
         "QA_SEMGREP_RULES_DIR": str(rules),
         "QA_SEMGREP_TEST_RULES_DIR": str(test_rules),
         "QA_SEMGREP_TEST_ROOT": str(test_root),

@@ -22,6 +22,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from tests.support.running_environment import running_environment
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WRAPPER = _REPO_ROOT / "scripts" / "qa" / "run_dependency_check.sh"
 _WRAPPER_TIMEOUT_SECONDS = 300
@@ -96,6 +98,7 @@ def _run_gate(
         )
     env = {
         **os.environ,
+        **running_environment(),
         "QA_DEPENDENCY_OUTPUT_DIR": str(output_dir),
         "QA_DEPENDENCY_TARGETS": targets,
         "HOOKS_DAEMON_ALLOW_UNLOCKED_VENV": "1",

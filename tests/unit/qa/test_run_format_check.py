@@ -22,6 +22,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.support.running_environment import running_environment
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WRAPPER = _REPO_ROOT / "scripts" / "qa" / "run_format_check.sh"
 _WRAPPER_TIMEOUT_SECONDS = 300
@@ -44,6 +46,7 @@ def _run_gate(
     output_dir = tmp_path / "qa"
     env = {
         **os.environ,
+        **running_environment(),
         "QA_FORMAT_OUTPUT_DIR": str(output_dir),
         "QA_FORMAT_PATHS": paths,
     }

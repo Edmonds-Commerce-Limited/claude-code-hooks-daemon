@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.running_environment import running_environment
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WRAPPER = _REPO_ROOT / "scripts" / "qa" / "run_shell_check.sh"
 _WRAPPER_TIMEOUT_SECONDS = 60
@@ -59,6 +61,7 @@ def _run_gate(scratch: Path, target_dir: Path) -> tuple[subprocess.CompletedProc
     output_dir = scratch / "qa"
     env = {
         **os.environ,
+        **running_environment(),
         "QA_SHELL_CHECK_TARGETS": str(target_dir),
         "QA_SHELL_CHECK_OUTPUT_DIR": str(output_dir),
     }
