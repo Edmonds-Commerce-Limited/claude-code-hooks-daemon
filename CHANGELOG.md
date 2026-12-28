@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.11] - 2026-12-28
+
+_Patch release: the guard for protected files refuses less._
+
+### Fixed
+
+- False match narrowed: a quoted text that a shell script hands to a function of its own is no longer refused when no protected file fits it. The callout in the release notes names what is judged as before and the new known gaps.
+
 ## [3.88.10] - 2026-12-28
 
 _Patch release: moved lines and folders in variables are judged._
