@@ -28,6 +28,7 @@ import string
 from collections.abc import Callable, Collection, Iterator
 from functools import cache
 from itertools import chain, product
+from math import prod
 from typing import Final
 
 from claude_code_hooks_daemon.utils.assigned_variables import value_end
@@ -55,6 +56,8 @@ _CLASS: Final = re.compile(r"\[([:.=])[^\[\]]+\1\]")
 _NAME_LETTERS: Final = frozenset(string.ascii_letters + string.digits + "._-")
 #: A text that could stand for more names than this is not looked at: it stays.
 MAX_NAMES: Final = 256
+#: The same for all texts of a script: with more names than this the script is left as it is.
+MAX_NAMES_IN_ALL: Final = 1024
 #: A text with a longer word stays: a bracket that is never closed is looked for to the end of
 #: its word, so many of them would cost the square of its length.
 MAX_LETTERS: Final = 256
@@ -102,6 +105,7 @@ def handed_texts_blanked(
         return script
     out = list(script)
     asked: set[str] = set()
+    names = 0
     # A script may hand on the same text many times.
     fits, is_protected = cache(fits), cache(is_protected)
     for start, end in _arguments(script, code, outside, functions):
@@ -112,11 +116,12 @@ def handed_texts_blanked(
         words = {word for word in _WORD.findall(text) if _PATTERN.search(word)}
         words |= {part.group() for part in parts}
         words |= {word for word in text.split() if _PATTERN.search(word)}
+        names += sum(_how_many_names(word) for word in words - asked)
         asked |= words
-        if len(asked) > MAX_WORDS:
+        if len(asked) > MAX_WORDS or names > MAX_NAMES_IN_ALL:
             return script
         if (
-            any(len(word) > MAX_LETTERS for word in words)
+            any(_how_many_names(word) == 0 for word in words)
             or _EXTENDED.search(text) is not None
             or _CLASS.search(text) is not None
             or any(_names_one_by_itself(word, is_protected) for word in words)
@@ -133,18 +138,21 @@ def _may_name_a_file(word: str, fits: Fits) -> bool:
     return any(fits(f"*{form}*") for form in {word, word.replace(_BACKSLASH, "")})
 
 
+def _how_many_names(word: str) -> int:
+    """How many names are asked for a word; none for one that stays without being asked."""
+    if len(word) > MAX_LETTERS:
+        return 0
+    groups = (len(_letters_of(found.group())) for found in _GROUP.finditer(word))
+    names = prod(groups, start=len(_STANDS_FOR))
+    return names if names <= MAX_NAMES else 0
+
+
 def _names_one_by_itself(word: str, is_protected: IsProtected) -> bool:
     """Whether a protected name is left when something stands in for the pattern letters.
 
-    A bracket group stands for each letter it holds, or for nothing. Also true when that
-    makes more names than are asked for.
+    A bracket group stands for each letter it holds, or for nothing.
     """
     groups = [_letters_of(found.group()) for found in _GROUP.finditer(word)]
-    names = len(_STANDS_FOR)
-    for letters in groups:
-        names *= len(letters)
-        if names > MAX_NAMES:
-            return True
     between = _GROUP.split(word)
     for chosen in product(*groups):
         filled = "".join(chain.from_iterable(zip(between, (*chosen, ""), strict=True)))
@@ -220,4 +228,12 @@ def _arguments(
             at = behind
 
 
-__all__ = ["MAX_LETTERS", "MAX_NAMES", "MAX_WORDS", "Fits", "IsProtected", "handed_texts_blanked"]
+__all__ = [
+    "MAX_LETTERS",
+    "MAX_NAMES",
+    "MAX_NAMES_IN_ALL",
+    "MAX_WORDS",
+    "Fits",
+    "IsProtected",
+    "handed_texts_blanked",
+]

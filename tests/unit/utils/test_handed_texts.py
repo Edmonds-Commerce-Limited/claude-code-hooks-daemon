@@ -176,6 +176,23 @@ def test_a_text_that_is_a_name_from_end_to_end_stays_whole(between: str) -> None
     assert _blanked(script) == script
 
 
+@pytest.mark.parametrize(("texts", "is_taken_out"), [(4, True), (5, False), (60, False)])
+def test_the_names_of_a_whole_script_have_one_limit(texts: int, is_taken_out: bool) -> None:
+    asked: list[str] = []
+
+    def is_protected(name: str) -> bool:
+        asked.append(name)
+        return False
+
+    # Each text stands for 11 * 11 * 2 names.
+    calls = "".join(f"check 'a{at}[0-9][0-9].*b'\n" for at in range(texts))
+    script = _CHECK + calls
+    code = mask_quoted(script, keep_double=False)
+    after = handed_texts_blanked(script, code, ("check",), lambda _: False, is_protected)
+    assert (after != script) is is_taken_out
+    assert 0 < len(asked) <= 1024
+
+
 def test_a_very_long_word_stays() -> None:
     longest = "a.*" + "b" * 253
     script = f"{_CHECK}check '{longest}'\n"
