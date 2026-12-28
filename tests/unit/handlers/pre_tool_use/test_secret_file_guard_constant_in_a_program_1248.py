@@ -300,8 +300,8 @@ _MORE_THAN_ONE_VALUE = {
         'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\nf = lambda: glob.glob(W)\nprint(f())',
     ),
     "set-anew-before-a-generator": (
-        _lines(_NEAR, _SHOW, _FAR, "print(*(glob.glob(W) for at in [1]))"),
-        'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\nprint(*(glob.glob(W) for at in [1]))',
+        _lines(_NEAR, _SHOW, _FAR, "f = (glob.glob(W) for at in [1])", "print(*f)"),
+        _lines(_FAR, _SHOW, _NEAR, "f = (glob.glob(W) for at in [1])", "print(*f)"),
     ),
     "set-in-try-and-in-except": (
         _IN_ITS_SCOPE_REACHES_NONE["set-anew-in-a-finally"],
