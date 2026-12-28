@@ -24,7 +24,6 @@ _GLOBS = {
     "constant": ('W = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
     "folder": ('D = "lib"\nPath(D).glob("a*")', GlobCall("glob", "lib", "a*")),
     "pattern-in-a-folder": ('W = "a*"\nPath("lib").rglob(W)', GlobCall("rglob", "lib", "a*")),
-    "folder-not-known": ('W = "a*"\nPath(d).glob(W)', GlobCall("glob", None, "a*")),
     "path-in-a-name": ('P = Path("lib")\nP.glob("a*")', GlobCall("glob", None, "a*")),
     "sum": ('D = "lib/"\nglob.iglob(D + "a" + "*")', GlobCall("iglob", "", "lib/a*")),
     "f-string": ('D = "lib"\nglob.glob(f"{D}/a*")', GlobCall("glob", "", "lib/a*")),
@@ -41,9 +40,14 @@ _GLOBS = {
         'W = "a*"\ndef f(W=glob.glob(W)):\n    return W',
         GlobCall("glob", "", "a*"),
     ),
-    "set-anew": ('W = "b*"\nW = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
-    "set-anew-behind-it": ('W = "a*"\nglob.glob(W)\nW = "b*"', GlobCall("glob", "", "a*")),
-    "set-from-itself": ('W = "a"\nW = W + "*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "in-a-function": ('def f():\n    w = "a*"\n    glob.glob(w)', GlobCall("glob", "", "a*")),
+    "in-a-class": ('class A:\n    w = "a*"\n    glob.glob(w)', GlobCall("glob", "", "a*")),
+    "module-by-another-name": (
+        'import glob as g\nW = "a*"\ng.glob(W)',
+        GlobCall("glob", "", "a*"),
+    ),
+    "same-text-twice": ('W = "a*"\nif x:\n    W = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "same-text-often": (_either("W", 65, "a*") + "glob.glob(W)", GlobCall("glob", "", "a*")),
     "declared-and-not-set": (
         'W = "a*"\ndef f():\n    global W\n    print(W)\nglob.glob(W)',
         GlobCall("glob", "", "a*"),
@@ -52,9 +56,13 @@ _GLOBS = {
 
 #: What is not followed is judged as it stands, as without this reading.
 _NOT_FOLLOWED = {
-    "set-to-more-texts-than-are-followed": _either("W", 17) + "glob.glob(W)",
-    "sum-of-more-texts-than-are-followed": _either("W", 2) + "glob.glob(W + W + W + W + W)",
-    "set-more-often-than-is-followed": _either("W", 65, "a*") + "glob.glob(W)",
+    "set-to-two-texts": _either("W", 2) + "glob.glob(W)",
+    "set-anew": 'W = "b*"\nW = "a*"\nglob.glob(W)',
+    "set-anew-behind-it": 'W = "a*"\nglob.glob(W)\nW = "b*"',
+    "set-from-itself": 'W = "a"\nW = W + "*"\nglob.glob(W)',
+    "set-to-nothing-first": 'W = None\nW = "a*"\nglob.glob(W)',
+    "set-in-a-class-and-around-it": 'W = "b*"\nclass A:\n    glob.glob(W)\n    W = "a*"',
+    "folder-not-shown": 'W = "a*"\nPath(d).glob(W)',
     "set-anew-to-what-is-not-shown": 'W = "a*"\nW = x\nglob.glob(W)',
     "set-and-looped-over": 'W = "a*"\nfor W in x:\n    glob.glob(W)',
     "looped-over-in-a-comprehension": 'W = "a*"\nprint([glob.glob(W) for W in x])',
@@ -101,9 +109,9 @@ _SHELL_TEXTS = {
         'run(["bash", "-oc", "pipefail", "cat a*"])',
         ShellText("cat a*"),
     ),
-    "arguments-of-more-texts-than-are-followed": (
-        f'{_either("U", 7)}{_either("V", 7)}{_either("W", 7)}run(["sh", "-c", "date", U, V, W])',
-        ShellText("date", ("", "", "")),
+    "arguments-of-more-than-one-value": (
+        f'{_either("V", 2)}{_either("W", 2)}run(["sh", "-c", "date", V, W])',
+        ShellText("date", ("", "")),
     ),
 }
 
@@ -126,14 +134,6 @@ def _command(program: str) -> str:
 @pytest.mark.parametrize(("program", "call"), _GLOBS.values(), ids=_GLOBS)
 def test_a_constant_is_written_into_the_glob_that_uses_it(program: str, call: GlobCall) -> None:
     assert constant_uses(_command(program)).globs == (call,)
-
-
-def test_a_name_set_more_than_once_may_stand_for_each_text() -> None:
-    program = 'W = "a*"\nif x:\n    W = y\nif z:\n    W = "b*"\nglob.glob(W)'
-    assert constant_uses(_command(program)).globs == (
-        GlobCall("glob", "", "a*"),
-        GlobCall("glob", "", "b*"),
-    )
 
 
 @pytest.mark.parametrize("program", _NOT_FOLLOWED.values(), ids=_NOT_FOLLOWED)
@@ -233,10 +233,10 @@ def test_a_long_chain_with_each_step_used_is_read_in_linear_time() -> None:
 
 
 @pytest.mark.perf_sweep
-def test_many_calls_with_many_texts_are_read_in_linear_time() -> None:
-    program = _either("D", 16, "d{}") + _either("W", 16) + "glob.glob(W, root_dir=D)\n" * 4_000
+def test_a_name_set_often_and_used_often_is_read_in_linear_time() -> None:
+    program = 'W = "a*"\nglob.glob(W)\n' * 4_000
     started = time.process_time()
-    assert len(constant_uses(_command(program)).globs) == 256
+    assert constant_uses(_command(program)).globs == (GlobCall("glob", "", "a*"),)
     assert time.process_time() - started < scaled_cpu_seconds(3)
 
 
