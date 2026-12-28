@@ -2524,7 +2524,8 @@ _CERTAIN_GET: Final[re.Pattern[str]] = re.compile(
 #: prints one word for it, or the name itself, so the address stays one word without quotes.
 _COMMIT_IN_AN_ADDRESS: Final[re.Pattern[str]] = re.compile(
     rf"(?<=[ \t]){_PLAIN_WORD}"
-    r"\$\(git rev-parse [A-Za-z0-9_][A-Za-z0-9_./-]*\)"
+    # Two dots make a range of the name, for which git prints more than one word.
+    r"\$\(git rev-parse (?![^\s)]*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\)"
     r"[A-Za-z0-9_./-]*(?![^\s;|&)])"
 )
 #: What gives ``git`` another meaning, or may cut its answer into words.
