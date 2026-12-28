@@ -11482,3 +11482,11 @@ Found while fixing N998, 2026-12-26. `git show HEAD:<path>` reads the path from 
 **Severity**: LOW. The notice is missing or compares another CLAUDE.md, and a new worktree gets fewer links than it could; nothing is lost.
 
 **Status**: ✅ Fixed. The three reads name `HEAD:./<path>`, which git reads from where it runs; a test for each.
+
+### N1001 — test rows that prove a refusal were red for a reason of their own
+
+Found while fixing #1227, 2026-12-28. The first rows put the protected file under a name that begins with a dot, and a plain star passes over such a name. The scripts were never refused, before or after the edit, so the rows were red without showing the gap, and the first red run proved nothing.
+
+**Severity**: LOW. Only tests were wrong, and it was seen before the change was kept.
+
+**Status**: ✅ Fixed in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_kept_order_1227.py`. A row that proves a refusal needs a file the star reaches, and the same script judged whole as its control, in the same test.
