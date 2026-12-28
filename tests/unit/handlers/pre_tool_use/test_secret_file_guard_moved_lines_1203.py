@@ -218,3 +218,112 @@ def test_a_comment_gives_no_check_another_meaning(tmp_path: Path, line: str) -> 
 )
 def test_a_check_that_sets_a_value_is_judged_as_before(tmp_path: Path, line: str) -> None:
     assert _is_denied(tmp_path, _OLD, f"{line}\n{_OLD}")
+
+
+_FAIL = 'fail() { echo "$1" >&2; }\n'
+_FAIL_ON_LINES = 'fail() {\n  printf "%s\\n" "$1" >&2\n  return 1\n}\n'
+_OF_NAME = 'if ! [[ "$n" =~ ^[A-Za-z0-9_-]+$ ]]; then\n'
+
+
+def _block(*inside: str, test: str = _OF_NAME) -> str:
+    """A comment, a check of ``$n`` with ``inside`` as its lines, and an empty line."""
+    lines = "".join(f"  {line}\n" for line in inside)
+    return f"# a name is one plain word\n{test}{lines}fi\n\n"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _block("echo 'no name' >&2", "return 1"),
+        _block("printf '%s\\n' 'no name' >&2", "return 1"),
+        _block('printf "no name: %s\\n" "$n" >&2', "return 1"),
+        _block("echo a", "return 1", "else", "echo b"),
+        _block("return 1", test="if [ -z $n ]; then\n"),
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { echo a >&2; return 1; }\n',
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { printf a >&2; return 1; }\n',
+        "if [[ -n $n ]]; then return 1; fi\n",
+    ],
+)
+def test_a_block_that_only_checks_and_prints_may_come_with_the_loop(
+    tmp_path: Path, block: str
+) -> None:
+    assert not _is_denied(tmp_path, _OLD, block + _OLD)
+
+
+@pytest.mark.parametrize("function", [_FAIL, _FAIL_ON_LINES], ids=["one-line", "lines"])
+@pytest.mark.parametrize(
+    "block",
+    [
+        _block('fail "no name: $n"', "return 1"),
+        '[[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || { fail "no name"; return 1; }\n',
+        "[[ -n $n ]] || fail 'no name'\n",
+    ],
+    ids=["block", "one-line", "alone"],
+)
+def test_a_function_of_the_script_that_only_prints_may_be_called(
+    tmp_path: Path, function: str, block: str
+) -> None:
+    text = _FILE.replace("pick()", f"{function}pick()")
+    assert not _is_denied(tmp_path, _OLD, block + _OLD, text=text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'cat "$d"/.*abc',
+        'cat "$n"',
+        "read -r n",
+        "n=b",
+        "local d=b",
+        "cd b",
+        "printf -v d b",
+        "printf '-v' d b",
+        "printf $n d b",
+        'printf "$n" d b',
+        "echo a > b",
+        "fail 'no name'",
+        "done",
+        "while true; do",
+        "if cat b; then",
+        "! cat b",
+    ],
+)
+def test_another_line_inside_the_block_is_judged_as_before(tmp_path: Path, line: str) -> None:
+    assert _is_denied(tmp_path, _OLD, _block(line, "return 1") + _OLD)
+
+
+@pytest.mark.parametrize(
+    "functions",
+    [
+        'fail() { cat "$1"; }\n',
+        'fail() { echo "$1" >&2; cat b; }\n',
+        'fail() {\n  echo "$1"\n  d=$1\n}\n',
+        'fail() { echo "$1" > b; }\n',
+        'fail() { echo "$1" | use; }\n',
+        'fail() { echo "$(use "$1")"; }\n',
+        'fail() { printf -v d "$1"; }\n',
+        "fail() { use b; }\nuse() { echo a; }\n",
+        _FAIL + _FAIL,
+        _FAIL + 'fail() { cat "$1"; }\n',
+        _FAIL + "unset -f fail\n",
+        _FAIL + "alias fail=cat\n",
+        _FAIL + 'echo() { cat -- "$1"; }\n',
+    ],
+)
+def test_a_function_that_does_more_or_is_not_certain_is_judged_as_before(
+    tmp_path: Path, functions: str
+) -> None:
+    text = _FILE.replace("pick()", f"{functions}pick()")
+    assert _is_denied(tmp_path, _OLD, _block("fail a", "return 1") + _OLD, text=text)
+
+
+def test_a_function_the_same_edit_changes_or_adds_is_judged_as_before(tmp_path: Path) -> None:
+    text = _FILE.replace("pick()", f"{_FAIL}pick()")
+    old = f"{_FAIL}pick() {{\n{_OLD}"
+    check = "[[ -n $n ]] || fail 'no name'\n"
+    assert not _is_denied(tmp_path, old, f"{_FAIL}pick() {{\n{check}{_OLD}", text=text)
+
+    changed = _FAIL.replace("echo", "printf '%s'")
+    assert _is_denied(tmp_path, old, f"{changed}pick() {{\n{check}{_OLD}", text=text)
+    added = f"{_FAIL}pick() {{\n{check}{_OLD}"
+    assert _is_denied(tmp_path, f"pick() {{\n{_OLD}", added)

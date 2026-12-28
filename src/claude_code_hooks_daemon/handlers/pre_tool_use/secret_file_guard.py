@@ -120,6 +120,7 @@ from claude_code_hooks_daemon.utils.plain_heredoc_text import (
 )
 from claude_code_hooks_daemon.utils.printed_loops import without_printed_again
 from claude_code_hooks_daemon.utils.printed_values import marked_as_a_part, values_put_to_use
+from claude_code_hooks_daemon.utils.printing_functions import Line, function_bodies
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.python_text_globs import without_regular_expressions
 from claude_code_hooks_daemon.utils.remote_command_text import split_remote_commands
@@ -533,8 +534,13 @@ def _is_authored_write(hook_input: dict[str, Any]) -> bool:
     return hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT)
 
 
-def _lines_of(script: str) -> Counter[tuple[str, str]]:
-    """How often each line of ``script`` stands in it, without the blanks around it.
+def _lines_of(script: str) -> Counter[Line]:
+    """How often each line of ``script`` stands in it: see :func:`_lines_in_order`."""
+    return Counter(_lines_in_order(script))
+
+
+def _lines_in_order(script: str) -> list[Line]:
+    """Each line of ``script`` that is not empty, without the blanks around it.
 
     With each line goes what of it stands in no quoted text and no here-document, so a line
     that moves out of such a text, and is a command from then on, is another line. A line that
@@ -545,7 +551,7 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
         start, body = heredoc.body_start, heredoc.body(script)
         code = code[:start] + _NOT_A_BREAK.sub(" ", body) + code[start + len(body) :]
     code = mask_quoted(code, keep_double=False)
-    lines: Counter[tuple[str, str]] = Counter()
+    lines: list[Line] = []
     start = 0
     joined: list[tuple[str, str]] = []
     for line in script.split("\n"):
@@ -558,18 +564,26 @@ def _lines_of(script: str) -> Counter[tuple[str, str]]:
             continue
         text, commands = (" ".join(parts).strip() for parts in zip(*joined, strict=True))
         if text:
-            lines[text, commands] += 1
+            lines.append((text, commands))
         joined = []
     return lines
 
 
 #: What an added line may do beside lines that are only carried along: test, print, leave.
 _CHECKS_OR_PRINTS: Final = frozenset(
-    {"[[", "[", "test", "echo", ":", "true", "false", "return", "exit", "break", "continue"}
+    {
+        *("[[", "[", "test", "echo", "printf", ":", "true", "false"),
+        *("return", "exit", "break", "continue"),
+    }
 )
+#: What stands before a check in a block; a block runs nothing by itself.
+_BLOCK_WORDS: Final = frozenset({"if", "elif", "then", "else", "fi", "!"})
+_PRINTF: Final = "printf"
+#: A ``printf`` whose first word is its format, so no option that sets a variable.
+_PRINTS_A_FORMAT: Final = re.compile(r"['\"]?[^-$'\"\\]")
 _GIVES_A_CHECK_A_MEANING: Final = re.compile(
-    r"\b(?:test|echo|true|false|return|exit|break|continue)\s*\(\s*\)"
-    r"|\bfunction\s+(?:test|echo|true|false|return|exit|break|continue)\b|\balias\b"
+    r"\b(?:test|echo|printf|true|false|return|exit|break|continue)\s*\(\s*\)"
+    r"|\bfunction\s+(?:test|echo|printf|true|false|return|exit|break|continue)\b|\balias\b"
 )
 #: The comment at the end of a line; one that holds a quote may be part of a text.
 _LAST_COMMENT: Final = re.compile(r"\s#[^'\"]*\Z")
@@ -584,10 +598,13 @@ _MORE_THAN_A_CHECK: Final = re.compile(r"[`<>()]|(?<!\|)\|(?!\|)|(?<!&)&(?!&)|\\
 _COMMAND_ENDS: Final = ("&&", "||", ";")
 
 
-def _only_checks_or_prints(line: str, commands: str) -> bool:
+def _only_checks_or_prints(
+    line: str, commands: str, printing: frozenset[str] = frozenset()
+) -> bool:
     """Whether an added shell ``line`` sets nothing, reads no file and starts no program.
 
-    ``commands`` is what of it stands in no quoted text and no here-document.
+    ``commands`` is what of it stands in no quoted text and no here-document, and ``printing``
+    names the functions of the script that do no more than such a line.
     """
     if commands.startswith("#"):
         return True
@@ -605,15 +622,30 @@ def _only_checks_or_prints(line: str, commands: str) -> bool:
         elif words == ["}"]:
             depth -= 1
             words = []
-        if depth < 0 or (words and words[0] not in _CHECKS_OR_PRINTS):
+        while words and words[0] in _BLOCK_WORDS:
+            words = words[1:]
+        if depth < 0 or (words and words[0] not in _CHECKS_OR_PRINTS | printing):
+            return False
+        if words[:1] == [_PRINTF] and not _PRINTS_A_FORMAT.match("".join(words[1:2])):
             return False
     return depth == 0
 
 
+def _printing_functions(before: str, edited: list[Line]) -> frozenset[str]:
+    """The functions an Edit leaves as they were, whose every line only checks or prints."""
+    stood = function_bodies(_lines_in_order(before))
+    return frozenset(
+        name
+        for name, body in function_bodies(edited).items()
+        if stood.get(name) == body
+        and all(_only_checks_or_prints(*line) for line in body if line[0])
+    )
+
+
 def _adds_only_checks(before: str, edited: str) -> bool:
     """Whether every line that ``edited`` has and ``before`` has not only checks or prints."""
-    lines = _lines_of(edited)
-    added = lines - _lines_of(before)
+    lines = _lines_in_order(edited)
+    added = Counter(lines) - _lines_of(before)
     if not added:
         return True
     commands = "\n".join(
@@ -621,7 +653,10 @@ def _adds_only_checks(before: str, edited: str) -> bool:
     )
     if _GIVES_A_CHECK_A_MEANING.search(commands) is not None:
         return False
-    return all(_only_checks_or_prints(*line) for line in added)
+    if all(_only_checks_or_prints(*line) for line in added):
+        return True
+    printing = _printing_functions(before, lines)
+    return all(_only_checks_or_prints(*line, printing) for line in added)
 
 
 class _ChangedLines(NamedTuple):
