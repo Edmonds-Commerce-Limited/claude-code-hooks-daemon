@@ -92,6 +92,10 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 3.2**: Independent adversarial review.
 - [ ] ⬜ **Task 3.3**: `--no-ff` merge into `release/3.80.17`; comment each issue with what landed.
 
+### Phase 4: Later units
+
+- [ ] ⬜ **Task 4.1**: An edit that only moves lines a script already holds, or puts one of them into a block, is judged by what the script does afterwards. Five rows as tests first, each seen red, then the change; the strict rows of today stay.
+
 ## Success Criteria
 
 - [ ] Every case above has a red test that failed on v3.80.16 and passes on the branch.
