@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils import protected_file_index as pfi
 from claude_code_hooks_daemon.utils.protected_file_index import (
     IndexedFile,
+    NamesNow,
     ProtectedFileIndex,
     TreeView,
     build_index,
@@ -529,3 +530,71 @@ class TestTheBuildUnderTheDaemon:
         pfi.wait_for_builds(timeout=Timeout.INDEX_BUILD_WAIT)
 
         assert pfi.cached_index(repo, PATTERNS) is not None
+
+
+@pytest.mark.parametrize(
+    ("glob", "is_there"),
+    [("*a.key*", True), ("*.k?y", True), ("con*", True), ("*[^z].key", True), ("*q.key*", False)],
+)
+def test_a_part_of_a_path_that_a_glob_matches(glob: str, is_there: bool) -> None:
+    files = tuple(
+        IndexedFile(relpath=path, pattern="*.key", tracked=False, ignored=True)
+        for path in ("conf/a.key", ".b.key")
+    )
+    index = ProtectedFileIndex(project_root="/proj", patterns=("*.key",), files=files)
+    assert index.has_component(glob) is is_there
+
+
+def test_a_name_with_a_leading_dot_is_matched_too() -> None:
+    entry = IndexedFile(relpath="conf/.b.key", pattern="*.key", tracked=False, ignored=True)
+    index = ProtectedFileIndex(project_root="/proj", patterns=("*.key",), files=(entry,))
+    assert index.has_component("*b.key*")
+
+
+@pytest.fixture
+def names_now(tmp_path: Path) -> NamesNow:
+    """The names of a project's root, its file, and two folders, one of which holds that file."""
+    root = tmp_path / "proj"
+    for folder in (root / "keys", root / "docs", tmp_path / "other"):
+        folder.mkdir(parents=True)
+    (root / "keys" / KEY).touch()
+    (root / ("new_" + KEY)).touch()
+    (root / "plain").touch()
+    (root / "to_file").symlink_to(root / "keys" / KEY)
+    (root / "to_folder").symlink_to(root / "keys")
+    (root / "to_docs").symlink_to(root / "docs")
+    (root / "to_other").symlink_to(tmp_path / "other")
+    (root / "docs" / "deep").symlink_to(root / "keys")
+    entry = IndexedFile(relpath=f"keys/{KEY}", pattern=KEY, tracked=False, ignored=True)
+    index = ProtectedFileIndex(project_root=str(root), patterns=("*" + KEY,), files=(entry,))
+    missing = str(root / "not_there")
+    return NamesNow(index, (str(root), missing), (str(root / "docs" / "deep"),))
+
+
+@pytest.mark.parametrize(
+    ("glob", "is_there"),
+    [
+        ("*new*", True),
+        ("*pla?n*", False),
+        ("*to_fi*", True),
+        ("*to_fo*", True),
+        ("*to_d*", False),
+        ("*to_o*", True),
+        ("*dee?*", True),
+        ("*q*", False),
+    ],
+)
+def test_names_as_they_are_now(names_now: NamesNow, glob: str, is_there: bool) -> None:
+    assert names_now.has_component(glob) is is_there
+
+
+def test_every_glob_fits_where_the_names_are_not_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = ProtectedFileIndex(project_root=str(tmp_path), patterns=(KEY,), files=())
+    for name in ("a", "b"):
+        (tmp_path / name).touch()
+    assert not NamesNow(index, (str(tmp_path),)).has_component("*q*")
+    assert NamesNow(index, (str(tmp_path / "a"),)).has_component("*q*")
+    monkeypatch.setattr(pfi, "MAX_NAMES_NOW", 1)
+    assert NamesNow(index, (str(tmp_path),)).has_component("*q*")

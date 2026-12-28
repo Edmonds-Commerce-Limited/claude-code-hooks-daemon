@@ -24,6 +24,11 @@ failing round is measured again (``attempts`` rounds in all) and the check fails
 when every round fails, since a real slowdown shows in all of them and load noise does
 not.
 
+After a failure both sides are started a few times more, to print where the time went:
+CPU per phase, the garbage collections with their own CPU, and the slowest imports, and
+beside them the starts as the check measures them, with their collections counted. That
+diagnosis never changes the verdict or the exit code, also when it fails itself.
+
 It runs as a release gate (CLAUDE/development/RELEASING.md, Step 8b), not in the
 per-commit suite: a start-up measurement spends several CPU seconds per sample.
 
@@ -62,6 +67,7 @@ import tempfile
 import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +83,13 @@ EXIT_FAIL = 1
 EXIT_MEASUREMENT_FAILED = 2
 EXIT_TOO_LOADED = 3
 
+DIAGNOSIS = "startup-budget: diagnosis: "
+DIAGNOSIS_SAMPLES = 3
+SLOWEST_SHOWN = 5
+GENERATIONS = (0, 1, 2)
+PHASES = ("interpreter", "import", "config", "controller")
+_IMPORT_TIME = re.compile(r"^import time: +(\d+) \| +\d+ \| +(\S+)$", re.MULTILINE)
+
 ABSOLUTE_ADVISORY_NOTE = "the 2 s absolute becomes blocking again when #867 lands"
 
 # The work cmd_start does before the socket is bound. Total process CPU is printed, so
@@ -91,6 +104,40 @@ print(importlib.import_module("claude_code_hooks_daemon").__file__)
 config = cli.Config.find_and_load(project)
 cli._build_initialised_controller(config, project, defer_nonessential_startup=True)
 print(time.process_time())
+"""
+
+# Behind the check's own probe, once its reading is taken: watching a collection from
+# inside allocates too, and may move the one that is looked for.
+_COUNT_COLLECTIONS = """
+import gc
+print([generation["collections"] for generation in gc.get_stats()], file=sys.stderr)
+"""
+
+# The same work, with the CPU time at the end of each phase and each garbage collection
+# (phase, generation, its own CPU). Collections before the first line are not seen.
+_DIAGNOSIS_PROBE = """
+import gc, time
+ends, collections = [time.process_time()], []
+def note(moment, info):
+    if moment == "start":
+        collections.append([len(ends), info["generation"], time.process_time()])
+    else:
+        collections[-1][2] = time.process_time() - collections[-1][2]
+gc.callbacks.append(note)
+import importlib, os, sys
+from pathlib import Path
+project = Path(sys.argv[1])
+os.chdir(project)
+cli = importlib.import_module("claude_code_hooks_daemon.daemon.cli")
+ends.append(time.process_time())
+config = cli.Config.find_and_load(project)
+ends.append(time.process_time())
+cli._build_initialised_controller(config, project, defer_nonessential_startup=True)
+ends.append(time.process_time())
+gc.callbacks.remove(note)
+import json
+print(importlib.import_module("claude_code_hooks_daemon").__file__)
+print(json.dumps({"python": sys.version, "ends": ends, "collections": collections}))
 """
 
 
@@ -122,6 +169,24 @@ class Verdict:
     over_absolute: bool
     candidate_samples: tuple[float, ...]
     baseline_samples: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class Side:
+    """One of the two sources that are compared, and the project it is started on."""
+
+    label: str
+    project: Path
+    source: Path
+
+
+@dataclass(frozen=True)
+class StartDetails:
+    """One start: CPU per phase, and (phase, generation, CPU) of each collection."""
+
+    python: str
+    phases: tuple[float, ...]
+    collections: tuple[tuple[str, int, float], ...]
 
 
 def load_budget(path: Path) -> Budget:
@@ -295,8 +360,10 @@ def _lies_under(path: Path, root: Path) -> bool:
     return path.parts[: len(root_parts)] == root_parts
 
 
-def measure_start_cpu(python: str, project: Path, source: Path) -> float:
-    """CPU seconds one fresh process spends on the daemon's pre-bind start-up work.
+def _run_probe(
+    python: str, project: Path, source: Path, probe: str = _PROBE, options: tuple[str, ...] = ()
+) -> tuple[str, str]:
+    """The last line a probe printed in a fresh process, and its stderr.
 
     ``source`` is the checkout whose ``src`` is put first on ``PYTHONPATH``; the probe
     reports where it imported the package from, and that must be under it, so a source
@@ -308,7 +375,7 @@ def measure_start_cpu(python: str, project: Path, source: Path) -> float:
     env = {**os.environ}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(source / "src"), env.get("PYTHONPATH")]))
     result = subprocess.run(
-        [python, "-c", _PROBE, str(project)],
+        [python, *options, "-c", probe, str(project)],
         capture_output=True,
         text=True,
         timeout=PROBE_TIMEOUT_SECONDS,
@@ -319,18 +386,134 @@ def measure_start_cpu(python: str, project: Path, source: Path) -> float:
         raise MeasurementError(f"probe exited {result.returncode}: {result.stderr.strip()}")
     lines = result.stdout.strip().splitlines()
     try:
-        imported_from, cpu = lines[-2], float(lines[-1])
-    except (ValueError, IndexError) as exc:
-        raise MeasurementError(
-            f"probe printed no source and CPU reading: {result.stdout!r}"
-        ) from exc
+        imported_from, reading = lines[-2], lines[-1]
+    except IndexError as exc:
+        raise MeasurementError(f"probe printed no source and reading: {result.stdout!r}") from exc
     expected = (source / "src").resolve()
     if not _lies_under(Path(imported_from).resolve(), expected):
         raise MeasurementError(
             f"the probe imported claude_code_hooks_daemon from {imported_from}, not from "
             f"{expected}; the source is missing the package, so this would measure another install"
         )
-    return cpu
+    return reading, result.stderr
+
+
+def measure_start_cpu(python: str, project: Path, source: Path) -> float:
+    """CPU seconds one fresh process spends on the daemon's pre-bind start-up work.
+
+    Raises:
+        MeasurementError: the probe failed, imported the package from elsewhere, or
+            printed no number.
+    """
+    reading, _ = _run_probe(python, project, source)
+    try:
+        return float(reading)
+    except ValueError as exc:
+        raise MeasurementError(f"probe printed no CPU reading: {reading!r}") from exc
+
+
+def _start_as_measured(python: str, side: Side) -> str:
+    """One start by the check's own probe: its CPU, and its collections by generation."""
+    reading, told = _run_probe(python, side.project, side.source, _PROBE + _COUNT_COLLECTIONS)
+    counts = json.loads(told.strip().splitlines()[-1])
+    return f"{float(reading):.3f} s with {'/'.join(map(str, counts))}"
+
+
+def _start_details(python: str, side: Side) -> StartDetails:
+    reading, _ = _run_probe(python, side.project, side.source, _DIAGNOSIS_PROBE)
+    data = json.loads(reading)
+    ends = [0.0, *data["ends"]]
+    return StartDetails(
+        python=" ".join(data["python"].split()),
+        phases=tuple(end - begin for begin, end in pairwise(ends)),
+        collections=tuple(
+            (PHASES[phase], generation, cpu) for phase, generation, cpu in data["collections"]
+        ),
+    )
+
+
+def _import_times(python: str, side: Side) -> dict[str, int]:
+    """Microseconds each module took to import, without the modules it imported."""
+    _, told = _run_probe(python, side.project, side.source, options=("-X", "importtime"))
+    return {name: int(own) for own, name in _IMPORT_TIME.findall(told)}
+
+
+def _collections_line(starts: list[StartDetails], generation: int) -> str:
+    counts: list[str] = []
+    costs: list[str] = []
+    for phase in PHASES[1:]:
+        spent = [
+            [cpu for *what, cpu in start.collections if what == [phase, generation]]
+            for start in starts
+        ]
+        counts.append(f"{phase} {statistics.median(len(one) for one in spent):g}")
+        costs.append(f"{phase} {statistics.median(sum(one) for one in spent):.3f}")
+    return (
+        f"collections of generation {generation}: {', '.join(counts)}; "
+        f"their CPU: {', '.join(costs)} s"
+    )
+
+
+def _slowest(times: dict[str, int]) -> str:
+    ordered = sorted(times.items(), key=lambda item: item[1], reverse=True)[:SLOWEST_SHOWN]
+    return ", ".join(f"{name} {own / 1000:.1f} ms" for name, own in ordered) or "none"
+
+
+def _diagnose(python: str, baseline: Side, candidate: Side, samples: int) -> list[str]:
+    """Where each side's time goes: phases, garbage collections, slowest imports."""
+    sides = (baseline, candidate)
+    undisturbed: dict[str, list[str]] = {side.label: [] for side in sides}
+    starts: dict[str, list[StartDetails]] = {side.label: [] for side in sides}
+    imports: dict[str, list[dict[str, int]]] = {side.label: [] for side in sides}
+    for _ in range(samples):
+        for side in sides:
+            undisturbed[side.label].append(_start_as_measured(python, side))
+            starts[side.label].append(_start_details(python, side))
+            imports[side.label].append(_import_times(python, side))
+    lines = [f"Python {starts[candidate.label][0].python}; medians of {samples} starts per side"]
+    # The least of several readings is the one with the least noise in it.
+    least = {
+        label: {name: min(one.get(name, own) for one in runs) for name, own in runs[0].items()}
+        for label, runs in imports.items()
+    }
+    for side in sides:
+        measured = starts[side.label]
+        phases = ", ".join(
+            f"{phase} {statistics.median(start.phases[at] for start in measured):.3f}"
+            for at, phase in enumerate(PHASES)
+        )
+        lines.append(
+            f"{side.label}: starts as measured, with collections of generations 0/1/2: "
+            f"{'; '.join(undisturbed[side.label])}"
+        )
+        total = statistics.median(sum(start.phases) for start in measured)
+        lines.append(f"{side.label}: CPU by phase: {phases}, total {total:.3f} s")
+        lines += [
+            f"{side.label}: {_collections_line(measured, generation)}" for generation in GENERATIONS
+        ]
+        lines.append(f"{side.label}: slowest imports by themselves: {_slowest(least[side.label])}")
+    before = least[baseline.label]
+    more = {name: own - before.get(name, 0) for name, own in least[candidate.label].items()}
+    grown = {name: own for name, own in more.items() if own > 0}
+    lines.append(f"{candidate.label}: imports that cost more than before: {_slowest(grown)}")
+    return lines
+
+
+def diagnosis(python: str, baseline: Side, candidate: Side, samples: int) -> str:
+    """The text printed below a failed verdict; a diagnosis that fails says so."""
+    try:
+        lines = _diagnose(python, baseline, candidate, samples)
+    except (
+        MeasurementError,
+        subprocess.SubprocessError,
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+    ) as exc:
+        return f"{DIAGNOSIS}FAILED, the verdict above stands: {type(exc).__name__}: {exc}"
+    return "\n".join(f"{DIAGNOSIS}{line}" for line in lines)
 
 
 def _git(*args: str, repo: Path = REPO_ROOT) -> str:
@@ -485,6 +668,14 @@ def main(argv: list[str] | None = None) -> int:
                 measure_candidate=measure_candidate,
                 baseline_label=label,
             )
+            if code == EXIT_FAIL:
+                told = diagnosis(
+                    args.python,
+                    Side(f"baseline {label}", baseline_project, baseline_source),
+                    Side("candidate", candidate_project, REPO_ROOT),
+                    min(DIAGNOSIS_SAMPLES, budget.samples),
+                )
+                text = f"{text}\n{told}"
     except (
         MeasurementError,
         subprocess.TimeoutExpired,
