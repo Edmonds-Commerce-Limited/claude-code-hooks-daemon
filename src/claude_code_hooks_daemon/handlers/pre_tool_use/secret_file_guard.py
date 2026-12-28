@@ -2535,8 +2535,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # GitHub #1128: where the command shows every value its variables can have, it is
             # judged as it reads with each of them; as written, `./$d/*` names the folder above.
             advisory: tuple[str, str, str] | None = None
-            for spelled_out in literal_value_views(command) or [command]:
-                found = self._judge_bash_and_assigned_names(hook_input, spelled_out, patterns, cwd)
+            for view in literal_value_views(command) or [command]:
+                found = self._judge_bash_and_assigned_names(hook_input, view, patterns, cwd)
                 if found is not None and found[2] != _ADVISORY_ROUTE:
                     return found
                 advisory = advisory or found

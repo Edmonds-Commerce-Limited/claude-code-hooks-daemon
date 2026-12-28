@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/interactive-mode.md
-fetched_at: '2026-12-28T01:33:48.257701+00:00'
+fetched_at: '2026-12-28T05:28:18.438856+00:00'
 fidelity: converted
-source_sha256: 0c41097cc1b52bc911b0a4cee8b764276c72b6675966a36a157cffaea8e6803f
+source_sha256: e8d0aa3a0bd562ac53331d85eebf61674fdd0f9c74b0c3d89fde4447a44e1c89
 licence: unreviewed
 stale_after: '2027-03-28'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -412,7 +412,7 @@ Claude Code runs some commands as soon as you send them instead of queueing them
 
 * [`/model`](https://code.claude.com/docs/en/model-config#setting-your-model): once you confirm the [cache warning](https://code.claude.com/docs/en/prompt-caching.md#switching-models), if Claude Code shows one, Claude Code uses the new model from the next request it makes in that turn
 * `/effort`: the next message you send runs at the new level. To [start it in the turn Claude is already working on](https://code.claude.com/docs/en/model-config.md#when-a-new-effort-level-starts), queue a message while Claude is running tool calls
-* [`/fast`](https://code.claude.com/docs/en/fast-mode#toggle-fast-mode): Claude Code keeps the fast mode setting that was active when the turn started, so your speed change applies from your next turn. If turning fast mode on also [switches your model](https://code.claude.com/docs/en/prompt-caching.md#turning-on-fast-mode), Claude Code uses the new model from its next request in that turn
+* `/fast`: the speed changes by your next turn, and [can change sooner when you turn fast mode off](https://code.claude.com/docs/en/fast-mode.md#toggle-fast-mode-while-claude-is-working). If turning fast mode on also [switches your model](https://code.claude.com/docs/en/prompt-caching.md#turning-on-fast-mode), Claude Code uses the new model from its next request in the running turn
 
 ### Background a session with messages queued
 
