@@ -13,6 +13,8 @@ from claude_code_hooks_daemon.utils.program_constants import (
 from tests.load_scaling import scaled_cpu_seconds
 
 _GLOBS = {
+    "no-constant": ('glob.glob("a*")', GlobCall("glob", "", "a*")),
+    "keyword": ('glob.glob(pathname="a*")', GlobCall("glob", "", "a*")),
     "constant": ('W = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
     "folder": ('D = "lib"\nPath(D).glob("a*")', GlobCall("glob", "lib", "a*")),
     "pattern-in-a-folder": ('W = "a*"\nPath("lib").rglob(W)', GlobCall("rglob", "lib", "a*")),
@@ -24,12 +26,26 @@ _GLOBS = {
         GlobCall("glob", "lib", "a*"),
     ),
     "two-steps": ('A = "a"\nW = A + "*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "in-a-comprehension": (
+        'W = "a*"\nprint([glob.glob(W) for x in y])',
+        GlobCall("glob", "", "a*"),
+    ),
+    "in-a-default-value": (
+        'W = "a*"\ndef f(W=glob.glob(W)):\n    return W',
+        GlobCall("glob", "", "a*"),
+    ),
 }
 
 #: What is not followed is judged as it stands, as without this reading.
 _NOT_FOLLOWED = {
-    "no-constant": 'x = 1\nglob.glob("a*")',
-    "bound-twice": 'W = "a*"\nW = "b*"\nglob.glob(W)',
+    "set-to-more-texts-than-are-followed": (
+        "".join(f'W = "a{at}*"\n' for at in range(17)) + "glob.glob(W)"
+    ),
+    "sum-of-more-texts-than-are-followed": 'W = "a*"\nW = "b*"\nglob.glob(W + W + W + W + W)',
+    "set-and-looped-over": 'W = "a*"\nfor W in x:\n    glob.glob(W)',
+    "looped-over-in-a-comprehension": 'W = "a*"\nprint([glob.glob(W) for W in x])',
+    "set-in-a-comprehension": 'W = "a*"\nprint([1 for x in y if (W := x)])\nglob.glob(W)',
+    "declared-in-a-function": 'W = "a*"\ndef f():\n    global W\n    W = x\nglob.glob(W)',
     "argument-of-a-function": 'W = "a*"\ndef f(W):\n    glob.glob(W)',
     "loop-variable": 'for w in ["a*"]:\n    glob.glob(w)',
     "added-to": 'W = "a"\nW += "*"\nglob.glob(W)',
@@ -48,6 +64,7 @@ _NOT_FOLLOWED = {
 }
 
 _SHELL_TEXTS = {
+    "no-constant": ('run(["sh", "-c", "cat a*"])', ShellText("cat a*")),
     "sum": ('W = "a*"\nrun(["sh", "-c", "cat " + W])', ShellText("cat a*")),
     "whole-text": ('C = "cat a*"\nrun(("/bin/bash", "-ec", C))', ShellText("cat a*")),
     "long-option-in-front": (
@@ -63,7 +80,6 @@ _SHELL_TEXTS = {
 }
 
 _NO_SHELL_TEXT = {
-    "no-constant": 'x = 1\nrun(["sh", "-c", "cat a*"])',
     "argument-of-a-program": 'W = "a*"\nrun(["cat", W])',
     "file-of-a-shell": 'W = "a*"\nrun(["sh", W])',
     "options-without-a-text": 'W = "a*"\nrun(["sh", "-e", W])',
@@ -82,6 +98,14 @@ def _command(program: str) -> str:
 @pytest.mark.parametrize(("program", "call"), _GLOBS.values(), ids=_GLOBS)
 def test_a_constant_is_written_into_the_glob_that_uses_it(program: str, call: GlobCall) -> None:
     assert constant_uses(_command(program)).globs == (call,)
+
+
+def test_a_name_set_more_than_once_may_stand_for_each_text() -> None:
+    program = 'W = "a*"\nW = x\nW = "b*"\nglob.glob(W)'
+    assert constant_uses(_command(program)).globs == (
+        GlobCall("glob", "", "a*"),
+        GlobCall("glob", "", "b*"),
+    )
 
 
 @pytest.mark.parametrize("program", _NOT_FOLLOWED.values(), ids=_NOT_FOLLOWED)
@@ -144,12 +168,28 @@ def test_a_value_built_in_many_steps_is_given_up(program: str) -> None:
 
 @pytest.mark.perf_sweep
 @pytest.mark.parametrize(
-    "line", ['W{} = "a*"\nglob.glob(W{})\n', 'run(["sh", "-c", "cat " + W{}])\n', "W{} = '\n"]
+    "line",
+    [
+        'W{} = "a*"\nglob.glob(W{})\n',
+        'run(["sh", "-c", "cat " + W{}])\n',
+        "W{} = '\n",
+        'W = "a{}*"\nglob.glob(W)\n',
+        'def f{}():\n    w = "a*"\n    return glob.glob(w)\n',
+        "V{} = V{} + V{}\nglob.glob(V{})\n",
+    ],
 )
 def test_a_long_program_is_read_in_linear_time(line: str) -> None:
     program = "".join(line.replace("{}", str(number)) for number in range(4_000))
     started = time.process_time()
     constant_uses(_command(program))
+    assert time.process_time() - started < scaled_cpu_seconds(3)
+
+
+@pytest.mark.perf_sweep
+def test_a_long_chain_with_each_step_used_is_read_in_linear_time() -> None:
+    steps = "".join(f"V{at} = V{at - 1}\nglob.glob(V{at})\n" for at in range(1, 4_000))
+    started = time.process_time()
+    assert constant_uses(_command(f'V0 = "a*"\n{steps}')).globs == (GlobCall("glob", "", "a*"),)
     assert time.process_time() - started < scaled_cpu_seconds(3)
 
 

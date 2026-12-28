@@ -75,8 +75,112 @@ _IN_THE_CALL = {
     "output-of-a-shell": 'import subprocess\nsubprocess.getoutput("cat a-*-*")',
 }
 
+#: The name is bound more than once, or in more than one scope.
+_IN_ITS_SCOPE = {
+    "two-functions": (
+        'import glob\ndef f():\n    w = "src/*.py"\n    return glob.glob(w)\n'
+        'def g():\n    w = "a-*-*"\n    return glob.glob(w)\nprint(f(), g())'
+    ),
+    "enclosing-function": (
+        'import glob\ndef f():\n    w = "a-*-*"\n    def g():\n        return glob.glob(w)\n'
+        '    return g()\ndef h():\n    w = "src/*.py"\n    return w\nprint(f(), h())'
+    ),
+    "beside-a-parameter": (
+        'import glob\nW = "a-*-*"\ndef f(W):\n    return W\nprint(glob.glob(W), f(1))'
+    ),
+    "class-body-not-seen-by-a-method": (
+        'import glob\nW = "a-*-*"\nclass A:\n    W = "src/*.py"\n    def f(self):\n'
+        "        return glob.glob(W)\nprint(A().f())"
+    ),
+    "set-twice": 'import glob\nW = "src/*.py"\nW = "a-*-*"\nprint(glob.glob(W))',
+    "set-in-both-branches": (
+        'import glob, sys\nif sys.argv[1:]:\n    W = "a-*-*"\nelse:\n    W = "src/*.py"\n'
+        "print(glob.glob(W))"
+    ),
+    "behind-a-long-chain": (
+        'import glob\nV0 = "a-*-*"\n'
+        + "".join(f"V{step} = V{step - 1}\n" for step in range(1, 61))
+        + "print(glob.glob(V60))\nprint(glob.glob(V30))"
+    ),
+}
+
+_IN_ITS_SCOPE_REACHES_NONE = {
+    "two-functions": (
+        'import glob\ndef f():\n    w = "src/*.py"\n    return glob.glob(w)\n'
+        'def g():\n    w = "src/*.md"\n    return glob.glob(w)\nprint(f(), g())'
+    ),
+    "printed-in-the-other-function": (
+        'import glob\ndef f():\n    w = "a-*-*"\n    print(w)\n'
+        'def g():\n    w = "src/*.py"\n    return glob.glob(w)\nprint(f(), g())'
+    ),
+    "set-twice": 'import glob\nW = "src/*.py"\nW = "src/*.md"\nprint(glob.glob(W))',
+    "looped-over": (
+        'import glob\nW = "a-*-*"\nprint(W)\nfor W in ["src/*.py"]:\n    print(glob.glob(W))'
+    ),
+}
+
 #: What stands where an edit puts the last line of a program.
 _PLACE = "\nprint(1)"
+
+#: The pattern stands in the call, but not as the first text behind its bracket.
+_BESIDE_THE_FIRST_PLACE = {
+    "keyword": 'import glob\nprint(glob.glob(pathname="a-*-*"))',
+    "path-keyword": 'from pathlib import Path\nprint(*Path(".").glob(pattern="a-*-*"))',
+    "folder-by-keyword": 'import glob\nprint(glob.glob("k*", root_dir="deep"))',
+    "argument-of-a-shell-text": (
+        'import subprocess\nsubprocess.run(["sh", "-c", "cat $1", "sh", "a-*-*"])'
+    ),
+    "every-argument-of-a-shell-text": (
+        'import subprocess\nsubprocess.run(["sh", "-c", "cat $*", "sh", "a-*-*"])'
+    ),
+    "option-with-a-value": (
+        'import subprocess\nW = "a-*-*"\n'
+        'subprocess.run(["bash", "-o", "pipefail", "-c", "cat " + W])'
+    ),
+    "options-in-one-word": (
+        'import subprocess\nW = "a-*-*"\n'
+        'subprocess.run(["bash", "-euo", "pipefail", "-c", "cat " + W])'
+    ),
+    "option-behind-the-letter": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-c", "-e", "cat " + W])'
+    ),
+    "letter-among-options": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-ceu", "cat " + W])'
+    ),
+    "behind-another-program": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["env", "X=1", "sh", "-c", "cat " + W])'
+    ),
+    "behind-a-time-limit": (
+        'import subprocess\nW = "a-*-*"\n'
+        'subprocess.run(["timeout", "5", "sh", "-c", "cat " + W])'
+    ),
+}
+
+#: Whole texts for a shell in which no pattern reaches a protected file.
+_HARMLESS_SHELL_TEXTS = {
+    "name-for-find": "find src -name 'a-*-*'",
+    "expression-for-grep": "grep -n 'a-*-*' src/a.py",
+    "escaped-stars": "ls a-\\*-\\*",
+}
+
+_BESIDE_IT_REACHES_NONE = {
+    "keyword": 'import glob\nprint(glob.glob(pathname="src/*.py"))',
+    "folder-by-keyword": 'import glob\nprint(glob.glob("k*", root_dir="src"))',
+    "quoted-argument": (
+        """import subprocess\nsubprocess.run(["sh", "-c", 'printf %s "$1"', "sh", "a-*-*"])"""
+    ),
+    "argument-the-shell-text-does-not-read": (
+        'import subprocess\nsubprocess.run(["sh", "-c", "date", "sh", "a-*-*"])'
+    ),
+    "argument-of-a-program": 'import subprocess\nsubprocess.run(["echo", "a-*-*"])',
+    "shell-named-to-a-program": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["echo", "sh", "-c", "cat " + W])'
+    ),
+    "argument-of-a-script": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-o", "pipefail", "x.sh", W])'
+    ),
+    "keyword-of-another-call": 'print(dict(pathname="a-*-*"))',
+}
 
 _REACHES_NONE = {
     "compared": 'W = "*-*-* 06:00:00"\nprint(input() == W)',
@@ -181,6 +285,32 @@ def test_a_pattern_in_a_constant_is_refused_in_a_script(project: Path, program: 
     assert _of_a_script(project, program) is Decision.DENY
 
 
+@pytest.mark.parametrize("program", _BESIDE_THE_FIRST_PLACE.values(), ids=_BESIDE_THE_FIRST_PLACE)
+def test_a_pattern_beside_the_first_place_is_refused(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.DENY
+    assert _of_a_script(project, program) is Decision.DENY
+
+
+@pytest.mark.parametrize("program", _BESIDE_IT_REACHES_NONE.values(), ids=_BESIDE_IT_REACHES_NONE)
+def test_one_that_reaches_none_is_allowed(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.ALLOW
+    assert _of_a_script(project, program) is Decision.ALLOW
+
+
+def _runs(shell_text: str) -> str:
+    return f'import subprocess\nsubprocess.run(["bash", "-c", {shell_text!r}])'
+
+
+@pytest.mark.parametrize("shell_text", _HARMLESS_SHELL_TEXTS.values(), ids=_HARMLESS_SHELL_TEXTS)
+def test_a_harmless_text_for_a_shell_is_allowed(project: Path, shell_text: str) -> None:
+    assert _of_a_command(project, _runs(shell_text)) is Decision.ALLOW
+    assert _of_a_script(project, _runs(shell_text)) is Decision.ALLOW
+
+
+def test_a_pattern_in_the_folder_the_text_goes_to_is_refused(project: Path) -> None:
+    assert _of_a_command(project, _runs("cd deep && cat k*")) is Decision.DENY
+
+
 @pytest.mark.parametrize("program", _IN_THE_CALL.values(), ids=_IN_THE_CALL)
 def test_the_same_pattern_in_the_call_is_refused(project: Path, program: str) -> None:
     assert _of_a_command(project, program) is Decision.DENY
@@ -252,8 +382,9 @@ _COMPLETES_THE_USE = pytest.mark.parametrize(
         (f'import glob\nW = "a-*-*"\n{_OTHER}', _OTHER, _CALL),
         (f'import glob\nW = "src/*.py"\n{_CALL}', 'W = "src/*.py"', 'W = "a-*-*"'),
         (f"import glob\n{_CALL}", "import glob\n", 'import glob\nW = "a-*-*"\n'),
+        (f"import glob\n{_OTHER}", _OTHER, 'print(glob.glob(pathname="a-*-*"))'),
     ],
-    ids=["brings-the-call", "changes-the-constant", "brings-the-constant"],
+    ids=["brings-the-call", "changes-the-constant", "brings-the-constant", "brings-a-keyword"],
 )
 
 
@@ -294,6 +425,30 @@ def test_an_edit_that_brings_an_argument_the_text_reads_is_refused(project: Path
     program = _REACHES_A_PROTECTED_FILE["argument-of-a-shell-text"]
 
     assert _of_an_edit_that_brings_the_last_line(project, program) is Decision.DENY
+
+
+@pytest.mark.parametrize("program", _IN_ITS_SCOPE.values(), ids=_IN_ITS_SCOPE)
+def test_a_name_is_read_in_the_scope_of_its_call(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.DENY
+    assert _of_a_script(project, program) is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "program", _IN_ITS_SCOPE_REACHES_NONE.values(), ids=_IN_ITS_SCOPE_REACHES_NONE
+)
+def test_a_text_of_another_scope_is_not_the_one_of_the_call(project: Path, program: str) -> None:
+    assert _of_a_command(project, program) is Decision.ALLOW
+    assert _of_a_script(project, program) is Decision.ALLOW
+
+
+def test_an_edit_of_a_script_without_an_ending_is_judged_by_its_own_text(project: Path) -> None:
+    """A known limit: what the edit completes is looked at in ``.sh`` and ``.bash`` files."""
+    script = project / "list"
+    before = _written('import glob\nW = "a-*-*"\nprint(1)')
+    script.write_text(f"#!/usr/bin/env bash\n{before}", encoding="utf-8")
+    edit = {"file_path": str(script), "old_string": "print(1)", "new_string": _CALL}
+
+    assert _verdict(project, "Edit", edit) is Decision.ALLOW
 
 
 def test_an_edit_elsewhere_in_a_script_with_such_a_use_is_allowed(project: Path) -> None:
