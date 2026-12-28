@@ -83,6 +83,7 @@ EXIT_FAIL = 1
 EXIT_MEASUREMENT_FAILED = 2
 EXIT_TOO_LOADED = 3
 
+DIAGNOSIS = "startup-budget: diagnosis: "
 DIAGNOSIS_SAMPLES = 3
 SLOWEST_SHOWN = 5
 GENERATIONS = (0, 1, 2)
@@ -509,9 +510,10 @@ def diagnosis(python: str, baseline: Side, candidate: Side, samples: int) -> str
         ValueError,
         LookupError,
         TypeError,
+        AttributeError,
     ) as exc:
-        lines = [f"FAILED, the verdict above stands: {type(exc).__name__}: {exc}"]
-    return "\n".join(f"startup-budget: diagnosis: {line}" for line in lines)
+        return f"{DIAGNOSIS}FAILED, the verdict above stands: {type(exc).__name__}: {exc}"
+    return "\n".join(f"{DIAGNOSIS}{line}" for line in lines)
 
 
 def _git(*args: str, repo: Path = REPO_ROOT) -> str:

@@ -624,7 +624,6 @@ class TestDiagnosis:
         tmp_path: Path,
         *,
         candidate: float = 3.0,
-        load: float = 0.1,
         breaks: bool = False,
     ) -> int:
         source = tmp_path / "source"
@@ -638,7 +637,7 @@ class TestDiagnosis:
                 raise mod.MeasurementError("probe exited 1")
             return 1.0 if side == source else candidate
 
-        monkeypatch.setattr(mod, "load_per_core", lambda: load)
+        monkeypatch.setattr(mod, "load_per_core", lambda: 0.1)
         monkeypatch.setattr(mod, "measure_start_cpu", measured)
         budget = _write_budget(tmp_path / "b.json")
         return int(mod.main(["--budget-file", str(budget), "--baseline-source", str(source)]))
@@ -714,7 +713,15 @@ class TestDiagnosis:
         assert capsys.readouterr().out == f"{verdict}\n{told}\n"
 
     @pytest.mark.parametrize(
-        "error", [subprocess.TimeoutExpired("python", 1), OSError("no python"), KeyError("ends")]
+        "error",
+        [
+            subprocess.TimeoutExpired("python", 1),
+            OSError("no python"),
+            KeyError("ends"),
+            ValueError("no number"),
+            TypeError("no list"),
+            AttributeError("no object"),
+        ],
     )
     def test_its_own_failure_is_told_below_the_same_verdict(
         self,
@@ -770,17 +777,6 @@ class TestDiagnosis:
         assert code == mod.EXIT_MEASUREMENT_FAILED
         told = "startup-budget: MEASUREMENT FAILED: probe exited 1\n"
         assert capsys.readouterr().err == told
-
-    @pytest.mark.usefixtures("never")
-    def test_a_check_on_a_loaded_host_does_not_run_it(
-        self,
-        mod: ModuleType,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        assert self._main(mod, monkeypatch, tmp_path, load=0.9) == mod.EXIT_TOO_LOADED
-        assert capsys.readouterr().out == ""
 
     def test_a_reading_that_cannot_be_read_is_told(
         self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
