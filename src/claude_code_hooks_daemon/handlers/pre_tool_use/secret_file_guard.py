@@ -88,6 +88,7 @@ from claude_code_hooks_daemon.utils import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
+from claude_code_hooks_daemon.utils.added_checks import lines_added_beside
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.braced_type_names import braced_names_blanked
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -645,9 +646,9 @@ def _printing_functions(before: str, edited: list[Line]) -> frozenset[str]:
 def _adds_only_checks(before: str, edited: str) -> bool:
     """Whether every line that ``edited`` has and ``before`` has not only checks or prints."""
     lines = _lines_in_order(edited)
-    added = Counter(lines) - _lines_of(before)
+    added = lines_added_beside(_lines_in_order(before), lines)
     if not added:
-        return True
+        return added is not None
     commands = "\n".join(
         _LAST_COMMENT.sub("", line) for line, code in lines if not code.startswith("#")
     )

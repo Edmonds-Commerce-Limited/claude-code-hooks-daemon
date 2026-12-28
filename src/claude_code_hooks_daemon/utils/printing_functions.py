@@ -3,7 +3,8 @@
 A call says nothing about what it does, so a caller that wants to know reads the body here and
 judges it itself. Only a plain definition is read: ``name() { ... }`` alone on one line, or
 ``name() {`` with the body on lines of its own up to a line that is a lone ``}``. A name that is
-defined a second time anywhere, or that an ``unset`` may take away, is left out.
+defined a second time anywhere, or that an ``unset`` may take away, is left out, and so is one
+that stands in a quoted text of a script that runs a text.
 
 Known limit: a file the script reads into itself may define the same name again.
 """
@@ -24,6 +25,9 @@ _DEFINES: Final = re.compile(
 )
 _TAKES_AWAY: Final = re.compile(r"\bunset\b(?P<names>[^;&|]*)")
 _COMPUTED: Final = re.compile(r"[$`'\"\\]")
+#: What runs a text as commands of this script.
+_RUNS_A_TEXT: Final = re.compile(r"\b(?:eval|source)\b|(?:\A|[\s;&|({])\.\s")
+_WORD: Final = re.compile(r"[A-Za-z_][\w-]*")
 _COMMENT: Final = "#"
 _OPENS: Final = "{"
 _CLOSES: Final = "}"
@@ -35,7 +39,7 @@ def function_bodies(lines: Sequence[Line]) -> dict[str, tuple[Line, ...]]:
     taken = [found["names"] for commands in code for found in _TAKES_AWAY.finditer(commands)]
     if any(_COMPUTED.search(names) for names in taken):
         return {}
-    gone = {name for names in taken for name in names.split()}
+    gone = {name for names in taken for name in names.split()} | _named_in_run_text(lines, code)
     times = Counter(_name(found) for commands in code for found in _DEFINES.finditer(commands))
     bodies: dict[str, tuple[Line, ...]] = {}
     at = 0
@@ -55,6 +59,17 @@ def function_bodies(lines: Sequence[Line]) -> dict[str, tuple[Line, ...]]:
         if body is not None and times[_name(found)] == 1 and _name(found) not in gone:
             bodies[_name(found)] = body
     return bodies
+
+
+def _named_in_run_text(lines: Sequence[Line], code: Sequence[str]) -> set[str]:
+    """The words in a quoted text of a script that runs some text, which may define them anew."""
+    if not any(_RUNS_A_TEXT.search(commands) for commands in code):
+        return set()
+    named: set[str] = set()
+    for text, commands in lines:
+        quoted = Counter(_WORD.findall(text)) - Counter(_WORD.findall(commands))
+        named |= quoted.keys()
+    return named
 
 
 def _name(found: re.Match[str]) -> str:
