@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/security
-fetched_at: '2026-12-28T01:33:53.651274+00:00'
+fetched_at: '2026-12-28T05:28:25.185830+00:00'
 fidelity: converted
-source_sha256: 44d5dacbd0944b49136c0924524c5c6836ce82617871fff037c1bb52e0699bc7
+source_sha256: 0d40045d2a580e0b6e76c9cbaba07190342b225a01f56a4e6f4553460a4cabc1
 licence: unreviewed
 stale_after: '2027-03-28'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -124,10 +124,13 @@ After you install a plugin, run `claude plugin details <plugin name>` in your sh
 
 ### Remove a plugin you no longer trust
 
-In your shell, run [`claude plugin uninstall <plugin>`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-uninstall) with the `--scope` you installed it at. Add `--prune` to also remove auto-installed [dependencies](https://code.claude.com/docs/en/plugins/dependencies.md) that no remaining plugin needs. Then restart any open sessions, which still run the plugin, and check what the uninstall removed and what it left:
+In your shell, run [`claude plugin uninstall <plugin>`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-uninstall) with the `--scope` you installed it at. Add `--prune` to also remove auto-installed [dependencies](https://code.claude.com/docs/en/plugins/dependencies.md) that no remaining plugin needs. Then restart any open sessions, which still run the plugin.
+
+Check what the uninstall removed and what it left:
 
 * **Persistent data**: by default, uninstalling the plugin's only remaining installation also deletes its persistent data directory. For `--keep-data` and the other cases where it's kept, see [plugin uninstall](https://code.claude.com/docs/en/plugins/cli-reference.md#plugin-uninstall).
 * **Cached files**: the plugin's files stay on disk under `~/.claude/plugins/cache/` for at least 14 days before a [background sweep removes them](https://code.claude.com/docs/en/plugins/loading.md#cleanup-of-previous-versions). After you uninstall your last plugin, orphaned directories stay until you install another. To delete the files now, remove the plugin's directory under `~/.claude/plugins/cache/<marketplace>/<plugin>/` yourself.
+* **MCP sign-ins**: the sign-in tokens for the plugin's MCP servers can remain on your computer, and the uninstall doesn't revoke them. If the service you signed in to lists connected apps, remove Claude Code there.
 * **The marketplace**: if you don't trust the marketplace's owner either, [remove the marketplace](https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces) too.
 
 ## Recognize when Claude Code refuses or warns

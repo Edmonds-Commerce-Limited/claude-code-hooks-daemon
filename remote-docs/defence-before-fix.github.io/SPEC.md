@@ -1,6 +1,6 @@
 ---
 source_url: https://defence-before-fix.github.io/SPEC.html
-fetched_at: '2026-12-28T01:33:57.610581+00:00'
+fetched_at: '2026-12-28T05:28:29.163698+00:00'
 fidelity: converted
 source_sha256: d4927deccbeecc92ab8be4cce8dbfa8f1e478cdeef625c87027b854325dba468
 licence: CC-BY-4.0

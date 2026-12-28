@@ -94,8 +94,9 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 
 ### Phase 4: Later units
 
-- [ ] ⬜ **Task 4.1** (#1227): An edit that only moves lines a script already holds, or puts one of them into a block, is judged by what the script does afterwards. Three rows as tests first, each seen red, then the change; the strict rows of today stay.
-- [ ] ⬜ **Task 4.2** (#1228): A star behind a folder held in a variable is judged in a written script as it is in a command. Rows as tests first, each seen red, then the change; the strict rows of today stay.
+- [x] ✅ **Task 4.1** (#1227): An edit that only moves lines a script already holds, or puts one of them into a block, is judged by what the script does afterwards. Three rows as tests first, each seen red, then the change; the strict rows of today stay.
+- [x] ✅ **Task 4.2** (#1228): A star behind a folder held in a variable is judged in a written script as it is in a command. Rows as tests first, each seen red, then the change; the strict rows of today stay.
+- [ ] ⬜ **Task 4.3** (#1229), after 4.1 and 4.2: A quoted text handed to a function of the same script is refused only when a protected file that it fits is there; otherwise the write goes through with a note. The design goes to the reviewer seat before any code. Limits: a text without slash, tilde or variable; a function defined once in that file; a script that changes its folder is judged as today. A test shows that the refusal comes back once such a file exists, and the release note names what stays unseen.
 
 ## Success Criteria
 

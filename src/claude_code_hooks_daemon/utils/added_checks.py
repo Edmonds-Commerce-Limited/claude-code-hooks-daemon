@@ -46,20 +46,20 @@ def lines_added_beside(before: Sequence[Line], edited: Sequence[Line]) -> Counte
 
     A line that ends in ``&&`` or ``||`` is one line with the next.
     """
-    before, edited = _joined(before), _joined(edited)
+    before, edited = joined_lines(before), joined_lines(edited)
     added = Counter(edited) - Counter(before)
     if not added:
         return added
-    window = _changed_window(before, edited)
+    window = changed_window(before, edited)
     loose = _outside_whole_blocks(before, edited, added, window)
     if loose is None or any(_is_part_of_a_block(commands) for _, commands in loose):
         return None
-    if _skips_a_move(edited, added, window):
+    if skips_a_move(edited, added, window):
         return None
     return added
 
 
-def _joined(lines: Sequence[Line]) -> list[Line]:
+def joined_lines(lines: Sequence[Line]) -> list[Line]:
     joined: list[Line] = []
     goes_on = False
     for text, commands in lines:
@@ -73,7 +73,7 @@ def _joined(lines: Sequence[Line]) -> list[Line]:
     return joined
 
 
-def _changed_window(before: Sequence[Line], edited: Sequence[Line]) -> range:
+def changed_window(before: Sequence[Line], edited: Sequence[Line]) -> range:
     """The lines of ``edited`` between what both begin with and what both end with."""
     most = min(len(before), len(edited))
     start = 0
@@ -85,7 +85,7 @@ def _changed_window(before: Sequence[Line], edited: Sequence[Line]) -> range:
     return range(start, len(edited) - same)
 
 
-def _commands_begun(commands: str) -> Iterator[str]:
+def commands_begun(commands: str) -> Iterator[str]:
     """Each word of a line that stands where a command, or a word of a block, begins."""
     if commands.startswith(_COMMENT):
         return
@@ -100,14 +100,14 @@ def _commands_begun(commands: str) -> Iterator[str]:
         begins = begins and word in _BEFORE_A_COMMAND
 
 
-def _blocks_left_open(commands: str, opens: str = _IF, closes: str = _FI) -> int:
-    words = list(_commands_begun(commands))
+def blocks_left_open(commands: str, opens: str = _IF, closes: str = _FI) -> int:
+    words = list(commands_begun(commands))
     return words.count(opens) - words.count(closes)
 
 
 def _is_part_of_a_block(commands: str) -> bool:
-    first = next(_commands_begun(commands), "")
-    return first in _INSIDE_A_BLOCK or _blocks_left_open(commands) != 0
+    first = next(commands_begun(commands), "")
+    return first in _INSIDE_A_BLOCK or blocks_left_open(commands) != 0
 
 
 def _blocks(lines: Sequence[Line]) -> list[range]:
@@ -115,7 +115,7 @@ def _blocks(lines: Sequence[Line]) -> list[range]:
     blocks: list[range] = []
     opened: list[int] = []
     for at, (_, commands) in enumerate(lines):
-        change = _blocks_left_open(commands)
+        change = blocks_left_open(commands)
         if change > 0:
             opened += [at] * change
         for _ in range(-change):
@@ -157,12 +157,12 @@ def _outside_whole_blocks(
     return loose
 
 
-def _skips_a_move(edited: Sequence[Line], added: Counter[Line], window: range) -> bool:
+def skips_a_move(edited: Sequence[Line], added: Counter[Line], window: range) -> bool:
     """Whether an added line may leave a function or a loop in front of a line that moves on."""
     leaving = [
         at
         for at in window
-        if edited[at] in added and not _LEAVES.isdisjoint(_commands_begun(edited[at][1]))
+        if edited[at] in added and not _LEAVES.isdisjoint(commands_begun(edited[at][1]))
     ]
     if not leaving:
         return False
@@ -170,13 +170,13 @@ def _skips_a_move(edited: Sequence[Line], added: Counter[Line], window: range) -
     ends = _function_ends(edited)
     starts = _loop_starts(edited)
     return any(
-        _moves(edited[skipped][1], moving)
+        moves(edited[skipped][1], moving)
         for at in leaving
         for skipped in range(starts[at], ends[at])
     )
 
 
-def _moves(commands: str, moving: re.Pattern[str] | None) -> bool:
+def moves(commands: str, moving: re.Pattern[str] | None) -> bool:
     if commands.startswith(_COMMENT):
         return False
     return _MOVES.search(commands) is not None or (
@@ -187,28 +187,32 @@ def _moves(commands: str, moving: re.Pattern[str] | None) -> bool:
 def _moving_names(lines: Sequence[Line]) -> re.Pattern[str] | None:
     """The functions of the script that may change the folder, or that cannot be read."""
     bodies = function_bodies(lines)
-    defined = {
-        found["word"] or found["name"]
-        for _, commands in lines
-        if not commands.startswith(_COMMENT)
-        for found in _DEFINED_NAME.finditer(commands)
-    }
-    if not any(_moves(commands, None) for _, commands in lines):
+    if not any(moves(commands, None) for _, commands in lines):
         return None
-    names = defined - bodies.keys()
+    names = defined_names(lines) - bodies.keys()
     while True:
-        pattern = _any_of(names)
+        pattern = any_of(names)
         more = {
             name
             for name, body in bodies.items()
-            if name not in names and any(_moves(commands, pattern) for _, commands in body)
+            if name not in names and any(moves(commands, pattern) for _, commands in body)
         }
         if not more:
             return pattern
         names |= more
 
 
-def _any_of(names: set[str]) -> re.Pattern[str] | None:
+def defined_names(lines: Sequence[Line]) -> set[str]:
+    """Every name the script defines as a function, in whatever form."""
+    return {
+        found["word"] or found["name"]
+        for _, commands in lines
+        if not commands.startswith(_COMMENT)
+        for found in _DEFINED_NAME.finditer(commands)
+    }
+
+
+def any_of(names: set[str]) -> re.Pattern[str] | None:
     if not names:
         return None
     return re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, sorted(names)))})(?![\w-])")
@@ -224,7 +228,7 @@ def _loop_starts(lines: Sequence[Line]) -> list[int]:
     for at, (_, commands) in enumerate(lines):
         if opened:
             starts[at] = opened[0]
-        change = _blocks_left_open(commands, _DO, _DONE)
+        change = blocks_left_open(commands, _DO, _DONE)
         opened += [at] * change
         del opened[max(0, len(opened) + min(change, 0)) :]
     return starts
@@ -255,4 +259,14 @@ def _function_ends(lines: Sequence[Line]) -> list[int]:
     return ends if not opened else [len(lines)] * len(lines)
 
 
-__all__ = ["lines_added_beside"]
+__all__ = [
+    "any_of",
+    "blocks_left_open",
+    "changed_window",
+    "commands_begun",
+    "defined_names",
+    "joined_lines",
+    "lines_added_beside",
+    "moves",
+    "skips_a_move",
+]

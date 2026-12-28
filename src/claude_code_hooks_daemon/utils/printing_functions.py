@@ -19,7 +19,7 @@ from typing import Final
 #: A line without the blanks around it, and what of it stands in no quoted text.
 Line = tuple[str, str]
 
-_DEFINES: Final = re.compile(
+DEFINES: Final = re.compile(
     r"(?<![\w-])(?:function\s+(?P<word>[A-Za-z_][\w-]*)(?:\s*\(\s*\))?"
     r"|(?P<name>[A-Za-z_][\w-]*)\s*\(\s*\))\s*"
 )
@@ -40,13 +40,13 @@ def function_bodies(lines: Sequence[Line]) -> dict[str, tuple[Line, ...]]:
     if any(_COMPUTED.search(names) for names in taken):
         return {}
     gone = {name for names in taken for name in names.split()} | _named_in_run_text(lines, code)
-    times = Counter(_name(found) for commands in code for found in _DEFINES.finditer(commands))
+    times = Counter(name_of(found) for commands in code for found in DEFINES.finditer(commands))
     bodies: dict[str, tuple[Line, ...]] = {}
     at = 0
     while at < len(lines):
         text, commands = lines[at]
         at += 1
-        found = _DEFINES.match(commands)
+        found = DEFINES.match(commands)
         if found is None or not commands.startswith(_OPENS, found.end()):
             continue
         inside = found.end() + 1
@@ -56,8 +56,8 @@ def function_bodies(lines: Sequence[Line]) -> dict[str, tuple[Line, ...]]:
             end = _closing_line(lines, at)
             body = None if end is None else tuple(lines[at:end])
             at = at if end is None else end + 1
-        if body is not None and times[_name(found)] == 1 and _name(found) not in gone:
-            bodies[_name(found)] = body
+        if body is not None and times[name_of(found)] == 1 and name_of(found) not in gone:
+            bodies[name_of(found)] = body
     return bodies
 
 
@@ -72,7 +72,7 @@ def _named_in_run_text(lines: Sequence[Line], code: Sequence[str]) -> set[str]:
     return named
 
 
-def _name(found: re.Match[str]) -> str:
+def name_of(found: re.Match[str]) -> str:
     return found["word"] or found["name"]
 
 
@@ -105,4 +105,4 @@ def _closing_line(lines: Sequence[Line], start: int) -> int | None:
     return None
 
 
-__all__ = ["Line", "function_bodies"]
+__all__ = ["DEFINES", "Line", "function_bodies", "name_of"]

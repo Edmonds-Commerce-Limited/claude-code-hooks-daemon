@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.10] - 2026-12-28
+
+_Patch release: moved lines and folders in variables are judged._
+
+### Changed
+
+- Newly refused: an edit of a shell script that only moves or removes lines, when a line that reads files loses what ran in front of it.
+- Newly refused: a shell script that reads every file of a folder which holds a protected file, when the folder stands in a variable the script sets to a plain text.
+
+### Fixed
+
+- False match narrowed: a text search behind `command`, `builtin`, `env`, `nice` or `timeout` whose text names `gh` commands is not read as a remote delete.
+
 ## [3.88.9] - 2026-12-28
 
 _Patch release: finished clones with submodules can go._

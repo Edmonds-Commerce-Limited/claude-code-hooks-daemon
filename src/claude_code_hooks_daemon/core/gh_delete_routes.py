@@ -140,6 +140,11 @@ _FOR: Final[str] = "for"
 #: `timeout <duration>` may stand before a text receiver (`| timeout 28 teamchat say`).
 _TIMEOUT: Final[str] = "timeout"
 _DURATION: Final[re.Pattern[str]] = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
+_NICE: Final[str] = "nice"
+_NICE_OPTION: Final[str] = "-n"
+_NICENESS: Final[re.Pattern[str]] = re.compile(r"-?[0-9]+")
+#: Words that, without an option, only start the program behind them.
+_PLAIN_STARTERS: Final[frozenset[str]] = frozenset({"command", "builtin", "env", _NICE})
 #: A REST endpoint written out literally: no encoding, template, query or scheme.
 _LITERAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
 #: A bare repository endpoint (`repos/<owner>/<name>`), whose DELETE removes the repository.
@@ -1511,8 +1516,31 @@ def _without_leading_keywords(words: Sequence[str]) -> list[str]:
     return statement
 
 
+def _without_starters(statement: Sequence[str]) -> Sequence[str]:
+    """``statement`` without the words in front that only start the program behind them.
+
+    Any other option of theirs, or a value ``env`` sets, leaves them in place: the statement
+    is then no data-only one.
+    """
+    at = 0
+    while at < len(statement):
+        word, *behind = statement[at : at + 3]
+        if word == _NICE and behind[:1] == [_NICE_OPTION]:
+            if not _NICENESS.fullmatch("".join(behind[1:])):
+                break
+            at += 3
+        elif word in _PLAIN_STARTERS:
+            at += 1
+        elif word == _TIMEOUT and behind and _DURATION.fullmatch(behind[0]):
+            at += 2
+        else:
+            break
+    return statement[at:]
+
+
 def _is_data_only(statement: Sequence[str]) -> bool:
     """Whether the statement runs a data-only program that is given no option that runs a command."""
+    statement = _without_starters(statement)
     return (
         bool(statement)
         and statement[0] in _DATA_ONLY_PROGRAMS
