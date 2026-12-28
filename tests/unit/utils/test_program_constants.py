@@ -12,6 +12,12 @@ from claude_code_hooks_daemon.utils.program_constants import (
 )
 from tests.load_scaling import scaled_cpu_seconds
 
+
+def _either(name: str, texts: int, text: str = "a{}*") -> str:
+    """Lines that set ``name`` to ``texts`` texts, each in a branch of its own."""
+    return "".join(f'if x:\n    {name} = "{text.format(at)}"\n' for at in range(texts))
+
+
 _GLOBS = {
     "no-constant": ('glob.glob("a*")', GlobCall("glob", "", "a*")),
     "keyword": ('glob.glob(pathname="a*")', GlobCall("glob", "", "a*")),
@@ -34,14 +40,21 @@ _GLOBS = {
         'W = "a*"\ndef f(W=glob.glob(W)):\n    return W',
         GlobCall("glob", "", "a*"),
     ),
+    "set-anew": ('W = "b*"\nW = "a*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "set-anew-behind-it": ('W = "a*"\nglob.glob(W)\nW = "b*"', GlobCall("glob", "", "a*")),
+    "set-from-itself": ('W = "a"\nW = W + "*"\nglob.glob(W)', GlobCall("glob", "", "a*")),
+    "declared-and-not-set": (
+        'W = "a*"\ndef f():\n    global W\n    print(W)\nglob.glob(W)',
+        GlobCall("glob", "", "a*"),
+    ),
 }
 
 #: What is not followed is judged as it stands, as without this reading.
 _NOT_FOLLOWED = {
-    "set-to-more-texts-than-are-followed": (
-        "".join(f'W = "a{at}*"\n' for at in range(17)) + "glob.glob(W)"
-    ),
-    "sum-of-more-texts-than-are-followed": 'W = "a*"\nW = "b*"\nglob.glob(W + W + W + W + W)',
+    "set-to-more-texts-than-are-followed": _either("W", 17) + "glob.glob(W)",
+    "sum-of-more-texts-than-are-followed": _either("W", 2) + "glob.glob(W + W + W + W + W)",
+    "set-more-often-than-is-followed": _either("W", 65, "a*") + "glob.glob(W)",
+    "set-anew-to-what-is-not-shown": 'W = "a*"\nW = x\nglob.glob(W)',
     "set-and-looped-over": 'W = "a*"\nfor W in x:\n    glob.glob(W)',
     "looped-over-in-a-comprehension": 'W = "a*"\nprint([glob.glob(W) for W in x])',
     "set-in-a-comprehension": 'W = "a*"\nprint([1 for x in y if (W := x)])\nglob.glob(W)',
@@ -77,6 +90,21 @@ _SHELL_TEXTS = {
     ),
     "output": ('W = "a*"\nsubprocess.getoutput("cat " + W)', ShellText("cat a*")),
     "keyword": ('C = "cat a*"\nrun(args=["sh", "-c", C])', ShellText("cat a*")),
+    "keyword-of-system": ('system(command="cat a*")', ShellText("cat a*")),
+    "keyword-of-popen": ('popen(cmd="cat a*")', ShellText("cat a*")),
+    "keyword-of-getoutput": ('getoutput(cmd="cat a*")', ShellText("cat a*")),
+    "keyword-of-a-started-shell": (
+        'create_subprocess_shell(cmd="cat a*")',
+        ShellText("cat a*"),
+    ),
+    "letter-that-takes-a-word-first": (
+        'run(["bash", "-oc", "pipefail", "cat a*"])',
+        ShellText("cat a*"),
+    ),
+    "arguments-of-more-texts-than-are-followed": (
+        f'{_either("U", 7)}{_either("V", 7)}{_either("W", 7)}run(["sh", "-c", "date", U, V, W])',
+        ShellText("date", ("", "", "")),
+    ),
 }
 
 _NO_SHELL_TEXT = {
@@ -101,7 +129,7 @@ def test_a_constant_is_written_into_the_glob_that_uses_it(program: str, call: Gl
 
 
 def test_a_name_set_more_than_once_may_stand_for_each_text() -> None:
-    program = 'W = "a*"\nW = x\nW = "b*"\nglob.glob(W)'
+    program = 'W = "a*"\nif x:\n    W = y\nif z:\n    W = "b*"\nglob.glob(W)'
     assert constant_uses(_command(program)).globs == (
         GlobCall("glob", "", "a*"),
         GlobCall("glob", "", "b*"),
@@ -116,6 +144,14 @@ def test_a_value_the_program_does_not_show_is_not_followed(program: str) -> None
 @pytest.mark.parametrize(("program", "text"), _SHELL_TEXTS.values(), ids=_SHELL_TEXTS)
 def test_a_constant_is_written_into_the_text_of_a_shell(program: str, text: ShellText) -> None:
     assert constant_uses(_command(program)).shell_texts == (text,)
+
+
+@pytest.mark.parametrize(
+    "starter", ["busybox", "chrt", "doas", "flock", "taskset", "unshare", "xargs"]
+)
+def test_a_shell_behind_a_program_that_starts_it_is_found(starter: str) -> None:
+    program = f'run(["{starter}", "1", "sh", "-c", "cat a*"])'
+    assert constant_uses(_command(program)).shell_texts == (ShellText("cat a*"),)
 
 
 @pytest.mark.parametrize("program", _NO_SHELL_TEXT.values(), ids=_NO_SHELL_TEXT)
@@ -174,6 +210,7 @@ def test_a_value_built_in_many_steps_is_given_up(program: str) -> None:
         'run(["sh", "-c", "cat " + W{}])\n',
         "W{} = '\n",
         'W = "a{}*"\nglob.glob(W)\n',
+        'if x:\n    W = "a{}*"\nglob.glob(W)\n',
         'def f{}():\n    w = "a*"\n    return glob.glob(w)\n',
         "V{} = V{} + V{}\nglob.glob(V{})\n",
     ],
@@ -190,6 +227,14 @@ def test_a_long_chain_with_each_step_used_is_read_in_linear_time() -> None:
     steps = "".join(f"V{at} = V{at - 1}\nglob.glob(V{at})\n" for at in range(1, 4_000))
     started = time.process_time()
     assert constant_uses(_command(f'V0 = "a*"\n{steps}')).globs == (GlobCall("glob", "", "a*"),)
+    assert time.process_time() - started < scaled_cpu_seconds(3)
+
+
+@pytest.mark.perf_sweep
+def test_many_calls_with_many_texts_are_read_in_linear_time() -> None:
+    program = _either("D", 16, "d{}") + _either("W", 16) + "glob.glob(W, root_dir=D)\n" * 4_000
+    started = time.process_time()
+    assert len(constant_uses(_command(program)).globs) == 256
     assert time.process_time() - started < scaled_cpu_seconds(3)
 
 

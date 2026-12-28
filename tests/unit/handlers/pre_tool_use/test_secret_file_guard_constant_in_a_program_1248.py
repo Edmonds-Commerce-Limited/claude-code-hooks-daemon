@@ -75,6 +75,13 @@ _IN_THE_CALL = {
     "output-of-a-shell": 'import subprocess\nsubprocess.getoutput("cat a-*-*")',
 }
 
+
+def _either(name: str, *texts: str) -> str:
+    """Lines that set ``name`` to each of ``texts`` in a branch of its own."""
+    branches = enumerate(texts, start=1)
+    return "".join(f"if sys.argv[{at}:]:\n    {name} = {text!r}\n" for at, text in branches)
+
+
 #: The name is bound more than once, or in more than one scope.
 _IN_ITS_SCOPE = {
     "two-functions": (
@@ -102,6 +109,54 @@ _IN_ITS_SCOPE = {
         + "".join(f"V{step} = V{step - 1}\n" for step in range(1, 61))
         + "print(glob.glob(V60))\nprint(glob.glob(V30))"
     ),
+    "read-before-it-is-set-anew": 'import glob\nW = "a-*-*"\nprint(glob.glob(W))\nW = "src/*.py"',
+    "set-anew-in-a-branch": (
+        'import glob, sys\nW = "a-*-*"\nif sys.argv[1:]:\n    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "set-behind-the-read-in-a-loop": (
+        'import glob\nW = "src/*.py"\nfor at in range(2):\n    print(glob.glob(W))\n    W = "a-*-*"'
+    ),
+    "set-anew-before-a-function": (
+        'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\ndef f():\n    return glob.glob(W)\n'
+        "print(f())"
+    ),
+    "set-anew-before-a-lambda": (
+        'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\nf = lambda: glob.glob(W)\nprint(f())'
+    ),
+    "set-anew-before-a-generator": (
+        'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\nprint(*(glob.glob(W) for at in [1]))'
+    ),
+    "set-once-behind-the-function": (
+        'import glob\ndef f():\n    return glob.glob(W)\nW = "a-*-*"\nprint(f())'
+    ),
+    "set-in-try-and-in-except": (
+        'import glob\ntry:\n    W = "a-*-*"\n    print(x)\nexcept NameError:\n'
+        '    W = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "one-of-sixteen-texts": (
+        "import glob, sys\n"
+        + _either("W", *(f"src/{at}*.py" for at in range(15)), "a-*-*")
+        + "print(glob.glob(W))"
+    ),
+    "declared-in-a-function": (
+        'import glob\nW = "a-*-*"\ndef f():\n    global W\n    print(W)\nprint(glob.glob(W), f())'
+    ),
+    "set-by-the-function-that-reads-it": (
+        'import glob\nW = "src/*.py"\ndef f():\n    global W\n    W = "a-*-*"\n'
+        "    return glob.glob(W)\nprint(W, f())"
+    ),
+    "one-of-many-folders": (
+        "import glob, sys\n"
+        + _either("D", "s1", "s2", "s3", "s4", "deep")
+        + _either("W", "x1", "x2", "x3", "k*")
+        + "print(glob.glob(W, root_dir=D))"
+    ),
+    "one-of-many-arguments": (
+        "import subprocess, sys\n"
+        + _either("V", "s1", "s2", "s3", "s4", "s5")
+        + _either("W", "x1", "x2", "x3", "a-*-*")
+        + 'subprocess.run(["sh", "-c", "cat $1 $2", "sh", V, W])'
+    ),
 }
 
 _IN_ITS_SCOPE_REACHES_NONE = {
@@ -116,6 +171,61 @@ _IN_ITS_SCOPE_REACHES_NONE = {
     "set-twice": 'import glob\nW = "src/*.py"\nW = "src/*.md"\nprint(glob.glob(W))',
     "looped-over": (
         'import glob\nW = "a-*-*"\nprint(W)\nfor W in ["src/*.py"]:\n    print(glob.glob(W))'
+    ),
+    "printed-and-set-anew": (
+        'import glob\nW = "a-*-*"\nprint(W)\nW = "src/*.py"\nprint(glob.glob(W))'
+    ),
+    "printed-and-set-anew-in-a-function": (
+        'import glob\ndef f():\n    w = "a-*-*"\n    print(w)\n    w = "src/*.py"\n'
+        "    return glob.glob(w)\nprint(f())"
+    ),
+    "set-three-times": (
+        'import glob\nW = "a-*-*"\nprint(W)\nW = "src/*.md"\nprint(W)\nW = "src/*.py"\n'
+        "print(glob.glob(W))"
+    ),
+    "set-anew-before-a-comprehension": (
+        'import glob\nW = "a-*-*"\nprint(W)\nW = "src/*.py"\nprint([glob.glob(W) for at in [1]])'
+    ),
+    "set-anew-before-a-function": (
+        'import glob\nW = "a-*-*"\nprint(W)\nW = "src/*.py"\ndef f():\n    return glob.glob(W)\n'
+        "print(f())"
+    ),
+    "each-branch-with-its-own": (
+        'import glob, sys\nif sys.argv[1:]:\n    W = "a-*-*"\n    print(W)\nelse:\n'
+        '    W = "src/*.py"\n    print(glob.glob(W))'
+    ),
+    "set-anew-where-it-is-declared": (
+        'import glob\nW = "a-*-*"\nprint(W)\ndef f():\n    global W\n    W = "src/*.py"\n'
+        "    return glob.glob(W)\nprint(f())"
+    ),
+}
+
+#: Programs that differ only in when a function runs, which is not looked at: in the first of
+#: each pair the glob reaches no protected file, in the second it reaches one.
+_WHEN_IT_RUNS = {
+    "read-by-a-function": (
+        'import glob\nW = "a-*-*"\ndef f():\n    print(glob.glob(W))\nW = "src/*.py"\nf()',
+        'import glob\nW = "a-*-*"\ndef f():\n    print(glob.glob(W))\nf()\nW = "src/*.py"',
+    ),
+    "read-by-a-lambda": (
+        'import glob\nW = "a-*-*"\nf = lambda: print(glob.glob(W))\nW = "src/*.py"\nf()',
+        'import glob\nW = "a-*-*"\nf = lambda: print(glob.glob(W))\nf()\nW = "src/*.py"',
+    ),
+    "read-by-a-generator": (
+        'import glob\nW = "a-*-*"\nf = (glob.glob(W) for at in [1])\nW = "src/*.py"\nprint(*f)',
+        'import glob\nW = "a-*-*"\nf = (glob.glob(W) for at in [1])\nprint(*f)\nW = "src/*.py"',
+    ),
+    "set-by-a-function": (
+        'import glob\nW = "a-*-*"\ndef f():\n    global W\n    W = "src/*.py"\n'
+        "f()\nprint(glob.glob(W))",
+        'import glob\nW = "a-*-*"\ndef f():\n    global W\n    W = "src/*.py"\n'
+        "print(glob.glob(W))\nf()",
+    ),
+    "set-by-an-inner-function": (
+        'import glob\ndef f():\n    w = "a-*-*"\n    def g():\n        nonlocal w\n'
+        '        w = "src/*.py"\n    g()\n    print(glob.glob(w))\nf()',
+        'import glob\ndef f():\n    w = "a-*-*"\n    def g():\n        nonlocal w\n'
+        '        w = "src/*.py"\n    print(glob.glob(w))\n    g()\nf()',
     ),
 }
 
@@ -154,6 +264,19 @@ _BESIDE_THE_FIRST_PLACE = {
         'import subprocess\nW = "a-*-*"\n'
         'subprocess.run(["timeout", "5", "sh", "-c", "cat " + W])'
     ),
+    "text-by-keyword": (
+        'import subprocess\nW = "a-*-*"\nprint(subprocess.getoutput(cmd="cat " + W))'
+    ),
+    "behind-a-setting-that-names-a-shell": (
+        'import subprocess\nW = "a-*-*"\n'
+        'subprocess.run(["env", "SHELL=/bin/bash", "sh", "-c", "cat " + W])'
+    ),
+    "letter-that-takes-a-word-first": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-oc", "pipefail", "cat " + W])'
+    ),
+    "behind-a-program-of-many": (
+        'import subprocess\nW = "a-*-*"\nsubprocess.run(["busybox", "sh", "-c", "cat " + W])'
+    ),
 }
 
 #: Whole texts for a shell in which no pattern reaches a protected file.
@@ -180,6 +303,11 @@ _BESIDE_IT_REACHES_NONE = {
         'import subprocess\nW = "a-*-*"\nsubprocess.run(["bash", "-o", "pipefail", "x.sh", W])'
     ),
     "keyword-of-another-call": 'print(dict(pathname="a-*-*"))',
+    "text-by-keyword": 'import subprocess\nprint(subprocess.getoutput(cmd="cat src/a.py"))',
+    "setting-that-names-a-shell": (
+        'import subprocess\nW = "a-*-*"\n'
+        'subprocess.run(["env", "SHELL=/bin/bash", "echo", "-c", "cat " + W])'
+    ),
 }
 
 _REACHES_NONE = {
@@ -439,6 +567,33 @@ def test_a_name_is_read_in_the_scope_of_its_call(project: Path, program: str) ->
 def test_a_text_of_another_scope_is_not_the_one_of_the_call(project: Path, program: str) -> None:
     assert _of_a_command(project, program) is Decision.ALLOW
     assert _of_a_script(project, program) is Decision.ALLOW
+
+
+@pytest.mark.parametrize(("harmless", "reaching"), _WHEN_IT_RUNS.values(), ids=_WHEN_IT_RUNS)
+def test_what_depends_on_when_a_function_runs_is_not_looked_at(
+    project: Path, harmless: str, reaching: str
+) -> None:
+    """A known limit: the two cannot be told apart, so the harmless one decides."""
+    for program in (harmless, reaching):
+        assert _of_a_command(project, program) is Decision.ALLOW
+        assert _of_a_script(project, program) is Decision.ALLOW
+
+
+def test_a_name_with_more_than_sixteen_texts_is_not_looked_at(project: Path) -> None:
+    """A known limit: such a name is not known, whatever its texts reach."""
+    sources = [f"src/{at}*.py" for at in range(17)]
+    for texts in (sources, [*sources[1:], "a-*-*"]):
+        program = f"import glob, sys\n{_either('W', *texts)}print(glob.glob(W))"
+        assert _of_a_command(project, program) is Decision.ALLOW
+        assert _of_a_script(project, program) is Decision.ALLOW
+
+
+def test_a_name_with_more_than_64_assignments_is_not_looked_at(project: Path) -> None:
+    """A known limit: how often a name is set in branches in front of the call."""
+    for text in ("src/*.py", "a-*-*"):
+        program = f"import glob, sys\n{_either('W', *[text] * 65)}print(glob.glob(W))"
+        assert _of_a_command(project, program) is Decision.ALLOW
+        assert _of_a_script(project, program) is Decision.ALLOW
 
 
 def test_an_edit_of_a_script_without_an_ending_is_judged_by_its_own_text(project: Path) -> None:
