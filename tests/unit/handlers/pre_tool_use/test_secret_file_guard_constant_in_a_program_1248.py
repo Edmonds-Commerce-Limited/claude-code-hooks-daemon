@@ -265,6 +265,14 @@ def _lines(*lines: str) -> str:
     return "\n".join(["import glob, subprocess, sys", *lines])
 
 
+_STAR = "print(*(glob.glob(W) for at in [1]))"
+#: A star directly in front of an opening bracket. The first program is harmless, and that it is
+#: refused is a known false match (Plan 00672, Task 4.22); the second one has to be.
+_STAR_BEFORE_A_BRACKET = {
+    "reaches-none": _lines(_NEAR, _SHOW, _FAR, _STAR),
+    "reaches-one": _lines(_NEAR, _STAR),
+}
+
 #: The name is given more than one value: in the first of each pair the glob reaches no protected
 #: file, in the second it may reach one.
 _MORE_THAN_ONE_VALUE = {
@@ -299,6 +307,8 @@ _MORE_THAN_ONE_VALUE = {
         _lines(_NEAR, _SHOW, _FAR, "f = lambda: glob.glob(W)", "print(f())"),
         'import glob\nW = "src/*.py"\nprint(W)\nW = "a-*-*"\nf = lambda: glob.glob(W)\nprint(f())',
     ),
+    # The generator stands in a name: handed on directly, the harmless program is refused
+    # for another reason, which ``_STAR_BEFORE_A_BRACKET`` holds.
     "set-anew-before-a-generator": (
         _lines(_NEAR, _SHOW, _FAR, "f = (glob.glob(W) for at in [1])", "print(*f)"),
         _lines(_FAR, _SHOW, _NEAR, "f = (glob.glob(W) for at in [1])", "print(*f)"),
@@ -967,6 +977,12 @@ def test_a_name_that_is_often_given_the_same_text_has_one_value(project: Path) -
         program = f"import glob, sys\n{_either('W', *[text] * 65)}print(glob.glob(W))"
         assert _of_a_command(project, program) is expected
         assert _of_a_script(project, program) is expected
+
+
+@pytest.mark.parametrize("program", _STAR_BEFORE_A_BRACKET.values(), ids=_STAR_BEFORE_A_BRACKET)
+def test_a_star_directly_before_a_bracket_is_refused(project: Path, program: str) -> None:
+    """A known false match for the first program, whatever its texts are."""
+    assert _of_a_command(project, program) is Decision.DENY
 
 
 def test_an_edit_of_a_script_without_an_ending_is_judged_by_its_own_text(project: Path) -> None:
