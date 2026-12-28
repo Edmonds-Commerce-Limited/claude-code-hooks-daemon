@@ -89,12 +89,24 @@ def test_a_name_that_two_functions_know_is_not_free() -> None:
     [
         *('eval "$k"', "source b", ". ./b", "a; . b", "trap a EXIT", "set -a", "set -o allexport"),
         *("n=${!k}", "declare -n n=k", "local -i n", "typeset -g -u n"),
+        *('declare "$1"', 'read -r "$1"', 'printf -v "$1" b', "set -e; set -u -a", "set b -a"),
     ],
 )
 def test_a_script_that_may_reach_a_name_without_writing_it_is_known(line: str) -> None:
     assert reaches_any_name(_lines(f"a\n{line}\n"))
 
 
-@pytest.mark.parametrize("line", ["set -euo pipefail", "local n", "a ./b", "# eval", "n=${k}"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "set -euo pipefail",
+        "local n",
+        "a ./b",
+        "# eval",
+        "n=${k}",
+        'read -rp "$k" n',
+        "set -e; b -a",
+    ],
+)
 def test_an_ordinary_line_reaches_no_other_name(line: str) -> None:
     assert not reaches_any_name(_lines(line))

@@ -10,9 +10,9 @@ names it still has in front of it is not looked at, nor is a block that only che
 A function is compared by itself, so it may move as a whole when it is defined only once.
 
 Known limits: a call of a name that this script does not define is a line like any other; a call
-of a function that makes a match of its own is not taken for one;
-a value that is not plain counts as changed when it passes a line which may read, whatever that
-line uses; two names that a file read into the script links with each other are taken for two.
+of a function that makes a match of its own is not taken for one; a value that is not plain counts
+as changed when it passes a line which may read, whatever that line uses; two names that a file
+read into the script links with each other are taken for two.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from claude_code_hooks_daemon.utils.added_checks import (
 )
 from claude_code_hooks_daemon.utils.printing_functions import DEFINES, Line, name_of
 from claude_code_hooks_daemon.utils.value_order import (
+    changes_other_names,
     free_lines,
-    links_names,
     reaches_any_name,
 )
 
@@ -80,6 +80,25 @@ _WORD: Final = re.compile(r"\w+")
 _LAST_WORD: Final = "$_"
 _MATCHES: Final = "=~"
 _PARTS_OF_A_MATCH: Final = "BASH_REMATCH"
+#: The last word or the exit status of the command in front.
+_LAST_RESULT: Final = re.compile(r"\$(?:_(?!\w)|\?|\{[_?](?:\}|(?!\w)))")
+_LAST_WORDS: Final = re.compile(r"\$(?:_(?!\w)|\{_(?!\w))")
+_TAKES_A_STATUS: Final = frozenset({"[[", "[", "test", "case", "return", "local"})
+_EXIT: Final = "exit"
+_DIGIT: Final = "0"
+#: A calculation that sets nothing and runs nothing.
+_CALCULATES: Final = re.compile(r"\$\(\((?:[^()=+\-`\[]|\+(?!\+)|-(?!-))*\)\)")
+_IN_FRONT_OF_A_PRINT: Final = frozenset({"then", "else", "do", "!", "{"})
+_IN_FRONT_OF_A_TEST: Final = _IN_FRONT_OF_A_PRINT | {"if", "elif", "while", "until"}
+#: A pattern, a bracket or a pipe: what is printed may name a file, or go to a program.
+_MORE_THAN_A_PRINT: Final = re.compile(r"[*?\[(`|]")
+_COMPUTES_INSIDE: Final = re.compile(r"\$\(|`")
+_ESCAPED: Final = re.compile(r"\\.", re.DOTALL)
+#: Where the first command of a line ends, and what the shell expands in front of that.
+_FIRST_COMMAND: Final = re.compile(
+    r"""(?P<ends>;|&&|\|\|)|'[^']*'|\\.|(?P<expands>"(?:[^"\\]|\\.)*"|[^'"\\;&|]+)|.""",
+    re.DOTALL,
+)
 _BRACKETS: Final = re.compile(r"[(){}]")
 _GOES_ON: Final = "|"
 _NEXT_CASE: Final = ";;"
@@ -142,6 +161,8 @@ def checks_moved_in_front(before: Sequence[Line], edited: Sequence[Line]) -> Cou
     if _is_gone_but_named(edited, was, now):
         return None
     holding = any_of(_holding_names(before, was) | _holding_names(edited, now))
+    if not _keeps_its_result(before, edited, holding):
+        return None
     old_lines, new_lines = _by_function(before, was), _by_function(edited, now)
     free: frozenset[str] = frozenset()
     if not is_closed:
@@ -162,8 +183,37 @@ def checks_moved_in_front(before: Sequence[Line], edited: Sequence[Line]) -> Cou
 
 def _keeps_its_match(before: Sequence[Line], edited: Sequence[Line]) -> bool:
     """Whether each line that stays and reads the parts of a match reads those of the same one."""
-    old, new = _by_match(before), _by_match(edited)
-    added = Counter(edited) - Counter(before)
+    return _keeps(before, edited, _by_match(before), _by_match(edited))
+
+
+def _keeps_its_result(
+    before: Sequence[Line], edited: Sequence[Line], holding: re.Pattern[str] | None
+) -> bool:
+    """Whether each line that stays and uses the result of the line in front keeps that line.
+
+    One that only takes the status may stand behind another command, when the old one is gone.
+    """
+    old, new = _by_result(before, holding), _by_result(edited, holding)
+    gone = Counter(before) - Counter(edited)
+    replaced: Counter[Line] = Counter()
+    for (line, front), times in (old - new).items():
+        if gone[front] > 0 and _only_takes_the_status(line):
+            replaced[line] += times
+    return _keeps(before, edited, old, new, replaced)
+
+
+def _keeps(
+    before: Sequence[Line],
+    edited: Sequence[Line],
+    old: Counter[tuple[Line, Line]],
+    new: Counter[tuple[Line, Line]],
+    free: Counter[Line] | None = None,
+) -> bool:
+    """Whether each line that is in no added place has the same line to rely on as before.
+
+    ``free`` says how often a line may rely on another one all the same.
+    """
+    added = Counter(edited) - Counter(before) + (free or Counter())
     for (line, _), times in (new - old).items():
         if added[line] < times:
             return False
@@ -185,6 +235,68 @@ def _by_match(lines: Sequence[Line]) -> Counter[tuple[Line, Line]]:
         if matches:
             last = line
     return found
+
+
+def _by_result(
+    lines: Sequence[Line], holding: re.Pattern[str] | None
+) -> Counter[tuple[Line, Line]]:
+    """The lines that use the result of the command in front, each with the line it stands in."""
+    found: Counter[tuple[Line, Line]] = Counter()
+    # A text that is only handed on is expanded at once, by the line that hands it on.
+    run = [line for line in lines if line[1] and not line[1].startswith(_COMMENT)]
+    is_passed_on = False
+    for at in range(len(run) - 1, -1, -1):
+        line = run[at]
+        # What a line prints is the last word for the line behind it.
+        is_passed_on = _uses_the_last_result(line[0]) and (
+            is_passed_on or not _does_the_same_for_each_result(line, holding)
+        )
+        if is_passed_on:
+            found[line, run[at - 1] if at > 0 else _END] += 1
+    return found
+
+
+def _does_the_same_for_each_result(line: Line, holding: re.Pattern[str] | None) -> bool:
+    """Whether a line does nothing with the result of the command in front, or only prints it.
+
+    A digit in the place of the result shows what else there is: its question mark is no pattern.
+    """
+    text, commands = (_CALCULATES.sub(_DIGIT, _LAST_RESULT.sub(_DIGIT, part)) for part in line)
+    if not _matters((text, commands), holding):
+        return True
+    first = _COMMAND_ENDS.split(commands, maxsplit=1)[0]
+    words = first.split()
+    while words and words[0] in _IN_FRONT_OF_A_PRINT:
+        words = words[1:]
+    return (
+        bool(words)
+        and words[0] in _PRINTS | {_EXIT}
+        and _MORE_THAN_A_PRINT.search(first) is None
+        and _COMPUTES_INSIDE.search(text) is None
+        and not _sets_inside(text)
+    )
+
+
+def _only_takes_the_status(line: Line) -> bool:
+    """Whether the first command of a line only tests the status, keeps it or hands it back."""
+    text, commands = line
+    if _LAST_WORDS.search(text) is not None or _COMPUTES_INSIDE.search(text) is not None:
+        return False
+    words = commands_begun(commands)
+    first = next((word for word in words if word not in _IN_FRONT_OF_A_TEST), "")
+    return first in _TAKES_A_STATUS or _ASSIGNS.match(first) is not None
+
+
+def _uses_the_last_result(text: str) -> bool:
+    """Whether the first command of a line does; a later one uses that of its own line."""
+    if _LAST_RESULT.search(text) is None:
+        return False
+    for piece in _FIRST_COMMAND.finditer(text):
+        if piece.lastgroup == "ends":
+            return False
+        if piece.lastgroup == "expands" and _LAST_RESULT.search(_ESCAPED.sub("", piece[0])):
+            return True
+    return False
 
 
 def _compare(
@@ -445,8 +557,8 @@ def _scopes(
         # What a function holds matters to the lines behind each call.
         if has_trap if scope == _SCRIPT else holding is not None and holding.fullmatch(scope[0]):
             places.append(_Place(_END, is_held=False, holding=holding))
-    if has_trap or any(links_names(text) for text, _ in lines):
-        # A trap may run between any two lines, and a linked name changes another one.
+    if has_trap or any(changes_other_names(line) for line in lines):
+        # A trap may run between any two lines, and such a line may set any name.
         return scopes
     return {scope: _values_in_order(places) for scope, places in scopes.items()}
 

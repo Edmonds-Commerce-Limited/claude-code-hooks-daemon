@@ -6,8 +6,9 @@
 
 An edit of a shell script that only moves or removes lines is no longer let pass when a line that
 reads files loses what ran in front of it: a change of the folder, a value it is given, the match
-whose parts it uses, or the block it stood in. The same holds inside a text that the script hands
-to a shell. The folder the script changes to need not hold a protected file.
+whose parts it uses, or the block it stood in. The same holds for a line that uses the last word or
+the status of the command in front, when a check or a print is put in between, and inside a text
+that the script hands to a shell. The folder the script changes to need not hold a protected file.
 
 Moves that leave each read what it had are allowed as before: a check or a print that passes a
 read, a block that only checks and prints, a plain value that no line behind it needs, plain values

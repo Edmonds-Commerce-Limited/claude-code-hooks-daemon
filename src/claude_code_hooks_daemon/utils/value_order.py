@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.added_checks import blocks_left_open, commands_begun
+from claude_code_hooks_daemon.utils.computed_names import sets_a_computed_name
 from claude_code_hooks_daemon.utils.printing_functions import Line
 
 #: The lines of a script by the function they stand in.
@@ -46,9 +47,9 @@ _KNOWN_TO_THE_SHELL: Final = re.compile(
     r"|\w*PATH|LC_\w+|LD_\w+|GIT_\w+|BASH\w*|HIST\w*|COMP\w*|OPT\w*|PS\d|PROMPT\w*|\w+_OPTIONS"
     r"|path|cdpath|fpath|manpath|histchars"
 )
-_READS_A_NAME: Final = re.compile(
-    r"(?<![\w-])(?:eval|source|trap)(?![\w-])|(?:\A|[\s;&|({])\.\s|(?<![\w-])set\s[^;&|]*(?:-\w*a|allexport)"
-)
+_READS_A_NAME: Final = re.compile(r"(?<![\w-])(?:eval|source|trap)(?![\w-])|(?:\A|[\s;&|({])\.\s")
+_SETS_AN_OPTION: Final = re.compile(r"(?<![\w-])set\s")
+_EXPORTS_ALL: Final = re.compile(r"-\w*a|allexport")
 _INDIRECT: Final = "${!"
 _DECLARES: Final = re.compile(r"\b(?:declare|typeset|local|export|readonly)\b")
 _LINKS: Final = re.compile(r"\s-\w*[nilu]")
@@ -79,9 +80,23 @@ def reaches_any_name(lines: Sequence[Line]) -> bool:
     """Whether the script may read or set a name that it does not write out."""
     return any(
         not commands.startswith(_COMMENT)
-        and (_INDIRECT in text or _READS_A_NAME.search(commands) is not None or links_names(text))
+        and (
+            _INDIRECT in text
+            or _READS_A_NAME.search(commands) is not None
+            or _exports_all(commands)
+            or changes_other_names((text, commands))
+        )
         for text, commands in lines
     )
+
+
+def _exports_all(commands: str) -> bool:
+    """Whether each value that is set behind the line goes to every program."""
+    for command in _COMMAND.findall(commands):
+        sets = _SETS_AN_OPTION.search(command)
+        if sets is not None and _EXPORTS_ALL.search(command, sets.end()) is not None:
+            return True
+    return False
 
 
 def free_lines(before: Scopes, edited: Scopes, matters: Callable[[Line], bool]) -> frozenset[str]:
@@ -168,7 +183,13 @@ def _starts_a_script(commands: str) -> bool:
     )
 
 
-def links_names(text: str) -> bool:
+def changes_other_names(line: Line) -> bool:
+    """Whether a line may change a name that it does not write out, by a link or by itself."""
+    text, commands = line
+    return _links_names(text) or (commands != "" and sets_a_computed_name(text))
+
+
+def _links_names(text: str) -> bool:
     """Whether a value set for a name may change another one, or be changed itself."""
     for command in _COMMAND.findall(text):
         declares = _DECLARES.search(command)
@@ -316,4 +337,4 @@ def _by_values(
     return values, needs
 
 
-__all__ = ["Scopes", "free_lines", "links_names", "reaches_any_name"]
+__all__ = ["Scopes", "changes_other_names", "free_lines", "reaches_any_name"]

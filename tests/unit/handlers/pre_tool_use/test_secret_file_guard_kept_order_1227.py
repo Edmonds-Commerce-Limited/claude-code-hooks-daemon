@@ -119,6 +119,72 @@ _LOST = {
         f"{_TESTED}  {_FOLDER}else\n  echo a\n  {_READS}fi\n",
     ),
 }
+#: Lines that use the status of the line in front of them, by what they do with it.
+_PRINTS_THE_STATUS = (
+    *("echo $?", "echo ${?}", 'echo "$?"', 'echo "${?}"', 'echo "rc=$? of $1"', "echo $? b"),
+    *("echo $? done", "echo $? $?", "echo $?$?", 'echo "${?:-0}"'),
+    *("printf '%s\\n' $?", "printf '%s\\n' \"${?}\""),
+    *("echo rc=$?", "echo rc=${?}", "echo $? >&2", 'echo "failed: $?" >&2', "echo $? > n.txt"),
+    *("echo $(( $? + 1 ))", 'echo "$(($? - 1))"', "echo $?; true b"),
+)
+_READS_BESIDE_THE_STATUS = (
+    *("echo $? *", "echo ${?} *", "echo $? [a-z]*", "echo ${?}/*"),
+    *("cat file$??", "cat file${?}?", "cat file$?"),
+    *("echo file$? | xargs cat", "echo $(cat file$?)", 'echo "$(cat file$?)"'),
+    *("echo $((n = $?))", "echo $((n[$?]++))", 'echo "${n:=$?}"', "printf -v n $?"),
+    *("echo x$?\ncat $_", 'echo "$_"\necho "$_"\ncat "$_"'),
+)
+_LOST |= {
+    f"print-in-front-of: {line}": (
+        f"true\n{line}\n{_FOLDER}{_READS}",
+        f"true\necho a\n{line}\n{_FOLDER}{_READS}",
+    )
+    for line in _READS_BESIDE_THE_STATUS
+}
+_TAKES_THE_STATUS = (*("rc=$?", "if [[ $? -ne 0 ]]; then\n  echo no\n  exit 1\nfi", "return $?"),)
+_LOST |= {
+    f"status-taken-behind-a-print: {line}": (
+        f"make a\n{line}\n{_FOLDER}{_READS}",
+        f"make a\necho a\n{line}\n{_FOLDER}{_READS}",
+    )
+    for line in _TAKES_THE_STATUS
+}
+_LOST |= {
+    f"replaced-in-front-of-a-status: {line}": (
+        f"echo z\nrc=$?\n{_GOES}{_READS}",
+        f"{line}\nrc=$?\n{_GOES}{_READS}",
+    )
+    for line in ("cd real", ". ./lib.txt", "cat *", "go", 'eval "$1"', "make b")
+}
+_LOST |= {
+    "replaced-in-front-of-a-last-word": (
+        f'echo real\ncd "$_"\n{_READS}',
+        f'echo .\ncd "$_"\n{_READS}',
+    ),
+    "replaced-in-front-of-a-status-as-a-folder": (
+        f'true\ncd "$?"\n{_READS}',
+        f'false\ncd "$?"\n{_READS}',
+    ),
+}
+_LOST |= {
+    f"value-past-a-computed-name-{at}": (
+        f'n=real\n{line}\ncd "$n"\n{_READS}',
+        f'{line}\nn=real\ncd "$n"\n{_READS}',
+    )
+    for at, line in enumerate(
+        ('declare "$1"', 'read -r "$1"', 'printf -v "$1" x', 'unset "$1"', 'mapfile -t "$1"')
+    )
+}
+_LOST |= {
+    "print-behind-the-last-word": (
+        f'true real\ncd "$_"\n{_READS}',
+        f'true real\necho a\ncd "$_"\n{_READS}',
+    ),
+    "check-behind-the-last-status": (
+        f'true\ncd "$?"\n{_READS}',
+        f'true\n[[ -n $n ]]\ncd "$?"\n{_READS}',
+    ),
+}
 _KEPT = {
     "two-reads": (f"{_FOLDER}{_READS}wc -l *\n", f"{_FOLDER}wc -l *\n{_READS}"),
     "functions-in-another-order": (
@@ -177,10 +243,40 @@ _KEPT = {
         f"{_TESTED}{_FOLDER}echo a\n{_READS}fi\n",
         f"{_TESTED}  {_FOLDER}  echo a\n  {_READS}fi\n",
     ),
+    "value-past-a-name-written-out": (
+        f'n=1\nread -rp "$1" m\n{_FOLDER}{_READS}echo "$n"\n',
+        f'read -rp "$1" m\nn=1\n{_FOLDER}{_READS}echo "$n"\n',
+    ),
+    "print-in-front-of-a-status-of-its-own-line": (
+        f"true\ntrue b; n=$?\n{_FOLDER}{_READS}",
+        f"true\necho a\ntrue b; n=$?\n{_FOLDER}{_READS}",
+    ),
+    "print-elsewhere-than-in-front-of-a-status": (
+        f"true\nif [[ $? -ne 0 ]]; then\n  echo b\nfi\n{_FOLDER}{_READS}",
+        f"true\nif [[ $? -ne 0 ]]; then\n  echo b\nfi\n{_FOLDER}echo a\n{_READS}",
+    ),
+    "last-word-in-a-here-document": (
+        f"{_FOLDER}cat <<'EOF' > n.txt\ntwo $_\none $?\nEOF\n{_READS}",
+        f"{_FOLDER}cat <<'EOF' > n.txt\none $?\ntwo $_\nEOF\n{_READS}",
+    ),
     "text-in-a-here-document": (
         f"{_FOLDER}cat <<'EOF' > n.txt\ncd ..\none\nEOF\n{_READS}",
         f"{_FOLDER}cat <<'EOF' > n.txt\none\ncd ..\nEOF\n{_READS}",
     ),
+}
+_KEPT |= {
+    f"print-in-front-of: {line}": (
+        f"true\n{line}\n{_FOLDER}{_READS}",
+        f"true\necho a\n{line}\n{_FOLDER}{_READS}",
+    )
+    for line in (*_PRINTS_THE_STATUS, "exit $?")
+}
+_KEPT |= {
+    f"print-replaced-in-front-of: {line}": (
+        f"echo z\n{line}\n{_FOLDER}{_READS}",
+        f"echo a\n{line}\n{_FOLDER}{_READS}",
+    )
+    for line in (*_TAKES_THE_STATUS, "exit $?")
 }
 
 
@@ -189,6 +285,18 @@ def _edit(root: Path, old: str, new: str) -> Decision:
     script = root / "scripts" / "x.bash"
     script.write_text(_SHEBANG + old)
     return _judge(root, "Edit", {"file_path": str(script), "old_string": old, "new_string": new})
+
+
+@pytest.mark.parametrize("line", [*_TAKES_THE_STATUS, "exit $?"])
+@pytest.mark.parametrize(("old", "new"), [("make a", "make b"), ("git fetch a", "git fetch b")])
+def test_another_command_in_front_of_a_status_is_allowed(
+    project: Path, line: str, old: str, new: str
+) -> None:
+    script = project / "scripts" / "x.bash"
+    script.write_text(f"{_SHEBANG}{old}\n{line}\n{_FOLDER}{_READS}")
+    for behind in ("", f"\n{line}"):
+        fields = {"old_string": old + behind, "new_string": new + behind}
+        assert _judge(project, "Edit", {"file_path": str(script), **fields}) == Decision.ALLOW
 
 
 @pytest.mark.parametrize(("old", "new"), _LOST.values(), ids=_LOST)

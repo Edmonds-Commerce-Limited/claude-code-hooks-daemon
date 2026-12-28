@@ -151,13 +151,88 @@ def test_the_lines_of_a_text_that_is_only_printed_may_change_places() -> None:
 
 
 @pytest.mark.perf_sweep
-@pytest.mark.parametrize("part", ["${", "a[", "declare ", "declare -", "x=$", '"${n}'])
+@pytest.mark.parametrize(
+    "part", ["${", "a[", "declare ", "declare -", "x=$", '"${n}', "set ", '$_"']
+)
 def test_a_long_line_is_read_in_time(part: str) -> None:
     line = part * _LONG_LINE
     before, edited = _lines(f"n=1\na\n{line}\n"), _lines(f"a\nn=1\n{line}\n")
     begun = process_time()
     checks_moved_in_front(before, edited)
     assert process_time() - begun < scaled_cpu_seconds(_LONG_LINE_SECONDS)
+
+
+def _time_for_sets(times: int) -> float:
+    """What one line with that many times the same word takes."""
+    before, edited = _lines(f"n=1\na\n{'set ' * times}\n"), _lines(f"a\nn=1\n{'set ' * times}\n")
+    taken = []
+    for _ in range(3):
+        begun = process_time()
+        checks_moved_in_front(before, edited)
+        taken.append(process_time() - begun)
+    return min(taken)
+
+
+@pytest.mark.perf_sweep
+def test_the_time_grows_with_a_line_and_not_with_its_square() -> None:
+    assert _time_for_sets(8_000) < 9 * _time_for_sets(2_000)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *('cd "$_"', "cd $?", 'cd "${_}"', 'n="${?}"', "if [[ $? -ne 0 ]]; then", "b $_"),
+        *("echo $? *", "echo $? b?", "echo $?*", "echo $??", "b file$?"),
+        *("echo $? | b", "echo <(b $?)", "echo `b $?`", "echo $[n = $?]"),
+        *("else echo $? | b", 'echo "$_"\nb "$_"', "[[ $? -eq 0 ]]\nn=$?"),
+        *("b '$k' \"$_\"", "b \\\\$_"),
+    ],
+)
+def test_a_line_keeps_the_result_it_uses(line: str) -> None:
+    end = "\nfi" if line.startswith("if ") else ""
+    before, edited = f"a\n{line}{end}\n", f"a\necho c\n{line}{end}\n"
+    assert _moved(before, edited) is None
+    assert _moved(before, f"echo c\na\n{line}{end}\n") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *(
+            'echo "$?"',
+            "echo $?",
+            "echo ${?}",
+            "echo n=$? >&2",
+            "echo $(($? + 1))",
+            "b '$_'",
+            "b \\$?",
+            'b "\\$?"',
+            "b $_x",
+            "b; cd $?",
+            "b && n=$?",
+        ),
+        *('b "${_x}"', "# $?", "! echo $? >&2", 'echo "$_"\nb', "echo $?; b $_"),
+    ],
+)
+def test_a_line_that_uses_none_may_get_another_in_front(line: str) -> None:
+    assert _moved(f"a\n{line}\n", f"a\necho c\n{line}\n") == []
+
+
+@pytest.mark.parametrize(
+    "line", ["n=$?", "local n=$?", "[[ $? -eq 0 ]] || b", "return $?", "case $? in\n0) b ;;\nesac"]
+)
+def test_a_status_is_taken_from_the_command_that_stands_there_instead(line: str) -> None:
+    assert _moved(f"echo c\n{line}\n", f"echo d\n{line}\n") == []
+    assert _moved(f"echo c\n{line}\n", f"echo c\necho d\n{line}\n") is None
+
+
+@pytest.mark.parametrize("line", ["n=$_", "cd $?", "b $?", "n=$(b $?)", "[[ $_ == 0 ]] || b"])
+def test_any_other_result_is_not(line: str) -> None:
+    assert _moved(f"echo c\n{line}\n", f"echo d\n{line}\n") is None
+
+
+def test_the_last_status_of_a_script_is_free() -> None:
+    assert _moved("a\nexit $?\n", "a\necho c\nexit $?\n") == []
 
 
 def _time_for_pairs(pairs: int) -> float:
