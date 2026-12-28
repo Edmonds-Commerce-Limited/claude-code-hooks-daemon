@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.9] - 2026-12-28
+
+_Patch release: finished clones with submodules can go._
+
+### Changed
+
+- `scratch remove-clone` takes a clone with submodules: each submodule is judged like the clone itself, and one that holds something that is only there keeps everything.
+- Newly refused, beside lines a shell script already holds: a check that leaves a function or a loop which changes the folder, and a check that goes on in the next line.
+
+### Fixed
+
+- False match narrowed: an edit of a shell script that adds an `if` block, or a check that calls a function which only prints, beside lines the script already holds is not refused for those lines.
+- False match narrowed: a `gh api` read whose address holds the answer of `git rev-parse` for one plain name is read as the read it is.
+
 ## [3.88.8] - 2026-12-27
 
 _Patch release: the names a listing hands on are judged._
