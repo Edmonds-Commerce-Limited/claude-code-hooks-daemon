@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/permission-modes.md
-fetched_at: '2026-12-28T01:33:48.924656+00:00'
+fetched_at: '2026-12-28T05:28:19.207775+00:00'
 fidelity: converted
 source_sha256: f37fae6be6b796d15dadbffc319053bb3648b45ba5b053558adb7cbf90acecbb
 licence: unreviewed

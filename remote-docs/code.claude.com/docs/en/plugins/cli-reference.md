@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/cli-reference
-fetched_at: '2026-12-28T01:33:49.829207+00:00'
+fetched_at: '2026-12-28T05:28:20.125147+00:00'
 fidelity: converted
-source_sha256: 142eafaff8514a39c938f81b214092c089cf3a034626287ea3f5a12fccca7d5e
+source_sha256: 13aa89c9a42a24bce709accbc0b588ba98a984612a3c914992336b175783d100
 licence: unreviewed
 stale_after: '2027-03-28'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -210,7 +210,7 @@ When you uninstall the plugin's only remaining installation, Claude Code deletes
 
 In these cases, you see `keptData: true` with `--json`, or `· data preserved` if `/plugin` asked about the data. Unless you chose to keep the data, `keptData: true` and `· data preserved` require Claude Code v2.1.281 or later. The `savedKept` field requires Claude Code v2.1.282 or later.
 
-When Claude Code deletes the options and secrets, it also deletes the files that v2.1.326 or later extracted into `~/.claude/plugins/mcpb/` from the plugin's [MCP bundles](https://code.claude.com/docs/en/plugins/components.md#include-a-packaged-mcpb-server). It keeps them while another plugin uses an identical bundle. Any extracted files you still find there are [cleaned up automatically](https://code.claude.com/docs/en/claude-directory.md#cleaned-up-automatically) once no session has used them for the `cleanupPeriodDays` period.
+When Claude Code deletes the options and secrets, it also deletes the files that v2.1.326 or later extracted into `~/.claude/plugins/mcpb/` from the plugin's [MCP bundles](https://code.claude.com/docs/en/plugins/components.md#include-a-packaged-mcpb-server). It keeps them while another plugin uses an identical bundle. Any extracted files you still find there are [cleaned up automatically](https://code.claude.com/docs/en/claude-directory.md#cleaned-up-automatically) once no session has used them for the `cleanupPeriodDays` period. For the plugin's MCP sign-ins, see [Remove a plugin you no longer trust](https://code.claude.com/docs/en/plugins/security.md#remove-a-plugin-you-no-longer-trust).
 
 ### plugin enable
 
