@@ -89,15 +89,15 @@ _SEARCHED_IN_A_PROGRAM = {
     "for-bash": "bash -c \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
     "for-bash-with-a-path-and-options": "/bin/bash -e -uc 'bootlist | grep -E \".*abc\"'\n",
     "with-an-option-before-the-host": "on_host -q h 'bootlist | grep -E \".*abc\"'\n",
-    "as-an-argument": "on_env -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n",
-    "as-one-argument-among-others": (
-        "run_leg list on_env dev h1 -b -m shell -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n"
-    ),
     "read-by-awk": "on_host 'bootlist | grep -E \".*abc\"' | awk '{print $1}'\n",
     "beside-python": "on_host 'bootlist | grep -E \".*abc\"'\npython3 other.py\n",
     "over-ssh": "ssh h \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
     "over-ssh-with-options": "ssh -p 22 u@h 'bootlist -v | grep -E \".*abc[.]efi\"'\n",
 }
+#: Known limit, refused in a script as in v3.88.12, a false refusal, Task 4.36.
+_SEARCHED_IN_AN_ARGUMENT_AMONG_OTHERS = (
+    "run_leg list on_env dev h1 -b -m shell -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n"
+)
 #: A Bash command that runs on another machine reads no file here, so only a script is judged.
 _READ_OVER_SSH = {
     "cat": "ssh h 'cat .*abc'\n",
@@ -120,6 +120,8 @@ _READ_IN_A_PROGRAM = {
     "a-shell-in-the-program": "on_host \"echo x | sh -c 'cat .*abc'\"\n",
     "a-shell-behind-the-grep": "on_host \"grep '.*abc' list | sh\"\n",
     "a-grep-of-its-own": "on_host \"grep() { cat .*abc; }; grep '.*abc'\"\n",
+    # Known limit, refused as in v3.88.12, a false refusal, Task 4.36.
+    "known-limit-search-in-an-argument": "on_env -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n",
     "cat-in-an-argument": "on_env -a 'cat .*abc'\n",
     "file-of-the-grep-in-an-argument": "on_env -a 'grep x .*abc'\n",
     "file-behind-an-argument": "on_env -a 'grep \".*abc\" log' .*abc\n",
@@ -130,7 +132,7 @@ _READ_IN_A_PROGRAM = {
     "argument-with-a-variable-for-the-program": "on_env -a 'grep \".*abc\" $x'\n",
     "argument-with-a-substitution": "on_env -a 'grep \".*abc\" $(cat l)'\n",
     "argument-with-a-substitution-in-backticks": "on_env -a 'grep \".*abc\" `cat l`'\n",
-    # Refused before the change and after it, a false refusal, Task 4.38.
+    # Refused as in v3.88.12, a false refusal, Task 4.36.
     "known-limit-argument-whose-pattern-ends-a-line": "on_env -a \"grep '.*abc$' log\"\n",
     "argument-behind-a-variable": "$RUN -a 'grep \".*abc\" log'\n",
     "argument-of-perl": "perl -a -e 'grep \".*abc\" log'\n",
@@ -154,7 +156,7 @@ _READ_IN_A_PROGRAM = {
         "a=(perl $(b=(c))\n  x -a 'grep \".*abc\" log'\n)\n"
     ),
     "argument-in-a-text-for-perl": "perl <<'E'\nx -a 'grep \".*abc\" log'\nE\n",
-    # Refused before the change and after it, a false refusal, Task 4.38.
+    # Refused as in v3.88.12, a false refusal, Task 4.36.
     "known-limit-argument-over-two-lines": "on_env \\\n  -a 'grep \".*abc\" log'\n",
     "behind-another-option": "on_env -a h1 -e 'grep \".*abc\" log'\n",
     "for-python": "python3 -c 'grep -E \".*abc\" log'\n",
@@ -200,8 +202,8 @@ def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path,
     assert _verdicts(tmp_path, body) == {"script": False, "command": False}
 
 
-#: Everything that may stand in front of a command whose argument is a plain one, and a list and a
-#: here-document that have ended. A script has a line in front, so only a command begins the text.
+#: Everything that may stand in front of a command, and a list and a here-document that have
+#: ended. A script has a line in front, so only a command begins the text.
 _IN_FRONT = {
     "nothing": "{}\n",
     "a-line-end": "true\n{}\n",
@@ -216,29 +218,30 @@ _IN_FRONT = {
 
 @pytest.mark.parametrize("line", _IN_FRONT.values(), ids=_IN_FRONT.keys())
 @pytest.mark.parametrize(
-    ("argument", "is_denied"),
-    [("on_env -a 'grep \".*abc\" log'", False), ("on_env -a 'grep x .*abc'", True)],
-    ids=["a-search", "a-read"],
+    "argument",
+    ["on_env -a 'grep \".*abc\" log'", "on_env -a 'grep x .*abc'"],
+    ids=["known-limit-a-search", "a-read"],
 )
-def test_an_argument_behind_what_may_stand_in_front_is_judged_by_its_text(
-    tmp_path: Path, line: str, argument: str, is_denied: bool
+def test_an_argument_is_refused_whatever_stands_in_front(
+    tmp_path: Path, line: str, argument: str
 ) -> None:
-    verdicts = _verdicts(tmp_path, line.format(argument))
+    assert _verdicts(tmp_path, line.format(argument)) == {"script": True, "command": True}
 
-    assert verdicts == {"script": is_denied, "command": is_denied}
+
+def test_known_limit_a_search_in_an_argument_among_others_is_refused_in_a_script(
+    tmp_path: Path,
+) -> None:
+    verdicts = _verdicts(tmp_path, _SEARCHED_IN_AN_ARGUMENT_AMONG_OTHERS)
+
+    assert verdicts == {"script": True, "command": False}
 
 
 @pytest.mark.parametrize(
-    ("body", "is_denied"),
-    [
-        (_SEARCHED_IN_A_PROGRAM["as-one-argument-among-others"], False),
-        (_READ_IN_A_PROGRAM["cat-in-an-argument"], True),
-    ],
-    ids=["a-search", "a-read"],
+    "body",
+    [_SEARCHED_IN_AN_ARGUMENT_AMONG_OTHERS, _READ_IN_A_PROGRAM["cat-in-an-argument"]],
+    ids=["known-limit-a-search", "a-read"],
 )
-def test_an_argument_an_edit_puts_in_is_judged_alike(
-    tmp_path: Path, body: str, is_denied: bool
-) -> None:
+def test_an_argument_an_edit_puts_in_is_judged_alike(tmp_path: Path, body: str) -> None:
     script = tmp_path / "a.sh"
     script.write_text("#!/usr/bin/env bash\necho one\necho two\n", encoding="utf-8")
     handler = SecretFileGuardHandler()
@@ -253,9 +256,8 @@ def test_an_argument_an_edit_puts_in_is_judged_alike(
         "cwd": str(tmp_path),
     }
 
-    denied = handler.matches(hook_input) and handler.handle(hook_input).decision == Decision.DENY
-
-    assert denied is is_denied
+    assert handler.matches(hook_input)
+    assert handler.handle(hook_input).decision == Decision.DENY
 
 
 @pytest.mark.parametrize("body", _READ_OVER_SSH.values(), ids=_READ_OVER_SSH.keys())
