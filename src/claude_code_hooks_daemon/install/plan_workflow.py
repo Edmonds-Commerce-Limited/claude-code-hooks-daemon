@@ -248,13 +248,15 @@ class BootstrapResult:
 def _make_archive(plan_dir: Path, plan_dir_name: str, name: str) -> str:
     """Make the archive folder ``name`` inside ``plan_dir``, and say what was done.
 
-    The name is free text in the project's config. One that leads out of the plan
-    folder, by its spelling or through a link, makes nothing.
+    The name is free text in the project's config. One that is no folder inside the
+    plan folder makes nothing: an empty one, and one that leads out by its spelling
+    or through a link.
     """
     folder = plan_dir / name
-    if not path_is_relative_to(folder.resolve(), plan_dir.resolve()):
-        logger.warning("Archive folder %r leads out of %s", name, plan_dir)
-        return f"Archive folder not made: {name!r} leads out of {plan_dir_name}/"
+    place, inside = folder.resolve(), plan_dir.resolve()
+    if place == inside or not path_is_relative_to(place, inside):
+        logger.warning("Archive folder %r is no folder inside %s", name, plan_dir)
+        return f"Archive folder not made: {name!r} is no folder inside {plan_dir_name}/"
     folder.mkdir(parents=True, exist_ok=True)
     if not any(folder.iterdir()):
         (folder / _KEEPS_FOLDER_FILE).touch()
