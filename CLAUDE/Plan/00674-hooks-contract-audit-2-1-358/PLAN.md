@@ -47,13 +47,16 @@ or plans them.
 
 ### Phase 2: Hand over
 
-- [ ] ⬜ **Task 2.1**: Coordinator triages the section 7 findings into fix tasks or allowlist entries
+- [x] ✅ **Task 2.1**: Triage by the reviewing seat of the section 7 findings into fix tasks or allowlist entries (ruling in AUDIT.md section 7)
+- [ ] ⬜ **Task 2.2**: Allowlist changes the triage assigns here (findings 3, 8, 9, 10), once the coordinator lifts the record-only limit
+- [ ] ⬜ **Task 2.3**: Landed by .4 through the release line after findings 1, 2 and issue 1278
 
 ## Success Criteria
 
 - [x] Pinning tests pass on the refreshed META.json
 - [x] Vendored page `source_sha256` equals META.json `docs_sha256`
-- [ ] Section 7 findings triaged by the coordinator, with any allowlist change landing in the pending-release holding area like other unreleased work
+- [x] Section 7 findings triaged by the reviewing seat
+- [ ] Triage allowlist changes made, with any allowlist change landing in the pending-release holding area like other unreleased work
 
 ## Delivery & Milestones
 
