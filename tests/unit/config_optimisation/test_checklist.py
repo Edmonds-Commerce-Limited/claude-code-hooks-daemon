@@ -322,7 +322,7 @@ class TestRender:
     def test_totals_are_computed(self, tmp_path: Path) -> None:
         items = build_checklist(_config(), _context(tmp_path))
         relevant = [item for item in items if item.relevance.applicable]
-        enabled = [item for item in relevant if item.enabled]
+        enabled = [item for item in relevant if item.status is ItemStatus.OPTIMAL]
         report = render_report(items)
         assert f"{len(enabled)}/{len(relevant)}" in report
 
