@@ -89,6 +89,10 @@ _SEARCHED_IN_A_PROGRAM = {
     "for-bash": "bash -c \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
     "for-bash-with-a-path-and-options": "/bin/bash -e -uc 'bootlist | grep -E \".*abc\"'\n",
     "with-an-option-before-the-host": "on_host -q h 'bootlist | grep -E \".*abc\"'\n",
+    "as-an-argument": "on_env -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n",
+    "as-one-argument-among-others": (
+        "run_leg list on_env dev h1 -b -m shell -a 'bootlist -v | grep -iE \".*abc[.]efi\"'\n"
+    ),
     "read-by-awk": "on_host 'bootlist | grep -E \".*abc\"' | awk '{print $1}'\n",
     "beside-python": "on_host 'bootlist | grep -E \".*abc\"'\npython3 other.py\n",
     "over-ssh": "ssh h \"bootlist -v | grep -E '.*abc[.]efi'\"\n",
@@ -97,6 +101,8 @@ _SEARCHED_IN_A_PROGRAM = {
 #: A Bash command that runs on another machine reads no file here, so only a script is judged.
 _READ_OVER_SSH = {
     "cat": "ssh h 'cat .*abc'\n",
+    "cat-behind-an-option": "ssh -a h 'cat .*abc'\n",
+    "cat-directly-behind-an-option": "ssh -a 'cat .*abc'\n",
     "unquoted-pattern": "ssh h 'grep .*abc log'\n",
     "cat-behind-the-grep": "ssh h \"grep -q '.*abc' log && cat .*abc\"\n",
     "output-run-here": "ssh h \"grep '.*abc' list\" | sh\n",
@@ -114,6 +120,18 @@ _READ_IN_A_PROGRAM = {
     "a-shell-in-the-program": "on_host \"echo x | sh -c 'cat .*abc'\"\n",
     "a-shell-behind-the-grep": "on_host \"grep '.*abc' list | sh\"\n",
     "a-grep-of-its-own": "on_host \"grep() { cat .*abc; }; grep '.*abc'\"\n",
+    "cat-in-an-argument": "on_env -a 'cat .*abc'\n",
+    "file-of-the-grep-in-an-argument": "on_env -a 'grep x .*abc'\n",
+    "file-behind-an-argument": "on_env -a 'grep \".*abc\" log' .*abc\n",
+    "argument-joined-from-parts": "on_env -a 'bootlist | grep '\".*abc\"\n",
+    "argument-with-a-variable": "on_env -a \"grep '.*abc' $x\"\n",
+    "argument-behind-a-variable": "$RUN -a 'grep \".*abc\" log'\n",
+    "argument-of-perl": "perl -a -e 'grep \".*abc\" log'\n",
+    "argument-of-ruby": "ruby -a 'cat .*abc'\n",
+    "argument-of-perl-alone": "perl -a 'grep \".*abc\" log'\n",
+    "argument-of-find": "find . -exec on_env -a 'grep \".*abc\" log' \\;\n",
+    "argument-of-xargs": "xargs on_env -a 'grep \".*abc\" log'\n",
+    "behind-another-option": "on_env -a h1 -e 'grep \".*abc\" log'\n",
     "for-python": "python3 -c 'grep -E \".*abc\" log'\n",
     "for-python-with-a-path": "/usr/bin/python3.13 -I -c 'grep -E \".*abc\" log'\n",
     "for-python-behind-a-wrapper": "timeout 5 python3 -c 'grep -E \".*abc\" log'\n",
@@ -148,6 +166,36 @@ def _is_denied_as_a_command(tmp_path: Path, command: str) -> bool:
 def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path, body: str) -> None:
     assert not _is_denied(tmp_path, body)
     assert not _is_denied_as_a_command(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    ("body", "is_denied"),
+    [
+        (_SEARCHED_IN_A_PROGRAM["as-one-argument-among-others"], False),
+        (_READ_IN_A_PROGRAM["cat-in-an-argument"], True),
+    ],
+    ids=["a-search", "a-read"],
+)
+def test_an_argument_an_edit_puts_in_is_judged_alike(
+    tmp_path: Path, body: str, is_denied: bool
+) -> None:
+    script = tmp_path / "a.sh"
+    script.write_text("#!/usr/bin/env bash\necho one\necho two\n", encoding="utf-8")
+    handler = SecretFileGuardHandler()
+    hook_input = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {
+            "file_path": str(script),
+            "old_string": "echo one\n",
+            "new_string": f"echo one\n{body}",
+        },
+        "cwd": str(tmp_path),
+    }
+
+    denied = handler.matches(hook_input) and handler.handle(hook_input).decision == Decision.DENY
+
+    assert denied is is_denied
 
 
 @pytest.mark.parametrize("body", _READ_OVER_SSH.values(), ids=_READ_OVER_SSH.keys())
