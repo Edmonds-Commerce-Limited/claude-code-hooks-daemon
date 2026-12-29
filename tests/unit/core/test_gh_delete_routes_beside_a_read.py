@@ -115,6 +115,8 @@ _CHANGES_A_FILE = {
     "make-a-new-file-in-the-folder-of-git": "mktemp .git/aXXX",
     "go-into-the-folder-of-git-and-remove": "cd .git && rm -f config",
     "go-to-the-root-and-remove": "cd / && rm -f a",
+    "go-above-and-remove": "cd .. && rm -f a",
+    "go-above-on-the-way-and-remove": "cd a/.. && rm -f b",
     "go-home-and-remove": "cd && rm -f a",
     "go-where-a-name-says-and-remove": 'cd "$X" && rm -f a',
 }
