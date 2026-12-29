@@ -144,8 +144,9 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.50**: Known limit: an open quote or a bare brace inside the pattern of an expansion is not guessed, and the text is not judged in full. Its rows are in `test_shell_expansion_backslash_in_an_expansion.py`. A repair shows what bash reads there, beside the real shell.
 - [ ] ⬜ **Task 4.51**: A quoted word is not a pattern the shell expands. A unit of its own, beside #1252; rows first, a plant for each condition.
 - [ ] ⬜ **Task 4.52** (#205): A program given to an interpreter is not judged as shell text. A unit of its own; rows first, a plant for each condition. Plan 00616 holds the question that stands behind it.
-- [ ] ⬜ **Task 4.53** (#1283): A marker line of a merge conflict opens nothing. Rows first, a plant for each condition.
+- [ ] ⬜ **Task 4.53** (#1283): A marker line of a merge conflict opens nothing. Rows first, a plant for each condition; the rows of the helper are proven by plants, not seen red first. Known limits: only the exact line that git writes above a conflict is taken out; a line of other signs, and what stands below the line that closes a conflict, are judged as before.
 - [ ] ⬜ **Task 4.54**: A chain of calls that only read the forge is not judged a delete. Beside #1257; rows first, a plant for each condition.
+- [ ] ⬜ **Task 4.55** (#1284): An Edit that puts the quotes of a script right is judged by the script as it then stands. Rows first, seen red, a plant for each condition. That the question is asked of the text as it was read, before any row is taken out of it, has no row: by reading only. Known limits: a script that holds a read of a protected file elsewhere keeps the refusal, and so does one whose whole text cannot be judged in time or is longer than the guard reads. The added time for one Edit is measured beside Task 4.46.
 
 ## Success Criteria
 
