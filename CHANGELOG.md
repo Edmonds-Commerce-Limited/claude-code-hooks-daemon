@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.15] - 2026-12-29
+
+_Patch release: a project's own refusal keeps a teammate at work, and the hooks contract is up to date with Claude Code 2.1.358._
+
+### Changed
+
+- A refusal by a project's own handler when a teammate is about to go idle or closes a task now keeps the teammate at work, with the reason; until now it let the teammate go idle.
+- The hooks contract is checked against the pages of Claude Code 2.1.358.
+
 ## [3.88.14] - 2026-12-29
 
 _Patch release: a script that the secret file guard cannot read in full is judged by the protected names in it, false matches in shell scripts are narrowed, and an explained stop is no longer refused behind a very long entry._
