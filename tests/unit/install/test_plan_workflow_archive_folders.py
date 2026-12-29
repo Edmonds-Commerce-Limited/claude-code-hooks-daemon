@@ -138,6 +138,18 @@ def test_a_name_of_the_plan_folder_itself_makes_nothing(tmp_path: Path, name: st
     assert not (plans / ".gitkeep").exists()
 
 
+@pytest.mark.parametrize("name", ["", ".", "x/.."], ids=["empty", "a dot", "back again"])
+def test_a_name_of_the_plan_folder_itself_is_told(tmp_path: Path, name: str) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        f"plan_workflow:\n  enabled: true\n  qa:\n    cancelled_dir: '{name}'\n", encoding="utf-8"
+    )
+    result = deploy_plan_workflow_if_enabled(tmp_path / "project", config)
+    assert result.success
+    assert f"Archive folder not made: {name!r} is no folder inside CLAUDE/Plan/" in result.messages
+    assert f"Created CLAUDE/Plan/{name}/" not in result.messages
+
+
 def test_an_empty_name_for_the_first_archive_makes_nothing(tmp_path: Path) -> None:
     plans = _deploy(tmp_path, {"completed_dir": "''"})
     assert _folders(plans) == ["Cancelled"]
