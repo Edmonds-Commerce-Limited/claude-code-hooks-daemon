@@ -18,6 +18,7 @@ _PLACES = {
     "jobs": f"for j in 111 222; do {{call}} repos/o/n/actions/jobs/$j/logs {_FIND}; done",
     "matching-refs": f"B=heads/main; {{call}} repos/o/n/git/matching-refs/$B {_FIND}",
     "name-of-the-repository": f"R=n; {{call}} repos/o/$R/commits/main {_FIND}",
+    "two-places": f"R=n; s=0123abc; {{call}} repos/o/$R/commits/$s {_FIND}",
     "behind-a-chain-that-ended": f"cd src && K=repos/o/n; {{call}} $K/commits/main {_FIND}",
     # In double quotes a value is one word in any place.
     "in-double-quotes-in-any-place": (
@@ -57,6 +58,19 @@ _ELSEWHERE = {
     # Known limit, Task 4.40.
     "known-limit-branch-behind-branches": (
         f"for b in main dev; do gh api repos/o/n/branches/$b {_FIND}; done"
+    ),
+    # One good value and one that is not, in one loop: each value has to fit its place.
+    "one-of-two-above-behind-commits": (
+        "for s in 0123abc ../git/refs/heads/x; do"
+        f" gh api repos/o/r/commits/$s {_FIND}; done"
+    ),
+    # Two conditions hold it: H is no known program, and a substitution is not one word.
+    # Read in the code only.
+    "substitution-named-like-a-variable": f"H=x; gh api repos/o/n/commits/$(H) {_FIND}",
+    # Known limit: a name that may stand for more than 20 texts.
+    "known-limit-more-than-twenty-texts": (
+        f"for j in {' '.join(map(str, range(21)))}; do"
+        f" gh api repos/o/n/actions/jobs/$j {_FIND}; done"
     ),
 }
 #: Allowed by the older check too: no word of a delete stands in the line.

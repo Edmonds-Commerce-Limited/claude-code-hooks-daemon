@@ -35,6 +35,8 @@ _REFUSED = {
     "escaped-option-behind": rf"{_READ} -\X POST",
     "escaped-option-in-front": rf"gh api -\X POST {_ADDRESS} --jq {_FILTER}",
     "delete-with-a-filter-in-double-quotes": rf'gh api -X DELETE {_ADDRESS} --jq ".a\\n"',
+    # Two conditions hold it: the filter is not written out, and the call in it is no GET.
+    # That each does so by itself is read in the code only.
     "filter-in-double-quotes-that-deletes": (
         f'gh api {_ADDRESS} --jq ".a$(gh api -X DELETE repos/o/n/git/refs/heads/x)"'
     ),
