@@ -128,7 +128,7 @@ _CHANGES_A_FILE = {
     "known-limit-write-into-tmp": "echo a > /tmp/a",
     "write-in-the-folder-of-git": "echo a > .git/config",
     "write-behind-a-name-that-is-not-set": 'echo a > "$S/a"',
-    "write-with-awk": "awk '{print \";\" > \"a.txt\"}' b.txt",
+    "write-with-awk": 'awk \'{print ";" > "a.txt"}\' b.txt',
     "write-with-awk-at-the-end": "awk '{print >> \"a.txt\"}' b.txt",
     "write-with-awk-in-a-choice": "awk '{if (NR>1) print > \"a.txt\"}' b.txt",
     "write-with-awk-over-two-lines": "awk '{print $1,\n$2 > \"a.txt\"}' b.txt",
