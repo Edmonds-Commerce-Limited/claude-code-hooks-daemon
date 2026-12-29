@@ -87,6 +87,7 @@ A_FILE = {
     "written-and-listed-behind-a-comment": (
         f"{_PICK}\n# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
     ),
+    "written-and-listed-by-a-longer-program": f"{_PICK}\npython3 pick.py; awk 'NR>=1'$X run.sh",
     "written-and-run-again": f"{_PICK}\neval python3 pick.py awk 'NR>1'; xargs -a 1 cat",
     "opened": _script('print(open("NAME").read())'),
     "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
