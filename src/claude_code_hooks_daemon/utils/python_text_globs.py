@@ -145,8 +145,9 @@ _TAKES_A_REGEX: Final = frozenset(
 #: What may give the output of a command to another one, and ``2>&1``, which does not.
 _HANDS_ON: Final = re.compile(r"[|<>`]|\$\(")
 _JOINED_OUTPUTS: Final = re.compile(r"2>&1(?=\s|\Z)")
-#: What moves the place of a quote: a comment, and a text that may hold an escaped quote.
-_MOVES_A_QUOTE: Final = re.compile(r"(?:\A|\s)#|\$'")
+#: What moves the place of a quote: a comment, a text that may hold an escaped quote, and a
+#: value in braces with more than its name, which may hold quotes of its own.
+_MOVES_A_QUOTE: Final = re.compile(r"(?:\A|[\s;&|()])#|\$'|\$\{\w*[^\w}]")
 #: A quoted text or an escaped character. An ``awk`` program that only compares line numbers
 #: holds comparison signs, and neither reads nor writes a file. A double quote that never
 #: closes takes the rest, so that no quote in the rest is tried again.
