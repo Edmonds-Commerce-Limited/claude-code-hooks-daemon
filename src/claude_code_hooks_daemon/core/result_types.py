@@ -89,8 +89,7 @@ class BlockingResult(HookResult[Literal[Decision.ALLOW, Decision.CONTINUE, Decis
 
     ``PostToolUse``, ``Stop``, ``SubagentStop``, ``UserPromptSubmit``,
     ``PreCompact``, ``PermissionRequest`` (``decision.behavior``), the
-    wired-extra top-level-block events and the ``continue: false`` pair
-    (``TeammateIdle``/``TaskCompleted``), and ``WorktreeCreate`` (no path plus
+    wired-extra top-level-block events, and ``WorktreeCreate`` (no path plus
     an exit 1 refuses the creation). There is no wire representation for
     ASK on any of them.
     """

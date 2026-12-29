@@ -93,6 +93,9 @@ _TOP_LEVEL_BLOCK_EXTRA_EVENTS: Final[frozenset[str]] = frozenset(
         "PostToolBatch",
         "TaskCreated",
         "ConfigChange",
+        # #1278: ``continue: false`` lets the teammate go idle, so it is no block.
+        "TeammateIdle",
+        "TaskCompleted",
         # PreCompact: the docs put it in the same top-level block group
         # (Plan 00271 item 7); its context channel stays systemMessage, which
         # the docs describe as accepted-but-discarded for this event.
@@ -103,8 +106,6 @@ _TOP_LEVEL_BLOCK_EXTRA_EVENTS: Final[frozenset[str]] = frozenset(
 _HSO_CONTEXT_EXTRA_EVENTS: Final[frozenset[str]] = frozenset(
     {"UserPromptExpansion", "PostToolUseFailure", "PostToolBatch"}
 )
-#: Events whose documented block is ``continue: false`` + ``stopReason``.
-_CONTINUE_FALSE_EVENTS: Final[frozenset[str]] = frozenset({"TeammateIdle", "TaskCompleted"})
 
 #: The docs REQUIRE ``reason`` alongside a Stop/SubagentStop ``decision:
 #: "block"``; this fallback keeps a reasonless handler block contract-valid.
@@ -142,8 +143,8 @@ REFUSAL_CAPABLE_EVENTS: Final[dict[Decision, frozenset[str]]] = {
             "PostToolBatch",  # decision: block
             "TaskCreated",  # exit 2 or decision: block
             "ConfigChange",  # decision: block
-            "TeammateIdle",  # exit 2 or continue: false
-            "TaskCompleted",  # exit 2 or continue: false
+            "TeammateIdle",  # exit 2 or decision: block
+            "TaskCompleted",  # exit 2 or decision: block
             "PreCompact",  # decision: block (Plan 00271 item 7)
             "WorktreeCreate",  # no worktreePath + systemMessage: the hook exits 1
         }
@@ -527,8 +528,6 @@ class HookResult(BaseModel, Generic[DecisionT]):
                 return self._format_user_prompt_submit_response(event_name)
             if event_name in _TOP_LEVEL_BLOCK_EXTRA_EVENTS and self.decision == Decision.DENY:
                 return self._format_top_level_block_response(event_name)
-            if event_name in _CONTINUE_FALSE_EVENTS and self.decision == Decision.DENY:
-                return self._format_continue_false_response()
 
         detail = f": {self.reason}" if self.reason else ""
         if self.decision in (Decision.DENY, Decision.ASK):
@@ -587,7 +586,6 @@ class HookResult(BaseModel, Generic[DecisionT]):
         - PermissionRequest: hookSpecificOutput with nested decision.behavior
         - UserPromptSubmit: Top-level decision "block" + hookSpecificOutput context
         - The wired-extra block events (incl. PreCompact): top-level decision "block"
-        - TeammateIdle/TaskCompleted: continue: false + stopReason
         - SessionStart: systemMessage + hookSpecificOutput.additionalContext
         - SessionEnd/Notification and other no-decision events: systemMessage ONLY
 
@@ -683,8 +681,6 @@ class HookResult(BaseModel, Generic[DecisionT]):
             return self._format_user_prompt_submit_response(event_name)
         elif event_name in _TOP_LEVEL_BLOCK_EXTRA_EVENTS:
             return self._format_top_level_block_response(event_name)
-        elif event_name in _CONTINUE_FALSE_EVENTS:
-            return self._format_continue_false_response()
         elif event_name == "SessionStart":
             return self._format_session_start_response(event_name)
         else:
@@ -920,28 +916,6 @@ class HookResult(BaseModel, Generic[DecisionT]):
                 }
             else:
                 response["systemMessage"] = joined
-        return response
-
-    def _format_continue_false_response(self) -> dict[str, Any]:
-        """Documented ``continue: false`` block for TeammateIdle/TaskCompleted.
-
-        A DENY stops the teammate entirely (the docs' JSON form); the reason
-        travels as ``stopReason``, which is shown to the user. ASK has no
-        documented form and falls through deliberately invalid.
-        """
-        response: dict[str, Any] = {}
-        if self.decision == Decision.ASK:
-            return {"decision": self.decision.value}
-        if self.decision == Decision.DENY:
-            response["continue"] = False
-            if self.reason:
-                response["stopReason"] = self.reason
-
-        messages = [*self.context]
-        if self.guidance:
-            messages.append(self.guidance)
-        if messages:
-            response["systemMessage"] = "\n\n".join(messages)
         return response
 
     def _format_context_only_response(self, event_name: str) -> dict[str, Any]:
