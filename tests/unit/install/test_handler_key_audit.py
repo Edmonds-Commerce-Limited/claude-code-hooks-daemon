@@ -416,16 +416,34 @@ class TestAnUnknownRelocationTargetIsRefused:
         assert scaffolded["pseudo_events"]["some_other_event"] == {"handlers": {}}
 
 
+def _names_without_a_handler(config: dict[str, Any]) -> list[str]:
+    return [finding.path for finding in audit_handler_keys(config)]
+
+
 class TestTheConfigsOfThisRepository:
-    """The config this repository runs on, and the one a new project starts from, are clean."""
+    """The config this repository runs on, and the one a new project starts from, are clean.
+
+    Neither holds a handler of a project or a plugin, so every name in them has to be registered.
+    """
 
     @pytest.mark.parametrize(
         "config",
         [REPO_ROOT / ".claude" / "hooks-daemon.yaml", EXAMPLE_CONFIG],
         ids=["own", "example"],
     )
-    def test_no_key_names_a_handler_that_is_gone(self, config: Path) -> None:
-        findings = audit_handler_keys(yaml.safe_load(config.read_text(encoding="utf-8")))
+    def test_every_key_names_a_handler(self, config: Path) -> None:
+        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
+        assert _names_without_a_handler(loaded) == []
 
-        gone = ("retired", "relocated", "wrong_event")
-        assert [finding.path for finding in findings if finding.kind in gone] == []
+    def test_a_config_with_a_handler_that_does_not_exist_is_caught(self) -> None:
+        config = _config({"pre_tool_use": {"no_such_handler_xyz": {"enabled": True}}})
+        assert _names_without_a_handler(config) == ["handlers.pre_tool_use.no_such_handler_xyz"]
+
+    def test_a_config_with_only_existing_handlers_passes(self) -> None:
+        config = _config(
+            {
+                "pre_tool_use": {"destructive_git": {"enabled": True}},
+                "stop": {"auto_continue_stop": {"enabled": True}},
+            }
+        )
+        assert _names_without_a_handler(config) == []
