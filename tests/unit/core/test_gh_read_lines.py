@@ -1,0 +1,109 @@
+"""The reading of a command line that only reads through ``gh api``."""
+
+import time
+
+import pytest
+
+from claude_code_hooks_daemon.core.gh_read_lines import only_reads_through_gh
+from tests.load_scaling import scaled_cpu_seconds
+
+_READ = "gh api repos/o/n/commits/main"
+
+_READS = {
+    "alone": _READ,
+    "options": f"{_READ} --paginate --jq '.[] | .sha' -X GET",
+    "option-in-front": "gh api --allow-escape-sequences repos/o/n/actions/jobs/1/logs",
+    "errors-into-the-pipe": f"{_READ} 2>&1 | head -n 3",
+    "into-a-file": f"{_READ} > a.json 2> b.txt",
+    "loop-with-its-output-in-a-file": f"for a in b c; do {_READ}; done > a.json",
+    "loop-in-a-loop": "for a in b c; do for d in e f; do gh api repos/$a/$d; done; done",
+    "new-folder": f"D=$(mktemp -d); {_READ} > $D/a.json && tar -xzf $D/a.json",
+    "value-in-a-value": "O=a/b; K=repos/$O; gh api $K/commits/main",
+    "placeholders": "gh api repos/{owner}/{repo}/commits/main",
+    "query-without-quotes": "gh api repos/o/n/contents/a.txt?ref=main",
+    "bracket": f'for a in b c; do [ "$a" = b ] && {_READ}; done',
+    "tested": f'for a in b c; do test "$a" = b && {_READ}; done',
+    "sorted-and-counted": f"{_READ} | sort -k2,2 -rn | uniq -c",
+    "archive": f"{_READ} > a.tar && tar -xzf a.tar -C b --strip-components=1",
+    "pattern-that-ends-a-line": f'{_READ} | grep -E "main$"',
+}
+
+_NOT_READ = {
+    "other-command-of-gh": "gh pr merge 1",
+    "no-address": "gh api --paginate",
+    "two-addresses": "gh api repos/o/n repos/o/m",
+    "method": "gh api -X POST repos/o/n/issues",
+    "field": "gh api repos/o/n/issues -f title=a",
+    "option-that-begins-in-quotes": 'gh api "-X$M" repos/o/n',
+    "option-without-its-value": "gh api repos/o/n --jq",
+    "header": "gh api repos/o/n -H 'X-A: b'",
+    "header-that-names-a-format": f"{_READ} -H 'Accept: application/json'",
+    "program-that-is-not-listed": f"{_READ}; make",
+    "program-in-a-variable": f"$P; {_READ}",
+    "sort-with-a-long-option": f"{_READ} | sort --compress-program=a",
+    "sort-into-a-file": f"{_READ} | sort -o a.txt",
+    "tar-with-a-program": "tar -xIf a a.tar",
+    "tar-with-a-script": "tar -xf a.tar -F a",
+    "test-of-a-variable": f"test -v 'a[$(gh api -X DELETE repos/o/n)]'; {_READ}",
+    "bracket-test-of-a-variable": f"[ -v 'a[$(gh api -X DELETE repos/o/n)]' ]; {_READ}",
+    "printed-into-a-variable": f"printf -v 'a[$(gh api -X DELETE repos/o/n)]' x; {_READ}",
+    "second-file-of-uniq": f"uniq a.txt b.txt; {_READ}",
+    "jq-with-a-file": f"{_READ} | jq -f a.jq",
+    "git-with-a-setting": f"git -c a.b=c rev-parse HEAD; {_READ}",
+    "option-of-the-shell": f"set -a; {_READ}",
+    "other-verb-of-teamchat": f"teamchat start; {_READ}",
+    "awk-into-a-file": "awk '{print $1 > \"a.txt\"}' b.txt",
+    "list-in-braces": "gh api {repos/o/n,-XDELETE}",
+    "range-in-braces": "gh api repos/o/n/issues/{1..2}",
+    "star-behind-a-value": "K=repos/o/n; gh api $K/*",
+    "path-of-gh": "/usr/bin/gh api repos/o/n",
+    "value-in-front-of-a-listed-program": f"PATH=a cat b.txt; {_READ}",
+    "tar-with-a-long-option": "tar -xf a.tar --to-command=a",
+    "tar-with-an-unknown-word": "tar -xf $A",
+    "awk-with-a-file": "awk -f a.awk b.txt",
+    "input-from-a-file": f"{_READ} < a.txt",
+    "here-document": "cat << E\na\nE",
+    "background": f"{_READ} & echo a",
+    "subshell": f"({_READ})",
+    "group": f"{{ {_READ}; }}",
+    "condition": f"if true; then {_READ}; fi",
+    "comment": f"{_READ} # a",
+    "backslash": f"{_READ} \\\n -X DELETE",
+    "backtick": f"echo `{_READ}`",
+    "quote-that-never-closes": f"{_READ} 'a",
+    "substitution-that-never-closes": f"echo $({_READ}",
+    "loop-that-never-ends": f"for a in b; do {_READ}",
+    "loop-over-nothing": f"for a in ; do {_READ}; done",
+    "file-in-the-folder-of-git": f"{_READ} > .git/config",
+    "name-that-bash-reads": f"IFS=a; {_READ}",
+    "name-that-gh-reads": f"GH_HOST=a; {_READ}",
+    "value-in-front-of-a-command": f"A=b {_READ}",
+}
+
+
+@pytest.mark.parametrize("command", _READS.values(), ids=_READS)
+def test_a_line_that_only_reads_is_one(command: str) -> None:
+    assert only_reads_through_gh(command) is True
+
+
+@pytest.mark.parametrize("command", _NOT_READ.values(), ids=_NOT_READ)
+def test_a_line_that_may_do_more_is_none(command: str) -> None:
+    assert only_reads_through_gh(command) is False
+
+
+def test_nested_text_ends_the_reading() -> None:
+    assert only_reads_through_gh(f"{'echo $(' * 400}{_READ}{')' * 400}") is False
+    assert only_reads_through_gh(f"{'for a in b; do ' * 400}{_READ}{'; done' * 400}") is False
+
+
+def test_a_very_long_line_is_not_read() -> None:
+    assert only_reads_through_gh(f"{_READ}; echo {'a' * 20_000}") is False
+
+
+@pytest.mark.perf_sweep
+@pytest.mark.parametrize("piece", ["echo a; ", 'echo "a$" ', "a=b; ", "$a", "'a'", "> a ", "\n"])
+def test_a_long_line_is_read_quickly(piece: str) -> None:
+    line = f"echo {piece * (19_000 // len(piece))}"
+    began = time.process_time()
+    only_reads_through_gh(line)
+    assert time.process_time() - began < scaled_cpu_seconds(1.0)
