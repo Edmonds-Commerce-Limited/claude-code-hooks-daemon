@@ -78,8 +78,6 @@ _PLAIN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_./:,@%+=-]+")
 #: The same with the sign that begins a query. Behind plain text it can only match names that
 #: begin with that text, so it adds no option.
 _PLAIN_ADDRESS: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_./:,@%+=?-]+")
-#: What ``gh`` puts in itself. Without a comma or two dots the shell leaves the braces.
-_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{(?:owner|repo|branch)\}")
 #: The names a line may give a value: one letter, digits behind it, and a closed list. A name that a
 #: shell or a program may read changes what a later statement does, so any other one is not taken.
 _MAY_BE_SET: Final[re.Pattern[str]] = re.compile(
@@ -487,7 +485,7 @@ class _Reader:
             if part.kind == _TEXT:
                 begins_plainly = place or _PLAIN.match(part.value)
                 allowed = _PLAIN_ADDRESS if begins_plainly else _PLAIN
-                if allowed.fullmatch(_PLACEHOLDER.sub("x", part.value)) is None:
+                if allowed.fullmatch(part.value) is None:
                     return False
             elif part.kind == _RUN or part.value not in self._plain:
                 return False
