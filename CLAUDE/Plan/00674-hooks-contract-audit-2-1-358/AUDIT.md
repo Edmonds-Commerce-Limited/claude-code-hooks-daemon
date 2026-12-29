@@ -176,3 +176,13 @@ Recorded, not checker findings:
 - PreSkillShellCommand has no JSON input example on the page, so its `input_example` is empty and the input checker skips it; its documented input fields are in the file's notes.
 - `suppressOutput` is now documented as "Has no effect" (L1205). No contract field records it and the daemon does not rely on it.
 - ElicitationResult: two quoted sentences in its notes were reworded upstream with the same meaning; the notes now quote the new wording.
+
+## 8. Quote verification (seat .1)
+
+Mechanical check of this branch against the raw 2.1.358 page (sha256 80d52791…), after the record was written. Markdown links were stripped from the page text before comparison.
+
+- Section 1 to 6 of this record: 74 double-quoted strings checked. 71 are verbatim in the new or the old page. The other 3 are explained: one quotes the vendored JSON, not the page, and two are old-page sentences quoted with their link anchors left out.
+- Contract JSONs: 118 string values added by this branch were checked. All structural values are verbatim, or belong to the contract's own vocabulary (schema keys and `block_mechanism` tokens defined in `scripts/qa/check_hook_contract.py`). The `PostToolBatch` `tool_response` example is the page's JSON-escaped string.
+- Single-quoted fragments inside `notes` and `conditional_input_fields`: 107 checked, 8 not verbatim.
+  - 2 were added by this branch, and both differ from the page only by backticks: the ElicitationResult "also block the response" sentence (L4338) and the SessionEnd "such as systemMessage" fragment (L4047).
+  - 6 were already on origin/main, and none of them is in the old audited page either. They are pre-existing, not drift from this release, and are listed here for review rather than repaired. On Elicitation: "the block overrides an action in the same output" and "never delivered". On PreToolUse `mcp_server`: "Base trust decisions on source rather than on name or the mcp\_\_<server>\_\_ tool-name prefix". On Stop and SubagentStop `background_tasks`: "no tasks running". On SubagentStop: "described under [Stop input]", which is verbatim apart from the link text.
