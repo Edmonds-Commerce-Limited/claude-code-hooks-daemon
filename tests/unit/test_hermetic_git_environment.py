@@ -33,13 +33,14 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-class TestGlobalAndSystemConfigAreEmpty:
-    def test_global_config_is_an_empty_file_under_a_temp_dir(self, tmp_path: Path) -> None:
+class TestNoAmbientConfigIsRead:
+    def test_global_config_is_a_file_under_a_temp_dir_with_the_one_setting(
+        self, tmp_path: Path
+    ) -> None:
         global_config = Path(os.environ["GIT_CONFIG_GLOBAL"])
         assert global_config.is_file()
-        assert global_config.read_text(encoding="utf-8") == ""
         assert not global_config.is_relative_to(Path.home())
-        assert _git(tmp_path, "config", "--global", "--list").stdout == ""
+        assert _git(tmp_path, "config", "--global", "--list").stdout == "maintenance.auto=false\n"
 
     def test_system_config_is_not_consulted(self, tmp_path: Path) -> None:
         assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
