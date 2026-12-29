@@ -185,6 +185,21 @@ def test_an_edit_that_takes_the_shell_line_out_is_judged_like_a_write_of_what_is
     assert _verdict(_write(project, left, "run")) == (Decision.ALLOW, "")
 
 
+def test_a_script_behind_a_link_that_leads_out_of_the_project_is_judged(project: Path) -> None:
+    """The edit goes through the link, so the file it changes is the one that is asked."""
+    (project / "run").symlink_to(project.parent / "elsewhere")
+    hook_input = _edit(project, _TOP + "true\n", "true\n", f"cat {_PROTECTED}\n")
+    assert _verdict(hook_input)[0] == Decision.DENY
+
+
+def test_what_is_no_read_or_no_script_behind_such_a_link_is_allowed(project: Path) -> None:
+    (project / "run").symlink_to(project.parent / "elsewhere")
+    plain = _edit(project, _TOP + "true\n", "true\n", f"cat {_PLAIN}\n")
+    assert _verdict(plain) == (Decision.ALLOW, "")
+    notes = _edit(project, "Some notes\ntrue\n", "true\n", f"cat {_PROTECTED}\n")
+    assert _verdict(notes) == (Decision.ALLOW, "")
+
+
 def test_a_file_that_cannot_be_read_keeps_the_answer(project: Path) -> None:
     fields = {
         "file_path": str(project / "run"),
