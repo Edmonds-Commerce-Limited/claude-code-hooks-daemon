@@ -1,0 +1,121 @@
+"""The paths of a commit with their plain variables written out, as two gates read it (#1231)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from claude_code_hooks_daemon.utils.git_commit_parsing import CommitReading, read_commit_form
+from claude_code_hooks_daemon.utils.values_written_out import (
+    with_paths_written_out,
+    with_values_written_out,
+)
+
+
+def _reading(command: str) -> CommitReading:
+    return with_paths_written_out(read_commit_form(command), command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'P=a/b.md; git commit -m "one two" -- $P',
+        'P=a/b.md; git commit -m "one two" -- "$P"',
+        'P=a/b.md; git commit -m "one two" -- ${P}',
+        'P=a; git commit -m "one two" -- $P/b.md',
+        'P=a/b.md && git commit -m "one two" -- "$P"',
+        'P="a/b.md"\ngit commit -m "one two" -- $P',
+        'P=a; Q=b.md; git commit -m "one two" -- "$P/$Q"',
+        'export P=a/b.md; git commit -m "one two" -- $P',
+        "P=a/b.md; git commit -m 'read the source, unset; case=1' -- $P",
+        'P=a/b.md; git commit -m "it\'s one" -- $P',
+        'P=a/b.md; git add "$P" && git commit -m "one two" -- "$P"',
+        "P=a/b.md; cd sub && git commit -m x -- $P",
+    ],
+)
+def test_a_plain_value_set_in_front_is_written_out(command: str) -> None:
+    reading = _reading(command)
+    assert list(reading.form.pathspecs) == ["a/b.md"]
+    assert [list(run.form.pathspecs) for run in reading.runs] == [["a/b.md"]]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "P=a.md git commit -m x -- $P",
+        "if true; then P=a.md; fi; git commit -m x -- $P",
+        "for i in 1 2; do P=a.md; done; git commit -m x -- $P",
+        "f() { P=a.md; }; f; git commit -m x -- $P",
+        "(P=a.md); git commit -m x -- $P",
+        "P=a.md | cat; git commit -m x -- $P",
+        "false || P=a.md; git commit -m x -- $P",
+        "P=a.md; P=b.md; git commit -m x -- $P",
+        "P=a.md; read P; git commit -m x -- $P",
+        "P=a.md; unset P; git commit -m x -- $P",
+        'P=a.md; eval "$(cat n.sh)"; git commit -m x -- $P',
+        "P=a.md; . ./n.sh; git commit -m x -- $P",
+        "P=a.md; source n.sh; git commit -m x -- $P",
+        "P=a.md; P+=x; git commit -m x -- $P",
+        "for P in a.md b.md; do git commit -m x -- $P; done",
+        'P="a.md b.md"; git commit -m x -- $P',
+        "P='*.md'; git commit -m x -- $P",
+        "P=$(cat n.txt); git commit -m x -- $P",
+        "P=a.md; git commit -m x -- '$P'",
+        "git commit -m x -- $P",
+        # One path that stays unknown keeps the others as they are.
+        "P=a.md; Q=$(cat n.txt); git commit -m x -- $P $Q",
+        "P=a.md; git commit -m x -- $P $Q",
+        "P=a.md; git commit -m x -- $P ~/b.md",
+        "P=a.md; git commit -m x -- $P {b,c}.md",
+        "P=a.md; git commit -m x -- $P && git commit -m y -- $Q",
+        # A value that is an option is none of the paths.
+        "P=-a; git commit -m x $P",
+        "P=--include; git commit -m x $P c.md",
+        "P=-mx; git commit $P c.md",
+    ],
+)
+def test_any_other_value_leaves_the_reading_as_it_was(command: str) -> None:
+    assert _reading(command) == read_commit_form(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "P=a.md; git add $P && git commit -m x -- $P",
+        "P=a.md; D=sub; cd $D && git commit -m x -- $P",
+        "P=a.md; D=sub; git -C $D commit -m x -- $P",
+        "P=a.md; git commit -m x -- $P && git commit -m y -- c.md",
+        "P=a.md; git commit --include -m x -- $P",
+    ],
+)
+def test_only_the_paths_change(command: str) -> None:
+    before = read_commit_form(command)
+    after = _reading(command)
+
+    assert "a.md" in after.form.pathspecs
+    assert "$P" not in after.form.pathspecs
+    assert (after.stagings, after.moves, after.moves_certain, after.certain) == (
+        before.stagings,
+        before.moves,
+        before.moves_certain,
+        before.certain,
+    )
+    assert after.form.include == before.form.include
+    assert [replace(run, form=before.form) for run in after.runs] == [
+        replace(run, form=before.form) for run in before.runs
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git commit -m 'a $b' -- c.md", "ls 'a b' \"c d\"", "P='a b'; ls", "echo 'q 0' \"$P\" 'x y'"],
+)
+def test_a_command_without_such_a_value_comes_back_as_it_is(command: str) -> None:
+    assert with_values_written_out(command) == command
+
+
+def test_quoted_texts_come_back_as_they_were() -> None:
+    command = "P=a.md; git commit -m 'q 1' -m \"two $P\" -m \"it's 3\" -- $P"
+    expected = "P=a.md; git commit -m 'q 1' -m \"two a.md\" -m \"it's 3\" -- a.md"
+    assert with_values_written_out(command) == expected

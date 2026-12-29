@@ -1315,6 +1315,10 @@ class TestPathspecViewIsUsedOnlyWhenTheReadingIsCertain:
         "command",
         [
             "F=b.txt; git commit -q -m x a.txt $F",
+            "F=$(echo b.txt); git commit -q -m x a.txt $F",
+            "F=a.txt; F=b.txt; git commit -q -m x $F",
+            # Known limit: a plain value is not read here, so the index is judged.
+            "F=a.txt; git commit -q -m x $F",
             "git commit -q -m x a.txt $(echo b.txt)",
             "git commit -q -m x a.txt {b,zz}.txt",
         ],

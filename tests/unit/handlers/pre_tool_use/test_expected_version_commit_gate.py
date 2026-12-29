@@ -105,6 +105,21 @@ class TestAKeyThePinnedReleaseRefuses:
         _write(repo, _config(_OLD_PIN, _HOME))
         assert _judge(repo, command).decision is Decision.DENY
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"F={_CONFIG}; git commit -m x a.txt $F",
+            f"F=$(echo {_CONFIG}); git commit -m x a.txt $F",
+            f"F=a.txt; F={_CONFIG}; git commit -m x $F",
+            # Known limit: a plain value is not read here, so the index is judged.
+            "F=a.txt; git commit -m x $F",
+        ],
+    )
+    def test_the_index_is_judged_beside_a_variable(self, repo: Path, command: str) -> None:
+        _stage(repo, _config(_OLD_PIN, _HOME))
+        (repo / "a.txt").write_text("b\n")
+        assert _judge(repo, command).decision is Decision.DENY
+
     def test_a_change_the_commit_does_not_record_is_not_judged(self, repo: Path) -> None:
         _write(repo, _config(_OLD_PIN, _HOME))
         (repo / "a.txt").write_text("b\n")
