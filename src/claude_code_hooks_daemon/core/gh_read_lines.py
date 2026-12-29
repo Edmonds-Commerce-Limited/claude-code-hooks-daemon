@@ -6,10 +6,10 @@ statement must be a ``gh api`` call that is a GET for certain, and every other s
 run a program of a fixed list that starts nothing itself. Whatever stands outside of that part
 gives the answer no, so the caller judges the line as it does without this reading.
 
-Harmless means that nothing on the forge is deleted or written. What the line writes, makes,
-removes or unpacks here has to be named in it, below the folder where it starts or below a new
-folder of ``mktemp -d``, and outside of ``.git``. What an archive holds is not read. The programs,
-and why none of them starts one that the line names:
+Harmless means that nothing on the forge is deleted or written, and nothing is removed here. What
+the line writes, makes or unpacks here has to be named in it, below the folder where it starts or
+below a new folder of ``mktemp -d``, with no part that begins with a dot. What an archive holds is
+not read. The programs, and why none of them starts one that the line names:
 
 - ``cat``, ``cut``, ``head``, ``tail``, ``tr``, ``wc``, ``ls``: only read and print.
 - ``base64``: the same; no option that names a file to write, which some versions have.
@@ -21,7 +21,7 @@ and why none of them starts one that the line names:
 - ``cd``, ``set --``: built in; they change the folder and the numbered arguments.
 - ``sleep``: waits.
 - ``mktemp``: makes a new file or folder, in no place that the line names.
-- ``mkdir``, ``rm``: only ``-p`` and ``-f``, and named places.
+- ``mkdir``: only ``-p``, and named places.
 - ``git``: only ``rev-parse`` of a plain name, which prints a commit.
 - ``tar``: unpacks one named archive where the line stands, with the unpackers of its own. The
   name holds no colon, behind which ``tar`` would look for the archive on another host.
@@ -80,12 +80,12 @@ _PLAIN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_./:,@%+=-]+")
 _PLAIN_ADDRESS: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_./:,@%+=?-]+")
 #: What ``gh`` puts in itself. Without a comma or two dots the shell leaves the braces.
 _PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{(?:owner|repo|branch)\}")
-#: The names a line may give a value: short ones in capitals, small ones, and a few long ones that
-#: nothing reads. A name that a shell or a program may read changes what a later statement does.
+#: The names a line may give a value: one letter, digits behind it, and a closed list. A name that a
+#: shell or a program may read changes what a later statement does, so any other one is not taken.
 _MAY_BE_SET: Final[re.Pattern[str]] = re.compile(
-    r"(?!(?:IFS|ENV|PWD|UID|TZ|TMP|PS[0-9])\Z)[A-Z][A-Z0-9]{0,2}"
-    r"|(?!(?:histchars|auto_resume|argv|path|cdpath|fpath|manpath)\Z|.*proxy\Z)[a-z][a-z0-9_]*"
-    r"|REPO|OWNER|BRANCH|HEAD|BASE|COMMIT|NAME|FILE"
+    r"[A-Za-z][0-9]*"
+    r"|REPO|OWNER|BRANCH|HEAD|BASE|COMMIT|NAME|FILE|SHA|RUN"
+    r"|repo|owner|branch|head|base|commit|name|file|sha|run|run_id|job|tag"
 )
 
 #: How many texts a word may stand for, and how long each may be, where its text matters.
@@ -94,10 +94,10 @@ _LONGEST_TEXT: Final[int] = 500
 #: Stands for the name of a new folder. No plain text holds its signs.
 _NEW: Final[str] = "<new>"
 _IN_A_NEW_FOLDER: Final[re.Pattern[str]] = re.compile(r"\A<new>(?=/|\Z)")
-#: A place below the folder where the line stands, and outside of ``.git``.
-_NAMED: Final[re.Pattern[str]] = re.compile(
-    r"(?![-/])(?!(?:.*/)?(?:\.\.|\.git)(?:/|\Z))[a-z0-9_./,@%+=-]+", re.IGNORECASE
-)
+#: A place below the folder where the line stands. No part of it begins with a dot, so it is not
+#: above that folder, and no folder or file of git or of a program's settings.
+_PART: Final[str] = r"[A-Za-z0-9_,@%+=-][A-Za-z0-9_.,@%+=-]*"
+_NAMED: Final[re.Pattern[str]] = re.compile(rf"(?!-)(?:\./)?{_PART}(?:/{_PART})*/?")
 _NOWHERE: Final[str] = "/dev/null"
 
 _GH: Final[str] = "gh"
@@ -180,8 +180,9 @@ _CD: Final[str] = "cd"
 _TAR: Final[str] = "tar"
 #: The options of ``tar`` in front of the archive: to unpack it, and nothing else.
 _UNPACKS: Final[re.Pattern[str]] = re.compile(r"(?=.*x)(?:-[xzjJv]+ )*-[xzjJv]*f")
-#: The programs that make or remove what they are given, and the one option each may have.
-_CHANGES_FILES: Final[dict[str, str]] = {"mkdir": "-p", "rm": "-f"}
+_MKDIR: Final[str] = "mkdir"
+#: The one option it may have.
+_WITH_PARENTS: Final[str] = "-p"
 _AWK: Final[str] = "awk"
 _AWK_SEPARATOR: Final[re.Pattern[str]] = re.compile(r"-F.+", re.DOTALL)
 #: What an awk program needs to start another one or to read one from a file.
@@ -559,7 +560,6 @@ class _Reader:
             arguments = arguments[:-1]
         written = [_written_text(argument) for argument in arguments]
         allowed = _HARMLESS_ARGUMENTS.get(program or "")
-        one_option = _CHANGES_FILES.get(program or "")
         _require(all(posixpath.basename(text or "") != _GH for text in written))
         if program == _PRINTF:
             _require(bool(written) and not (written[0] or "-").startswith("-"))
@@ -573,8 +573,8 @@ class _Reader:
         elif program == _TAR:
             _require(_UNPACKS.fullmatch(" ".join(text or "?" for text in written[:-1])) is not None)
             self._require_named_places(arguments[-1:])
-        elif one_option is not None:
-            has_option = written[:1] == [one_option]
+        elif program == _MKDIR:
+            has_option = written[:1] == [_WITH_PARENTS]
             self._require_named_places(arguments[1:] if has_option else arguments)
         elif allowed is not None:
             self._require_harmless_arguments(arguments, allowed)
