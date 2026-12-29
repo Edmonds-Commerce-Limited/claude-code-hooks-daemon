@@ -3371,6 +3371,9 @@ _TAKES_AN_ARGUMENT: Final = re.compile(
 )
 #: What puts more into an argument than is written there, so it is no plain one.
 _EXPANDS: Final = re.compile(r"[$`]")
+#: What may stand in front of a command: nothing, a line end, ``;``, ``&&``, ``||`` or ``$(``.
+_IN_FRONT_OF_A_COMMAND: Final = re.compile(r"(?:|.?[\n;]|&&|\|\||\$\()", re.DOTALL)
+_LIST_OPENER: Final = "=("
 _STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
 
 
@@ -3391,12 +3394,40 @@ def _searched_in_quoted_programs(command: str) -> list[tuple[int, int]]:
     ]
 
 
+def _is_a_plain_argument(
+    command: str, shown: str, statement: str, opened: int, closed: int
+) -> bool:
+    """Whether the quoted text from ``opened`` to ``closed`` is an argument that runs nowhere.
+
+    ``statement`` is what ``shown``, the command with its quoted text blanked, holds in front of
+    the text. The name of the program is only known where the command is seen from its beginning:
+    none of it is blanked, and in front of it stands what ends another command. A line of a list
+    may follow the name of a program, and one of a here-document is read by whatever takes it.
+    """
+    begins = opened - len(statement)
+    if (
+        _TAKES_AN_ARGUMENT.fullmatch(statement) is None
+        or _EXPANDS.search(command, opened, closed) is not None
+        or not command.startswith(statement, begins)
+        or _IN_FRONT_OF_A_COMMAND.fullmatch(shown[max(0, begins - 2) : begins]) is None
+    ):
+        return False
+    list_opens = shown.rfind(_LIST_OPENER, 0, begins)
+    from_the_list = shown[list_opens:begins] if list_opens >= 0 else ""
+    if from_the_list.count("(") > from_the_list.count(")"):
+        return False
+    scan = scan_heredocs(command)
+    return scan.stopped_at is None and not any(
+        heredoc.body_start <= begins < heredoc.closer_end for heredoc in scan.heredocs
+    )
+
+
 def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> set[int]:
     """Where each of ``programs`` opens that its statement gives to another interpreter.
 
     That is one behind the name of such an interpreter, or behind an option of anything but
-    ``bash -c`` and of a plain argument (:data:`_TAKES_AN_ARGUMENT`) that expands nothing, and one
-    that is handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an interpreter
+    ``bash -c`` and of a plain argument (:func:`_is_a_plain_argument`), and one that is
+    handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an interpreter
     anywhere. A name that says nothing (a function that runs its text on a host) is a shell.
     """
     if not programs:
@@ -3416,12 +3447,9 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
             or _AWK.search(statement) is not None
             or (interpreter_elsewhere and _HANDS_TEXT_ON.search(statement) is not None)
         )
-        is_argument = (
-            _TAKES_AN_ARGUMENT.fullmatch(statement) is not None
-            and _EXPANDS.search(command, opened, closed) is None
-        )
         if named or (
-            _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement)) and not is_argument
+            _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement))
+            and not _is_a_plain_argument(command, shown, statement, opened, closed)
         ):
             found.add(opened)
     return found
