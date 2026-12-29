@@ -7,6 +7,7 @@
 | Per-handler options, values, defaults  | `docs/guides/HANDLER_REFERENCE.md`      |
 | Configuration format & structure       | `docs/guides/CONFIGURATION.md`          |
 | Installation & first-use               | `docs/guides/GETTING_STARTED.md`        |
+| Keeping installs current, going back   | `docs/guides/KEEPING_UP_TO_DATE.md`     |
 | Troubleshooting                        | `docs/guides/TROUBLESHOOTING.md`        |
 | QA suite (human overview)              | `docs/QA.md`                            |
 | Plan system (human overview)           | `docs/PLAN_SYSTEM.md`                   |

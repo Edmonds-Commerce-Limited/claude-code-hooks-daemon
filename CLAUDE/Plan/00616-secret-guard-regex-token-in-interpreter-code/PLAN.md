@@ -18,8 +18,8 @@ a protected file: the token's single literal character, a leading dot, read as
 a glob against the protected-file index, where `.*` names every dotfile.
 `.vault-pass*` is a default protected glob.
 
-The report was reconstructed by the reporter and has not been reproduced here
-yet.
+The report was reconstructed by the reporter. #205 was reproduced on main on
+2026-11-18.
 
 This is a coverage trade-off on a safety guard, so it waits for the owner.
 
@@ -65,7 +65,7 @@ the script-author rule) be judged against the protected-file index?
 
 ### Phase 1: decision and fix
 
-- [ ] ⬜ **Task 1.1**: Owner (or stand-in) chooses A, B or C.
+- [ ] ⬜ **Task 1.1**: Owner chooses A, B or C.
 - [ ] ⬜ **Task 1.2**: Reproduce #205 and N626 as failing tests on main.
 - [ ] ⬜ **Task 1.3**: Implement the choice, and add a release note under
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.

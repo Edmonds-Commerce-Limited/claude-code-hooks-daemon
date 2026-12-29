@@ -20,6 +20,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOKS_DEPLOY_SH = REPO_ROOT / "scripts" / "install" / "hooks_deploy.sh"
 
@@ -341,3 +343,78 @@ class TestGitForceExecutableSkipsNonHookFiles:
         modes = {line.split("\t")[1]: line.split()[0] for line in ls.stdout.splitlines()}
         assert modes[".claude/hooks/pre-tool-use"] == "100755", "hook must be forced executable"
         assert modes[".claude/hooks/CLAUDE.md"] == "100644", "doc must NOT be forced executable"
+
+
+class TestInitScriptModeOnDisk:
+    """GitHub #1274: the deployed init.sh has the mode the git index is given for it.
+
+    Mode 755 on purpose, whatever the umask: the file is the public start script, the same for
+    every project of a version, and holds nothing private. Its folder keeps its own mode.
+    """
+
+    @staticmethod
+    def _deploy(tmp_path: Path, umask: str) -> Path:
+        daemon_dir = tmp_path / "daemon"
+        daemon_dir.mkdir(exist_ok=True)
+        (daemon_dir / "init.sh").write_text("#!/bin/bash\necho new\n")
+        project_root = tmp_path / "project"
+        (project_root / ".claude").mkdir(parents=True, exist_ok=True)
+        result = _run_bash(
+            f'deploy_init_script "{project_root}" "{daemon_dir}" normal', umask=umask
+        )
+        assert result.returncode == 0, f"stderr={result.stderr!r}"
+        return project_root / ".claude" / "init.sh"
+
+    @pytest.mark.parametrize("umask", ["022", _HOSTILE_UMASK])
+    def test_the_first_copy_is_executable(self, tmp_path: Path, umask: str) -> None:
+        deployed = self._deploy(tmp_path, umask)
+        assert (deployed.stat().st_mode & 0o777) == 0o755
+
+    @pytest.mark.parametrize("umask", ["022", _HOSTILE_UMASK])
+    @pytest.mark.parametrize("before", [0o644, 0o755], ids=["was-644", "was-755"])
+    def test_a_later_copy_is_executable(self, tmp_path: Path, before: int, umask: str) -> None:
+        old = tmp_path / "project" / ".claude" / "init.sh"
+        old.parent.mkdir(parents=True)
+        old.write_text("#!/bin/bash\necho old\n")
+        old.chmod(before)
+
+        deployed = self._deploy(tmp_path, umask)
+
+        assert "echo new" in deployed.read_text()
+        assert (deployed.stat().st_mode & 0o777) == 0o755
+
+    def test_the_file_behind_a_link_keeps_its_mode(self, tmp_path: Path) -> None:
+        real = tmp_path / "elsewhere.sh"
+        real.write_text("#!/bin/bash\necho old\n")
+        real.chmod(0o644)
+        link = tmp_path / "project" / ".claude" / "init.sh"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+
+        self._deploy(tmp_path, "022")
+
+        assert link.is_symlink()
+        assert (real.stat().st_mode & 0o777) == 0o644
+
+    def test_a_repository_sees_no_change_of_mode(self, tmp_path: Path) -> None:
+        deployed = self._deploy(tmp_path, "022")
+        project_root = tmp_path / "project"
+        for command in (
+            ["init", "-q"],
+            ["config", "core.fileMode", "true"],
+            ["add", ".claude/init.sh"],
+        ):
+            subprocess.run(["git", "-C", str(project_root), *command], check=True)
+        self._deploy(tmp_path, "022")
+
+        result = _run_bash(f'git_force_executable "{project_root}"')
+
+        assert result.returncode == 0, f"stderr={result.stderr!r}"
+        changed = subprocess.run(
+            ["git", "-C", str(project_root), "diff", "--summary"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert deployed.is_file()
+        assert changed.stdout == ""

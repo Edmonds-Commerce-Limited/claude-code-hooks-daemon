@@ -112,6 +112,11 @@ class Handler(ABC):
     #: classified makes no Defence claim.
     defect_class: ClassVar[DefectClass | None] = None
 
+    #: Config sections this handler does nothing without. For a handler that is
+    #: given a policy object the section is known from that; this is for one that
+    #: only stands down while the section is off.
+    stands_down_without: ClassVar[tuple[str, ...]] = ()
+
     __slots__ = (
         "_project_exclude_paths",
         "_project_languages",

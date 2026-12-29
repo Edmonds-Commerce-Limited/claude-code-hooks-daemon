@@ -5,6 +5,8 @@ Sibling of ``version_check``. The vendored Claude Code hooks contract under
 audited against (``META.json.last_audited_claude_code_version``). When the
 INSTALLED Claude Code is newer, the vendored copy may be stale — this handler
 advises running the refresh procedure (``docs/guides/HOOK-CONTRACT-REFRESH.md``).
+That is work on the daemon itself, so every check speaks in the daemon's own
+repository only; a client install is silent and nothing is probed there.
 
 Advisory by design, never an auto-refresh: extraction from prose docs must be
 verified, not trusted (a summarising fetch layer once fabricated a
@@ -13,14 +15,12 @@ verified, not trusted (a summarising fetch layer once fabricated a
 Second check (Plan 00486): the INSTALLED Claude Code is also compared with the
 newest version whose changelog was reviewed (``reviewed_through`` in
 ``CLAUDE/development/claude-code-versions.yaml``). A newer one gets a single
-advisory per version to run the ``claude-code-changelog-reviewer`` agent. That
-record exists only in the daemon repository, so the check is silent in a client
-install and wherever the file is absent.
+advisory per version to run the ``claude-code-changelog-reviewer`` agent. The
+check is silent where that file is absent.
 
 Third check (Plan 00532): the INSTALLED Claude Code is compared with the version
 the instruction-loading contract (``contracts/claude-code-instructions/``) was
-audited against. A newer one gets a single advisory per version, in the daemon
-repository only; a client install is silent.
+audited against. A newer one gets a single advisory per version.
 
 Install-layout note: the vendored contract ships in the REPOSITORY
 (self-install mode, or a client's .claude/hooks-daemon/ clone), not in the
@@ -165,10 +165,14 @@ class ContractStalenessHandler(SessionStartHandlerBase):
         changelog-reviewed version, Plan 00486) and the instructions-contract
         check (installed Claude Code vs the last-audited instruction-loading
         contract, Plan 00532) are independent: any can speak without the others.
+        All three are work on the daemon, so a client install hears none of them.
         """
+        if not self._is_self_install():
+            return AdvisoryResult(decision=Decision.ALLOW, reason=None, context=[])
         meta = self._read_meta()
         reviewed = self._newest_reviewed_version()
-        instructions_meta = self._read_instructions_meta()
+        # An absent or corrupt file is silence: the QA guard owns that failure.
+        instructions_meta = self._read_meta(self.instructions_meta_path)
         installed = (
             self.installed_version_reader() if (meta or reviewed or instructions_meta) else None
         )
@@ -186,17 +190,6 @@ class ContractStalenessHandler(SessionStartHandlerBase):
                     context.extend([""] if context else [])
                     context.extend(section)
         return AdvisoryResult(decision=Decision.ALLOW, reason=None, context=context)
-
-    def _read_instructions_meta(self) -> dict[str, Any] | None:
-        """The instructions contract's META, or None when it cannot apply.
-
-        None (and so silence) for a client install, where the contract is not
-        the client's to refresh (follow-up F4), and for an absent or corrupt
-        file, which the QA guard owns.
-        """
-        if not self._is_self_install():
-            return None
-        return self._read_meta(self.instructions_meta_path)
 
     def _instructions_context(self, meta: dict[str, Any], installed: str) -> list[str]:
         """Advice, once per version, when Claude Code is newer than the instructions audit."""
@@ -230,9 +223,7 @@ class ContractStalenessHandler(SessionStartHandlerBase):
         if not isinstance(audited, str) or not self._is_newer(installed, audited):
             return []
         refresh_doc = str(meta.get(_META_REFRESH_KEY) or _FALLBACK_REFRESH_DOC)
-        if self._is_self_install():
-            return self._maintainer_context(installed, audited, refresh_doc)
-        return self._client_context(installed, audited)
+        return self._maintainer_context(installed, audited, refresh_doc)
 
     def _drift_context(self, installed: str, reviewed: str) -> list[str]:
         """Advice, once per version, when Claude Code is newer than the last changelog review."""
@@ -259,15 +250,14 @@ class ContractStalenessHandler(SessionStartHandlerBase):
     def _newest_reviewed_version(self) -> str | None:
         """Newest ``reviewed_through`` in the record, or None when it cannot apply.
 
-        None (and so silence) for a client install, an absent record, or a
-        record with no usable reviewed version: the record is daemon-repo-only
-        and a client has no review to act on. An EXISTING record that cannot
-        be read or parsed is a defect in this repository and raises.
+        None (and so silence) for an absent record or one with no usable reviewed
+        version. An EXISTING record that cannot be read or parsed is a defect in
+        this repository and raises.
 
         Raises:
             ValueError: The record exists but is not valid YAML.
         """
-        if not self._is_self_install() or not self.versions_path.is_file():
+        if not self.versions_path.is_file():
             return None
         try:
             data = yaml.safe_load(self.versions_path.read_text(encoding="utf-8"))
@@ -323,29 +313,6 @@ class ContractStalenessHandler(SessionStartHandlerBase):
                 f"read the RAW hooks.md (never a summarising fetch layer), "
                 f"verify each claim verbatim, update the vendored JSON + "
                 f"META.json, and re-run the hook_contract QA check."
-            ),
-        ]
-
-    def _client_context(self, installed: str, audited: str) -> list[str]:
-        """Advisory for a client install, where the refresh is not the client's."""
-        return [
-            (
-                f"📜 Hooks contract audit is stale: installed Claude Code is "
-                f"v{installed}, but the hooks contract vendored with your hooks "
-                f"daemon was last audited against v{audited}."
-            ),
-            "",
-            (
-                "This is upstream maintenance, not work for this project. The "
-                "vendored contract lives under `.claude/hooks-daemon/`, which "
-                "every upgrade overwrites — do not edit it, and do not run the "
-                "maintainer refresh procedure here."
-            ),
-            (
-                "What you CAN do: upgrade the daemon (Skill tool: "
-                "skill=hooks-daemon, args=upgrade) to pick up a newer audit, "
-                "and if this project is already on the latest release, report "
-                "it upstream (Skill tool: skill=hooks-daemon, args=bug-report)."
             ),
         ]
 
@@ -492,9 +459,9 @@ class ContractStalenessHandler(SessionStartHandlerBase):
                 title="contract staleness advisory",
                 command='echo "test"',
                 description=(
-                    "On a new session with Claude Code newer than the vendored "
-                    "contract's last-audited version, an advisory recommends the "
-                    "refresh procedure; otherwise silent"
+                    "In the daemon repo, on a new session with Claude Code newer than "
+                    "the vendored contract's last-audited version, an advisory "
+                    "recommends the refresh procedure; silent in a client install"
                 ),
                 expected_decision=Decision.ALLOW,
                 expected_message_patterns=[r".*"],

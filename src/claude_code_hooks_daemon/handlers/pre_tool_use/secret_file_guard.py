@@ -540,6 +540,12 @@ _HANDED_TEXT_NOTE: Final[str] = (
     "now; one that is made later is not seen when the script runs"
 )
 
+#: Said of a script whose full scan gave up, once its plain names were judged.
+_NAMES_CHECKED: Final[str] = (
+    "The protected names written out in the text this call puts in were still judged, "
+    "and none was refused."
+)
+
 _NOT_A_BREAK: Final = re.compile(r"[^\n]")
 
 
@@ -708,10 +714,11 @@ def _changed_lines(before: str, edited: str) -> _ChangedLines:
     )
 
 
-def _script_not_judged(reason: str) -> str:
+def _script_not_judged(reason: str, *, names_checked: bool) -> str:
     """What a Write/Edit of a script left unjudged when its scan gave up (GitHub #516)."""
+    names = f"{_NAMES_CHECKED} " if names_checked else ""
     return (
-        f"this script's path and content, because {reason}. The content of a script is "
+        f"this script's path and content, because {reason}. {names}The content of a script is "
         "not judged again when it runs, so read it before running it; splitting it into "
         "smaller files lets the guard judge each in full"
     )
@@ -899,6 +906,24 @@ def _has_shell_shebang(content: str) -> bool:
     """
     first_line = content.splitlines()[0] if content else ""
     return bool(_SHEBANG_SHELL_RE.match(first_line.strip()))
+
+
+def _authored_text(tool_input: dict[str, Any]) -> str:
+    """The text a Write puts down, or that an Edit puts in."""
+    return str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+
+
+def _is_read_by_a_shell(path: str, content: str) -> bool:
+    """Whether a shell expands the text of the file at ``path`` once it runs.
+
+    A shell script by its ending or its first line, a makefile or a CI workflow.
+    """
+    return (
+        path.endswith(_SHELL_SCRIPT_EXTENSIONS)
+        or is_makefile_path(path)
+        or _is_ci_yaml_path(path)
+        or (_may_be_shebang_script(path) and _has_shell_shebang(content))
+    )
 
 
 def _may_be_shebang_script(path: str) -> bool:
@@ -1996,8 +2021,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         the call is then judged on the literal paths in its text alone, and if
         none is found it is allowed with an advisory (the ``advisory`` route).
         So is a command whose words could not all be placed (GitHub #1075). A
-        Write or Edit has no literal re-check, so a give-up there is allowed
-        with a warning that names what went unjudged (GitHub #516).
+        script a Write or Edit puts down is judged by the names written out in it
+        (:meth:`_plain_name_in_script`); with none it is allowed, with a warning
+        that names what went unjudged (GitHub #516).
 
         A Bash evaluation (the mention scan, its directory walk, the recursive-read
         resolver and link reach) that returns a verdict after running past the
@@ -2019,11 +2045,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
     def _doubt_route(self, hook_input: dict[str, Any], reason: str) -> tuple[str, str, str] | None:
         """A scan stopped by a cap or an internal error: judged on its literal paths.
 
-        For Bash the re-check is deferred to :meth:`_timed_out_finding`, outside
+        For Bash and a written file the re-check is deferred to :meth:`_timed_out_finding`, outside
         the scan's deadline, so a give-up that lands late still has time to deny
         a literal protected path. Other tools re-check here.
         """
-        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH or _is_authored_write(
+            hook_input
+        ):
             return ("", reason, _DOUBT_ROUTE)
         return self._gave_up_finding_or_advisory(hook_input, reason)
 
@@ -2096,7 +2124,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             logger.info("secret_file_guard: the recursive-read search ran out of time")
             if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
                 return _SCAN_TIMED_OUT
-            return self._gave_up_finding_or_advisory(hook_input, _TOO_LONG_TO_JUDGE)
+            return self._doubt_route(hook_input, _TOO_LONG_TO_JUDGE)
         except UncertainReadRootError as exc:
             logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
             if _is_authored_write(hook_input):
@@ -2144,7 +2172,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 # Judged on its literal paths once this deadline is unbound
                 # (:meth:`_timed_out_finding`), with a grace of its own.
                 return _SCAN_TIMED_OUT
-            return self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
+            return self._doubt_route(hook_input, "the scan deadline passed")
         except shell_expansion.TooManyToEnumerateError:
             logger.info("secret_file_guard: scan hit a size limit")
             return self._doubt_route(hook_input, "the command reached a size limit")
@@ -2468,7 +2496,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             )
             if self._is_script_like(path, fields):
-                return (_NOT_JUDGED_PATTERN, _script_not_judged(reason), _ADVISORY_ROUTE)
+                raw_cwd = hook_input.get(HookInputField.CWD)
+                cwd = raw_cwd if isinstance(raw_cwd, str) else None
+                names_checked, named = self._plain_name_in_script(path, fields, patterns, cwd)
+                if named is not None:
+                    return (*named, "script")
+                said = _script_not_judged(reason, names_checked=names_checked)
+                return (_NOT_JUDGED_PATTERN, said, _ADVISORY_ROUTE)
             return (_NOT_JUDGED_PATTERN, f"this file's path, because {reason}", _ADVISORY_ROUTE)
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] not in (_ADVISORY_ROUTE, _RECHECK_TIMED_OUT_ROUTE):
@@ -2491,6 +2525,33 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """The protected-file index for this project, or None while there is none."""
         root = resolve_project_root()
         return None if root is None else protected_file_index.index_for(root, patterns)
+
+    def _plain_name_in_script(
+        self,
+        path: str,
+        tool_input: dict[str, Any],
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """Whether a script nobody could read in full was judged by name, and what that found.
+
+        The judgement is the full one over its plain words alone, so it refuses nothing the
+        full one lets pass. One that fails too leaves the warning as it is.
+        """
+        if not _is_read_by_a_shell(path, self._text_with_first_line(path, tool_input)):
+            return False, None
+        try:
+            with sfm.plain_names_only():
+                return True, self._script_content_mention(path, tool_input, patterns, cwd, [])
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the names are a second look at a script the full scan gave up on; if "
+                "it fails too, the not-judged advisory is still returned",
+                level=logging.INFO,
+            )
+            return False, None
 
     def _evaluate(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
         """The real evaluation ``_matched_pattern_and_route`` wraps.
@@ -3050,10 +3111,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         return encrypted_at_rest.is_encrypted_at_rest(absolute_path, resolve_project_root())
 
-    @staticmethod
-    def _is_script_like(path: str, tool_input: dict[str, Any]) -> bool:
+    def _text_with_first_line(self, path: str, tool_input: dict[str, Any]) -> str:
+        """The text whose first line says whether the file at ``path`` is a script.
+
+        Of an Edit that is the file as it will stand: the text the Edit puts in seldom
+        holds the first line. The file is read only where nothing else decides.
+        """
+        content = _authored_text(tool_input)
+        if _is_read_by_a_shell(path, content) or not _may_be_shebang_script(path):
+            return content
+        around = self._file_around_edit(path, tool_input)
+        return content if around is None else around[1]
+
+    def _is_script_like(self, path: str, tool_input: dict[str, Any]) -> bool:
         """Is the Write/Edit at ``path`` one whose content is scanned as a script?"""
-        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        content = self._text_with_first_line(path, tool_input)
         return (
             any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
             or is_makefile_path(path)
@@ -3234,10 +3306,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         whole-file literal-only scan above stays the first check and covers
         everything else in the file unchanged.
         """
-        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
-        is_makefile = is_makefile_path(path)
+        content = _authored_text(tool_input)
         is_ci_yaml = _is_ci_yaml_path(path)
-        is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
+        first = self._text_with_first_line(path, tool_input)
+        is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(first)
         if not self._is_script_like(path, tool_input):
             return None
         if handler_excludes_path(
@@ -3248,11 +3320,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         ):
             return None
         is_shell_extension = any(path.endswith(extension) for extension in _SHELL_SCRIPT_EXTENSIONS)
-        context: sfm.MentionContext = (
-            "bash"
-            if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
-            else "content"
-        )
+        context: sfm.MentionContext = "bash" if _is_read_by_a_shell(path, first) else "content"
         whole = bool(tool_input.get(_FIELD_CONTENT))
 
         def judge(text: str, *, is_whole: bool, plain_comments: bool) -> tuple[str, str] | None:
@@ -3309,6 +3377,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 found = judge(values + shown, is_whole=False, plain_comments=False)
             if found is not None:
                 return found
+            if sfm.judges_plain_names_only():
+                # What a line taken out named may be spelled in a way this mode does not
+                # read, and then a line that only moved would count as a new one.
+                return None
             # GitHub #1205: the added text names nothing, but it may make a read of a pattern
             # that stood in the file as text. Only the lines the edit changes are judged: the
             # whole file may be refused for a line that has nothing to do with the edit.
@@ -3327,6 +3399,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     exc,
                     reason="the lines around the edit could not be judged, so only the edited "
                     "text was (allowed)",
+                    level=logging.INFO,
+                )
+            if found is None:
+                return None
+            # GitHub #1284: lines read anew may begin inside a quoted text, and by themselves
+            # they are then read inside out. The script as it then stands has the last word.
+            try:
+                if judge(around[1], is_whole=True, plain_comments=True) is None:
+                    return None
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="the file as it will be after the edit could not be judged, so the "
+                    "finding in the lines around the edit stands (denied)",
                     level=logging.INFO,
                 )
             return found
@@ -3477,7 +3564,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         exemptions (a scoped grep/rg filter value) never clear what that scan
         denies: the index only ever adds findings on the script route.
         """
-        if _MAY_GLOB.search(text) is None:
+        if sfm.judges_plain_names_only() or _MAY_GLOB.search(text) is None:
             return None
         return sfm.find_protected_mention_detail(
             text,

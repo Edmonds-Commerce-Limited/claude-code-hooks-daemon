@@ -155,6 +155,17 @@ _NO_GLUE_LOOKAHEAD: Final[str] = "'\"`\\#" + _BLANKS + _NEWLINE
 #: does. No command written by hand comes near it.
 _MAX_GLUE_JOINS: Final[int] = 256
 
+#: The line git writes above a conflict: seven signs at its start, a blank and a name.
+_CONFLICT_OPENS: Final[re.Pattern[str]] = re.compile(r"^<{7}(?= [^\s<])", re.MULTILINE)
+
+
+def conflict_openers_blanked(text: str) -> str:
+    """``text`` without the signs of each line that opens a merge conflict, offsets kept.
+
+    They look like the start of a here-string, and hand nothing over (GitHub #1283).
+    """
+    return _CONFLICT_OPENS.sub(lambda signs: " " * len(signs[0]), text)
+
 
 @dataclass(frozen=True)
 class HeredocOperator:

@@ -16,8 +16,7 @@ config_changes:
         (fixtures with suppression annotations, error-hiding patterns, or
         insecure snippets) that should not be blocked. Default: empty list (no
         project-level exclusions), so absent config changes nothing.
-      recommended: true
-      recommended_value: null
+      recommended: false
       dormant: false
       example_yaml: |
         daemon:

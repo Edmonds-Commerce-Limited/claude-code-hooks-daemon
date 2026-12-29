@@ -128,6 +128,8 @@ def _mismatch_context(project_root: Path) -> list[str]:
 class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
     """Advise when plan_workflow is enabled but its assets are not provisioned."""
 
+    stands_down_without = ("plan_workflow",)
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.PLAN_WORKFLOW_ASSET_CHECKER,

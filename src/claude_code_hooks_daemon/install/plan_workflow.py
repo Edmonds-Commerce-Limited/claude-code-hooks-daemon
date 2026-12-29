@@ -27,12 +27,16 @@ from claude_code_hooks_daemon.install.agent_assets import (
 
 # Re-exported: the installer and several handlers name the scaffolder from here.
 from claude_code_hooks_daemon.plan_qa.model import MKPLAN_SCRIPT_NAME as MKPLAN_SCRIPT_NAME
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PLAN_DIR_NAME: Final[str] = "CLAUDE/Plan"
 
 _COMPLETED_DIR_NAME: Final[str] = "Completed"
+_CANCELLED_DIR_NAME: Final[str] = "Cancelled"
+# Git records no empty folder, so an archive without a plan holds this file.
+_KEEPS_FOLDER_FILE: Final[str] = ".gitkeep"
 
 _TEMPLATES_DIR_NAME: Final[str] = "templates"
 # Owner rwx, group/other rx — least-privilege executable (matches deploy_skills).
@@ -167,9 +171,9 @@ CLAUDE/Plan/
   CLAUDE.md              # This file - lifecycle instructions
   NNNNN-description/     # Active plans (5-digit zero-padded)
     PLAN.md              # Plan document with tasks and status
-  Completed/
+  {completed}/
     NNNNN-description/   # Completed plans (moved here when done)
-```
+{cancelled_tree}```
 
 ## Plan Lifecycle
 
@@ -190,14 +194,38 @@ CLAUDE/Plan/
 When all tasks are done:
 
 1. Update plan status to `Complete` (cite the delivery commit hash, not a date)
-2. Move folder to `CLAUDE/Plan/Completed/NNNNN-description/`
+2. Move folder to `CLAUDE/Plan/{completed}/NNNNN-description/`
 3. Update `README.md`: remove from Active, add to Completed, update stats
 4. Commit the move
 
 ```bash
-git mv CLAUDE/Plan/NNNNN-desc CLAUDE/Plan/Completed/NNNNN-desc
+git mv CLAUDE/Plan/NNNNN-desc CLAUDE/Plan/{completed}/NNNNN-desc
 ```
+{cancelled_step}"""
+
+
+_CANCELLED_TREE_TEMPLATE: Final[str] = """\
+  {cancelled}/
+    NNNNN-description/   # Cancelled plans (moved here with the reason)
 """
+
+_CANCELLED_STEP_TEMPLATE: Final[str] = """
+### 4. Cancel
+
+When a plan will not be finished: set its status to `Cancelled`, write why, and
+move the folder to `CLAUDE/Plan/{cancelled}/NNNNN-description/`.
+"""
+
+
+def _lifecycle_page(completed_dir: str, cancelled_dir: str | None) -> str:
+    """The plan folder's ``CLAUDE.md``, naming the archives this project has."""
+    tree = step = ""
+    if cancelled_dir is not None:
+        tree = _CANCELLED_TREE_TEMPLATE.format(cancelled=cancelled_dir)
+        step = _CANCELLED_STEP_TEMPLATE.format(cancelled=cancelled_dir)
+    return _CLAUDE_MD_TEMPLATE.format(
+        completed=completed_dir, cancelled_tree=tree, cancelled_step=step
+    )
 
 
 @dataclass
@@ -217,16 +245,36 @@ class BootstrapResult:
     messages: list[str] = field(default_factory=list)
 
 
+def _make_archive(plan_dir: Path, plan_dir_name: str, name: str) -> str:
+    """Make the archive folder ``name`` inside ``plan_dir``, and say what was done.
+
+    The name is free text in the project's config. One that is no folder inside the
+    plan folder makes nothing: an empty one, and one that leads out by its spelling
+    or through a link.
+    """
+    folder = plan_dir / name
+    place, inside = folder.resolve(), plan_dir.resolve()
+    if place == inside or not path_is_relative_to(place, inside):
+        logger.warning("Archive folder %r is no folder inside %s", name, plan_dir)
+        return f"Archive folder not made: {name!r} is no folder inside {plan_dir_name}/"
+    folder.mkdir(parents=True, exist_ok=True)
+    if not any(folder.iterdir()):
+        (folder / _KEEPS_FOLDER_FILE).touch()
+    return f"Created {plan_dir_name}/{name}/"
+
+
 def bootstrap_plan_workflow(
     project_root: Path,
     plan_dir_name: str = _DEFAULT_PLAN_DIR_NAME,
     deploy_scripts_library: bool = False,
+    completed_dir_name: str = _COMPLETED_DIR_NAME,
+    cancelled_dir_name: str | None = _CANCELLED_DIR_NAME,
 ) -> BootstrapResult:
     """Bootstrap the plan directory structure for a project.
 
     Creates (under ``plan_dir_name``, default ``CLAUDE/Plan``):
     - the plan directory
-    - the ``Completed/`` subdirectory
+    - the archive folders, each with a file git can carry while it is empty
     - ``README.md`` (plan index template) — skipped if it already exists
     - ``CLAUDE.md`` (lifecycle instructions) — skipped if it already exists
     - ``mkplan.bash`` (the next-plan scaffolding script) — daemon-owned tooling,
@@ -255,6 +303,9 @@ def bootstrap_plan_workflow(
             ``plan_workflow.scripts.enabled`` value — defaults to False so a
             direct caller (e.g. a test, or a caller unaware of the option)
             never deploys it by accident.
+        completed_dir_name: The configured ``plan_workflow.qa.completed_dir``.
+        cancelled_dir_name: The configured ``plan_workflow.qa.cancelled_dir``;
+            None when cancelled plans go into the completed archive.
     Note:
         Core documents are NOT deployed from here. They are gated per document
         on the subsystem whose guidance names each one (``install/core_docs.py``
@@ -268,14 +319,14 @@ def bootstrap_plan_workflow(
     """
     result = BootstrapResult()
     plan_dir = project_root / plan_dir_name
-    completed_dir = plan_dir / _COMPLETED_DIR_NAME
 
     # Create directories
     plan_dir.mkdir(parents=True, exist_ok=True)
     result.messages.append(f"Created {plan_dir_name}/")
 
-    completed_dir.mkdir(exist_ok=True)
-    result.messages.append(f"Created {plan_dir_name}/{_COMPLETED_DIR_NAME}/")
+    for archive in (completed_dir_name, cancelled_dir_name):
+        if archive is not None:
+            result.messages.append(_make_archive(plan_dir, plan_dir_name, archive))
 
     # Create README.md (skip if exists)
     readme_path = plan_dir / "README.md"
@@ -295,7 +346,7 @@ def bootstrap_plan_workflow(
         result.messages.append("CLAUDE.md already exists (skipped)")
         logger.info("Skipping existing %s", claude_md_path)
     else:
-        claude_md_path.write_text(_CLAUDE_MD_TEMPLATE)
+        claude_md_path.write_text(_lifecycle_page(completed_dir_name, cancelled_dir_name))
         result.messages.append("Created CLAUDE.md (lifecycle instructions)")
         logger.info("Created %s", claude_md_path)
 
@@ -526,4 +577,6 @@ def deploy_plan_workflow_if_enabled(
         project_root,
         plan_cfg.directory,
         deploy_scripts_library=plan_cfg.scripts.enabled,
+        completed_dir_name=plan_cfg.qa.completed_dir,
+        cancelled_dir_name=plan_cfg.qa.cancelled_dir,
     )

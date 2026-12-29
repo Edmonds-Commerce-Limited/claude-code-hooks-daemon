@@ -77,7 +77,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
-from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_operators import conflict_openers_blanked, scan_heredocs
 from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
 from claude_code_hooks_daemon.utils.note_redirections import (
     note_body_spans,
@@ -217,6 +217,32 @@ def closed_folders_as_written() -> Iterator[None]:
         yield
     finally:
         _CLOSED_FOLDERS_AS_WRITTEN.reset(token)
+
+
+_PLAIN_NAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "secret_file_matching_plain_names_only", default=False
+)
+
+
+@contextlib.contextmanager
+def plain_names_only() -> Iterator[None]:
+    """Judge only the words that stand in the text as they are, for the block.
+
+    For a text whose full scan gave up. No brace group is spelled out, no quoting taken
+    away and no word placed in a folder, which is where a scan gives up. Every exemption
+    still counts, and each asks the same few words, so nothing is found here that the
+    full scan would let pass.
+    """
+    token = _PLAIN_NAMES_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _PLAIN_NAMES_ONLY.reset(token)
+
+
+def judges_plain_names_only() -> bool:
+    """Whether :func:`plain_names_only` is in force."""
+    return _PLAIN_NAMES_ONLY.get()
 
 
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
@@ -4857,6 +4883,8 @@ def iter_protected_mentions(
     project_root = resolve_project_root()
     if cwds is not None:
         effective = cwds
+    elif judges_plain_names_only():
+        effective = ()
     elif context == "bash":
         effective = effective_cwds(command, cwd)
     else:
@@ -5296,8 +5324,9 @@ def _without_quoted_extglob_text(
     while operands are looked for: an apostrophe in it opens no quote. The body of a quoted
     delimiter is then read as a script of its own (``is_body``), in which only such an
     ``awk`` program is blanked; every other body is left as it is, so it stays judged.
+    A line that opens a merge conflict hands nothing over (GitHub #1283).
     """
-    if "<<<" in command or names_earlier_text(command):
+    if "<<<" in conflict_openers_blanked(command) or names_earlier_text(command):
         return command
     second_shell = is_body or _names_a_second_shell(command, whole_command=whole_command)
     defines_awk = _DEFINES_AWK.search(command) is not None
@@ -5799,6 +5828,8 @@ def _mention_token_stream(
     # `import <name>` line naming a protected stem in its own module path
     # was exempted for `_tokenise` only, and still flagged by the other two).
     import_stripped = _without_import_module_paths(command)
+    if judges_plain_names_only():
+        return _with_option_value_forms(_tokenise(_without_parameter_lead_text(import_stripped)))
     words_for_normalised_stream: Iterable[str]
     words_for_file_url_stream: Iterable[str]
     if normalised_words is not None:

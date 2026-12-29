@@ -27,11 +27,16 @@ _NOT_KNOWN: Final[frozenset[KeyStatus]] = frozenset(
 def upgrade_first(pin: str | None, key: str, *, since: str) -> str | None:
     """The sentence for a ``key`` the release ``pin`` does not know, else None.
 
-    ``since`` is a release that knows it. None too without a pin, and for a pin
-    whose release cannot be judged here.
+    ``since`` is a release that knows it. None too without a pin, for a pin whose
+    release cannot be judged here, and for a pin that is not older than ``since``:
+    a later release that does not know the key has lost it, and no upgrade helps.
     """
+    from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
+
     surface = None if pin is None else _surface(pin)
-    if surface is None or key_status(surface, key) not in _NOT_KNOWN:
+    if pin is None or surface is None or key_status(surface, key) not in _NOT_KNOWN:
+        return None
+    if parse_version_tuple(pin) >= parse_version_tuple(since):
         return None
     return (
         f"Upgrade the project's daemon to v{since} or later first: the project pins v{pin} "

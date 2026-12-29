@@ -1786,6 +1786,12 @@ gate judge the result.
   their provenance frontmatter is rewritten by the tool, and the commit gate rejects any file without it. A page that
   fails to refresh keeps its old copy: record the URL and the error in the release's working notes, and do not hand-edit
   the file. This also provides the fresh Claude Code changelog that Step 1c reviews.
+- [ ] **Ask whether the vendored hooks contract is still the published one.** Run `bin/hooks-daemon contract-status`.
+  Exit 0: unchanged; when Claude Code is newer than the last audit, follow
+  [Step 0 of the refresh guide](../../docs/guides/HOOK-CONTRACT-REFRESH.md#step-0-ask-whether-anything-changed).
+  Exit 1: the page changed; do the refresh of that guide on this branch, or, when it is too large for this release,
+  file an issue for it and name it in the release's working notes. Exit 2: nothing was compared; repair the cause and
+  run it again. No project that uses the daemon is told of an old audit, so this step is where it is noticed.
 
 ### Post-release items (Step 15.1)
 

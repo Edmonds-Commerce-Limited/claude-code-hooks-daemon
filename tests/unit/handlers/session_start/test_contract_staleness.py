@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.git_fixtures import run_git
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
     ContractStalenessHandler,
 )
@@ -122,20 +124,15 @@ class TestHandle:
         handler.installed_version_reader = lambda: None
         assert handler.handle(_hook_input()).context == []
 
-    def test_silent_when_meta_missing(self, tmp_path: Path) -> None:
-        h = ContractStalenessHandler()
-        h.meta_path = tmp_path / "absent" / "META.json"
-        h.versions_path = tmp_path / "absent" / "claude-code-versions.yaml"
-        h.installed_version_reader = lambda: "9.9.9"
-        assert h.handle(_hook_input()).context == []
+    def test_silent_when_meta_missing(self, handler: ContractStalenessHandler) -> None:
+        handler.meta_path.unlink()
+        handler.installed_version_reader = lambda: "9.9.9"
+        assert handler.handle(_hook_input()).context == []
 
-    def test_silent_when_meta_malformed(self, tmp_path: Path) -> None:
-        h = ContractStalenessHandler()
-        h.meta_path = tmp_path / "META.json"
-        h.meta_path.write_text("not json")
-        h.versions_path = tmp_path / "absent" / "claude-code-versions.yaml"
-        h.installed_version_reader = lambda: "9.9.9"
-        assert h.handle(_hook_input()).context == []
+    def test_silent_when_meta_malformed(self, handler: ContractStalenessHandler) -> None:
+        handler.meta_path.write_text("not json")
+        handler.installed_version_reader = lambda: "9.9.9"
+        assert handler.handle(_hook_input()).context == []
 
     def test_non_numeric_versions_stay_silent(self, handler: ContractStalenessHandler) -> None:
         handler.installed_version_reader = lambda: "dev-build"
@@ -171,45 +168,34 @@ class TestVendoredMetaIsCurrent:
         assert result.context == []
 
 
-class TestClientInstallAdvisory:
-    """Plan 00322: a client cannot perform the maintainer refresh procedure.
-
-    In a client install the vendored contract lives under
-    ``.claude/hooks-daemon/`` — a path the upgrade contract forbids editing
-    and overwrites on the next upgrade. Pointing a client at the refresh
-    procedure asks for a change that is both out of scope and self-erasing,
-    so the client message must name actions a client can actually take.
-    """
+class TestOnlyTheDaemonsOwnRepositoryIsTold:
+    """The audit is work on the daemon, so no project that only uses it hears of it."""
 
     @pytest.fixture
-    def client_handler(self, handler: ContractStalenessHandler) -> ContractStalenessHandler:
-        handler.self_install_reader = lambda: False
+    def outrun(self, handler: ContractStalenessHandler) -> ContractStalenessHandler:
         handler.installed_version_reader = lambda: "2.2.0"
         return handler
 
-    def test_still_reports_the_staleness(self, client_handler: ContractStalenessHandler) -> None:
-        text = "\n".join(client_handler.handle(_hook_input()).context)
-        assert "2.1.246" in text
-        assert "2.2.0" in text
+    def test_the_daemons_own_repository_is_told(self, outrun: ContractStalenessHandler) -> None:
+        assert "2.1.246" in "\n".join(outrun.handle(_hook_input()).context)
 
-    def test_does_not_cite_the_maintainer_refresh_procedure(
-        self, client_handler: ContractStalenessHandler
-    ) -> None:
-        text = "\n".join(client_handler.handle(_hook_input()).context)
-        assert "HOOK-CONTRACT-REFRESH.md" not in text
+    def test_a_client_install_is_silent(self, outrun: ContractStalenessHandler) -> None:
+        outrun.self_install_reader = lambda: False
+        assert outrun.handle(_hook_input()).context == []
 
-    def test_names_the_actions_a_client_can_take(
-        self, client_handler: ContractStalenessHandler
+    def test_a_client_install_does_not_start_claude_for_it(
+        self, outrun: ContractStalenessHandler
     ) -> None:
-        text = "\n".join(client_handler.handle(_hook_input()).context)
-        assert "skill=hooks-daemon, args=upgrade" in text
-        assert "bug-report" in text
+        asked: list[str] = []
 
-    def test_warns_against_editing_the_daemon_clone(
-        self, client_handler: ContractStalenessHandler
-    ) -> None:
-        text = "\n".join(client_handler.handle(_hook_input()).context)
-        assert ".claude/hooks-daemon/" in text
+        def _read() -> str:
+            asked.append("version")
+            return "2.2.0"
+
+        outrun.installed_version_reader = _read
+        outrun.self_install_reader = lambda: False
+        outrun.handle(_hook_input())
+        assert asked == []
 
     @pytest.mark.parametrize(
         "failure",
@@ -219,24 +205,42 @@ class TestClientInstallAdvisory:
         ],
         ids=["runtime-error", "os-error"],
     )
-    def test_defaults_to_the_client_message_when_mode_is_unknown(
-        self, handler: ContractStalenessHandler, failure: Exception
+    def test_an_install_that_cannot_be_told_apart_is_silent(
+        self, outrun: ContractStalenessHandler, failure: Exception
     ) -> None:
-        """An unresolvable install mode must not leak maintainer guidance.
-
-        Both arms the handler catches are pinned: the maintainer procedure
-        edits daemon-owned paths a client install must never touch, so
-        "cannot tell" has to resolve to the client answer either way.
-        """
-
         def _explode() -> bool:
             raise failure
 
-        handler.self_install_reader = _explode
-        handler.installed_version_reader = lambda: "2.2.0"
-        text = "\n".join(handler.handle(_hook_input()).context)
-        assert "HOOK-CONTRACT-REFRESH.md" not in text
-        assert "skill=hooks-daemon, args=upgrade" in text
+        outrun.self_install_reader = _explode
+        assert outrun.handle(_hook_input()).context == []
+
+    @pytest.mark.parametrize(
+        ("name", "source_in", "told"),
+        [
+            ("claude-code-hooks-daemon", ".claude/hooks-daemon", False),
+            ("some-other-name", ".", True),
+        ],
+        ids=["a-client-named-like-the-daemon", "the-daemon-under-another-name"],
+    )
+    def test_the_place_of_the_source_decides_and_not_the_name(
+        self,
+        outrun: ContractStalenessHandler,
+        tmp_path: Path,
+        name: str,
+        source_in: str,
+        told: bool,
+    ) -> None:
+        """Known limit: a client with the source at its own root is told as well."""
+        root = tmp_path / name
+        (root / source_in / "src" / "claude_code_hooks_daemon").mkdir(parents=True)
+        (root / ".claude").mkdir(exist_ok=True)
+        config = root / ".claude" / "hooks-daemon.yaml"
+        config.write_text("version: 1.0\n", encoding="utf-8")
+        run_git(root, "init", "-q")
+        run_git(root, "remote", "add", "origin", f"https://example.com/org/{name}.git")
+        ProjectContext.initialize(config)
+        outrun.self_install_reader = ProjectContext.self_install_mode
+        assert bool(outrun.handle(_hook_input()).context) is told
 
 
 class TestReviewDriftAdvisory:
