@@ -44,6 +44,7 @@ from typing import Final, NamedTuple
 
 import yaml
 
+from claude_code_hooks_daemon.core.gh_read_lines import only_reads_through_gh
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
@@ -2772,6 +2773,15 @@ def _could_carry_a_ref_delete(command: str) -> bool:
 
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
     """Whether ``command`` deletes a remote branch through ``gh``.
+
+    A command that is taken for one is none when each of its statements, read by itself, only
+    reads (:func:`only_reads_through_gh`): a word of one program is no option of another.
+    """
+    return _could_be_a_gh_delete(command, cwd) and not only_reads_through_gh(command)
+
+
+def _could_be_a_gh_delete(command: str, cwd: Path | None) -> bool:
+    """Whether ``command``, read as a whole, deletes a branch or cannot be told from a delete.
 
     A command that cannot be read counts as a delete only when its text could carry a
     ref delete: an HTTP ``DELETE`` method, a git refs path, ``--delete-branch`` or a

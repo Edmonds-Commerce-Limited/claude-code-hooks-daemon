@@ -398,6 +398,10 @@ class TestPathspecViewIsUsedOnlyWhenTheReadingIsCertain:
             "(cd remote-docs/example.com; git commit -m x bad.md)",
             "git commit -m x src/thing.py && git commit -m y",
             "F=remote-docs/example.com/bad.md; git commit -m x src/thing.py $F",
+            "F=$(echo remote-docs/example.com/bad.md); git commit -m x src/thing.py $F",
+            "F=src/thing.py; F=remote-docs/example.com/bad.md; git commit -m x $F",
+            # Known limit: a plain value is not read here, so the index is judged.
+            "F=src/thing.py; git commit -m x $F",
             "git commit -m x src/thing.py nosuch.md",
             "git commit -m x nosuch.md",
         ],

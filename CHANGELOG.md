@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.13] - 2026-12-29
+
+_Patch release: two false matches are narrowed, and the plan and document gates judge a commit by a path in a variable when the same command gives it a plain value._
+
+### Changed
+
+- Plan and document gates read paths kept in a variable: a plain value set in the same command is written out.
+
+### Fixed
+
+- False match narrowed: a gh api read is not refused as a remote delete for the other statements of the same command.
+- False match narrowed: showing lines by their number with awk beside a written Python program is not refused for the text of the program.
+
 ## [3.88.12] - 2026-12-29
 
 _Patch release: the guard for protected files refuses more: a file pattern kept in a constant of a Python program is judged like the pattern in the call._

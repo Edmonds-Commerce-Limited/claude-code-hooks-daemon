@@ -360,6 +360,10 @@ class TestPathspecViewIsUsedOnlyWhenTheReadingIsCertain:
             "(cd sub; git commit -m x clean.py)",
             "git commit -m x clean.py && git commit -m y",
             "F=sub/broken.py; git commit -m x clean.py $F",
+            "F=$(echo sub/broken.py); git commit -m x clean.py $F",
+            "F=clean.py; F=sub/broken.py; git commit -m x $F",
+            # Known limit: a plain value is not read here, so the index is judged.
+            "F=clean.py; git commit -m x $F",
             "git commit -m x clean.py nosuch.py",
             "git commit -m x nosuch.py",
         ],

@@ -53,6 +53,25 @@ A_REGEX |= {
     "two-written": A_REGEX["written-to-a-program"] + "\n" + _script(_MATCH, "cat > b.py"),
 }
 
+_RUN = A_REGEX["written-to-a-program"] + "\npython3 form.py"
+
+A_REGEX |= {
+    f"written-and-run-beside-{name}": f"{_RUN}{beside}"
+    for name, beside in {
+        "lines-by-number": "; awk 'NR>=1 && NR<=20' run.sh",
+        "lines-in-front": " && awk 'NR<5 || NR>9' run.sh",
+        "lines-printed": "\nawk 'NR>=1 {print}' run.sh",
+        "lines-behind-a-text": "; echo \"a b\"; awk 'NR>=1' run.sh",
+        "lines-behind-a-value": "; echo \"${d}/a.txt\"; awk 'NR>=1' run.sh",
+    }.items()
+}
+
+#: Neither holds a sign that hands on what a command prints, so the program counts beside them.
+A_REGEX |= {
+    "known-limit-an-awk-program-in-a-file": f"{_RUN}; awk -f x run.sh",
+    "known-limit-lines-shown-with-sed": f"{_RUN}; sed -n 1,20p run.sh",
+}
+
 _PICK = _script(
     'import sys\nfor f in sys.stdin:\n    if re.match("NAME", f): print(f.strip())',
     "cat > pick.py",
@@ -64,6 +83,35 @@ A_FILE = {
     "written-and-piped": f"{_PICK}\npython3 pick.py | xargs cat",
     "written-and-listed": f"{_PICK}\npython3 pick.py > l\nxargs cat < l",
     "written-and-substituted": f"{_PICK}\ncat <(python3 pick.py)",
+    "written-and-piped-by-number": f"{_PICK}\npython3 pick.py | xargs awk 'NR>=1'",
+    "written-and-read-by-awk": (
+        f"{_PICK}\nawk 'BEGIN {{ \"python3 pick.py\" | getline f; while (getline < f) print }}'"
+    ),
+    "written-and-put-in-by-number": f"{_PICK}\nawk 'NR>=1' run.sh; cat $(python3 pick.py)",
+    "written-and-double-quoted": f'{_PICK}\npython3 pick.py; awk "NR>=1" run.sh',
+    "written-and-listed-by-awk": f"{_PICK}\npython3 pick.py; awk 'NR>=1' x > l; xargs cat < l",
+    "written-and-listed-outside-quotes": (
+        f"{_PICK}\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-behind-a-comment": (
+        f"{_PICK}\n# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    # Pinned: refused already by an earlier step.
+    "written-and-listed-behind-a-comment-without-a-blank": (
+        f"{_PICK}\npython3 pick.py;# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-behind-a-value-with-a-default": (
+        f"{_PICK}\npython3 pick.py \"${{x:-\"a'b\"}}\" '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-by-a-longer-program": f"{_PICK}\npython3 pick.py; awk 'NR>=1'$X run.sh",
+    "written-and-run-beside-an-awk-that-starts-a-program": (
+        f"{_RUN}; awk 'NR>=1 {{system(\"true\")}}' run.sh"
+    ),
+    "written-and-run-beside-an-awk-that-reads-a-list": (
+        f"{_RUN}; awk 'NR>=1 {{getline < \"l\"}}' run.sh"
+    ),
+    "written-and-run-beside-lines-of-the-file": f"{_RUN}; awk 'NR>=1' NAME",
+    "written-and-run-again": f"{_PICK}\neval python3 pick.py awk 'NR>1'; xargs -a 1 cat",
     "opened": _script('print(open("NAME").read())'),
     "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
     "subject": _script('print(re.match("a", open("NAME").read()))'),
@@ -107,6 +155,16 @@ A_FILE = {
     "a-shell-word": _script(_MATCH) + "\ncat NAME*",
 }
 
+#: A redirect that is no part of an ``awk`` program writes a list, and another program reads it.
+A_FILE |= {
+    f"written-and-{place}-for-{reader.split()[0]}": f"{_PICK}\n{line}; {reader}"
+    for place, line in {
+        "listed-by-eval": "eval python3 pick.py '> 1'",
+        "listed-outside-quotes": "python3 pick.py '; awk 'NR>1' '",
+    }.items()
+    for reader in ("sort --files0-from=1", "tar -cf a.tar -T 1", "bash 1")
+}
+
 
 def _named(command: str) -> str:
     return command.replace("NAME", "y" + _SUFFIX)
@@ -120,6 +178,21 @@ def test_a_regular_expression_is_allowed(project: Path, command: str) -> None:
 @pytest.mark.parametrize("command", A_FILE.values(), ids=A_FILE.keys())
 def test_what_may_name_the_file_is_refused(project: Path, command: str) -> None:
     assert _bash(project, _named(command)) == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "written-and-listed-behind-a-comment",
+        "written-and-listed-behind-a-comment-without-a-blank",
+        "written-and-listed-behind-a-value-with-a-default",
+        "written-and-listed-outside-quotes",
+        "written-and-run-again",
+    ],
+)
+def test_a_program_beside_what_may_hand_on_its_output_is_kept(name: str) -> None:
+    """Asked here directly: another step of the guard refuses most of these commands too."""
+    assert python_text_globs.without_regular_expressions(A_FILE[name]) == A_FILE[name]
 
 
 @pytest.mark.parametrize("command", [A_REGEX["over-lines"], A_REGEX["behind-other-letters"]])
