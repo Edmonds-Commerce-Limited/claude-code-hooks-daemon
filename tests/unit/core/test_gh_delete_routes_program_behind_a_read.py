@@ -9,10 +9,9 @@ _READ = _SET + "gh api repos/o/n/tarball/0123abc > $S/a"
 _DELETE = "gh api -X DELETE repos/o/n/git/refs/heads/x"
 
 _ALLOWED = {
-    "remove": f"{_READ} && rm -f $S/a",
     "unpack": f"{_READ} && tar -xz -f $S/a",
     "unpack-in-a-cluster": f"{_READ} && tar -xzf $S/a",
-    "two-programs": f"{_READ} && tar -xzf $S/a && rm -f $S/a",
+    "two-programs": f"{_READ} && tar -xzf $S/a && cat $S/b",
     "folder-made-in-front": f"mkdir -p sc; {_READ} && tar -xzf $S/a",
     "address-in-a-variable": (
         "cd sub && S=sc && R=repos/o/n && gh api $R/tarball/0123abc > $S/a && tar -xzf $S/a"
@@ -28,7 +27,9 @@ _ALLOWED = {
 }
 
 _REFUSED = {
-    # Known limits: where the folder is not there, the name holds nothing, and /a is meant.
+    # Known limits: what the line removes here is judged as before, also when it is named.
+    "known-limit-removed": f"{_READ} && rm -f $S/a",
+    "known-limit-removed-behind-a-program": f"{_READ} && tar -xzf $S/a && rm -f $S/a",
     "known-limit-removed-behind-a-semicolon": f"{_READ}; rm -f $S/a",
     "known-limit-removed-behind-or": f"{_READ} || rm -f $S/a",
     "delete-behind-and": f"{_READ} && {_DELETE}",

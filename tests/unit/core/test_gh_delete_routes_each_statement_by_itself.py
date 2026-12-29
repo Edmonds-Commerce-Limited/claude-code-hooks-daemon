@@ -22,14 +22,14 @@ _ALLOWED = {
     "loop-line-breaks": f"for j in 111 222\ndo\n{_LOG} {_FIND}\ndone",
     "loop-name-printed": f'{_JOBS}echo "$j"; {_LOG} {_FIND}; done',
     "loop-behind-other-programs": (
-        f"cat a.txt > b.txt; cut -d: -f1 b.txt; rm -f b.txt; {_JOBS}{_LOG} {_FIND}; done"
+        f"cat a.txt > b.txt; cut -d: -f1 b.txt; {_JOBS}{_LOG} {_FIND}; done"
     ),
     "loop-into-a-file": f"{_JOBS}{_LOG} > out.txt; grep -c delete out.txt; done",
     "loop-filter": f"{_JOBS}{_QUOTED_LOG} --jq '.[]|select(.name!=\"delete\")'; done",
     # The words of a program beside the read.
     "pattern-behind": f"{_READ} {_FIND}",
     "field-option-behind": f'{_READ} | cut -d " " -f 1 | grep -F "$X"',
-    "removed-behind": f"{_READ} > a.json && grep -c force a.json && rm -f a.json",
+    "searched-behind": f"{_READ} > a.json && grep -c force a.json",
     "searched-in-front": f"grep -c delete a.txt; {_READ}",
     "decoded": f"{_READ} --jq .content | base64 -d | grep -c delete",
     "listed": f"{_READ} > a.json && ls -d a/*/ | grep -c force && D=$(ls -d a/*/) && echo $D",
@@ -48,7 +48,7 @@ _ALLOWED = {
     "value-behind-a-cd": f"cd . && K=repos/o/n; gh api $K/commits/main {_FIND}",
     # An address made of two names, and a program beside it that only counts lines.
     "two-names": (
-        "timeout 25 teamchat verify a > b.txt; cut -c 1-80 b.txt; rm b.txt; R=repos/o/n; "
+        "timeout 25 teamchat verify a > b.txt; cut -c 1-80 b.txt; R=repos/o/n; "
         "for j in 111 222; do gh api --allow-escape-sequences $R/actions/jobs/$j/logs "
         "| grep -E -- 'analyzers: passed|golangci: passed|FAIL|FAILED' | cut -c 1-200 "
         "| awk 'NR<=20'; echo $j; done"
@@ -62,6 +62,13 @@ _ALLOWED = {
 }
 
 _REFUSED = {
+    # Known limits: what the line removes here is judged as before.
+    "known-limit-removed-in-front": f"rm -f b.txt; {_JOBS}{_LOG} {_FIND}; done",
+    "known-limit-removed-behind": f"{_READ} > a.json && grep -c force a.json && rm -f a.json",
+    "known-limit-removed-in-front-of-two-names": (
+        "timeout 25 teamchat verify a > b.txt; rm b.txt; R=repos/o/n; "
+        f"for j in 111 222; do gh api $R/actions/jobs/$j/logs {_FIND}; done"
+    ),
     # A delete, in the statement itself or beside the read.
     "delete": f'for j in main dev; do gh api -X DELETE "{_REF}/$j"; done',
     "delete-bare": f"for j in main dev; do gh api -X DELETE {_REF}/$j; done",

@@ -25,13 +25,12 @@ _READS = {
     "tested": f'for a in b c; do test "$a" = b && {_READ}; done',
     "sorted-and-counted": f"{_READ} | sort -k2,2 -rn | uniq -c",
     "archive": f"{_READ} > a.tar && tar -x -z -f a.tar",
-    "removed": f"{_READ}; rm b.txt; rm -f a/b.txt .github/c.txt",
-    "removed-behind-a-value-that-is-sure": f"S=sc; {_READ} > $S/a; rm -f $S/a",
-    # Known limit: that the folder could not be made is not seen.
-    "known-limit-removed-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/a; rm -f $D/a",
-    "removed-in-a-loop": f"for a in b c; do {_READ} > $a.txt; rm -f $a.txt; done",
+    "into-a-file-behind-a-value-that-is-sure": f"S=sc; {_READ} > $S/a",
+    "into-a-file-of-each-word": f"for a in b c; do {_READ} > $a.txt; done",
+    "into-a-file-of-this-folder": f"{_READ} > ./a.json && tar -xf ./a.json",
     "made": f"mkdir a; mkdir -p b/c; {_READ} > b/c/d.json",
-    "made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',
+    # Known limit: that the new folder could not be made is not seen.
+    "known-limit-made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',
     "folder-from-the-root": f"cd /srv/x && {_READ} 2> /dev/null",
     "pattern-that-ends-a-line": f'{_READ} | grep -E "main$"',
 }
@@ -83,20 +82,33 @@ _NOT_READ = {
     "loop-that-never-ends": f"for a in b; do {_READ}",
     "loop-over-nothing": f"for a in ; do {_READ}; done",
     "file-in-the-folder-of-git": f"{_READ} > .git/config",
+    "file-with-a-dot-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/.a",
+    # Known limits: no removal is read, and a move to the same folder names no place.
+    "known-limit-removed": f"{_READ}; rm b.txt",
+    "known-limit-removed-with-the-option": f"{_READ}; rm -f a/b.txt",
+    "known-limit-removed-behind-a-value": f"S=sc; {_READ} > $S/a; rm -f $S/a",
+    "known-limit-removed-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/a; rm -f $D/a",
+    "known-limit-removed-in-a-loop": f"for a in b c; do {_READ} > $a.txt; rm -f $a.txt; done",
+    "known-limit-written-behind-a-move-to-the-same-folder": f"cd . && {_READ} > a.json",
     "value-in-front-of-a-command": f"A=b {_READ}",
 }
 #: Names a line may give a value: nothing reads them.
 _FREE_NAMES = [
-    *("K", "AB", "R2D", "a", "repo", "run_id", "j2"),
-    *("REPO", "OWNER", "BRANCH", "HEAD", "BASE", "COMMIT", "NAME", "FILE"),
+    *("K", "R", "s", "a", "j2", "K12", "run_id", "job", "tag"),
+    *("REPO", "OWNER", "BRANCH", "HEAD", "BASE", "COMMIT", "NAME", "FILE", "SHA", "RUN"),
+    *("repo", "owner", "branch", "head", "base", "commit", "name", "file", "sha", "run"),
 ]
 #: Names that the shell or a program may read, and names of a form that is not taken.
 _OTHER_NAMES = [
     *("PATH", "HOME", "PAGER", "BASH_ENV", "LD_PRELOAD", "TAR_OPTIONS", "XDG_CONFIG_HOME"),
-    *("GH_PAGER", "GH_CONFIG_DIR", "GH_REPO", "GH_HOST"),
+    *("GH_PAGER", "GH_CONFIG_DIR", "GH_REPO", "GH_HOST", "GH_TOKEN"),
+    *("GIT_DIR", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK", "CURL_HOME"),
+    *("LC_ALL", "EDITOR", "TERM", "TMPDIR"),
     *("IFS", "ENV", "PWD", "UID", "TZ", "TMP", "PS4"),
-    *("histchars", "auto_resume", "path", "https_proxy"),
-    *("LONGER", "A_B", "Mixed", "_a"),
+    *("histchars", "auto_resume", "path", "cdpath", "tmpdir", "editor", "term"),
+    *("lang", "lc_all", "http_proxy", "https_proxy", "no_proxy", "all_proxy"),
+    *("AB", "R2D", "K1a", "Repo", "RUN_ID", "JOB", "TAG", "jobs", "word"),
+    *("LONGER", "A_B", "Mixed", "_a", "_"),
 ]
 
 
