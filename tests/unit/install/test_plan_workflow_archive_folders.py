@@ -127,8 +127,21 @@ def test_a_name_that_leads_out_is_told_once(tmp_path: Path) -> None:
     result = deploy_plan_workflow_if_enabled(tmp_path / "project", config)
     assert result.success
     assert [message for message in result.messages if "../Done" in message] == [
-        "Archive folder not made: '../Done' leads out of CLAUDE/Plan/"
+        "Archive folder not made: '../Done' is no folder inside CLAUDE/Plan/"
     ]
+
+
+@pytest.mark.parametrize("name", ["''", ".", "x/.."], ids=["empty", "a dot", "back again"])
+def test_a_name_of_the_plan_folder_itself_makes_nothing(tmp_path: Path, name: str) -> None:
+    plans = _deploy(tmp_path, {"cancelled_dir": name})
+    assert _folders(plans) == ["Completed"]
+    assert not (plans / ".gitkeep").exists()
+
+
+def test_an_empty_name_for_the_first_archive_makes_nothing(tmp_path: Path) -> None:
+    plans = _deploy(tmp_path, {"completed_dir": "''"})
+    assert _folders(plans) == ["Cancelled"]
+    assert not (plans / ".gitkeep").exists()
 
 
 def test_a_nested_name_inside_is_made(tmp_path: Path) -> None:
