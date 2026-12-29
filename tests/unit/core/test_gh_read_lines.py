@@ -82,6 +82,13 @@ _NOT_READ = {
     "loop-that-never-ends": f"for a in b; do {_READ}",
     "loop-over-nothing": f"for a in ; do {_READ}; done",
     "file-in-the-folder-of-git": f"{_READ} > .git/config",
+    "file-in-the-folder-of-git-behind-a-move": f"cd .git && {_READ} > a.json",
+    "file-in-the-root-behind-a-move": f"cd /; {_READ} > a.json",
+    "file-above-behind-a-move": f"cd ..; {_READ} > a.json",
+    "file-above-on-the-way-behind-a-move": f"cd a/..; {_READ} > a.json",
+    "file-in-the-home-folder-behind-a-move": f"cd; {_READ} > a.json",
+    "file-where-a-name-says": f'cd "$X"; {_READ} > a.json',
+    "file-behind-a-name-set-in-a-chain-that-ended": f"cd sub && S=sc; {_READ} > $S/a",
     "file-with-a-dot-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/.a",
     # Known limits: no removal is read, and a move to the same folder names no place.
     "known-limit-removed": f"{_READ}; rm b.txt",

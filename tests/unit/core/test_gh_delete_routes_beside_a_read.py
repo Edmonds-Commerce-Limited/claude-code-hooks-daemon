@@ -147,6 +147,12 @@ _CHANGES_A_FILE = {
     "go-above-on-the-way-and-make": "cd a/.. && mkdir -p b",
     "go-home-and-make": "cd && mkdir -p a",
     "go-where-a-name-says-and-make": 'cd "$X" && mkdir -p a',
+    "go-into-the-folder-of-git-and-write": "cd .git && echo a > b",
+    "go-to-the-root-and-write": "cd / && echo a > b",
+    "go-above-and-write": "cd .. && echo a > b",
+    "go-above-on-the-way-and-write": "cd a/.. && echo a > b",
+    "go-home-and-write": "cd && echo a > b",
+    "go-where-a-name-says-and-write": 'cd "$X" && echo a > b',
 }
 #: The method of a delete, in other spellings and places.
 _METHODS = {
