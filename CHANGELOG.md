@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A shell script, makefile or CI file that the secret file guard cannot read in full is still judged by the protected names written out in it, and can be refused now.
+- An edit of a script without a file ending is judged like a write of it, and can be refused where it was allowed.
 - The config review lists a handler that is switched on but takes its policy from a config section that is off, and recommends the section's switch.
 
 ### Fixed
@@ -18,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The deployed init script is put in place with mode 755, so a checkout shows no changed file after an install or an upgrade.
 - A fresh clone has the plan archive folders from the first commit. An archive folder is made inside the plan folder only.
 - A session start reads only what can matter from a long transcript.
+- A shell script with an escaped character in an expansion is judged in full, without a note.
+- An Edit that puts the quotes of a script right is judged by the script as it then stands.
+- A quoted text below a marker line of a merge conflict is read as without that line.
+- An explained stop is no longer refused because a very long entry stands at the end of the transcript.
 
 ## [3.88.13] - 2026-12-29
 
