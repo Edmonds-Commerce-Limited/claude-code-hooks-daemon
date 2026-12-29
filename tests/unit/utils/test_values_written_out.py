@@ -84,6 +84,10 @@ def test_a_plain_value_set_in_front_is_written_out(command: str) -> None:
         "P='a&b.md'; git commit -m x -- $P",
         "P=~/a.md; git commit -m x -- $P",
         "P=a.md ls; git commit -m x -- $P",
+        # Known limits: a value set behind another command, and a here-document.
+        "cd sub && P=a.md; git commit -m x -- $P",
+        "P=a.md; git commit -m \"$(cat <<'E'\none\nE\n)\" -- $P",
+        "P=a.md; git commit -F - -- $P <<'E'\none\nE",
         # One path that stays unknown keeps the others as they are.
         "P=a.md; Q=$(cat n.txt); git commit -m x -- $P $Q",
         "P=a.md; git commit -m x -- $P $Q",
