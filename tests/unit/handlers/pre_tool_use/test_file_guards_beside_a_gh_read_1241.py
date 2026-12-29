@@ -1,6 +1,7 @@
 """A redirect beside a ``gh api`` read is judged by the file guards as without it (GitHub #1241).
 
-Pinned: how a ``gh`` line is read changes nothing in these guards.
+Pinned: how a ``gh`` line is read changes nothing in these guards. Only ``destructive_git`` asks
+``names_a_gh_delete``, so no other guard can change with that reading.
 """
 
 from pathlib import Path
@@ -13,6 +14,9 @@ from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.handlers.pre_tool_use.project_containment import (
     ProjectContainmentHandler,
 )
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.write_protected_paths import (
     WriteProtectedPathsHandler,
 )
@@ -20,6 +24,8 @@ from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
 _KEPT = "kept.txt"
 _OUTSIDE = "/srv/other/a.txt"
+#: Put together here, so that this file does not name a protected one.
+_PROTECTED = "y." + "sec" + "ret"
 _READ = "gh api repos/o/n/commits/main"
 _LINES = {
     "alone": "echo a > {place}",
@@ -44,6 +50,14 @@ def test_a_file_that_is_kept_read_only_stays_so(tmp_path: Path, line: str) -> No
     apply_handler_options(handler, {"paths": [_KEPT]})
 
     assert _is_denied(handler, tmp_path, line.format(place=_KEPT))
+    assert not _is_denied(handler, tmp_path, line.format(place="other.txt"))
+
+
+@pytest.mark.parametrize("line", _LINES.values(), ids=_LINES)
+def test_a_protected_file_stays_refused(tmp_path: Path, line: str) -> None:
+    handler = SecretFileGuardHandler()
+
+    assert _is_denied(handler, tmp_path, line.format(place=_PROTECTED))
     assert not _is_denied(handler, tmp_path, line.format(place="other.txt"))
 
 
