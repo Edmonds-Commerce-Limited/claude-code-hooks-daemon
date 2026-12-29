@@ -182,6 +182,7 @@ class Provisioning:
         gitconfig.write_text(
             f'[url "file://{self.origin}"]\n\tinsteadOf = {_trusted_url()}\n'
             '[protocol "file"]\n\tallow = always\n'
+            "[maintenance]\n\tauto = false\n"
         )
         self.git_env = {"GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
 

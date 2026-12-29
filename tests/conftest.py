@@ -520,7 +520,7 @@ def hermetic_git_environment(
     because a global ``user.name``/``user.email`` supplied one, and failed on a
     fresh runner where nothing did. Each was fixed by hand and nothing stopped
     the next. This fixture stops the next: the global and system config git
-    reads are EMPTY files under a session temp dir, so nothing under ``HOME``
+    reads are files of its own under a session temp dir, so nothing under ``HOME``
     is visible, and the identity is pinned as ``GIT_AUTHOR_*`` /
     ``GIT_COMMITTER_*`` so a commit still succeeds — with the same author on
     every machine. Ambient signing, hooks paths, default-branch names and
@@ -535,7 +535,9 @@ def hermetic_git_environment(
     config_dir = tmp_path_factory.mktemp("hermetic-git")
     global_config = config_dir / "gitconfig-global"
     system_config = config_dir / "gitconfig-system"
-    global_config.write_text("", encoding="utf-8")
+    # Git's upkeep goes on behind the commit or fetch that started it, and would change a
+    # repository while a test compares it (#1287).
+    global_config.write_text("[maintenance]\n\tauto = false\n", encoding="utf-8")
     system_config.write_text("", encoding="utf-8")
 
     patch = pytest.MonkeyPatch()
