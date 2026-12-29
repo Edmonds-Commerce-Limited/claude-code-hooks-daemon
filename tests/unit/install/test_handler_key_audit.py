@@ -414,3 +414,18 @@ class TestAnUnknownRelocationTargetIsRefused:
         scaffolded = scaffold_pseudo_event_blocks(config)
 
         assert scaffolded["pseudo_events"]["some_other_event"] == {"handlers": {}}
+
+
+class TestTheConfigsOfThisRepository:
+    """The config this repository runs on, and the one a new project starts from, are clean."""
+
+    @pytest.mark.parametrize(
+        "config",
+        [REPO_ROOT / ".claude" / "hooks-daemon.yaml", EXAMPLE_CONFIG],
+        ids=["own", "example"],
+    )
+    def test_no_key_names_a_handler_that_is_gone(self, config: Path) -> None:
+        findings = audit_handler_keys(yaml.safe_load(config.read_text(encoding="utf-8")))
+
+        gone = ("retired", "relocated", "wrong_event")
+        assert [finding.path for finding in findings if finding.kind in gone] == []
