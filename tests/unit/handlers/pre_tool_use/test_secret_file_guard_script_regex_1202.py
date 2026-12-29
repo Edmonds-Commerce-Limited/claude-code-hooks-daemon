@@ -138,6 +138,21 @@ _READ_IN_A_PROGRAM = {
     "argument-of-perl-alone": "perl -a 'grep \".*abc\" log'\n",
     "argument-of-find": "find . -exec on_env -a 'grep \".*abc\" log' \\;\n",
     "argument-of-xargs": "xargs on_env -a 'grep \".*abc\" log'\n",
+    "argument-of-xargs-over-two-lines": "xargs \\\n  on_env -a 'grep \".*abc\" log'\n",
+    "argument-of-parallel-over-two-lines": "parallel \\\n  on_env -a 'grep \".*abc\" log'\n",
+    "argument-of-perl-over-two-lines": "perl x \\\n  y -a 'grep \".*abc\" log'\n",
+    "argument-behind-a-variable-over-two-lines": "$RUN \\\n  y -a 'grep \".*abc\" log'\n",
+    "argument-of-xargs-behind-a-backslash": "\\xargs on_env -a 'grep \".*abc\" log'\n",
+    "argument-of-perl-behind-a-backslash": "\\perl -a 'grep \".*abc\" log'\n",
+    "argument-behind-a-substitution": "$(cat p) on_env -a 'grep \".*abc\" log'\n",
+    "argument-of-perl-behind-a-file-it-writes": "perl >| l y -a 'grep \".*abc\" log'\n",
+    "argument-of-perl-behind-a-file-for-both": "perl >& l y -a 'grep \".*abc\" log'\n",
+    "argument-in-a-list": "a=(on_env -a 'grep \".*abc\" log')\n",
+    "argument-in-a-list-over-lines": "RUN=(\n  perl x -a 'grep \".*abc\" log'\n)\n",
+    "argument-in-a-list-below-its-program": "RUN=(\n  perl\n  x -a 'grep \".*abc\" log'\n)\n",
+    "argument-in-a-text-for-perl": "perl <<'E'\nx -a 'grep \".*abc\" log'\nE\n",
+    # Refused before the change and after it, a false refusal, Task 4.38.
+    "known-limit-argument-over-two-lines": "on_env \\\n  -a 'grep \".*abc\" log'\n",
     "behind-another-option": "on_env -a h1 -e 'grep \".*abc\" log'\n",
     "for-python": "python3 -c 'grep -E \".*abc\" log'\n",
     "for-python-with-a-path": "/usr/bin/python3.13 -I -c 'grep -E \".*abc\" log'\n",
@@ -180,6 +195,34 @@ def _verdicts(tmp_path: Path, body: str) -> dict[str, bool]:
 @pytest.mark.parametrize("body", _SEARCHED_IN_A_PROGRAM.values(), ids=_SEARCHED_IN_A_PROGRAM.keys())
 def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path, body: str) -> None:
     assert _verdicts(tmp_path, body) == {"script": False, "command": False}
+
+
+#: Everything that may stand in front of a command whose argument is a plain one, and a list and a
+#: here-document that have ended. A script has a line in front, so only a command begins the text.
+_IN_FRONT = {
+    "nothing": "{}\n",
+    "a-line-end": "true\n{}\n",
+    "a-semicolon": "true; {}\n",
+    "and": "true && {}\n",
+    "or": "false || {}\n",
+    "a-substitution": "x=$({})\n",
+    "a-list-that-ended": "a=(b c)\n{}\n",
+    "a-text-that-ended": "cat <<'E'\nx\nE\n{}\n",
+}
+
+
+@pytest.mark.parametrize("line", _IN_FRONT.values(), ids=_IN_FRONT.keys())
+@pytest.mark.parametrize(
+    ("argument", "is_denied"),
+    [("on_env -a 'grep \".*abc\" log'", False), ("on_env -a 'grep x .*abc'", True)],
+    ids=["a-search", "a-read"],
+)
+def test_an_argument_behind_what_may_stand_in_front_is_judged_by_its_text(
+    tmp_path: Path, line: str, argument: str, is_denied: bool
+) -> None:
+    verdicts = _verdicts(tmp_path, line.format(argument))
+
+    assert verdicts == {"script": is_denied, "command": is_denied}
 
 
 @pytest.mark.parametrize(
