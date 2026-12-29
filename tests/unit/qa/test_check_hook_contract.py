@@ -399,9 +399,9 @@ class TestMetaProvenance:
     """
 
     CONTRACT_DIR = REPO_ROOT / "contracts" / "claude-code-hooks"
-    AUDITED_VERSION = "2.1.296"
-    AUDITED_SHA256 = "31754d5adce5052af35acf85dc2ed207bb082b7dbf87f25218047b10a024a073"
-    AUDITED_BYTES = 268811
+    AUDITED_VERSION = "2.1.358"
+    AUDITED_SHA256 = "80d52791e3386c353bb98c9abd07e14223451a7aa50bf273e2c4da566f9fd39a"
+    AUDITED_BYTES = 308833
 
     def _meta(self) -> dict[str, object]:
         meta: dict[str, object] = json.loads(
@@ -421,5 +421,5 @@ class TestMetaProvenance:
         without the provenance being refreshed (or the reverse)."""
         meta = self._meta()
         vendored = sorted(p.stem for p in self.CONTRACT_DIR.glob("*.json") if p.name != "META.json")
-        assert meta["event_count"] == len(vendored) == 33
+        assert meta["event_count"] == len(vendored) == 35
         assert vendored == sorted(chc.load_contracts(self.CONTRACT_DIR))

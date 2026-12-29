@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/hooks.md
-fetched_at: '2026-12-28T05:28:18.118581+00:00'
+fetched_at: '2026-12-29T10:45:51.785382+00:00'
 fidelity: converted
-source_sha256: 4237df4569ca986ad5c37198f91979f31dcbeda5681e5538cb293a6afec8f744
+source_sha256: 80d52791e3386c353bb98c9abd07e14223451a7aa50bf273e2c4da566f9fd39a
 licence: unreviewed
-stale_after: '2027-03-28'
+stale_after: '2027-03-29'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
@@ -3628,8 +3628,8 @@ Claude Code reads `watchPaths` and `systemMessage` from their JSON output and di
 Runs when Claude Code creates a worktree in cases such as these:
 
 * You start a session with `claude --worktree`
-* Claude creates a worktree during a session and switches into it with the [`EnterWorktree`](https://code.claude.com/docs/en/tools-reference) tool
-* A [subagent uses `isolation: "worktree"`](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope)
+* Claude creates a worktree during a session and switches into it with the [`EnterWorktree`](https://code.claude.com/docs/en/tools-reference#enterworktree-tool-behavior) tool
+* A [subagent uses `isolation: "worktree"`](https://code.claude.com/docs/en/worktrees#isolate-subagents-with-worktrees)
 * A [workflow](https://code.claude.com/docs/en/workflows.md#migrate-many-files-in-parallel) runs an agent in its own worktree
 * Claude Code isolates a [background session](https://code.claude.com/docs/en/agent-view.md#how-file-edits-are-isolated) in its own worktree
 * [`claude remote-control`](https://code.claude.com/docs/en/remote-control#start-a-remote-control-session) in `worktree` mode starts a session in its own worktree

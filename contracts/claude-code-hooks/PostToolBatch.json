@@ -33,7 +33,7 @@
           "file_path": "/.../ledger/accounts.py"
         },
         "tool_use_id": "toolu_01...",
-        "tool_response": "     1\tfrom __future__ import annotations\n     2\t..."
+        "tool_response": "1\tfrom __future__ import annotations\n2\t..."
       },
       {
         "tool_name": "Read",
@@ -41,7 +41,7 @@
           "file_path": "/.../ledger/transactions.py"
         },
         "tool_use_id": "toolu_02...",
-        "tool_response": "     1\tfrom __future__ import annotations\n     2\t..."
+        "tool_response": "1\tfrom __future__ import annotations\n2\t..."
       }
     ]
   },

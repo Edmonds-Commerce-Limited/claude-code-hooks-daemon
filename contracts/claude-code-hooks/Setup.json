@@ -17,7 +17,7 @@
     "continue",
     "hookSpecificOutput.additionalContext"
   ],
-  "notes": "Cannot block; execution continues on any exit code. On every exit code, Claude Code discards a Setup hook's JSON output fields, such as systemMessage, continue, and hookSpecificOutput.additionalContext.",
+  "notes": "Cannot block; execution continues on any exit code. On every exit code, Claude Code discards a Setup hook's JSON output fields, such as systemMessage, continue, and hookSpecificOutput.additionalContext. Hook types: Setup supports 'only `command` hooks' (the audited 2.1.296 page also allowed mcp_tool).",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",

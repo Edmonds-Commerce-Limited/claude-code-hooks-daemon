@@ -20,7 +20,7 @@
     "systemMessage",
     "continue"
   ],
-  "notes": "decision: 'block' prevents the configuration change from being applied; reason is accepted but never shown. policy_settings changes cannot be blocked.",
+  "notes": "decision: '`\"block\"` skips the reload. Omit to allow it' (the page no longer says the change is prevented from being applied); reason is accepted but never shown. policy_settings changes cannot be blocked.",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",

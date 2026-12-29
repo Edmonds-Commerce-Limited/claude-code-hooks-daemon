@@ -1,0 +1,34 @@
+{
+  "event": "Interrupt",
+  "block_mechanism": null,
+  "can_block": false,
+  "ask_capable": false,
+  "top_level_output_fields": [
+    "continue",
+    "stopReason",
+    "suppressOutput",
+    "systemMessage",
+    "terminalSequence"
+  ],
+  "top_level_decision_enum": null,
+  "hook_specific_output_fields": null,
+  "discarded_fields": [
+    "systemMessage",
+    "continue",
+    "stopReason"
+  ],
+  "conditional_input_fields": {
+    "via": "In the example, but optional: upstream, 'Interrupt hooks receive `source`, `reason`, and optional `via`.' Values `terminal` (the session's own terminal) or `client` (a request from an app or service, such as an Agent SDK program)."
+  },
+  "notes": "Requires Claude Code v2.1.335 or later. Runs when an interrupt ends Claude's turn in the main conversation, such as when you press Esc. Observe-only: 'Apart from `terminalSequence`, Claude Code ignores the hook's output and exit code.' The matcher compares against `source` (`user`, `session`, `system`). `reason` is one of `stop`, `permission_denied`, `rewind`, `other`. `async` is ignored on this event. Default timeout 30 seconds. 'The hook doesn't run while Claude Code is exiting, or when you interrupt the turn by sending queued messages with `Ctrl+Enter`.'",
+  "input_example": {
+    "session_id": "abc123",
+    "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
+    "cwd": "/Users/...",
+    "permission_mode": "default",
+    "hook_event_name": "Interrupt",
+    "source": "user",
+    "reason": "stop",
+    "via": "terminal"
+  }
+}

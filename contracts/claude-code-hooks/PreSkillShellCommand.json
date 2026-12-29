@@ -1,0 +1,32 @@
+{
+  "event": "PreSkillShellCommand",
+  "block_mechanism": "exit-2-or-top-level-decision",
+  "can_block": true,
+  "ask_capable": false,
+  "top_level_output_fields": [
+    "continue",
+    "stopReason",
+    "suppressOutput",
+    "systemMessage",
+    "terminalSequence",
+    "decision",
+    "reason"
+  ],
+  "top_level_decision_enum": [
+    "block"
+  ],
+  "hook_specific_output_fields": {
+    "permissionDecision": {
+      "enum": [
+        "allow",
+        "deny",
+        "ask",
+        "defer"
+      ]
+    },
+    "permissionDecisionReason": {}
+  },
+  "discarded_fields": [],
+  "notes": "Requires Claude Code v2.1.332 or later. Runs before an injected command, a shell command that runs while a skill or a command such as `/security-review` loads; 'PreToolUse hooks don't fire for injected commands.' Block routes: 'Exit 2, `permissionDecision: \"deny\"`, or top-level `decision: \"block\"`' -- 'The command doesn't run. The skill still loads'. 'You can block a command from this hook, but you can't approve or change one.' For '`permissionDecision: \"ask\"` or `\"defer\"`, or any `updatedInput`', 'Claude Code blocks the command the same way as `\"deny\"`', so ask is not a distinct outcome here (ask_capable false). continue: false: 'Invoking the skill fails with `Operation stopped by hook: <stopReason>`.' JSON uses the PreToolUse format: 'To use one script on both events, leave `hookEventName` as `PreToolUse`.' The matcher compares against the tool that runs the command, `Bash` or `PowerShell`. Runs after the permission check on injected commands, and also in bypassPermissions mode. A prompt or agent hook on this event cannot run and blocks each command it matches. The page gives no JSON input example for this event, so input_example is empty; documented input fields beyond the common ones: `tool_name` (`Bash` or `PowerShell`), `tool_input.command`, `tool_use_id` ('ID of this command, which names no tool call in the transcript'), `command_name`, `command_source`, `invoked_by` (`\"user\"`, `\"claude\"` or `\"other\"`); the common fields include `permission_mode`.",
+  "input_example": {}
+}

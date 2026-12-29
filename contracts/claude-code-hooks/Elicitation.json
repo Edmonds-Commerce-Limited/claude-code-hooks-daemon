@@ -37,7 +37,7 @@
     "cwd": "/Users/...",
     "hook_event_name": "Elicitation",
     "mcp_server_name": "my-mcp-server",
-    "message": "Please provide your credentials",
+    "message": "Please provide your username",
     "mode": "form",
     "requested_schema": {
       "type": "object",
