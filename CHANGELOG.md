@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plan and document gates read paths kept in a variable: a plain value set in the same command is written out.
 
+### Fixed
+
+- False match narrowed: a gh api read is not refused as a remote delete for the other statements of the same command.
+
 ## [3.88.12] - 2026-12-29
 
 _Patch release: the guard for protected files refuses more: a file pattern kept in a constant of a Python program is judged like the pattern in the call._
