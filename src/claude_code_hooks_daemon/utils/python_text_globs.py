@@ -145,6 +145,18 @@ _TAKES_A_REGEX: Final = frozenset(
 #: What may give the output of a command to another one, and ``2>&1``, which does not.
 _HANDS_ON: Final = re.compile(r"[|<>`]|\$\(")
 _JOINED_OUTPUTS: Final = re.compile(r"2>&1(?=\s|\Z)")
+#: What moves the place of a quote: a comment, and a text that may hold an escaped quote.
+_MOVES_A_QUOTE: Final = re.compile(r"(?:\A|\s)#|\$'")
+#: A quoted text or an escaped character. An ``awk`` program that only compares line numbers
+#: holds comparison signs, and neither reads nor writes a file. A double quote that never
+#: closes takes the rest, so that no quote in the rest is tried again.
+_QUOTED: Final = re.compile(
+    r"""(?P<lines>'(?:NR|==|!=|[<>]=?|&&|\|\||[0-9 \t])+"""
+    r"""(?:\{[ \t]*print[ \t]*\}[ \t]*)?'(?![^\s;&]))"""
+    r"""|'[^']*'|"(?:[^"\\]|\\.)*+(?:"|\\?\Z)|\\.""",
+    re.DOTALL,
+)
+_BEGINS_AWK: Final = re.compile(r"(?:\A|[\n;]|&&)[ \t]*awk[ \t]+\Z")
 #: What a compiled expression hands its own text back as.
 _REGEX_TEXT: Final = "pattern"
 #: The line that writes a here-document, taken as written, into a Python program.
@@ -290,7 +302,22 @@ def _written_programs(command: str) -> list[tuple[int, int]]:
         beside += command[at : openers[start]]
         at = end
     beside += command[at:]
-    return [] if _HANDS_ON.search(_JOINED_OUTPUTS.sub("", beside)) else written
+    beside = _without_line_numbers(_JOINED_OUTPUTS.sub("", beside))
+    return [] if _HANDS_ON.search(beside) else written
+
+
+def _without_line_numbers(text: str) -> str:
+    """``text`` without each quoted ``awk`` program that only picks lines by their number."""
+    if _MOVES_A_QUOTE.search(text) is not None:
+        return text
+    kept: list[str] = []
+    at = 0
+    for quoted in _QUOTED.finditer(text):
+        kept.append(text[at : quoted.start()])
+        if quoted["lines"] is None or not _BEGINS_AWK.search(text, at, quoted.start()):
+            kept.append(quoted[0])
+        at = quoted.end()
+    return "".join([*kept, text[at:]])
 
 
 def _regex_literals(source: str) -> list[tuple[int, int]]:

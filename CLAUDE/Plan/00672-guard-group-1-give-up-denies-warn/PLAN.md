@@ -128,6 +128,7 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.32**: The plan gate and the document gate read a path in a variable as before in two more cases: the value is set behind `&&` of another command, or the command holds a here-document, which is how a commit message is often written. The way on is the path written out. Each has its row in `test_values_written_out.py`.
 - [ ] ⬜ **Task 4.33**: What an archive writes is named by the archive, not by the command. The rule of Task 4.30 does not bound it.
 - [ ] ⬜ **Task 4.34**: A `gh api` read whose address holds a name that the command does not set is taken for a read today. Known limit, with its rows in `test_gh_delete_routes_72_texts.py`.
+- [ ] ⬜ **Task 4.35** (#1195): Showing lines of a file by their number beside a written Python program is not refused for the text of the program. Everything else beside the program is judged as before. The rows are in `test_secret_file_guard_regex_in_python_1195.py`; they are not run yet.
 
 ## Success Criteria
 
