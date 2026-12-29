@@ -124,20 +124,15 @@ class TestHandle:
         handler.installed_version_reader = lambda: None
         assert handler.handle(_hook_input()).context == []
 
-    def test_silent_when_meta_missing(self, tmp_path: Path) -> None:
-        h = ContractStalenessHandler()
-        h.meta_path = tmp_path / "absent" / "META.json"
-        h.versions_path = tmp_path / "absent" / "claude-code-versions.yaml"
-        h.installed_version_reader = lambda: "9.9.9"
-        assert h.handle(_hook_input()).context == []
+    def test_silent_when_meta_missing(self, handler: ContractStalenessHandler) -> None:
+        handler.meta_path.unlink()
+        handler.installed_version_reader = lambda: "9.9.9"
+        assert handler.handle(_hook_input()).context == []
 
-    def test_silent_when_meta_malformed(self, tmp_path: Path) -> None:
-        h = ContractStalenessHandler()
-        h.meta_path = tmp_path / "META.json"
-        h.meta_path.write_text("not json")
-        h.versions_path = tmp_path / "absent" / "claude-code-versions.yaml"
-        h.installed_version_reader = lambda: "9.9.9"
-        assert h.handle(_hook_input()).context == []
+    def test_silent_when_meta_malformed(self, handler: ContractStalenessHandler) -> None:
+        handler.meta_path.write_text("not json")
+        handler.installed_version_reader = lambda: "9.9.9"
+        assert handler.handle(_hook_input()).context == []
 
     def test_non_numeric_versions_stay_silent(self, handler: ContractStalenessHandler) -> None:
         handler.installed_version_reader = lambda: "dev-build"
