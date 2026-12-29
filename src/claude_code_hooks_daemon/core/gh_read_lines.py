@@ -108,7 +108,8 @@ _PLACES: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = (
 #: Stands for a value in what is written in front of another one. No plain text holds it.
 _ANY_VALUE: Final[str] = "$"
 
-#: How many texts a word may stand for, and how long each may be, where its text matters.
+#: How many texts a word or a name may stand for, and how long each may be, where its text
+#: matters.
 _MOST_TEXTS: Final[int] = 20
 _LONGEST_TEXT: Final[int] = 500
 #: Stands for the name of a new folder. No plain text holds its signs.
@@ -526,10 +527,11 @@ class _Reader:
         )
 
     def _remember(self, name: str, words: list[_Word]) -> None:
-        """Keep every text that ``name`` may hold, which is one of ``words``."""
+        """Keep every text that ``name`` may hold, one of ``words``, unless these are too many."""
         for known in (self._held, self._given):
-            each = [self._texts(word, known) for word in words]
-            known[name] = tuple(itertools.chain(*each)) if all(each) else ()
+            each = [self._texts(word, known) for word in words[: _MOST_TEXTS + 1]]
+            texts = tuple(itertools.chain(*each)) if all(each) else ()
+            known[name] = texts if len(texts) <= _MOST_TEXTS else ()
 
     def _texts(self, word: _Word, known: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
         """Every text the word may stand for, or none where one of them is not ``known``."""
@@ -540,8 +542,10 @@ class _Reader:
                 values = known[part.value] if part.value in self._plain else ()
             elif part.kind == _RUN:
                 values = (_NEW,) if part.value == _NEW_FOLDER else ()
+            if len(texts) * len(values) > _MOST_TEXTS:
+                return ()
             texts = tuple(text + value for text in texts for value in values)
-            if len(texts) > _MOST_TEXTS or any(len(text) > _LONGEST_TEXT for text in texts):
+            if any(len(text) > _LONGEST_TEXT for text in texts):
                 return ()
         return texts
 
