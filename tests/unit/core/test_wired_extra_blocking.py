@@ -77,7 +77,9 @@ class TestATeammateIsKeptAtWork:
     @pytest.mark.parametrize("event", ["TeammateIdle", "TaskCompleted"])
     def test_an_ask_is_said_aloud_and_blocks_nothing(self, event: str) -> None:
         payload = HookResult(decision=Decision.ASK, reason="sure").to_json(event)
-        assert validate_response(event, payload) != []
+        assert set(payload) == {"systemMessage"}
+        assert "sure" in payload["systemMessage"]
+        assert validate_response(event, payload) == []
 
     @pytest.mark.parametrize("event", ["TeammateIdle", "TaskCompleted"])
     def test_silent_allow_is_empty(self, event: str) -> None:
