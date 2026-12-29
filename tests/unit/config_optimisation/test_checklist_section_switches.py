@@ -10,12 +10,20 @@ import pytest
 from claude_code_hooks_daemon.config_optimisation.checklist import (
     ChecklistItem,
     ItemStatus,
+    _probe,
     build_checklist,
     render_report,
     report_as_json,
 )
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.relevance import RelevanceContext
+from claude_code_hooks_daemon.handlers.post_tool_use.merge_qa_report import (
+    MergeQaReportHandler,
+)
+from claude_code_hooks_daemon.handlers.pre_tool_use.plan_number_helper import (
+    PlanNumberHelperHandler,
+)
+from claude_code_hooks_daemon.handlers.pre_tool_use.plan_qa_edit import PlanQaEditHandler
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ON = {
@@ -113,6 +121,28 @@ def test_a_handler_that_is_off_and_waits_as_well_needs_two_things(tmp_path: Path
     assert [line.split("]")[0] for line in numbered] == [
         f"  [{number}" for number in range(1, len(numbered) + 1)
     ]
+
+
+class _NamesItsSectionTwice(PlanQaEditHandler):
+    """It is given the policy object of a section, and names that section as well."""
+
+    stands_down_without = ("plan_workflow",)
+
+
+class _NamesTheOtherWayRound(PlanNumberHelperHandler):
+    stands_down_without = ("plan_workflow", "documentation")
+
+
+def test_a_section_known_in_two_ways_is_named_once(tmp_path: Path) -> None:
+    context = RelevanceContext(project_root=tmp_path, languages=frozenset())
+    assert _probe(_NamesItsSectionTwice, context).sections == ("plan_workflow",)
+
+
+def test_the_same_sections_in_another_order_make_one_entry(tmp_path: Path) -> None:
+    context = RelevanceContext(project_root=tmp_path, languages=frozenset())
+    given = _probe(MergeQaReportHandler, context).sections
+    assert given == _probe(_NamesTheOtherWayRound, context).sections
+    assert given == ("documentation", "plan_workflow")
 
 
 def test_the_machine_readable_report_counts_as_the_printed_one(tmp_path: Path) -> None:
