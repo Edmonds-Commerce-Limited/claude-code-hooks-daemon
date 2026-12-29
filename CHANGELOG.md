@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.13] - 2026-12-29
+
+_Patch release: two false matches are narrowed, and the plan and document gates judge a commit by a path in a variable when the same command gives it a plain value._
+
 ### Changed
 
 - Plan and document gates read paths kept in a variable: a plain value set in the same command is written out.
