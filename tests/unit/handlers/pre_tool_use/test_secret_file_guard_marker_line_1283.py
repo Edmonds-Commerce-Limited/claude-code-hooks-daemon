@@ -150,6 +150,15 @@ class TestWhatStaysRefused:
         text = f"bash <<'EOF'\n{_OPEN} HEAD\ncat id_*\nEOF\n"
         assert _decision_as(project, route, text) is Decision.DENY
 
+    @pytest.mark.parametrize("name", ["$(cat id_*)", "id_*"], ids=["a read", "a pattern"])
+    def test_a_name_that_reads(self, project: Path, name: str, route: str) -> None:
+        """Only the signs are taken out, so the name behind them stays judged."""
+        assert _decision_as(project, route, f"{_OPEN} {name}\necho a\n") is Decision.DENY
+
+    def test_a_read_behind_a_text_that_holds_a_marker(self, project: Path, route: str) -> None:
+        text = f"cat <<'EOF'\n{_OPEN} HEAD\necho a\nEOF\ncat id_*\n"
+        assert _decision_as(project, route, text) is Decision.DENY
+
     @pytest.mark.parametrize("marker", ["", f"{_OPEN} HEAD\n"], ids=["alone", "below a marker"])
     def test_a_text_that_awk_hands_to_a_shell(self, project: Path, marker: str, route: str) -> None:
         text = f"{marker}awk '{{ print }}' <<< 'cat id_@(rsa|x)' | bash\n"
