@@ -68,7 +68,9 @@ CAUSES = [
     RuntimeError("synthetic"),
 ]
 READS = {
+    # Refused today by the look at the plain words.
     "cat": "cat {name}\n",
+    # Refused today by the look at the plain words.
     "input redirect": "while read -r line; do echo x; done < {name}\n",
     "behind a file test": "if [ -f {name} ]; then\n  cat {name}\nfi\n",
 }
@@ -90,9 +92,13 @@ DOUBTS = {
 #: Refused in full as well: the name stands in it as a word, or a group spells it out.
 #: The simple reader of groups comes before the one that gives up, so it finds the group here too.
 NAMED = {
+    # Refused today by the look at the plain words.
     "a comment": "# see {name}\ntrue\n",
+    # Refused today by the look at the plain words.
     "a printed text": "echo {name}\n",
+    # Refused today by the look at the plain words.
     "compared as a whole name": 'if [[ "$1" == {name} ]]; then\n  echo x\nfi\n',
+    # Refused today by the simple reader of groups.
     "a brace group": "cat {head}{{tail},x}\n",
 }
 
