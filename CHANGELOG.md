@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.88.14] - 2026-12-29
+
+_Patch release: a script that the secret file guard cannot read in full is judged by the protected names in it, false matches in shell scripts are narrowed, and an explained stop is no longer refused behind a very long entry._
+
 ### Changed
 
 - A shell script, makefile or CI file that the secret file guard cannot read in full is still judged by the protected names written out in it, and can be refused now.
