@@ -88,6 +88,7 @@ DOUBTS = {
     "a star only the index answers": "cat *\n",
 }
 #: Refused in full as well: the name stands in it as a word, or a group spells it out.
+#: The simple reader of groups comes before the one that gives up, so it finds the group here too.
 NAMED = {
     "a comment": "# see {name}\ntrue\n",
     "a printed text": "echo {name}\n",
