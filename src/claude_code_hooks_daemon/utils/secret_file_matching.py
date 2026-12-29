@@ -3364,6 +3364,11 @@ _AWK: Final = re.compile(r"(?:^|(?<=[\s/]))[gmn]?awk(?=\s|$)")
 _HANDS_TEXT_ON: Final = re.compile(r"(?:^|\s)(?:echo|printf)\s|<<<|=$")
 #: A text behind an option (``-c '…'``, ``--eval='…'``) is a program for whatever stands before.
 _ENDS_IN_AN_OPTION: Final = re.compile(r"(?:^|(?<=\s))-\S*\s*$")
+#: A command of plain words that takes the text as an argument with ``-a``. No interpreter reads
+#: its program behind that option, and none of these words starts another program with the text.
+_TAKES_AN_ARGUMENT: Final = re.compile(
+    r"(?!.*\b(?:xargs|find|parallel)\b)[ \t]*[A-Za-z_][\w.-]*(?:[ \t]+[\w./:@,-]+)*[ \t]+-a[ \t]+"
+)
 _STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
 
 
@@ -3388,9 +3393,9 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
     """Where each of ``programs`` opens that its statement gives to another interpreter.
 
     That is one behind the name of such an interpreter, or behind an option of anything but
-    ``bash -c``, and one that is handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an
-    interpreter anywhere. A name that says nothing (a function that runs its text on a host) is
-    a shell.
+    ``bash -c`` and of a plain argument (:data:`_TAKES_AN_ARGUMENT`), and one that is handed on
+    (:data:`_HANDS_TEXT_ON`) where ``command`` names such an interpreter anywhere. A name that
+    says nothing (a function that runs its text on a host) is a shell.
     """
     if not programs:
         return set()
@@ -3409,7 +3414,10 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
             or _AWK.search(statement) is not None
             or (interpreter_elsewhere and _HANDS_TEXT_ON.search(statement) is not None)
         )
-        if named or _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement)):
+        if named or (
+            _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement))
+            and _TAKES_AN_ARGUMENT.fullmatch(statement) is None
+        ):
             found.add(opened)
     return found
 

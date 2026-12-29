@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - False match narrowed: a gh api read is not refused as a remote delete for the other statements of the same command.
 - False match narrowed: showing lines by their number with awk beside a written Python program is not refused for the text of the program.
+- False match narrowed: what a grep looks for in a quoted program is no file name when the program is handed over with -a.
 
 ## [3.88.12] - 2026-12-29
 
