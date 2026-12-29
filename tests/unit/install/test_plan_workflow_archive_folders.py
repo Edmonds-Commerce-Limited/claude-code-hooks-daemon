@@ -99,3 +99,46 @@ def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
     before = {path: path.read_bytes() for path in plans.rglob("*") if path.is_file()}
     _deploy(tmp_path, {})
     assert {path: path.read_bytes() for path in plans.rglob("*") if path.is_file()} == before
+
+
+@pytest.mark.parametrize("which", ["completed_dir", "cancelled_dir"])
+@pytest.mark.parametrize("way", ["absolute", "two dots", "a link"])
+def test_a_name_that_leads_out_of_the_plan_folder_makes_nothing(
+    tmp_path: Path, way: str, which: str
+) -> None:
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    outside.mkdir()
+    name = {"absolute": str(outside / "x"), "two dots": "../../../outside/x", "a link": "away"}[way]
+    if way == "a link":
+        (root / _PLANS).mkdir(parents=True)
+        (root / _PLANS / name).symlink_to(outside)
+    plans = _deploy(root, {which: name})
+
+    assert list(outside.iterdir()) == []
+    other = "Cancelled" if which == "completed_dir" else "Completed"
+    assert (plans / other / ".gitkeep").is_file()
+
+
+def test_a_name_that_leads_out_is_told_once(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "plan_workflow:\n  enabled: true\n  qa:\n    completed_dir: ../Done\n", encoding="utf-8"
+    )
+    result = deploy_plan_workflow_if_enabled(tmp_path / "project", config)
+    assert result.success
+    assert [message for message in result.messages if "../Done" in message] == [
+        "Archive folder not made: '../Done' leads out of CLAUDE/Plan/"
+    ]
+
+
+def test_a_nested_name_inside_is_made(tmp_path: Path) -> None:
+    plans = _deploy(tmp_path, {"completed_dir": "Archive/Done"})
+    assert (plans / "Archive" / "Done" / ".gitkeep").is_file()
+
+
+def test_the_lifecycle_page_is_written_whole(tmp_path: Path) -> None:
+    page = (_deploy(tmp_path, {}) / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "{" not in page
+    assert "}" not in page
+    assert page.count("```") % 2 == 0
+    assert page.endswith("`CLAUDE/Plan/Cancelled/NNNNN-description/`.\n")
