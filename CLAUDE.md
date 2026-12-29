@@ -376,11 +376,11 @@ IDs: R-STOP-QA-FAILURE, R-STOP-TAUTOLOGICAL-QUESTION, R-STOP-AFTER-TOOL-ERROR, R
 
 <hot-rules>
 Most often denied. ID: what is blocked - the fix.
-R-SECRET-BASH-MENTION: a Bash command whose text mentions a protected path - Use `bin/hooks-daemon secret-meta <path>` for metadata, or ask the user
+R-SECRET-BASH-MENTION: a Bash command whose text mentions a protected path - Use `bin/hooks-daemon secret-meta <path>`, as a command of its own, for metadata, or ask the user
 R-BASH-SAFE-MODE-PRELUDE-MISSING: a sequenced Bash invocation with no `set` safety prelude - Gate with `&&` or `|| exit 1`, or run the body in `bash -c 'set -euo pipefail; …'` -- a top-level `set -e` does not stop the command under the current Claude Code Bash tool
 R-FLAGGABLE-CONTENT-CHANNEL: a content-revealing git/grep command shape over a flaggable path - Delegate the WHOLE review to the quarantine subagent instead
 R-LINT-FAILURE: a written/authored file that fails its language's lint check - Fix the reported problems with Edit — do not re-Write the file from scratch
-R-SECRET-READ: Read/Write/Edit/NotebookEdit/Grep targeting a protected path - Use `bin/hooks-daemon secret-meta <path>` for metadata, or ask the user
+R-SECRET-READ: Read/Write/Edit/NotebookEdit/Grep targeting a protected path - Use `bin/hooks-daemon secret-meta <path>`, as a command of its own, for metadata, or ask the user
 R-GH-PR-VIEW-NO-COMMENTS: `gh pr view` without `--json …comments` - Use --json with body and comments (--comments alone omits the body)
 R-SUBAGENT-CROSS-WORKTREE-WRITE: a subagent's Write/Edit/NotebookEdit into another checkout of its repository - Write only inside your own worktree; report any cross-branch need to the coordinator
 R-SUBAGENT-FULL-QA: a full-suite QA run inside a sub-agent (a declared `full_qa_patterns` command) - Run targeted QA on what you changed, commit, and hand the commit to the coordinator
