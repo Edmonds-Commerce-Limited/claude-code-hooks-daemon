@@ -19,7 +19,6 @@ _READS = {
     "loop-in-a-loop": "for a in b c; do for d in e f; do gh api repos/$a/$d; done; done",
     "new-folder": f"D=$(mktemp -d); {_READ} > $D/a.json && tar -xzf $D/a.json",
     "value-in-a-value": "O=a/b; K=repos/$O; gh api $K/commits/main",
-    "placeholders": "gh api repos/{owner}/{repo}/commits/main",
     "query-without-quotes": "gh api repos/o/n/contents/a.txt?ref=main",
     "bracket": f'for a in b c; do [ "$a" = b ] && {_READ}; done',
     "tested": f'for a in b c; do test "$a" = b && {_READ}; done',
@@ -31,6 +30,7 @@ _READS = {
     "made": f"mkdir a; mkdir -p b/c; {_READ} > b/c/d.json",
     # Known limit: that the new folder could not be made is not seen.
     "known-limit-made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',
+    "folder-that-a-name-says": f'cd "$X"; {_READ}',
     "folder-from-the-root": f"cd /srv/x && {_READ} 2> /dev/null",
     "pattern-that-ends-a-line": f'{_READ} | grep -E "main$"',
 }
@@ -60,6 +60,7 @@ _NOT_READ = {
     "option-of-the-shell": f"set -a; {_READ}",
     "other-verb-of-teamchat": f"teamchat start; {_READ}",
     "awk-into-a-file": "awk '{print $1 > \"a.txt\"}' b.txt",
+    "placeholders": "gh api repos/{owner}/{repo}/commits/main",
     "list-in-braces": "gh api {repos/o/n,-XDELETE}",
     "range-in-braces": "gh api repos/o/n/issues/{1..2}",
     "star-behind-a-value": "K=repos/o/n; gh api $K/*",
@@ -88,6 +89,9 @@ _NOT_READ = {
     "file-above-on-the-way-behind-a-move": f"cd a/..; {_READ} > a.json",
     "file-in-the-home-folder-behind-a-move": f"cd; {_READ} > a.json",
     "file-where-a-name-says": f'cd "$X"; {_READ} > a.json',
+    "file-that-grows-where-a-name-says": f'cd "$X"; {_READ} >> a.json',
+    "file-of-tee-where-a-name-says": f'cd "$X"; {_READ} | tee a.json',
+    "archive-where-a-name-says": f'cd "$X"; {_READ}; tar -xzf a.tgz',
     "file-behind-a-name-set-in-a-chain-that-ended": f"cd sub && S=sc; {_READ} > $S/a",
     "file-with-a-dot-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/.a",
     # Known limits: no removal is read, and a move to the same folder names no place.

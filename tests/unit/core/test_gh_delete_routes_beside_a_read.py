@@ -153,6 +153,8 @@ _CHANGES_A_FILE = {
     "go-above-on-the-way-and-write": "cd a/.. && echo a > b",
     "go-home-and-write": "cd && echo a > b",
     "go-where-a-name-says-and-write": 'cd "$X" && echo a > b',
+    "go-where-a-name-says-and-add": 'cd "$X" && echo a >> b',
+    "go-where-a-name-says-and-unpack": 'cd "$X" && tar -xzf a.tgz',
 }
 #: The method of a delete, in other spellings and places.
 _METHODS = {
