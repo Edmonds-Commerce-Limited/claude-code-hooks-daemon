@@ -137,7 +137,7 @@ class _HandlerProbe:
     default_enabled: bool
     relevance: Relevance
     error: str = ""
-    #: The config sections it takes a policy from.
+    #: The config sections it takes a policy from, each once and sorted.
     sections: tuple[str, ...] = ()
 
 
@@ -149,13 +149,17 @@ def _probe(handler_cls: type[Handler], context: RelevanceContext) -> _HandlerPro
             tags=tuple(instance.tags),
             default_enabled=instance.get_default_enabled(),
             relevance=instance.get_relevance(context),
-            sections=(
-                *instance.stands_down_without,
-                *(
-                    section
-                    for attribute, section in POLICY_SECTIONS.items()
-                    if hasattr(instance, attribute)
-                ),
+            sections=tuple(
+                sorted(
+                    {
+                        *instance.stands_down_without,
+                        *(
+                            section
+                            for attribute, section in POLICY_SECTIONS.items()
+                            if hasattr(instance, attribute)
+                        ),
+                    }
+                )
             ),
         )
     except Exception as exc:
