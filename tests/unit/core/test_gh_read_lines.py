@@ -26,6 +26,9 @@ _READS = {
     "sorted-and-counted": f"{_READ} | sort -k2,2 -rn | uniq -c",
     "archive": f"{_READ} > a.tar && tar -x -z -f a.tar",
     "removed": f"{_READ}; rm b.txt; rm -f a/b.txt .github/c.txt",
+    "removed-behind-a-value-that-is-sure": f"S=sc; {_READ} > $S/a; rm -f $S/a",
+    # Known limit: that the folder could not be made is not seen.
+    "known-limit-removed-in-a-new-folder": f"D=$(mktemp -d); {_READ} > $D/a; rm -f $D/a",
     "removed-in-a-loop": f"for a in b c; do {_READ} > $a.txt; rm -f $a.txt; done",
     "made": f"mkdir a; mkdir -p b/c; {_READ} > b/c/d.json",
     "made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',

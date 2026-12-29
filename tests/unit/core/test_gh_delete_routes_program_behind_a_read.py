@@ -12,8 +12,6 @@ _ALLOWED = {
     "remove": f"{_READ} && rm -f $S/a",
     "unpack": f"{_READ} && tar -xz -f $S/a",
     "unpack-in-a-cluster": f"{_READ} && tar -xzf $S/a",
-    "behind-a-semicolon": f"{_READ}; rm -f $S/a",
-    "behind-or": f"{_READ} || rm -f $S/a",
     "two-programs": f"{_READ} && tar -xzf $S/a && rm -f $S/a",
     "folder-made-in-front": f"mkdir -p sc; {_READ} && tar -xzf $S/a",
     "address-in-a-variable": (
@@ -30,6 +28,9 @@ _ALLOWED = {
 }
 
 _REFUSED = {
+    # Known limits: where the folder is not there, the name holds nothing, and /a is meant.
+    "known-limit-removed-behind-a-semicolon": f"{_READ}; rm -f $S/a",
+    "known-limit-removed-behind-or": f"{_READ} || rm -f $S/a",
     "delete-behind-and": f"{_READ} && {_DELETE}",
     "delete-behind-a-semicolon": f"{_READ}; {_DELETE}",
     "delete-first": f"{_DELETE} && gh api repos/o/n/tarball/0123abc > $S/a",
@@ -60,5 +61,5 @@ def test_a_read_with_another_program_behind_it_is_no_delete(command: str) -> Non
 
 
 @pytest.mark.parametrize("command", _REFUSED.values(), ids=_REFUSED)
-def test_a_delete_beside_a_read_is_still_one(command: str) -> None:
+def test_any_other_program_or_a_delete_is_judged_as_before(command: str) -> None:
     assert names_a_gh_delete(command) is True
