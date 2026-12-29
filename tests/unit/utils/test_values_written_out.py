@@ -147,6 +147,15 @@ def test_a_command_without_such_a_value_comes_back_as_it_is(command: str) -> Non
     assert with_values_written_out(command) == command
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["P=a.md; echo \"$P '\ue000 0'\"; git commit -m x -- $P", 'P=a.md; git commit -m x -- $P "a b'],
+    ids=["sign-of-a-stand-in", "quote-that-never-closes"],
+)
+def test_a_command_that_cannot_be_read_so_comes_back_as_it_is(command: str) -> None:
+    assert with_values_written_out(command) == command
+
+
 def test_quoted_texts_come_back_as_they_were() -> None:
     command = 'P=a.md; git commit -m \'q 1\' -m "two $P" -m "it\'s 3" -- $P'
     expected = 'P=a.md; git commit -m \'q 1\' -m "two a.md" -m "it\'s 3" -- a.md'
