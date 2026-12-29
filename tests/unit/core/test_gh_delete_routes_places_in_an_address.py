@@ -9,6 +9,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import names_a_gh_delete
 
 _REF = "git/refs/heads/x"
 _FIND = "| grep -E 'error|delete|force'"
+_TWENTY = " ".join(f"n{place}" for place in range(20))
 
 #: A read with a value in each place, and the same line with the method of a delete.
 _PLACES = {
@@ -19,6 +20,10 @@ _PLACES = {
     "matching-refs": f"B=heads/main; {{call}} repos/o/n/git/matching-refs/$B {_FIND}",
     "name-of-the-repository": f"R=n; {{call}} repos/o/$R/commits/main {_FIND}",
     "two-places": f"R=n; s=0123abc; {{call}} repos/o/$R/commits/$s {_FIND}",
+    "twenty-jobs": f"for j in {_TWENTY}; do {{call}} repos/o/n/actions/jobs/$j {_FIND}; done",
+    "twenty-files": (
+        f"R=n; for j in {_TWENTY}; do {{call}} repos/o/$R/commits/main {_FIND} > $j.txt; done"
+    ),
     "behind-a-chain-that-ended": f"cd src && K=repos/o/n; {{call}} $K/commits/main {_FIND}",
     # In double quotes a value is one word in any place.
     "in-double-quotes-in-any-place": (
@@ -68,8 +73,16 @@ _ELSEWHERE = {
     "substitution-named-like-a-variable": f"H=x; gh api repos/o/n/commits/$(H) {_FIND}",
     # Known limit: a name that may stand for more than 20 texts.
     "known-limit-more-than-twenty-texts": (
-        f"for j in {' '.join(map(str, range(21)))}; do"
-        f" gh api repos/o/n/actions/jobs/$j {_FIND}; done"
+        f"for j in {_TWENTY} n20; do gh api repos/o/n/actions/jobs/$j {_FIND}; done"
+    ),
+    "known-limit-more-than-twenty-texts-in-two-places": (
+        f"for j in {_TWENTY} n20; do gh api repos/o/$j/commits/$j {_FIND}; done"
+    ),
+    "known-limit-more-than-twenty-files": (
+        f"R=n; for j in {_TWENTY} n20; do gh api repos/o/$R/commits/main {_FIND} > $j.txt; done"
+    ),
+    "last-of-twenty-one-above-behind-commits": (
+        f"for s in {_TWENTY} ../git/refs/heads/x; do gh api repos/o/r/commits/$s {_FIND}; done"
     ),
 }
 #: Allowed by the older check too: no word of a delete stands in the line.

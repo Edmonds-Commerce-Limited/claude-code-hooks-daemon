@@ -1,9 +1,11 @@
 """The reading of a command line that only reads through ``gh api``."""
 
+import sys
 import time
 
 import pytest
 
+from claude_code_hooks_daemon.core import gh_read_lines
 from claude_code_hooks_daemon.core.gh_read_lines import only_reads_through_gh
 from tests.load_scaling import scaled_cpu_seconds
 
@@ -171,6 +173,34 @@ def test_nested_text_ends_the_reading() -> None:
 
 def test_a_very_long_line_is_not_read() -> None:
     assert only_reads_through_gh(f"{_READ}; echo {'a' * 20_000}") is False
+
+
+def _read_with_uses(size: int) -> tuple[gh_read_lines._Reader, int]:
+    """The reader behind a loop over ``size`` words with ``size`` uses, and its steps."""
+    uses = "$j " * size
+    line = f"for j in {'a ' * size}; do for k in {uses}; do echo b; done; done"
+    reader = gh_read_lines._Reader(line)
+    steps: list[str] = []
+    before = sys.getprofile()
+    sys.setprofile(lambda _frame, event, _argument: steps.append(event))
+    try:
+        reader.read()
+    finally:
+        sys.setprofile(before)
+    return reader, len(steps)
+
+
+@pytest.mark.parametrize("size", [100, 400])
+def test_a_name_keeps_only_a_few_texts(size: int) -> None:
+    reader, _steps = _read_with_uses(size)
+    kept = [*reader._held.values(), *reader._given.values()]
+    assert max(map(len, kept)) <= gh_read_lines._MOST_TEXTS
+
+
+def test_the_steps_grow_only_with_the_length_of_the_line() -> None:
+    _reader, few = _read_with_uses(100)
+    _reader, many = _read_with_uses(400)
+    assert many < 5 * few
 
 
 @pytest.mark.perf_sweep
