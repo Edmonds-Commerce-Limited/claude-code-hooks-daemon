@@ -26,12 +26,18 @@ _ALLOWED = {
     "in-a-substitution": f'x=$({_READ}); echo "$x"',
     "behind-a-time-limit": f"timeout 25 {_READ}",
     "program-of-a-shell": f'sh -c "{_READ}"',
+    # The older check refused this read because it could not read the text; it is one GET of one
+    # address.
+    "filter-in-double-quotes": rf'gh api {_ADDRESS} --jq ".a\\n"',
 }
 
 _REFUSED = {
     "escaped-option-behind": rf"{_READ} -\X POST",
     "escaped-option-in-front": rf"gh api -\X POST {_ADDRESS} --jq {_FILTER}",
-    "filter-in-double-quotes": rf'gh api {_ADDRESS} --jq ".a\\n"',
+    "delete-with-a-filter-in-double-quotes": rf'gh api -X DELETE {_ADDRESS} --jq ".a\\n"',
+    "filter-in-double-quotes-that-deletes": (
+        f'gh api {_ADDRESS} --jq ".a$(gh api -X DELETE repos/o/n/git/refs/heads/x)"'
+    ),
     "option-word-in-another-text": rf"""gh api {_ADDRESS} -H "a --jq '" -\X POST -H "'" """,
     "text-run-again": f"eval {_READ}",
     "writing-option-in-front": f"gh api -X POST {_ADDRESS} --jq {_FILTER}",

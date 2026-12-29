@@ -18,11 +18,16 @@ _ALLOWED = {
     "filter": f"{_SET}{_READ} --jq '.[].ref'",
     "in-braces": f"{_SET}gh api ${{K}}/{_REFS}",
     "in-double-quotes": f'{_SET}gh api "$K/{_REFS}"',
+    # Allowed by the older check, which reads the address here.
+    "address-without-a-name": f'gh api repos/o/n/{_REFS} --jq ".a$M"',
     "sleep-in-front": f"sleep 5; {_SET}{_READ}",
     "sleep-between": f"{_SET}sleep 5; {_READ}",
     "line-break": f"cd . && K=repos/o/n\n{_READ}",
     "two-values": "cd . && K=repos/o/n && B=heads/main; gh api $K/git/matching-refs/$B",
     "value-in-a-value": f"cd src && O=a/b && K=repos/$O; {_READ}",
+    # The older check refused this read because it could not read the text; it is one GET of one
+    # address.
+    "word-that-is-no-address": f"cd . && K=repos; gh api $K/o/n/{_REFS}",
     "in-a-pipe": f"{_SET}{_READ} | cat",
     "pipe-to-grep": f"{_SET}{_READ} | grep main",
     "pipe-to-cut": f"{_SET}{_READ} | cut -c 1-80",
@@ -48,13 +53,20 @@ _REFUSED = {
     "method-in-a-variable": f"cd . && M=DELETE; gh api -X $M repos/o/n/{_REFS}",
     "address-and-method-in-variables": f"cd . && M=DELETE && K=repos/o/n; gh api -X $M $K/{_REFS}",
     "read-method-that-may-not-be-set": f"cd . && M=GET; gh api -X $M repos/o/n/{_REFS}",
-    "word-that-is-no-address": f"cd . && K=repos; gh api $K/o/n/{_REFS}",
+    "delete-of-a-word-that-is-no-address": f"cd . && K=repos; gh api -X DELETE $K/o/n/{_REFS}",
+    "delete-of-a-branch-behind-a-word-that-is-no-address": (
+        "cd . && K=repos; gh api -X DELETE $K/o/n/git/refs/heads/x"
+    ),
     "value-with-an-option-in-front": f"cd src && K='-X DELETE repos/o/n'; {_READ}",
     "value-with-an-option-behind": f"cd src && K='repos/o/n -X DELETE'; {_READ}",
     "value-with-a-blank": f"cd src && K='repos/o/n a'; {_READ}",
     "value-with-a-star": f"cd src && K=repos/o/*; {_READ}",
     "value-with-a-substitution": f"cd src && K=repos/o/$(a); {_READ}",
     "value-with-an-unknown-variable": f"cd src && K=repos/$O/n; {_READ}",
+    "filter-with-a-variable": f'{_SET}{_READ} --jq ".a$M"',
+    "joined-filter-with-a-variable": f'{_SET}{_READ} --jq=".a$M"',
+    "template-with-a-variable": f'{_SET}{_READ} --template ".a$M"',
+    "filter-with-a-substitution": f'{_SET}{_READ} --jq ".a$(cat a)"',
     "set-twice": f"{_SET}K=repos/o/m; {_READ}",
     "set-before-as-well": f"K=-XDELETE; {_SET}{_READ}",
     "set-by-read": f"{_SET}read K; {_READ}",

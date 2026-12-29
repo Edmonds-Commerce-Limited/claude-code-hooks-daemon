@@ -30,6 +30,8 @@ _ALLOWED = {
     "pattern-behind": f"{_READ} {_FIND}",
     "field-option-behind": f'{_READ} | cut -d " " -f 1 | grep -F "$X"',
     "searched-behind": f"{_READ} > a.json && grep -c force a.json",
+    # Allowed by the older check too.
+    "removed-behind": f"{_READ} > a.json && grep -c force a.json && rm -f a.json",
     "searched-in-front": f"grep -c delete a.txt; {_READ}",
     "decoded": f"{_READ} --jq .content | base64 -d | grep -c delete",
     "listed": f"{_READ} > a.json && ls -d a/*/ | grep -c force && D=$(ls -d a/*/) && echo $D",
@@ -64,7 +66,6 @@ _ALLOWED = {
 _REFUSED = {
     # Known limits: what the line removes here is judged as before.
     "known-limit-removed-in-front": f"rm -f b.txt; {_JOBS}{_LOG} {_FIND}; done",
-    "known-limit-removed-behind": f"{_READ} > a.json && grep -c force a.json && rm -f a.json",
     "known-limit-removed-in-front-of-two-names": (
         "timeout 25 teamchat verify a > b.txt; rm b.txt; R=repos/o/n; "
         f"for j in 111 222; do gh api $R/actions/jobs/$j/logs {_FIND}; done"
