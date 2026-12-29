@@ -618,7 +618,7 @@ class _Reader:
             if text in _PRINTING_OPTIONS | _METHOD_OPTIONS:
                 self._require_a_harmless_value(text or "", next(rest, ()))
             elif _beginning(word).startswith(_PRINTING_FORMS):
-                _require(self._is_one_word(word))
+                _require(text is not None and self._is_one_word(word))
             else:
                 _require(self._is_one_word(word) and not (text or "").startswith("-"))
                 _require(not _beginning(word).startswith("-"))
@@ -626,8 +626,8 @@ class _Reader:
         _require(addresses == 1)
 
     def _require_a_harmless_value(self, option: str, value: _Word) -> None:
-        """Give up unless ``value`` leaves the call with ``option`` a GET."""
-        _require(bool(value))
+        """Give up unless ``value`` is written out and leaves the call with ``option`` a GET."""
+        _require(bool(value) and _written_text(value) is not None)
         if option in _PRINTING_OPTIONS:
             _require(self._is_one_word(value))
         else:
