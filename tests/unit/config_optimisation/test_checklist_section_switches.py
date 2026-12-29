@@ -102,6 +102,19 @@ def test_the_report_recommends_the_switch_once(tmp_path: Path) -> None:
         assert f"enable handlers.{path}" not in recommended
 
 
+def test_a_handler_that_is_off_and_waits_as_well_needs_two_things(tmp_path: Path) -> None:
+    off = {"pre_tool_use": {"docs_qa_edit": {"enabled": False}}}
+    items = _items(tmp_path, documentation={"enabled": False}, handlers=off)
+    report = render_report(list(items.values()))
+    head, *lines = report[report.index("Recommendations") :].splitlines()
+    numbered = [line for line in lines if line.startswith("  [")]
+    assert len([line for line in numbered if "docs_qa_edit" in line]) == 2
+    assert f"({len(numbered)} improvements available)" in head
+    assert [line.split("]")[0] for line in numbered] == [
+        f"  [{number}" for number in range(1, len(numbered) + 1)
+    ]
+
+
 def test_the_machine_readable_report_counts_as_the_printed_one(tmp_path: Path) -> None:
     items = list(_items(tmp_path, documentation={"enabled": False}).values())
     data = report_as_json(items)
