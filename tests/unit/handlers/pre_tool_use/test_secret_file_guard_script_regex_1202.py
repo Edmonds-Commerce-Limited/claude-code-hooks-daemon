@@ -162,10 +162,17 @@ def _is_denied_as_a_command(tmp_path: Path, command: str) -> bool:
     return handler.matches(hook_input) and handler.handle(hook_input).decision == Decision.DENY
 
 
+def _verdicts(tmp_path: Path, body: str) -> dict[str, bool]:
+    """Whether the text is refused in a script and as a command, so that a red names both."""
+    return {
+        "script": _is_denied(tmp_path, body),
+        "command": _is_denied_as_a_command(tmp_path, body),
+    }
+
+
 @pytest.mark.parametrize("body", _SEARCHED_IN_A_PROGRAM.values(), ids=_SEARCHED_IN_A_PROGRAM.keys())
 def test_what_a_grep_in_a_quoted_program_searches_for_is_allowed(tmp_path: Path, body: str) -> None:
-    assert not _is_denied(tmp_path, body)
-    assert not _is_denied_as_a_command(tmp_path, body)
+    assert _verdicts(tmp_path, body) == {"script": False, "command": False}
 
 
 @pytest.mark.parametrize(
@@ -207,5 +214,4 @@ def test_what_a_program_for_another_machine_may_read_is_refused_in_a_script(
 
 @pytest.mark.parametrize("body", _READ_IN_A_PROGRAM.values(), ids=_READ_IN_A_PROGRAM.keys())
 def test_what_a_quoted_program_may_read_is_refused(tmp_path: Path, body: str) -> None:
-    assert _is_denied(tmp_path, body)
-    assert _is_denied_as_a_command(tmp_path, body)
+    assert _verdicts(tmp_path, body) == {"script": True, "command": True}
