@@ -60,6 +60,7 @@ A_REGEX |= {
         "lines-in-front": " && awk 'NR<5 || NR>9' run.sh",
         "lines-printed": "\nawk 'NR>=1 {print}' run.sh",
         "lines-behind-a-text": "; echo \"a b\"; awk 'NR>=1' run.sh",
+        "lines-behind-a-value": "; echo \"${d}/a.txt\"; awk 'NR>=1' run.sh",
     }.items()
 }
 
@@ -86,6 +87,12 @@ A_FILE = {
     ),
     "written-and-listed-behind-a-comment": (
         f"{_PICK}\n# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-behind-a-comment-without-a-blank": (
+        f"{_PICK}\npython3 pick.py;# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-behind-a-value-with-a-default": (
+        f"{_PICK}\npython3 pick.py \"${{x:-\"a'b\"}}\" '; awk 'NR>1' '; xargs -a 1 cat"
     ),
     "written-and-listed-by-a-longer-program": f"{_PICK}\npython3 pick.py; awk 'NR>=1'$X run.sh",
     "written-and-run-again": f"{_PICK}\neval python3 pick.py awk 'NR>1'; xargs -a 1 cat",
