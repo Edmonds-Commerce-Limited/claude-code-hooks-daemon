@@ -77,7 +77,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
-from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_operators import conflict_openers_blanked, scan_heredocs
 from claude_code_hooks_daemon.utils.leading_moves import after_leading_moves
 from claude_code_hooks_daemon.utils.note_redirections import (
     note_body_spans,
@@ -5324,8 +5324,9 @@ def _without_quoted_extglob_text(
     while operands are looked for: an apostrophe in it opens no quote. The body of a quoted
     delimiter is then read as a script of its own (``is_body``), in which only such an
     ``awk`` program is blanked; every other body is left as it is, so it stays judged.
+    A line that opens a merge conflict hands nothing over (GitHub #1283).
     """
-    if "<<<" in command or names_earlier_text(command):
+    if "<<<" in conflict_openers_blanked(command) or names_earlier_text(command):
         return command
     second_shell = is_body or _names_a_second_shell(command, whole_command=whole_command)
     defines_awk = _DEFINES_AWK.search(command) is not None
