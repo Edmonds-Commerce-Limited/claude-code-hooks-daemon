@@ -155,6 +155,16 @@ A_FILE = {
     "a-shell-word": _script(_MATCH) + "\ncat NAME*",
 }
 
+#: A redirect that is no part of an ``awk`` program writes a list, and another program reads it.
+A_FILE |= {
+    f"written-and-{place}-for-{reader.split()[0]}": f"{_PICK}\n{line}; {reader}"
+    for place, line in {
+        "listed-by-eval": "eval python3 pick.py '> 1'",
+        "listed-outside-quotes": "python3 pick.py '; awk 'NR>1' '",
+    }.items()
+    for reader in ("sort --files0-from=1", "tar -cf a.tar -T 1", "bash 1")
+}
+
 
 def _named(command: str) -> str:
     return command.replace("NAME", "y" + _SUFFIX)
@@ -176,10 +186,12 @@ def test_what_may_name_the_file_is_refused(project: Path, command: str) -> None:
         "written-and-listed-behind-a-comment",
         "written-and-listed-behind-a-comment-without-a-blank",
         "written-and-listed-behind-a-value-with-a-default",
+        "written-and-listed-outside-quotes",
+        "written-and-run-again",
     ],
 )
-def test_a_program_beside_a_quote_that_may_have_moved_is_kept(name: str) -> None:
-    """Asked here directly: the guard itself takes the quotes out of a comment beforehand."""
+def test_a_program_beside_what_may_hand_on_its_output_is_kept(name: str) -> None:
+    """Asked here directly: another step of the guard refuses most of these commands too."""
     assert python_text_globs.without_regular_expressions(A_FILE[name]) == A_FILE[name]
 
 
