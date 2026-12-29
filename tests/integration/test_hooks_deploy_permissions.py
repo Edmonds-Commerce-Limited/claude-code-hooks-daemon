@@ -346,7 +346,11 @@ class TestGitForceExecutableSkipsNonHookFiles:
 
 
 class TestInitScriptModeOnDisk:
-    """GitHub #1274: the deployed init.sh has the mode the git index is given for it."""
+    """GitHub #1274: the deployed init.sh has the mode the git index is given for it.
+
+    Mode 755 on purpose, whatever the umask: the file is the public start script, the same for
+    every project of a version, and holds nothing private. Its folder keeps its own mode.
+    """
 
     @staticmethod
     def _deploy(tmp_path: Path, umask: str) -> Path:
