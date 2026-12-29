@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.install.agent_assets import (
 
 # Re-exported: the installer and several handlers name the scaffolder from here.
 from claude_code_hooks_daemon.plan_qa.model import MKPLAN_SCRIPT_NAME as MKPLAN_SCRIPT_NAME
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,22 @@ class BootstrapResult:
     messages: list[str] = field(default_factory=list)
 
 
+def _make_archive(plan_dir: Path, plan_dir_name: str, name: str) -> str:
+    """Make the archive folder ``name`` inside ``plan_dir``, and say what was done.
+
+    The name is free text in the project's config. One that leads out of the plan
+    folder, by its spelling or through a link, makes nothing.
+    """
+    folder = plan_dir / name
+    if not path_is_relative_to(folder.resolve(), plan_dir.resolve()):
+        logger.warning("Archive folder %r leads out of %s", name, plan_dir)
+        return f"Archive folder not made: {name!r} leads out of {plan_dir_name}/"
+    folder.mkdir(parents=True, exist_ok=True)
+    if not any(folder.iterdir()):
+        (folder / _KEEPS_FOLDER_FILE).touch()
+    return f"Created {plan_dir_name}/{name}/"
+
+
 def bootstrap_plan_workflow(
     project_root: Path,
     plan_dir_name: str = _DEFAULT_PLAN_DIR_NAME,
@@ -306,13 +323,8 @@ def bootstrap_plan_workflow(
     result.messages.append(f"Created {plan_dir_name}/")
 
     for archive in (completed_dir_name, cancelled_dir_name):
-        if archive is None:
-            continue
-        folder = plan_dir / archive
-        folder.mkdir(parents=True, exist_ok=True)
-        if not any(folder.iterdir()):
-            (folder / _KEEPS_FOLDER_FILE).touch()
-        result.messages.append(f"Created {plan_dir_name}/{archive}/")
+        if archive is not None:
+            result.messages.append(_make_archive(plan_dir, plan_dir_name, archive))
 
     # Create README.md (skip if exists)
     readme_path = plan_dir / "README.md"
