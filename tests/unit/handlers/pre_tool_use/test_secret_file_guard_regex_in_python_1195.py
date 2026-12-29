@@ -53,6 +53,16 @@ A_REGEX |= {
     "two-written": A_REGEX["written-to-a-program"] + "\n" + _script(_MATCH, "cat > b.py"),
 }
 
+A_REGEX |= {
+    f"written-and-run-beside-{name}": f"{A_REGEX['written-to-a-program']}\npython3 form.py{beside}"
+    for name, beside in {
+        "lines-by-number": "; awk 'NR>=1 && NR<=20' run.sh",
+        "lines-in-front": " && awk 'NR<5 || NR>9' run.sh",
+        "lines-printed": "\nawk 'NR>=1 {print}' run.sh",
+        "lines-behind-a-text": "; echo \"a b\"; awk 'NR>=1' run.sh",
+    }.items()
+}
+
 _PICK = _script(
     'import sys\nfor f in sys.stdin:\n    if re.match("NAME", f): print(f.strip())',
     "cat > pick.py",
@@ -64,6 +74,20 @@ A_FILE = {
     "written-and-piped": f"{_PICK}\npython3 pick.py | xargs cat",
     "written-and-listed": f"{_PICK}\npython3 pick.py > l\nxargs cat < l",
     "written-and-substituted": f"{_PICK}\ncat <(python3 pick.py)",
+    "written-and-piped-by-number": f"{_PICK}\npython3 pick.py | xargs awk 'NR>=1'",
+    "written-and-read-by-awk": (
+        f"{_PICK}\nawk 'BEGIN {{ \"python3 pick.py\" | getline f; while (getline < f) print }}'"
+    ),
+    "written-and-put-in-by-number": f"{_PICK}\nawk 'NR>=1' run.sh; cat $(python3 pick.py)",
+    "written-and-double-quoted": f'{_PICK}\npython3 pick.py; awk "NR>=1" run.sh',
+    "written-and-listed-by-awk": f"{_PICK}\npython3 pick.py; awk 'NR>=1' x > l; xargs cat < l",
+    "written-and-listed-outside-quotes": (
+        f"{_PICK}\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-listed-behind-a-comment": (
+        f"{_PICK}\n# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
+    ),
+    "written-and-run-again": f"{_PICK}\neval python3 pick.py awk 'NR>1'; xargs -a 1 cat",
     "opened": _script('print(open("NAME").read())'),
     "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
     "subject": _script('print(re.match("a", open("NAME").read()))'),
