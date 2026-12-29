@@ -2498,10 +2498,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if self._is_script_like(path, fields):
                 raw_cwd = hook_input.get(HookInputField.CWD)
                 cwd = raw_cwd if isinstance(raw_cwd, str) else None
-                checked, named = self._plain_name_in_script(path, fields, patterns, cwd)
+                names_checked, named = self._plain_name_in_script(path, fields, patterns, cwd)
                 if named is not None:
                     return (*named, "script")
-                said = _script_not_judged(reason, names_checked=checked)
+                said = _script_not_judged(reason, names_checked=names_checked)
                 return (_NOT_JUDGED_PATTERN, said, _ADVISORY_ROUTE)
             return (_NOT_JUDGED_PATTERN, f"this file's path, because {reason}", _ADVISORY_ROUTE)
         found = self._literal_finding_or_advisory(hook_input, reason)
