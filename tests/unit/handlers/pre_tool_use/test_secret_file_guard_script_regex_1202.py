@@ -150,7 +150,10 @@ _READ_IN_A_PROGRAM = {
     "argument-in-a-list": "a=(on_env -a 'grep \".*abc\" log')\n",
     "argument-in-a-list-over-lines": "RUN=(\n  perl x -a 'grep \".*abc\" log'\n)\n",
     "argument-in-a-list-below-its-program": "RUN=(\n  perl\n  x -a 'grep \".*abc\" log'\n)\n",
-    "argument-in-a-text-for-perl": "perl <<'E'\nx -a 'grep \".*abc\" log'\nE\n",
+    "argument-in-a-list-behind-a-list-of-its-own": (
+        "a=(perl $(b=(c))\n  x -a 'grep \".*abc\" log'\n)\n"
+    ),
+    "argument-in-a-text-for-perl":"perl <<'E'\nx -a 'grep \".*abc\" log'\nE\n",
     # Refused before the change and after it, a false refusal, Task 4.38.
     "known-limit-argument-over-two-lines": "on_env \\\n  -a 'grep \".*abc\" log'\n",
     "behind-another-option": "on_env -a h1 -e 'grep \".*abc\" log'\n",
