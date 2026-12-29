@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The config review lists a handler that is switched on but takes its policy from a config section that is off, and recommends the section's switch.
+
+### Fixed
+
+- The notice that the hooks contract audit is old is shown in the daemon's own repository only.
+- The advice after an upgrade offers no config key that a later release took away, and no recommended value of null. It tells a project to upgrade first only when its pinned release is older than the one that brought the key.
+- The deployed init script is put in place with mode 755, so a checkout shows no changed file after an install or an upgrade.
+- A fresh clone has the plan archive folders from the first commit. An archive folder is made inside the plan folder only.
+- A session start reads only what can matter from a long transcript.
+
 ## [3.88.13] - 2026-12-29
 
 _Patch release: two false matches are narrowed, and the plan and document gates judge a commit by a path in a variable when the same command gives it a plain value._
