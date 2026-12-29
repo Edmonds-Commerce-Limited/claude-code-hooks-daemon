@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.utils.staging_simulation import (
     simulated_staging,
 )
 from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+from claude_code_hooks_daemon.utils.values_written_out import with_paths_written_out
 
 _MODE_BLOCK: Final[str] = "block"
 
@@ -117,7 +118,7 @@ class DocsQaCommitGateHandler(PreToolUseHandlerBase):
 
         command = hook_input.get(HookInputField.TOOL_INPUT, {}).get(_FIELD_COMMAND, "")
         tokens = _tokenise(command)
-        reading = read_commit_form(command)
+        reading = with_paths_written_out(read_commit_form(command), command)
         form = reading.form
         cwd = hook_input.get(HookInputField.CWD)
         if commit_runs_in_foreign_repo(
