@@ -61,8 +61,7 @@ _ELSEWHERE = {
     ),
     # One good value and one that is not, in one loop: each value has to fit its place.
     "one-of-two-above-behind-commits": (
-        "for s in 0123abc ../git/refs/heads/x; do"
-        f" gh api repos/o/r/commits/$s {_FIND}; done"
+        f"for s in 0123abc ../git/refs/heads/x; do gh api repos/o/r/commits/$s {_FIND}; done"
     ),
     # Two conditions hold it: H is no known program, and a substitution is not one word.
     # Read in the code only.
