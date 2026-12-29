@@ -2538,7 +2538,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         The judgement is the full one over its plain words alone, so it refuses nothing the
         full one lets pass. One that fails too leaves the warning as it is.
         """
-        if not _is_read_by_a_shell(path, _authored_text(tool_input)):
+        if not _is_read_by_a_shell(path, self._text_with_first_line(path, tool_input)):
             return False, None
         try:
             with sfm.plain_names_only():
@@ -3111,10 +3111,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         return encrypted_at_rest.is_encrypted_at_rest(absolute_path, resolve_project_root())
 
-    @staticmethod
-    def _is_script_like(path: str, tool_input: dict[str, Any]) -> bool:
+    def _text_with_first_line(self, path: str, tool_input: dict[str, Any]) -> str:
+        """The text whose first line says whether the file at ``path`` is a script.
+
+        Of an Edit that is the file as it will stand: the text the Edit puts in seldom
+        holds the first line. The file is read only where nothing else decides.
+        """
+        content = _authored_text(tool_input)
+        if _is_read_by_a_shell(path, content) or not _may_be_shebang_script(path):
+            return content
+        around = self._file_around_edit(path, tool_input)
+        return content if around is None else around[1]
+
+    def _is_script_like(self, path: str, tool_input: dict[str, Any]) -> bool:
         """Is the Write/Edit at ``path`` one whose content is scanned as a script?"""
-        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        content = self._text_with_first_line(path, tool_input)
         return (
             any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
             or is_makefile_path(path)
@@ -3297,7 +3308,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         content = _authored_text(tool_input)
         is_ci_yaml = _is_ci_yaml_path(path)
-        is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
+        first = self._text_with_first_line(path, tool_input)
+        is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(first)
         if not self._is_script_like(path, tool_input):
             return None
         if handler_excludes_path(
@@ -3308,7 +3320,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         ):
             return None
         is_shell_extension = any(path.endswith(extension) for extension in _SHELL_SCRIPT_EXTENSIONS)
-        context: sfm.MentionContext = "bash" if _is_read_by_a_shell(path, content) else "content"
+        context: sfm.MentionContext = "bash" if _is_read_by_a_shell(path, first) else "content"
         whole = bool(tool_input.get(_FIELD_CONTENT))
 
         def judge(text: str, *, is_whole: bool, plain_comments: bool) -> tuple[str, str] | None:
