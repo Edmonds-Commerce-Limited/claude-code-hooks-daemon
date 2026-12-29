@@ -88,6 +88,13 @@ def test_the_last_stamp_counts(tmp_path: Path) -> None:
     assert _decision(older_last, _EXPLAINED) == Decision.DENY
 
 
+def test_the_last_of_two_stamps_side_by_side_counts(tmp_path: Path) -> None:
+    newer_last = _transcript(tmp_path, _entry(_OLDER), _entry(_CURRENT))
+    assert _decision(newer_last, _EXPLAINED) == Decision.ALLOW
+    older_last = _transcript(tmp_path, _entry(_CURRENT), _entry(_OLDER))
+    assert _decision(older_last, _EXPLAINED) == Decision.DENY
+
+
 def test_the_search_ends_at_its_limit(tmp_path: Path) -> None:
     transcript = _transcript(tmp_path, _entry(_CURRENT), _long_entry(_LIMIT))
     assert _decision(transcript, _EXPLAINED) == Decision.DENY
