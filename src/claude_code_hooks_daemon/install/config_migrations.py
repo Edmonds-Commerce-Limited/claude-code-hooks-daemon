@@ -154,8 +154,9 @@ def _change_entry_from_dict(e: dict[str, Any]) -> ConfigChangeEntry:
     """Build a ConfigChangeEntry from a manifest entry dict (DRY parser).
 
     ``recommended_value`` defaults to the UNSET sentinel when the field is
-    absent, so an explicit ``recommended_value: false`` is preserved.
+    absent or null, so an explicit ``recommended_value: false`` is preserved.
     """
+    recommended_value = e.get(_FIELD_RECOMMENDED_VALUE)
     return ConfigChangeEntry(
         key=e[_FIELD_KEY],
         description=e.get(_FIELD_DESCRIPTION, ""),
@@ -163,7 +164,7 @@ def _change_entry_from_dict(e: dict[str, Any]) -> ConfigChangeEntry:
         migration_note=e.get(_FIELD_MIGRATION_NOTE),
         recommended=bool(e.get(_FIELD_RECOMMENDED, False)),
         dormant=bool(e.get(_FIELD_DORMANT, False)),
-        recommended_value=e.get(_FIELD_RECOMMENDED_VALUE, UNSET),
+        recommended_value=UNSET if recommended_value is None else recommended_value,
         only_if_set=bool(e.get(_FIELD_ONLY_IF_SET, False)),
         maximum=e.get(_FIELD_MAXIMUM),
     )
@@ -577,6 +578,24 @@ def _changed_suggestion(
     )
 
 
+def _removals(manifests: list[ConfigMigrationManifest]) -> dict[str, int]:
+    """Each key a manifest removes, with the place of the last one that does."""
+    return {
+        removed.key: place
+        for place, manifest in enumerate(manifests)
+        for removed in manifest.config_changes.removed
+    }
+
+
+def _is_removed_after(key: str, place: int, removals: dict[str, int]) -> bool:
+    """True when a manifest behind ``place`` removes ``key`` or a key above it."""
+    parts = key.split(_KEY_SEPARATOR)
+    return any(
+        removals.get(_KEY_SEPARATOR.join(parts[:length]), place) > place
+        for length in range(1, len(parts) + 1)
+    )
+
+
 def generate_migration_advisory(
     from_version: str,
     to_version: str,
@@ -617,7 +636,8 @@ def generate_migration_advisory(
     warnings: list[AdvisoryWarning] = []
     suggestions: list[AdvisorySuggestion] = []
 
-    for manifest in manifests:
+    removals = _removals(manifests)
+    for place, manifest in enumerate(manifests):
         # Renamed keys: warn if user still has the old key
         for renamed in manifest.config_changes.renamed:
             if _key_present_in_config(renamed.old_key, user_config):
@@ -632,9 +652,10 @@ def generate_migration_advisory(
 
         # Added keys: suggest if user doesn't have them yet
         # A handler a later release retired, relocated or moved to another event is not
-        # recommended: the manifest is history, the registry is the present.
+        # recommended: the manifest is history, the registry is the present. The same
+        # holds for a key that a later manifest of the range removes.
         for added in manifest.config_changes.added:
-            if handler_key_is_gone(added.key):
+            if handler_key_is_gone(added.key) or _is_removed_after(added.key, place, removals):
                 continue
             if not _key_present_in_config(added.key, user_config):
                 suggestions.append(
@@ -660,7 +681,7 @@ def generate_migration_advisory(
         # explicit override is worth a nudge. An entry with a maximum (a new
         # upper bound) tells only a config holding a larger number.
         for changed in manifest.config_changes.changed:
-            if handler_key_is_gone(changed.key):
+            if handler_key_is_gone(changed.key) or _is_removed_after(changed.key, place, removals):
                 continue
             current_value = _get_value_at_key(changed.key, user_config)
             if changed.maximum is not None:
@@ -841,7 +862,7 @@ def format_advisory_summary(advisory: MigrationAdvisory, report_path: Path) -> s
 
 def _recommended_summary_line(suggestion: AdvisorySuggestion) -> str:
     line = f"  - v{suggestion.version}: {suggestion.key}"
-    if suggestion.recommended_value is not UNSET and suggestion.recommended_value is not None:
+    if suggestion.recommended_value is not UNSET:
         line += (
             f" = {_format_config_value(suggestion.recommended_value)}"
             f"  (your config: {_format_config_value(suggestion.current_value)})"
