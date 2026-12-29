@@ -86,8 +86,8 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
     - The seeded `plans` index used a table, which plan QA does not read as rows, and it had no `Completed/` archive. The index now uses the row grammar, `Completed/README.md` is seeded, and `mkplan.bash` writes the new plan's row (`plans index-add`) into its create commit.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
   - [x] Unmounted hybrid checkout (config says hybrid, `plans mount` never run, which every other seat is the moment this merges) made safe, each with a test ([decision](JOURNAL/2026-12-12/024642Z-decision-d64c71.md)): `mkplan.bash --journal` mounts on demand; a hybrid config with no daemon CLI refuses instead of writing a plan into the tree; `plans commit`/`push`/`index-add`/`index-check` refuse naming `plans mount` (`index-add` used to raise a traceback); SessionStart advises `plans mount`. `mkplan.bash` create, `find-plan`, numbering, `plans state`, plan QA and the stop guard already behaved.
-  - [ ] `plan_workflow.storage: hybrid` in `.claude/hooks-daemon.yaml`. Set and validated on this branch, then put back to `tree` before merge (coordinator ruling, 2026-12-19): the merge must not switch storage on, because switching on is stage 1 and needs Tasks 5.1 and 5.2 first. It is set again at Task 5.3.
-  - [ ] The pointer line in `CLAUDE/Plan/README.md`. Written, then taken out with the storage flip; restored at Task 5.3.
+  - [ ] `plan_workflow.storage: hybrid` in `.claude/hooks-daemon.yaml`. Set and validated on this branch, then put back to `tree` before merge (coordinator ruling, 2026-12-19): the merge must not switch storage on, because switching on needs Phase 5 first. It is set again at Task 5.7.
+  - [ ] The pointer line in `CLAUDE/Plan/README.md`. Written, then taken out with the storage flip; restored at Task 5.6.
   - [x] `tests/integration/test_ci_ignores_plans_branch.py`: no workflow's `push` trigger matches `plans` (the structural half of the empty `gh run list`).
   - [x] Review r5 ([report](subagent-reports/261212-review-r5-2-3-prep.md)) approved; its findings taken: a tree plan is journalled with no CLI (the plans store is consulted only when the tree scan finds nothing or a link); the advice is a runnable launcher command with `--project-root`, and the commit-msg snippet is the launcher loop, tested by running it; one config source, the main checkout's, for `mkplan.bash`, `load_plans_meta`, numbering, `find-plan` and the pre-push guard, tested from a linked worktree whose branch has an older config; the CI test also checks `create`/`delete`, `pull_request`/`pull_request_target` and GitHub's filter globs (`!`, `*`, `**`, `?`, `+`, `[...]`), failing closed on a pattern it cannot read; the `manual` message names its reason (a `commit-msg.local`, or a hooks path this clone does not own); the SessionStart advisory uses the same mounted check as the verbs.
   - [x] Review r6 ([report](subagent-reports/261212-review-r6-r5-fixes.md)) approved the r5 fixes; its four findings taken: the main-checkout rule is written up in DESIGN.md with a SessionStart advisory for a worktree that says hybrid under a tree main checkout; `find-plan` takes the plan directory from the same config and reports an invalid one without a traceback; `_manual_reason` shares `_hooks_directory` with `_install_hook`; tests for an invalid main config, a bare clone and a separate git directory, and `find-plan` and the pre-push guard from a linked worktree.
@@ -121,15 +121,30 @@ Owner request via lts-ops, 2026-12-19, relayed by the coordinator. The daemon's 
 - [ ] ⬜ **Task 4.2**: Independent review of the Task 4.1 design before any code.
 - [ ] ⬜ **Task 4.3**: Build behind the same reversible switch and losslessness check as the rollout stages (Phase 5); it ships through those stages, never ahead of them.
 
-### Phase 5: Staged rollout (owner, 2026-12-19)
+### Phase 5: Proven, then used (order set 2026-12-29)
 
-Each stage has a **reversible switch**: turning it off restores the previous storage with nothing lost. Each stage also has a **before/after losslessness check**, run before the switch and after it: every plan is present exactly once across the two stores, with no content lost (each plan's files byte-identical to the before snapshot, plus only what was written since). A stage starts only when the previous stage's check has passed and its dogfood findings are answered.
+The parts of this plan that shipped are dormant while `plan_workflow.storage` is `tree`. They go into use only when each has been proven, in this order. Each part is a pull request of its own, switched off. No real plan goes onto the `plans` branch before Task 5.1 and point 1 of Task 5.3 are done. No release calls the feature ready before Task 5.8 has passed; until then the notes of any release say in one line that it is not.
 
-- [ ] ⬜ **Task 5.1**: The losslessness check as a daemon verb, with tests: snapshot the plan set (number, path, content hash per file) and compare a later snapshot, naming any plan missing, duplicated or changed.
-- [ ] ⬜ **Task 5.2**: The reversible switch, with tests: switching off (`storage` back to `tree`) leaves every plan readable in the code tree, including plans created on `plans` while it was on.
-- [ ] ⬜ **Task 5.3**: Stage 1, this repository only, after v3.80.8 and after Tasks 5.1 and 5.2 have merged. A separate, checked step, never the merge of this plan's code: run the losslessness check, set `storage: hybrid` and restore the README pointer line in one reviewed pull request, then take Task 2.3's live steps, run the check again, and then the Task 2.5 dogfood across our three seats. Record what breaks.
-- [ ] ⬜ **Task 5.4**: Stage 2, a pilot in one lts-ops repository: the switch, the check before and after, and a dogfood period, with the findings recorded.
-- [ ] ⬜ **Task 5.5**: Stage 3, the estate, one repository at a time, each with the switch and the check before and after. The next repository starts only when the previous one's check has passed.
+- [ ] ⬜ **Task 5.1**: `plans check`, a daemon verb run before and after a switch: a snapshot of every plan (number, folder, store, path, hash and execute bit of each file, target of each link), and a comparison that names each plan that is missing, newly there twice, or changed. A move between the stores or into an archive is reported as a move. Doubles that stood there before are listed apart. Files git ignores are named as not carried.
+- [ ] ⬜ **Task 5.2**: `plans back`, the way back as a command: every plan on `plans` is written into the code tree, the check of Task 5.1 runs inside it, and it stops when a plan would be missing. Rows too for a seat that still holds plans it has not pushed when another seat switches back: its next session start says so. Tried first in a throw-away repository, then in real use.
+- [ ] ⬜ **Task 5.3**: Three faults, a failing row each before anything is built:
+  - [ ] The same number taken twice, at any time and offline (GitHub #1267): two clones, one remote, both fetch, both create, both push. The later one gets a new number (folder, index row, title, links, its own counter), or its push is refused naming both plans and the one command that renumbers.
+  - [ ] A conflict in `plans push` has no way out (GitHub #1268): a way to settle it that records both parents and never leaves the shared worktree in the middle of a merge.
+  - [ ] Two histories without a common start: a verb that carries the local plans over, or a text that names only steps the guards allow.
+- [ ] ⬜ **Task 5.4**: The move of the old plans (`plans carry`, `storage: meta_branch`) with the gate on plan paths (GitHub #1269), built and tried in a throw-away repository. The run on this repository's real plans is Task 3.1, a unit of its own, with the output of the check before and after attached.
+- [ ] ⬜ **Task 5.5**: The guide: switching on, daily use, a conflict, going back. Tested by following it word for word in a fresh clone.
+- [ ] ⬜ **Task 5.6**: The pointer line in `CLAUDE/Plan/README.md`, and the push order: `plans` is pushed before the code commit that names it.
+- [ ] ⬜ **Task 5.7**: Switch this repository on (Task 2.3's live steps), with the check before and after.
+- [ ] ⬜ **Task 5.8**: Real use across several seats (Task 2.5) for a soak period the reviewer sets. It has passed only when the reviewer says so in writing.
+- [ ] ⬜ **Task 5.9**: A pilot in one client repository, then the others one at a time, each with the switch and the check before and after. The next starts only when the check of the one before has passed.
+
+What is dormant today, and what proves it:
+
+- Mounting, creating, committing and pushing plans on `plans` (Tasks 2.1, 2.2): Tasks 5.1, 5.3 and 5.7.
+- Numbers across both stores (Task 2.1): Task 5.3, first point.
+- The merge inside `plans push` (Task 2.1): Task 5.3, second and third point.
+- The trailers and `plans state` (Task 2.4): Task 5.6.
+- Going back to `tree`: Task 5.2.
 
 ## Success Criteria
 
