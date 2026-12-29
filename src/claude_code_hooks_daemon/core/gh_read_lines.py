@@ -25,8 +25,11 @@ not read. The programs, and why none of them starts one that the line names:
 - ``git``: only ``rev-parse`` of a plain name, which prints a commit.
 - ``tar``: unpacks one named archive where the line stands, with the unpackers of its own. The
   name holds no colon, behind which ``tar`` would look for the archive on another host.
-- ``teamchat``: only the verbs that send or show a message, which run none of its text.
 - ``timeout``: in front of one of these or of ``gh api``, which is judged as if it stood alone.
+
+Programs that send a message:
+
+- ``teamchat``
 """
 
 from __future__ import annotations

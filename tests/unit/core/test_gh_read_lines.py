@@ -58,7 +58,7 @@ _NOT_READ = {
     "jq-with-a-file": f"{_READ} | jq -f a.jq",
     "git-with-a-setting": f"git -c a.b=c rev-parse HEAD; {_READ}",
     "option-of-the-shell": f"set -a; {_READ}",
-    "other-verb-of-teamchat": f"teamchat start; {_READ}",
+    "other-verb-of-a-message-program": f"teamchat start; {_READ}",
     "awk-into-a-file": "awk '{print $1 > \"a.txt\"}' b.txt",
     "placeholders": "gh api repos/{owner}/{repo}/commits/main",
     "list-in-braces": "gh api {repos/o/n,-XDELETE}",
