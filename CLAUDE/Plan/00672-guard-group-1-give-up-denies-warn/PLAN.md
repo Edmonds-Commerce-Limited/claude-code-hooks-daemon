@@ -130,6 +130,7 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.34**: A `gh api` read whose address holds a name that the command does not set is taken for a read today. Known limit, with its rows in `test_gh_delete_routes_72_texts.py`.
 - [ ] ⬜ **Task 4.35** (#1195): Showing lines of a file by their number beside a written Python program is not refused for the text of the program. Everything else beside the program is judged as before. The rows are in `test_secret_file_guard_regex_in_python_1195.py`; they are not run yet.
 - [ ] ⬜ **Task 4.36** (#1202): What a search looks for in a quoted program names no file, also when the program is handed over with the option -a. A program behind any other option, and one for another interpreter, is judged as before. The rows are in `test_secret_file_guard_script_regex_1202.py`; they are not run yet.
+- [ ] ⬜ **Task 4.37**: Known limit, as before the change: beside a written Python program that the same command runs, an awk program that stands in a file is not read, and lines shown with sed -n are allowed. Each has its row in `test_secret_file_guard_regex_in_python_1195.py`. Whether the first is to be judged is open.
 
 ## Success Criteria
 
