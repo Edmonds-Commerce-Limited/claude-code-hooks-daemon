@@ -71,7 +71,7 @@ def test_a_fresh_clone_has_them_and_its_sweep_is_clean(
     _git(tmp_path, "clone", "-q", str(root), str(clone))
 
     assert _folders(clone / _PLANS) == wanted
-    policy = PlanWorkflowQaConfig(**settings)
+    policy = PlanWorkflowQaConfig.model_validate(settings)
     for place in (root, clone):
         context = sweep_context(place, _PLANS, policy, today=date(2026, 12, 29))
         assert [finding.message for finding in run_stage(Stage.SWEEP, context)] == []
