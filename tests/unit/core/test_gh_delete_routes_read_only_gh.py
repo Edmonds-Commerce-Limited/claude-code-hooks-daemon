@@ -62,6 +62,7 @@ def test_a_quoted_pattern_of_a_non_gh_program_is_data() -> None:
         "rg --pre ./x 'gh pr close -d' notes.md; gh pr view 1",
         "for n in 1 2; do n='x -X DELETE'; gh api repos/o/r/pulls/$n; done",
         "for n in refs; do gh api repos/o/r/git/$n/heads/x; done",
+        "for n in refs; do gh api -X DELETE repos/o/r/git/$n/heads/x; done",
         "gh release delete v1 -y --cleanup-tag",
         "gh release delete --cleanup-tag v1; gh pr checks 3",
     ],

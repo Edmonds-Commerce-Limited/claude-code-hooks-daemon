@@ -132,6 +132,7 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.36** (#1202): What a search looks for in a quoted program names no file, also when the program is handed over with the option -a. A program behind any other option, and one for another interpreter, is judged as before. The rows are in `test_secret_file_guard_script_regex_1202.py`; they are not run yet.
 - [ ] ⬜ **Task 4.37**: Known limit, as before the change: beside a written Python program that the same command runs, an awk program that stands in a file is not read, and lines shown with sed -n are allowed. Each has its row in `test_secret_file_guard_regex_in_python_1195.py`. Whether the first is to be judged is open.
 - [ ] ⬜ **Task 4.39**: A line beside a gh read that makes a folder with `mktemp -d` and works below it is allowed, also when the folder could not be made. Its row is known-limit-made-in-a-new-folder in `test_gh_read_lines.py`. A repair is a unit with its test.
+- [ ] ⬜ **Task 4.40**: Known limit: a read of a branch by its name behind `branches/`, with the name in a variable without quotes, is judged as before and may be refused. The way on is the address in double quotes. Its row is known-limit-branch-behind-branches in `test_gh_delete_routes_places_in_an_address.py`. A repair names the place in the closed list of Task 4.30, with a harmless row and its delete.
 
 ## Success Criteria
 
