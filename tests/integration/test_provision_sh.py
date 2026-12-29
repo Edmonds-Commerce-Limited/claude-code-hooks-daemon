@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.install.forwarder_generator import (
     generate_forwarder_content,
 )
 from claude_code_hooks_daemon.utils.safe_signal import DaemonStop, stop_verified_daemon
+from tests.support.git_trace import git_version, upkeep_in
 from tests.venv_bootstrap_sandbox import (
     BASH,
     CLONE_VERSION,
@@ -413,6 +414,32 @@ class TestRefusals:
         assert fresh.clone_version() == MAIN_VERSION
         assert fresh.box.resolves()
         assert "bin/hooks-daemon repair" not in _out(result)
+
+    def test_a_provision_starts_no_upkeep_in_the_clone_it_makes(
+        self, fresh: Provisioning, tmp_path: Path
+    ) -> None:
+        trace = tmp_path / "trace"
+
+        result = fresh.provision({"GIT_TRACE": str(trace)})
+
+        assert result.returncode == 0, _out(result)
+        assert not upkeep_in(trace, "fetch"), (upkeep_in(trace, "fetch"), git_version())
+
+    @pytest.mark.parametrize("change", ["new", "changed", "gone"])
+    def test_any_other_change_in_the_clone_is_seen(self, fresh: Provisioning, change: str) -> None:
+        assert fresh.provision().returncode == 0
+        known = fresh.clone / ".git" / "description"
+        before = snapshot(fresh.clone)
+        assert snapshot(fresh.clone) == before
+
+        if change == "new":
+            (fresh.clone / ".git" / "objects" / "other.lock").touch()
+        elif change == "changed":
+            known.write_text("another text\n", encoding="utf-8")
+        else:
+            known.unlink()
+
+        assert snapshot(fresh.clone) != before
 
     def test_a_clone_without_the_repair_command_is_never_told_to_run_it(
         self, fresh: Provisioning
