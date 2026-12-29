@@ -144,6 +144,8 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.50**: Known limit: an open quote or a bare brace inside the pattern of an expansion is not guessed, and the text is not judged in full. Its rows are in `test_shell_expansion_backslash_in_an_expansion.py`. A repair shows what bash reads there, beside the real shell.
 - [ ] ⬜ **Task 4.51**: A quoted word is not a pattern the shell expands. A unit of its own, beside #1252; rows first, a plant for each condition.
 - [ ] ⬜ **Task 4.52** (#205): A program given to an interpreter is not judged as shell text. A unit of its own; rows first, a plant for each condition. Plan 00616 holds the question that stands behind it.
+- [ ] ⬜ **Task 4.53** (#1283): A marker line of a merge conflict opens nothing. Rows first, a plant for each condition.
+- [ ] ⬜ **Task 4.54**: A chain of calls that only read the forge is not judged a delete. Beside #1257; rows first, a plant for each condition.
 
 ## Success Criteria
 
