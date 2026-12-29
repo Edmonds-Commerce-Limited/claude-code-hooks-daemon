@@ -76,7 +76,7 @@ READS = {
 HARMLESS = {
     "only a file test": "if [ -f {name} ]; then\n  echo there\nfi\n",
     "the text of a search": "grep -n '{name}' list.txt\n",
-    "compared in brackets": 'if [[ "$1" == {name} ]]; then\n  echo x\nfi\n',
+    "compared as an ending": 'if [[ "$1" == *{name} ]]; then\n  echo x\nfi\n',
     "a search of the folder": "grep -rn word .\n",
     "a copy of the folder": "cp -r . ../copy\n",
     "a packed folder": "tar -cf ../all.tar .\n",
@@ -85,13 +85,14 @@ HARMLESS = {
 DOUBTS = {
     "quotes in the name": "cat {head}''{tail}\n",
     "an escape in the name": "cat {head}\\{tail}\n",
-    "a brace group": "cat {head}{{tail},x}\n",
     "a star only the index answers": "cat *\n",
 }
-#: Refused in full as well: the name stands in it as a word like any other.
+#: Refused in full as well: the name stands in it as a word, or a group spells it out.
 NAMED = {
     "a comment": "# see {name}\ntrue\n",
     "a printed text": "echo {name}\n",
+    "compared as a whole name": 'if [[ "$1" == {name} ]]; then\n  echo x\nfi\n',
+    "a brace group": "cat {head}{{tail},x}\n",
 }
 
 
@@ -198,10 +199,10 @@ class TestAScriptThatCannotBeReadInFull:
     def test_what_the_full_judgement_refuses_is_refused(
         self, project: Path, tool: str, line: str
     ) -> None:
-        script = NAMED[line].replace("{name}", _PROTECTED)
+        script = _filled(NAMED[line], _PROTECTED)
         assert _verdict(_call(project, tool, _TOP + script))[0] == Decision.DENY
         assert _verdict(_call(project, tool, UNREAD + script))[0] == Decision.DENY
-        plain = NAMED[line].replace("{name}", _PLAIN)
+        plain = _filled(NAMED[line], _PLAIN)
         assert _verdict(_call(project, tool, _TOP + plain)) == (Decision.ALLOW, "")
         decision, text = _verdict(_call(project, tool, UNREAD + plain))
         assert decision == Decision.ALLOW
