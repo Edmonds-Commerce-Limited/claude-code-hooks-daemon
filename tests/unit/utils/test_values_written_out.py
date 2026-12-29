@@ -28,6 +28,7 @@ def _reading(command: str) -> CommitReading:
         'P="a/b.md"\ngit commit -m "one two" -- $P',
         'P=a; Q=b.md; git commit -m "one two" -- "$P/$Q"',
         'export P=a/b.md; git commit -m "one two" -- $P',
+        'Q=a/b.md; P=$Q; git commit -m "one two" -- $P',
         "P=a/b.md; git commit -m 'read the source, unset; case=1' -- $P",
         'P=a/b.md; git commit -m "it\'s one" -- $P',
         'P=a/b.md; git add "$P" && git commit -m "one two" -- "$P"',
@@ -63,6 +64,26 @@ def test_a_plain_value_set_in_front_is_written_out(command: str) -> None:
         "P=$(cat n.txt); git commit -m x -- $P",
         "P=a.md; git commit -m x -- '$P'",
         "git commit -m x -- $P",
+        "test -f x && P=a.md; git commit -m x -- $P",
+        "P=a.md & git commit -m x -- $P",
+        "git commit -m x -- $P; P=a.md",
+        "IFS=/; P=a/b.md; git commit -m x -- $P",
+        "declare P=a.md; git commit -m x -- $P",
+        "local P=a.md; git commit -m x -- $P",
+        "readonly P=a.md; git commit -m x -- $P",
+        "printf -v P a.md; git commit -m x -- $P",
+        "P=a.md; git commit -m x -- \\$P",
+        'P=a.md; git commit -m x -- "\\$P"',
+        "P=a.md; git commit -m x -- ${P:-x}",
+        "P=a.md; git commit -m x -- ${P#a}",
+        "P=a.md; git commit -m x -- ${P%.md}",
+        "P=$Q; git commit -m x -- $P",
+        "P=$((1+2)); git commit -m x -- $P",
+        "P=`cat n.txt`; git commit -m x -- $P",
+        "P='a;b.md'; git commit -m x -- $P",
+        "P='a&b.md'; git commit -m x -- $P",
+        "P=~/a.md; git commit -m x -- $P",
+        "P=a.md ls; git commit -m x -- $P",
         # One path that stays unknown keeps the others as they are.
         "P=a.md; Q=$(cat n.txt); git commit -m x -- $P $Q",
         "P=a.md; git commit -m x -- $P $Q",
@@ -116,6 +137,6 @@ def test_a_command_without_such_a_value_comes_back_as_it_is(command: str) -> Non
 
 
 def test_quoted_texts_come_back_as_they_were() -> None:
-    command = "P=a.md; git commit -m 'q 1' -m \"two $P\" -m \"it's 3\" -- $P"
-    expected = "P=a.md; git commit -m 'q 1' -m \"two a.md\" -m \"it's 3\" -- a.md"
+    command = 'P=a.md; git commit -m \'q 1\' -m "two $P" -m "it\'s 3" -- $P'
+    expected = 'P=a.md; git commit -m \'q 1\' -m "two a.md" -m "it\'s 3" -- a.md'
     assert with_values_written_out(command) == expected

@@ -51,10 +51,17 @@ def _spelled(spelling: str, path: str) -> tuple[str, str]:
     return front.replace("{path}", path), word.replace("{path}", path)
 
 
-def _with_a_journal(repo: Path) -> None:
-    """Commit one journal entry of the plan, and a plan of some length."""
+def _with_a_long_plan(repo: Path) -> None:
+    """Commit a plan of some length, so that git sees where it moves."""
     with (repo / _OPEN / "PLAN.md").open("a") as plan:
         plan.write(_PLAN_TEXT)
+    plan_rows._git(repo, "add", "-A")
+    plan_rows._git(repo, "commit", "-m", "a long plan")
+
+
+def _with_a_journal(repo: Path) -> None:
+    """Commit one journal entry of the plan, and a plan of some length."""
+    _with_a_long_plan(repo)
     entry = repo / _OPEN / _ENTRY
     entry.parent.mkdir(parents=True)
     entry.write_text(_ENTRY_TEXT)
@@ -158,11 +165,20 @@ def test_a_moved_plan_whose_index_is_only_staged_is_refused(repo: Path, spelling
 def test_a_plain_value_beside_an_unknown_one_is_not_read(repo: Path, path: str) -> None:
     """Known limit: that the other file is not the index is not seen."""
     (repo / "a.txt").write_text("a\n")
+    _with_a_long_plan(repo)
     _archive(repo)
 
     command = f'P={_DONE}; X=$(echo {path}); {_COMMIT} {_OPEN} "$P" "$X"'
 
     _allowed(_plan_verdict(repo, command))
+
+
+def test_the_same_move_beside_another_file_written_out_is_refused(repo: Path) -> None:
+    (repo / "a.txt").write_text("a\n")
+    _with_a_long_plan(repo)
+    _archive(repo)
+
+    _refused(_plan_verdict(repo, f"{_COMMIT} {_OPEN} {_DONE} a.txt"), _MOVE_CHECK)
 
 
 @pytest.mark.parametrize("spelling", _KNOWN)
@@ -316,6 +332,7 @@ def test_a_staged_dead_link_in_a_document_no_path_names_is_left_out(
 def test_the_marker_gate_judges_the_index_beside_a_variable_as_before(
     tmp_path: Path, spelling: str, path: str
 ) -> None:
+    """Known limit: that the plain value names only the other file is not seen."""
     root = conflict_rows._init(tmp_path / "marked")
     conflict_rows._stage(root, "b.txt", "one\n")
     conflict_rows._git(root, "commit", "-m", "first")
