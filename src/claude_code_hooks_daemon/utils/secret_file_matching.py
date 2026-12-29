@@ -3369,6 +3369,8 @@ _ENDS_IN_AN_OPTION: Final = re.compile(r"(?:^|(?<=\s))-\S*\s*$")
 _TAKES_AN_ARGUMENT: Final = re.compile(
     r"(?!.*\b(?:xargs|find|parallel)\b)[ \t]*[A-Za-z_][\w.-]*(?:[ \t]+[\w./:@,-]+)*[ \t]+-a[ \t]+"
 )
+#: What puts more into an argument than is written there, so it is no plain one.
+_EXPANDS: Final = re.compile(r"[$`]")
 _STATEMENT_BREAK: Final = re.compile(r"[;|&()\n]")
 
 
@@ -3393,9 +3395,9 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
     """Where each of ``programs`` opens that its statement gives to another interpreter.
 
     That is one behind the name of such an interpreter, or behind an option of anything but
-    ``bash -c`` and of a plain argument (:data:`_TAKES_AN_ARGUMENT`), and one that is handed on
-    (:data:`_HANDS_TEXT_ON`) where ``command`` names such an interpreter anywhere. A name that
-    says nothing (a function that runs its text on a host) is a shell.
+    ``bash -c`` and of a plain argument (:data:`_TAKES_AN_ARGUMENT`) that expands nothing, and one
+    that is handed on (:data:`_HANDS_TEXT_ON`) where ``command`` names such an interpreter
+    anywhere. A name that says nothing (a function that runs its text on a host) is a shell.
     """
     if not programs:
         return set()
@@ -3404,7 +3406,7 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
     found: set[int] = set()
     named = False
     read_up_to = 0
-    for opened, _closed in programs:
+    for opened, closed in programs:
         # Each part is read once, however many programs one statement holds.
         *earlier, statement = _STATEMENT_BREAK.split(shown[read_up_to:opened])
         read_up_to = opened
@@ -3414,9 +3416,12 @@ def _programs_not_for_a_shell(command: str, programs: list[tuple[int, int]]) -> 
             or _AWK.search(statement) is not None
             or (interpreter_elsewhere and _HANDS_TEXT_ON.search(statement) is not None)
         )
+        is_argument = (
+            _TAKES_AN_ARGUMENT.fullmatch(statement) is not None
+            and _EXPANDS.search(command, opened, closed) is None
+        )
         if named or (
-            _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement))
-            and _TAKES_AN_ARGUMENT.fullmatch(statement) is None
+            _ENDS_IN_AN_OPTION.search(_BASH_PROGRAM_OPTION.sub("", statement)) and not is_argument
         ):
             found.add(opened)
     return found

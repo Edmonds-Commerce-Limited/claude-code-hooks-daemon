@@ -130,6 +130,7 @@ _READ_IN_A_PROGRAM = {
     "argument-with-a-variable-for-the-program": "on_env -a 'grep \".*abc\" $x'\n",
     "argument-with-a-substitution": "on_env -a 'grep \".*abc\" $(cat l)'\n",
     "argument-with-a-substitution-in-backticks": "on_env -a 'grep \".*abc\" `cat l`'\n",
+    # Refused before the change and after it, a false refusal, Task 4.38.
     "known-limit-argument-whose-pattern-ends-a-line": "on_env -a \"grep '.*abc$' log\"\n",
     "argument-behind-a-variable": "$RUN -a 'grep \".*abc\" log'\n",
     "argument-of-perl": "perl -a -e 'grep \".*abc\" log'\n",
