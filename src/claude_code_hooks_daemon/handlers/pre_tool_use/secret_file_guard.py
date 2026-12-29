@@ -3389,6 +3389,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     "text was (allowed)",
                     level=logging.INFO,
                 )
+            if found is None:
+                return None
+            # GitHub #1284: lines read anew may begin inside a quoted text, and by themselves
+            # they are then read inside out. The script as it then stands has the last word.
+            try:
+                if judge(edited, is_whole=True, plain_comments=True) is None:
+                    return None
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="the file as it will be after the edit could not be judged, so the "
+                    "finding in the lines around the edit stands (denied)",
+                    level=logging.INFO,
+                )
             return found
         # GitHub #842: a fragment does not show how the file reads it (an arm of a `case`, a
         # value only printed elsewhere), so the file as it will be may clear what it alone did not.
