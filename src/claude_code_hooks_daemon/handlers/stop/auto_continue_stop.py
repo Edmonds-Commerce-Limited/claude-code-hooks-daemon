@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Protocol
 
 from pydantic import ValidationError
 
@@ -544,8 +544,12 @@ _PAYLOAD_MESSAGE_FIELD = "last_assistant_message"
 #: Before this Claude Code, a Stop payload's last_assistant_message could hold an EARLIER
 #: turn's reply (Plan 00474's v3.80.0 changelog review), so it is not trusted there.
 _MIN_CLAUDE_CODE_FOR_PAYLOAD_MESSAGE = "2.1.339"
-#: How much of the transcript's end is read for the writing client's version stamp.
-_VERSION_TAIL_BYTES = 65536
+#: The writing client's version stamp is searched from the transcript's end, a block at a time,
+#: since entries without one can be long, and no further back than the second number.
+_VERSION_BLOCK_BYTES = 65_536
+_VERSION_SEARCH_BYTES = 4 * 1024 * 1024
+#: A stamp may lie on the edge of two blocks: this much of the later one is searched again.
+_VERSION_OVERLAP_BYTES = 128
 #: A transcript entry's ``"version": "x.y.z"`` key; a string value's own quotes are escaped.
 _VERSION_STAMP = re.compile(r'"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
 
@@ -555,20 +559,36 @@ def _text_has_stop_prefix(text: str) -> bool:
     return any(line.lstrip().startswith(_STOP_EXPLANATION_PREFIX) for line in text.splitlines())
 
 
+def _last_version_stamp(handle: BinaryIO) -> str | None:
+    """The version on the last stamped entry of the open transcript, or None."""
+    end = handle.seek(0, os.SEEK_END)
+    limit = max(0, end - _VERSION_SEARCH_BYTES)
+    later = b""
+    while end > limit:
+        start = max(limit, end - _VERSION_BLOCK_BYTES)
+        handle.seek(start)
+        block = handle.read(end - start)
+        text = (block + later).decode("utf-8", errors="replace")
+        for line in reversed(text.splitlines()):
+            stamp = _VERSION_STAMP.search(line)
+            if stamp is not None:
+                return stamp.group(1)
+        later = block[:_VERSION_OVERLAP_BYTES]
+        end = start
+    return None
+
+
 def _session_claude_code_version(transcript_path: object) -> str | None:
     """The ``version`` Claude Code stamped on the transcript's last stamped entry, or None.
 
     That is the client running this session, which may differ from the ``claude`` on
-    PATH. Only the file's last :data:`_VERSION_TAIL_BYTES` are read.
+    PATH. No more than the file's last :data:`_VERSION_SEARCH_BYTES` are read.
     """
     if not isinstance(transcript_path, str) or not transcript_path:
         return None
-    tail = ""
     try:
         with open(transcript_path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - _VERSION_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
+            return _last_version_stamp(handle)
     except OSError as error:
         log_and_continue(
             logger,
@@ -577,10 +597,6 @@ def _session_claude_code_version(transcript_path: object) -> str | None:
             "the payload untrusted and the transcript route in charge: the stricter outcome",
             level=logging.INFO,
         )
-    for line in reversed(tail.splitlines()):
-        stamp = _VERSION_STAMP.search(line)
-        if stamp is not None:
-            return stamp.group(1)
     return None
 
 
