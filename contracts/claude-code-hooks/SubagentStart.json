@@ -15,7 +15,7 @@
     "additionalContext": {}
   },
   "discarded_fields": [],
-  "notes": "Cannot block subagent creation; context-only.",
+  "notes": "Cannot block subagent creation; context-only. Web-fetch subagent: 'Claude Code runs `SubagentStart` hooks from managed settings only. For a hook set anywhere else, match `WebFetch` in a `PreToolUse` hook instead.'",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",

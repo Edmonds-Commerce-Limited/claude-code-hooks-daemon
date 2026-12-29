@@ -16,14 +16,16 @@
     "systemMessage",
     "continue"
   ],
-  "notes": "Cannot block or modify notifications. systemMessage and continue are discarded; terminalSequence is still emitted. Intended for side effects such as forwarding the notification to an external service.",
+  "notes": "Cannot block or modify notifications. systemMessage and continue are discarded; terminalSequence is still emitted. Intended for side effects such as forwarding the notification to an external service. The notification_type matcher table lists, among others, `auth_storage_failure` (requires v2.1.288 or later) and `plugin_notification` (a mod raising a notification with `$.ui.notify`).",
+  "conditional_input_fields": {
+    "title": "Not in the example (the audited 2.1.296 example carried one). Upstream: 'Notification hooks receive `message` with the notification text, an optional `title`, and `notification_type` indicating which type fired.'"
+  },
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
     "cwd": "/Users/...",
     "hook_event_name": "Notification",
     "message": "Claude needs your permission",
-    "title": "Permission needed",
     "notification_type": "permission_prompt"
   }
 }

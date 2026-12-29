@@ -10,21 +10,22 @@
     "systemMessage",
     "terminalSequence",
     "decision",
-    "reason",
-    "suppressOriginalPrompt"
+    "reason"
   ],
   "top_level_decision_enum": [
     "block"
   ],
   "hook_specific_output_fields": {
     "additionalContext": {},
-    "sessionTitle": {}
+    "sessionTitle": {},
+    "suppressOriginalPrompt": {}
   },
   "discarded_fields": [],
   "conditional_input_fields": {
-    "session_title": "Present when the session has a custom title, with the same meaning as the SessionStart session_title field (upstream: 'UserPromptSubmit hooks also receive `session_title` when the session has a custom title')."
+    "session_title": "Present when the session has a custom title, with the same meaning as the SessionStart session_title field (upstream: 'UserPromptSubmit hooks also receive `session_title` when the session has a custom title').",
+    "attachments": "Not in the example. Upstream: 'On v2.1.348 or later, they receive an `attachments` array for images and documents sent with the prompt. Each entry has a `type` of `image` or `document`, and can have a `media_type` and a saved image's `file_path`. Files referenced by path, such as with `@`, aren't listed.'"
   },
-  "notes": "decision: 'block' prevents the prompt from being processed; reason is shown to the user, not added to context. suppressOriginalPrompt only meaningful with decision: 'block'.",
+  "notes": "decision: 'block' rejects the prompt; reason is 'Shown to the user when `decision` is `\"block\"`. Not added to context, except when the hook blocks Code Mode output before v2.1.328'. suppressOriginalPrompt sits INSIDE hookSpecificOutput, not at top level: 'print JSON with `\"suppressOriginalPrompt\": true` inside `hookSpecificOutput`, whether the hook blocks with `decision: \"block\"` or by exiting 2.' Missing-script rule for a plugin's UserPromptSubmit hook: 'when stdout is blank and stderr contains `No such file` or `can't open` in any letter case, Claude Code assumes a missing script, so exit 2 is a non-blocking error.'",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
