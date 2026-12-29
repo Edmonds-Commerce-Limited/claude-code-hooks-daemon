@@ -109,6 +109,20 @@ class TestWhatStaysRefused:
         assert _edit(project, script, _TWO_OPENERS, _ONE_OPENER)[0] is Decision.DENY
 
     @pytest.mark.parametrize("read", _READS.values(), ids=_READS)
+    def test_a_read_that_comes_free_while_another_quote_stays_open(
+        self, project: Path, read: str
+    ) -> None:
+        script = _HEAD + _TWO_OPENERS + 'echo "--base\n' + read + _REST
+        new = 'echo "--ours"\necho "--theirs\n'
+        assert _edit(project, script, _TWO_OPENERS, new)[0] is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS.values(), ids=_READS)
+    def test_a_read_above_the_edit(self, project: Path, read: str) -> None:
+        """A known limit: the Edit adds no read, but the whole script holds one."""
+        script = _HEAD + read + _TWO_OPENERS + _REST + _AWK
+        assert _edit(project, script, _TWO_OPENERS, _ONE_OPENER)[0] is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS.values(), ids=_READS)
     def test_a_text_that_becomes_a_command(self, project: Path, read: str) -> None:
         opened = "cat <<'EOF'\n"
         assert _edit(project, _HEAD + opened + read + "EOF\n", opened, "")[0] is Decision.DENY
