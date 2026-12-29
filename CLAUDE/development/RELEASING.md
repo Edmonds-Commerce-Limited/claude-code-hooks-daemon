@@ -1178,6 +1178,11 @@ its `headSha`, which must still equal `head_sha`), then set
 | `cancelled` because a newer push superseded it | Not a failure: record the newer run and wait for it                                                                                |
 | Still running at the cap                       | Wait again (same command); the cap only bounds one wait                                                                            |
 
+**A failed job may be run again once**, alone and on the same head, after the run has
+ended and on the coordinator's word. The failed attempt stays in the evidence beside
+the new one, and the issue of the failed row stays open: a green second attempt is no
+proof that the row is sound.
+
 **On a failure, read every failed job before fixing any.** One run can fail
 in several places for unrelated reasons (a format check, a type error and a
 test shard), and fixing the first one found only to see the next a run later
