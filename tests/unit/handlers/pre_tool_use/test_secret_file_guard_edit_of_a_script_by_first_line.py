@@ -200,6 +200,13 @@ def test_what_is_no_read_or_no_script_behind_such_a_link_is_allowed(project: Pat
     assert _verdict(notes) == (Decision.ALLOW, "")
 
 
+def test_a_link_to_a_file_with_a_protected_name_is_refused_for_that_name(project: Path) -> None:
+    """The new text reads nothing: the file the edit changes is protected itself."""
+    (project / "run").symlink_to(project.parent / _PROTECTED)
+    hook_input = _edit(project, _TOP + "true\n", "true\n", "echo done\n")
+    assert _verdict(hook_input)[0] == Decision.DENY
+
+
 def test_a_file_that_cannot_be_read_keeps_the_answer(project: Path) -> None:
     fields = {
         "file_path": str(project / "run"),
