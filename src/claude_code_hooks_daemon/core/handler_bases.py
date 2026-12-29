@@ -120,7 +120,7 @@ PostToolUseHandlerBase = BlockingHandler
 # UserPromptSubmit: documented top-level decision "block" (Plan 00271 item 5).
 UserPromptSubmitHandlerBase = BlockingHandler
 # Wired-extra events with documented blocking (Plan 00271 item 9): top-level
-# decision "block" for the first five, continue: false for the last two.
+# decision "block".
 UserPromptExpansionHandlerBase = BlockingHandler
 PostToolUseFailureHandlerBase = BlockingHandler
 PostToolBatchHandlerBase = BlockingHandler

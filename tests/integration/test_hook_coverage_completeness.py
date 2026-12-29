@@ -76,6 +76,8 @@ CLAUDE_CODE_HOOK_EVENTS: frozenset[str] = frozenset(
         "SessionEnd",
         "PreModelSwitch",
         "PostModelSwitch",
+        "Interrupt",
+        "PreSkillShellCommand",
     }
 )
 
@@ -100,8 +102,18 @@ _STATUS_EVENTTYPE_VALUE = "Status"
 # dispatch + schemas, plus a REFUSAL_CAPABLE_EVENTS DENY/ASK claim for
 # PreModelSwitch) is a follow-up. Remove from BOTH places in the same change
 # when wired.
+#
+# Interrupt (Claude Code v2.1.335) is observe-only and nothing here needs it.
+# PreSkillShellCommand (v2.1.332) can block a command a skill runs while it
+# loads; its wiring is #1280.
 EXPECTED_UNWIRED: frozenset[str] = frozenset(
-    {"DirectoryAdded", "PreModelSwitch", "PostModelSwitch"}
+    {
+        "DirectoryAdded",
+        "PreModelSwitch",
+        "PostModelSwitch",
+        "Interrupt",
+        "PreSkillShellCommand",
+    }
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]

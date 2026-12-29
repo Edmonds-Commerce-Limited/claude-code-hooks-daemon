@@ -129,8 +129,6 @@ class TestTheCapabilityTableMatchesTheSchemas:
                 carried = (
                     decision.value in response
                     or "block" in response
-                    # TeammateIdle/TaskCompleted block via continue: false.
-                    or "'continue': False" in response
                     # WorktreeCreate refuses by printing the reason and exiting 1:
                     # a systemMessage and no worktreePath (#462).
                     or (
