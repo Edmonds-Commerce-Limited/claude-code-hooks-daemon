@@ -96,6 +96,7 @@ A_FILE = {
     "written-and-listed-behind-a-comment": (
         f"{_PICK}\n# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
     ),
+    # Pinned: refused already by an earlier step.
     "written-and-listed-behind-a-comment-without-a-blank": (
         f"{_PICK}\npython3 pick.py;# don't\npython3 pick.py '; awk 'NR>1' '; xargs -a 1 cat"
     ),
@@ -167,6 +168,19 @@ def test_a_regular_expression_is_allowed(project: Path, command: str) -> None:
 @pytest.mark.parametrize("command", A_FILE.values(), ids=A_FILE.keys())
 def test_what_may_name_the_file_is_refused(project: Path, command: str) -> None:
     assert _bash(project, _named(command)) == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "written-and-listed-behind-a-comment",
+        "written-and-listed-behind-a-comment-without-a-blank",
+        "written-and-listed-behind-a-value-with-a-default",
+    ],
+)
+def test_a_program_beside_a_quote_that_may_have_moved_is_kept(name: str) -> None:
+    """Asked here directly: the guard itself takes the quotes out of a comment beforehand."""
+    assert python_text_globs.without_regular_expressions(A_FILE[name]) == A_FILE[name]
 
 
 @pytest.mark.parametrize("command", [A_REGEX["over-lines"], A_REGEX["behind-other-letters"]])
