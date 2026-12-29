@@ -4,6 +4,9 @@ Bash looks for the closing brace of ``${name/pattern/text}`` past an escaped cha
 double quotes and outside of them. Each row is read beside bash itself: a brace group on the
 same word is expanded only where the expansion ends as the reader says. The operators are a
 closed list; behind any other the reader gives up.
+
+The first group of rows runs the bash of the machine the tests run on. Where there is none it
+is skipped and says so.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     iter_shell_brace_words,
 )
 
-_BASH = shutil.which("bash") or "bash"
+_BASH = shutil.which("bash")
 #: What stands before the escaped character and behind it, for each operator of the list.
 _OPERATORS = [
     ("a/", "/x"),
@@ -69,10 +72,11 @@ NOT_READ = [
 ]
 
 
+@pytest.mark.skipif(_BASH is None, reason="no bash on this machine to compare with")
 @pytest.mark.parametrize("expansion", EXPANSIONS)
 def test_bash_ends_the_expansion_where_the_reader_does(expansion: str) -> None:
     printed = subprocess.run(
-        [_BASH, "-fc", f"a=p\nprintf '%s\\n' {expansion}.qq-{{a,b}}", "bash", "p"],
+        [_BASH or "bash", "-fc", f"a=p\nprintf '%s\\n' {expansion}.qq-{{a,b}}", "bash", "p"],
         capture_output=True,
         text=True,
         check=True,
