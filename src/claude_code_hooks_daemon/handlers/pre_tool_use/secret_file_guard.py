@@ -3394,7 +3394,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # GitHub #1284: lines read anew may begin inside a quoted text, and by themselves
             # they are then read inside out. The script as it then stands has the last word.
             try:
-                if judge(edited, is_whole=True, plain_comments=True) is None:
+                if judge(around[1], is_whole=True, plain_comments=True) is None:
                     return None
             except Exception as exc:
                 log_and_continue(
