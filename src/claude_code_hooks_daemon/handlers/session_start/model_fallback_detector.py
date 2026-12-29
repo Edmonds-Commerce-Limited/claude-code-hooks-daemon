@@ -75,8 +75,10 @@ _SESSION_START_EVENT: Final[str] = "SessionStart"
 
 # Cheap substring pre-filter for assistant-message model tracking, used to
 # decide whether a fallback has since RECOVERED (a later assistant message
-# is back on the original model).
-_ASSISTANT_TOKEN: Final[str] = '"assistant"'
+# is back on the original model). A long session's transcript is a gigabyte
+# and more, so it is searched as bytes and decoded only where a line is kept.
+_ASSISTANT_TOKEN: Final[bytes] = b'"assistant"'
+_RECORD_TOKENS: Final[tuple[bytes, ...]] = tuple(token.encode() for token in PREFILTER_TOKENS)
 _KEY_MESSAGE: Final[str] = "message"
 _KEY_MODEL: Final[str] = "model"
 _KEY_ROLE: Final[str] = "role"
@@ -114,6 +116,11 @@ class _FallbackRecord:
     raw_line: str
     preceding_lines: tuple[str, ...]
     line_index: int
+
+
+def _decoded(line: bytes) -> str:
+    """A transcript line as text; a broken byte is shown as a replacement sign."""
+    return line.decode("utf-8", errors="replace").strip()
 
 
 def _record_identity(payload: dict[str, Any], raw_line: str) -> str:
@@ -276,31 +283,37 @@ class ModelFallbackDetectorHandler(SessionStartHandlerBase):
         fail-silent per record. Every line feeds the bounded preceding-record
         window; only pre-filtered candidate lines are json-parsed.
 
-        Also returns ``(line_index, model)`` for every assistant message that
-        carries a ``message.model`` field, in transcript order — this is what
-        lets a fallback record be classified as RECOVERED when a later
-        assistant message is back on the original model.
+        Also returns ``(line_index, model)`` for the assistant messages that
+        can show a record found before them as RECOVERED: those that name the
+        original model of one still open. No other message is json-parsed.
         """
         window_size = max(0, int(self._snapshot_window_records))
-        window: deque[str] = deque(maxlen=window_size or 1)
+        window: deque[bytes] = deque(maxlen=window_size or 1)
+        open_models: dict[str, bytes] = {}
         found: list[_FallbackRecord] = []
         assistant_models: list[tuple[int, str]] = []
         try:
-            with path.open("r", encoding="utf-8", errors="replace") as stream:
+            with path.open("rb") as stream:
                 for line_index, raw_line in enumerate(stream):
                     line = raw_line.strip()
                     if not line:
                         continue
-                    if any(token in line for token in PREFILTER_TOKENS):
-                        record = self._parse_candidate(
-                            line, line_index, tuple(window) if window_size else ()
-                        )
+                    if any(token in line for token in _RECORD_TOKENS):
+                        preceding = tuple(map(_decoded, window)) if window_size else ()
+                        record = self._parse_candidate(_decoded(line), line_index, preceding)
                         if record is not None:
                             found.append(record)
-                    elif _ASSISTANT_TOKEN in line:
-                        model = self._assistant_message_model(line)
-                        if model is not None:
+                            original = record.original_model
+                            if original and original != UNKNOWN_MODEL:
+                                open_models[original] = original.encode()
+                    elif (
+                        any(name in line for name in open_models.values())
+                        and _ASSISTANT_TOKEN in line
+                    ):
+                        model = self._assistant_message_model(_decoded(line))
+                        if model is not None and model in open_models:
                             assistant_models.append((line_index, model))
+                            del open_models[model]
                     window.append(line)
         except OSError as exc:
             log_and_continue(
