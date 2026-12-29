@@ -66,6 +66,12 @@ A_REGEX |= {
     }.items()
 }
 
+#: Neither holds a sign that hands on what a command prints, so the program counts beside them.
+A_REGEX |= {
+    "known-limit-an-awk-program-in-a-file": f"{_RUN}; awk -f x run.sh",
+    "known-limit-lines-shown-with-sed": f"{_RUN}; sed -n 1,20p run.sh",
+}
+
 _PICK = _script(
     'import sys\nfor f in sys.stdin:\n    if re.match("NAME", f): print(f.strip())',
     "cat > pick.py",
