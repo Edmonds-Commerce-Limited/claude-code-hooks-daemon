@@ -287,7 +287,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 ## Blocked / On Hold Plans
 
 - [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - Blocked on an external event (every task done; the cron swap and the lift at the resume time are observable only when the always-on datacentre session, host alias `github-softwaredev-lifecycle-unattended`, reaches 80% of a usage window)
-- [00616: secret guard regex token in interpreter code](00616-secret-guard-regex-token-in-interpreter-code/PLAN.md) - Blocked on the owner (#205, N626: should a glob-shaped token in interpreter code, such as the regex `.*?\n`, be judged against the protected-file index? Options A/B/C in PLAN.md)
+- [00616: secret guard regex token in interpreter code](00616-secret-guard-regex-token-in-interpreter-code/PLAN.md) - Blocked on the owner (#205, N626: should a glob-shaped token in interpreter code, such as the regex `.*?\n`, be judged against the protected-file index? Options A/B/C in PLAN.md). 42 declined stand-in journal entries, written 18 to 23 November 2026, were recorded only on one seat's local main.
 
 (00032, 00034 and 00035 were held on an upstream delegate-mode fix; the mode no longer exists, so they are cancelled below.)
 
