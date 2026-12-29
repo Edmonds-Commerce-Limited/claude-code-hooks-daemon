@@ -1,0 +1,3 @@
+import subprocess
+W = "a-*-*"
+subprocess.run("cat " + W, shell=True, check=True)

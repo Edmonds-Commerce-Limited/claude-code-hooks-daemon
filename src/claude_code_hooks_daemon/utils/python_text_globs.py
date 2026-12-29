@@ -579,7 +579,7 @@ def _names_of_notes(tree: ast.Module) -> frozenset[str]:
 def _names_of(tree: ast.Module, holds: Callable[[ast.expr], bool]) -> frozenset[str]:
     """The variables set once in the whole program, by a statement of its own, to a literal
     text that ``holds`` accepts."""
-    bound = Counter(name for node in ast.walk(tree) for name in _bound_by(node))
+    bound = Counter(name for node in ast.walk(tree) for name in names_bound_by(node))
     return frozenset(
         target.id
         for statement in tree.body
@@ -589,7 +589,7 @@ def _names_of(tree: ast.Module, holds: Callable[[ast.expr], bool]) -> frozenset[
     )
 
 
-def _bound_by(node: ast.AST) -> Iterator[str]:
+def names_bound_by(node: ast.AST) -> Iterator[str]:
     """The names ``node`` itself sets or deletes, or declares as another scope's."""
     if isinstance(node, ast.Name):
         if not isinstance(node.ctx, ast.Load):

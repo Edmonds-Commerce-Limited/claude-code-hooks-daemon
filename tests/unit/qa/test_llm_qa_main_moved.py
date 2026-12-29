@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from tests.support.running_environment import running_environment
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -54,6 +55,14 @@ def _load(script: str, name: str) -> Any:
 
 llm_qa = _load("llm_qa.py", "llm_qa_main_moved_under_test")
 changed_tests = _load("run_changed_tests.py", "run_changed_tests_for_main_moved")
+
+
+@pytest.fixture(autouse=True)
+def _the_running_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mapper runs in the environment of the tests, also where the checkout has none."""
+    for name, value in running_environment().items():
+        monkeypatch.setenv(name, value)
+
 
 _DOCS = llm_qa.PATH_DOCS
 _TESTED = llm_qa.PATH_TESTED

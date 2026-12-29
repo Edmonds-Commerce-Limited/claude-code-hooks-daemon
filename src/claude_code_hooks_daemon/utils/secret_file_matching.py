@@ -102,6 +102,7 @@ from claude_code_hooks_daemon.utils.process_search_pattern import (
     PROCESS_SEARCH_HEADS,
     process_pattern_index,
 )
+from claude_code_hooks_daemon.utils.program_constants import constant_uses
 from claude_code_hooks_daemon.utils.program_glob_patterns import program_glob_patterns
 from claude_code_hooks_daemon.utils.python_text_globs import (
     GROUP_OPENING,
@@ -3210,6 +3211,16 @@ def _text_a_shell_reads_unquoted(command: str, *, whole_command: bool = False) -
     return "\n".join(unquoted)
 
 
+def _globs_of_shell_texts(command: str) -> Iterator[str]:
+    """Each pattern a shell expands in a text that a Python program puts together (GitHub #1248)."""
+    for shell_text in constant_uses(command).shell_texts:
+        text = shell_text.with_arguments()
+        masked = _quoted_text_masked(unexpanded_globs_masked(text))
+        for start, end in shell_word_spans(text):
+            if not _GLOB_CHARACTERS.isdisjoint(masked[start:end]):
+                yield shell_expansion.normalise_word(text[start:end])
+
+
 def _quoted_text_masked(text: str) -> str:
     """``text`` without its quoted text, but with the end word of each here-document, which
     may be quoted: without it nothing says where the here-document ends."""
@@ -4869,7 +4880,11 @@ def iter_protected_mentions(
         nested = _names_a_second_shell(command, whole_command=whole_command)
         run_text = strip_never_run_heredoc_bodies(command) if "<<" in command else command
         expanded_values = " ".join(
-            [*expanded_glob_words(command, second_shell=nested), *program_glob_patterns(run_text)]
+            [
+                *expanded_glob_words(command, second_shell=nested),
+                *program_glob_patterns(run_text),
+                *_globs_of_shell_texts(run_text),
+            ]
         )
     expanded_words: frozenset[str] = frozenset()
     if expanded_values:

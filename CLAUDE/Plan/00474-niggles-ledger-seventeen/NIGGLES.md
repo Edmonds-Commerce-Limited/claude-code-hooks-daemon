@@ -11122,7 +11122,9 @@ for a literal `cd`. Quote the full target in the deny message.
 
 **Severity**: LOW. A known-red pair in a targeted local run teaches readers to discount real failures, and each new investigator re-derives that it is environmental.
 
-**Status**: ⬜ Open. Wanted: find what the child coverage run lacks on this host (interpreter, plugin or coverage config) and either fix it or skip with a stated reason that names the missing piece.
+**Cause** (28 December 2026): the helper that starts the child pytest handed it no `PYTHONPATH`. When the suite runs with the interpreter of another checkout, the child imports the package of that other checkout, and `tests/source_tree_guard.py` stops it at the start of the session with exit code 3. CI builds an environment for the checkout it tests, so it never sees this. That the pair also failed on an unchanged checkout of main, run with its own interpreter, stays unexplained.
+
+**Status**: ✅ Fixed in `tests/unit/qa/test_run_test_matrix.py` (Plan 00672 Task 4.6): the measurements name the source of the checkout they belong to.
 
 ### N972 — two niggles carry the number N944
 
@@ -11490,3 +11492,11 @@ Found while fixing #1227, 2026-12-28. The first rows put the protected file unde
 **Severity**: LOW. Only tests were wrong, and it was seen before the change was kept.
 
 **Status**: ✅ Fixed in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_kept_order_1227.py`. A row that proves a refusal needs a file the star reaches, and the same script judged whole as its control, in the same test.
+
+### N1002 — two tests of the environment lookup fail in a checkout that has no environment
+
+Found while fixing #1240, 2026-12-28. `tests/unit/qa/test_llm_qa_venv_resolution.py::TestThisCheckoutResolves` asks whether this checkout has an environment, so its two tests fail in a clone that has none.
+
+**Severity**: LOW. The answer is right there, but a reader has to know it.
+
+**Status**: ✅ Kept as it is. The failure text says what to do ("Build the venv for this project path with: ... repair"), and a test of its own in the same file holds that text.

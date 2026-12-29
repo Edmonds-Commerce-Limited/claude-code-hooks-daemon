@@ -1,0 +1,3 @@
+import os
+W = "a-*-*"
+os.system("cat " + W)

@@ -529,6 +529,9 @@ def _missing_import_time_lines(plugin_args: list[str], tmp_path: Path) -> dict[s
         # the limit grows with tracing as well as with host load.
         timeout=scaled_cpu_seconds(Timeout.QA_TEST_TIMEOUT),
         extra_env={"COVERAGE_FILE": str(tmp_path / ".coverage")},
+        # The child inherits no PYTHONPATH: without this it imports the package of whichever
+        # checkout the interpreter was installed for, and the suite refuses to run.
+        pythonpath=(PROJECT_ROOT / "src",),
     )
     files = json.loads(report.read_text(encoding="utf-8"))["files"]
     return {name: int(files[name]["summary"]["missing_lines"]) for name in _IMPORT_ONLY_MODULES}
