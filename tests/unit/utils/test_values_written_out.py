@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import pytest
@@ -11,6 +12,7 @@ from claude_code_hooks_daemon.utils.values_written_out import (
     with_paths_written_out,
     with_values_written_out,
 )
+from tests.load_scaling import scaled_cpu_seconds
 
 
 def _reading(command: str) -> CommitReading:
@@ -39,6 +41,11 @@ def test_a_plain_value_set_in_front_is_written_out(command: str) -> None:
     reading = _reading(command)
     assert list(reading.form.pathspecs) == ["a/b.md"]
     assert [list(run.form.pathspecs) for run in reading.runs] == [["a/b.md"]]
+
+
+def test_two_values_behind_one_export_are_written_out() -> None:
+    reading = _reading("export P=a.md Q=b.md; git commit -m x -- $P $Q")
+    assert list(reading.form.pathspecs) == ["a.md", "b.md"]
 
 
 @pytest.mark.parametrize(
@@ -144,3 +151,32 @@ def test_quoted_texts_come_back_as_they_were() -> None:
     command = 'P=a.md; git commit -m \'q 1\' -m "two $P" -m "it\'s 3" -- $P'
     expected = 'P=a.md; git commit -m \'q 1\' -m "two a.md" -m "it\'s 3" -- a.md'
     assert with_values_written_out(command) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "P=a.md; echo \"$P 'q 7'\"; git commit -m x -- $P",
+            "P=a.md; echo \"a.md 'q 7'\"; git commit -m x -- a.md",
+        ),
+        (
+            "P=a.md; echo \"$P 'q 0'\" 'x y'; git commit -m x -- $P",
+            "P=a.md; echo \"a.md 'q 0'\" 'x y'; git commit -m x -- a.md",
+        ),
+        (
+            "P=q; echo \"'$P 0'\" 'x y'; git commit -m x -- $P",
+            "P=q; echo \"'q 0'\" 'x y'; git commit -m x -- q",
+        ),
+    ],
+)
+def test_a_text_like_a_stand_in_is_not_taken_for_one(command: str, expected: str) -> None:
+    assert with_values_written_out(command) == expected
+
+
+@pytest.mark.perf_sweep
+def test_a_quote_that_never_closes_is_read_quickly() -> None:
+    command = 'P=a.md; git commit -m x -- $P "' + '\\"' * 20_000
+    began = time.process_time()
+    assert with_values_written_out(command) == command
+    assert time.process_time() - began < scaled_cpu_seconds(1.0)

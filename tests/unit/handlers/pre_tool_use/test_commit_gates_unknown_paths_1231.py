@@ -244,6 +244,14 @@ def test_a_finished_plan_that_is_not_moved_is_refused(
     _refused(_plan_verdict(repo, f"{front}{_COMMIT} {plan}"), _PLACE_CHECK)
 
 
+@pytest.mark.parametrize("front", ["", "echo \"$P 'q 7'\"; "], ids=["alone", "beside-a-text"])
+def test_a_finished_plan_beside_a_quoted_text_is_refused(repo: Path, front: str) -> None:
+    (repo / _OPEN / "PLAN.md").write_text(_FINISHED)
+    plan_rows._git(repo, "add", "-A")
+
+    _refused(_plan_verdict(repo, f"P={_OPEN}/PLAN.md; {front}{_COMMIT} $P"), _PLACE_CHECK)
+
+
 def test_known_limit_a_finding_that_only_an_unknown_path_names_is_not_seen(repo: Path) -> None:
     (repo / _OPEN / "PLAN.md").write_text(_FINISHED)
     plan_rows._git(repo, "add", "-A")
@@ -312,6 +320,17 @@ def test_a_dead_link_is_refused_where_its_document_is_read(
     front, path = _spelled(spelling, "CLAUDE/Foo.md")
 
     assert _docs_verdict(root, f"{front}git commit -m x -- {path}").decision == decision
+
+
+@pytest.mark.parametrize("front", ["", "echo \"$P 'q 7'\"; "], ids=["alone", "beside-a-text"])
+def test_a_dead_link_beside_a_quoted_text_is_refused(tmp_path: Path, front: str) -> None:
+    root = _docs(tmp_path, "Foo.md", "# Foo\n")
+    (root / "CLAUDE" / "Foo.md").write_text("See [missing](Nope.md).\n")
+    docs_rows._git(root, "add", "-A")
+
+    result = _docs_verdict(root, f"P=CLAUDE/Foo.md; {front}git commit -m x -- $P")
+
+    assert result.decision == Decision.DENY
 
 
 @pytest.mark.parametrize("spelling", _SPELLINGS)
