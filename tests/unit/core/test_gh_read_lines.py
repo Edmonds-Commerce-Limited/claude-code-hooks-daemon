@@ -28,7 +28,8 @@ _READS = {
     "into-a-file-of-each-word": f"for a in b c; do {_READ} > $a.txt; done",
     "into-a-file-of-this-folder": f"{_READ} > ./a.json && tar -xf ./a.json",
     "made": f"mkdir a; mkdir -p b/c; {_READ} > b/c/d.json",
-    # Known limit: that the new folder could not be made is not seen.
+    # Known limit, Task 4.39: allowed also when the folder could not be made, which is not
+    # seen; the line then works below the root.
     "known-limit-made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',
     "folder-that-a-name-says": f'cd "$X"; {_READ}',
     "folder-from-the-root": f"cd /srv/x && {_READ} 2> /dev/null",

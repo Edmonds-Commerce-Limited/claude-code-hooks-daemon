@@ -1,7 +1,7 @@
 """A redirect beside a ``gh api`` read is judged by the file guards as without it (GitHub #1241).
 
-Pinned: how a ``gh`` line is read changes nothing in these guards. Only ``destructive_git`` asks
-``names_a_gh_delete``, so no other guard can change with that reading.
+Pinned: how a ``gh`` line is read changes nothing in these guards. At this head only
+``destructive_git`` asks ``names_a_gh_delete``, so no other guard can change with that reading.
 """
 
 from pathlib import Path
