@@ -235,6 +235,7 @@ class TestOnlyTheDaemonsOwnRepositoryIsTold:
         source_in: str,
         told: bool,
     ) -> None:
+        """Known limit: a client with the source at its own root is told as well."""
         root = tmp_path / name
         (root / source_in / "src" / "claude_code_hooks_daemon").mkdir(parents=True)
         (root / ".claude").mkdir(exist_ok=True)
