@@ -16,6 +16,8 @@ _READS = {
     "errors-into-the-pipe": f"{_READ} 2>&1 | head -n 3",
     "into-a-file": f"{_READ} > a.json 2> b.txt",
     "loop-with-its-output-in-a-file": f"for a in b c; do {_READ}; done > a.json",
+    # With $a and $d in the address, in no named place, it is judged as before: loop-in-a-loop
+    # in test_gh_delete_routes_places_in_an_address.py.
     "loop-in-a-loop": f"for a in b c; do for d in e f; do echo $a $d; {_READ}; done; done",
     "new-folder": f"D=$(mktemp -d); {_READ} > $D/a.json && tar -xzf $D/a.json",
     "value-in-a-value": "O=a/b; K=repos/$O; gh api $K/commits/main",

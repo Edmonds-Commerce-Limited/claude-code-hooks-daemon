@@ -89,6 +89,25 @@ _MAY_BE_SET: Final[re.Pattern[str]] = re.compile(
     r"|repo|owner|branch|head|base|commit|name|file|sha|run|run_id|job|tag"
 )
 
+#: Where a value without quotes may stand in an address: what is written directly in front of
+#: it, and what it may hold there. The list is closed, and a value in any other place is
+#: judged as before.
+_ADDRESS_PART: Final[str] = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+#: The repository in front of a place, written out or a value itself (:data:`_ANY_VALUE`).
+_REPOSITORY: Final[str] = rf"(?:\$|repos/{_ADDRESS_PART}/(?:{_ADDRESS_PART}|\$))"
+_PLACES: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = (
+    (re.compile(r""), re.compile(rf"repos(?:/{_ADDRESS_PART}/{_ADDRESS_PART})?")),
+    (re.compile(rf"repos/{_ADDRESS_PART}/"), re.compile(_ADDRESS_PART)),
+    (re.compile(rf"{_REPOSITORY}/commits/"), re.compile(_ADDRESS_PART)),
+    (re.compile(rf"{_REPOSITORY}/actions/jobs/"), re.compile(_ADDRESS_PART)),
+    (
+        re.compile(rf"{_REPOSITORY}/git/matching-refs/"),
+        re.compile(rf"{_ADDRESS_PART}(?:/{_ADDRESS_PART})*"),
+    ),
+)
+#: Stands for a value in what is written in front of another one. No plain text holds it.
+_ANY_VALUE: Final[str] = "$"
+
 #: How many texts a word may stand for, and how long each may be, where its text matters.
 _MOST_TEXTS: Final[int] = 20
 _LONGEST_TEXT: Final[int] = 500
@@ -273,6 +292,8 @@ class _Reader:
         self._plain: set[str] = set()
         #: Every text such a name may hold, where these are few and short.
         self._held: dict[str, tuple[str, ...]] = {}
+        #: The same, kept where the chain that set it ends.
+        self._given: dict[str, tuple[str, ...]] = {}
         #: The names set behind ``&&``. Where that chain ends, they may hold nothing, so they
         #: name no place from there on. In an address that only spoils the read.
         self._set_in_a_chain: list[str] = []
@@ -375,8 +396,7 @@ class _Reader:
         _require(bool(items))
         if all(self._is_plain(item) for item in items):
             self._plain.add(name)
-            each = [self._texts(item) for item in items]
-            self._held[name] = tuple(itertools.chain(*each)) if all(each) else ()
+            self._remember(name, items)
         self._inner_list(_DONE)
         self._plain.discard(name)
         self._skip(_BLANKS)
@@ -505,13 +525,19 @@ class _Reader:
             and not next(part.value for part in word if part.value).startswith("-")
         )
 
-    def _texts(self, word: _Word) -> tuple[str, ...]:
-        """Every text the word may stand for, or none where one of them is not known."""
+    def _remember(self, name: str, words: list[_Word]) -> None:
+        """Keep every text that ``name`` may hold, which is one of ``words``."""
+        for known in (self._held, self._given):
+            each = [self._texts(word, known) for word in words]
+            known[name] = tuple(itertools.chain(*each)) if all(each) else ()
+
+    def _texts(self, word: _Word, known: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+        """Every text the word may stand for, or none where one of them is not ``known``."""
         texts: tuple[str, ...] = ("",)
         for part in word:
             values: tuple[str, ...] = (part.value,)
             if part.kind == _NAME:
-                values = self._held[part.value] if part.value in self._plain else ()
+                values = known[part.value] if part.value in self._plain else ()
             elif part.kind == _RUN:
                 values = (_NEW,) if part.value == _NEW_FOLDER else ()
             texts = tuple(text + value for text in texts for value in values)
@@ -521,7 +547,7 @@ class _Reader:
 
     def _are_named(self, words: list[_Word]) -> bool:
         """Whether there are words, and each names a place below this folder or a new one."""
-        texts = [self._texts(word) for word in words]
+        texts = [self._texts(word, self._held) for word in words]
         return all([texts, *texts]) and all(
             _NAMED.fullmatch(_IN_A_NEW_FOLDER.sub("x", text)) for text in itertools.chain(*texts)
         )
@@ -545,7 +571,7 @@ class _Reader:
             value = (_Part(_TEXT, first.value[assigned.end() :], False), *words[0][1:])
             name = assigned["name"] if self._is_plain(value) else None
             if name is not None:
-                self._held[name] = self._texts(value)
+                self._remember(name, [value])
             return _Statement(sets=name, sets_up=True)
         if _written_text(words[0]) == _TIMEOUT:
             _require(len(words) > 2)
@@ -622,8 +648,27 @@ class _Reader:
             else:
                 _require(self._is_one_word(word) and not (text or "").startswith("-"))
                 _require(not _beginning(word).startswith("-"))
+                _require(self._holds_its_values_in_places(word))
                 addresses += 1
         _require(addresses == 1)
+
+    def _holds_its_values_in_places(self, address: _Word) -> bool:
+        """Whether each value without quotes stands in one of :data:`_PLACES`."""
+        parts = [part.value if part.kind == _TEXT else _ANY_VALUE for part in address]
+        for place, part in enumerate(address):
+            if part.kind == _TEXT or part.quoted:
+                continue
+            front = "".join(parts[:place])
+            texts = self._given.get(part.value, ())
+            behind = "".join(parts[place + 1 :])
+            if not texts or behind[:1] not in ("", "/"):
+                return False
+            if not any(
+                before.fullmatch(front) and all(map(value.fullmatch, texts))
+                for before, value in _PLACES
+            ):
+                return False
+        return True
 
     def _require_a_harmless_value(self, option: str, value: _Word) -> None:
         """Give up unless ``value`` is written out and leaves the call with ``option`` a GET."""
