@@ -561,6 +561,30 @@ class EventID:
         wired=False,
     )
 
+    INTERRUPT = EventIDMeta(
+        enum_value="INTERRUPT",
+        config_key="interrupt",
+        bash_key="interrupt",
+        json_key="Interrupt",
+        can_block=False,
+        category="session",
+        # Documented in Claude Code v2.1.335 (observe-only: its output is ignored);
+        # nothing here needs it. Tracked in EXPECTED_UNWIRED.
+        wired=False,
+    )
+
+    PRE_SKILL_SHELL_COMMAND = EventIDMeta(
+        enum_value="PRE_SKILL_SHELL_COMMAND",
+        config_key="pre_skill_shell_command",
+        bash_key="pre-skill-shell-command",
+        json_key="PreSkillShellCommand",
+        can_block=True,
+        category="tool",
+        # Documented in Claude Code v2.1.332 (a command a skill runs while it loads,
+        # which PreToolUse does not see); wiring is #1280. Tracked in EXPECTED_UNWIRED.
+        wired=False,
+    )
+
 
 # StatusLine dual-naming — the single source of truth shared by the input and
 # response schema builders. Its catalogue json_key is "StatusLine", but its
@@ -663,4 +687,6 @@ EventKey = Literal[
     "elicitation_result",
     "pre_model_switch",
     "post_model_switch",
+    "interrupt",
+    "pre_skill_shell_command",
 ]
