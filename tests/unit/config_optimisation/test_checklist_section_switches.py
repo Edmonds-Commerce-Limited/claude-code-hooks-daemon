@@ -76,7 +76,7 @@ def test_a_handler_behind_a_switch_that_is_off_is_a_shortfall(
 ) -> None:
     items = _items(tmp_path, **sections)
     waiting = {path for path, item in items.items() if switch in item.switches_off}
-    assert waiting == {*idle, _BOTH} - ({_BOTH} if switch == "reference_repos.enabled" else set())
+    assert waiting == set(idle)
     for path in idle:
         if items[path].relevance.applicable:
             assert items[path].status is ItemStatus.SHORTFALL
