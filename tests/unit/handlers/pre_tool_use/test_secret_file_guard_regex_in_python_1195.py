@@ -53,8 +53,10 @@ A_REGEX |= {
     "two-written": A_REGEX["written-to-a-program"] + "\n" + _script(_MATCH, "cat > b.py"),
 }
 
+_RUN = A_REGEX["written-to-a-program"] + "\npython3 form.py"
+
 A_REGEX |= {
-    f"written-and-run-beside-{name}": f"{A_REGEX['written-to-a-program']}\npython3 form.py{beside}"
+    f"written-and-run-beside-{name}": f"{_RUN}{beside}"
     for name, beside in {
         "lines-by-number": "; awk 'NR>=1 && NR<=20' run.sh",
         "lines-in-front": " && awk 'NR<5 || NR>9' run.sh",
@@ -95,6 +97,13 @@ A_FILE = {
         f"{_PICK}\npython3 pick.py \"${{x:-\"a'b\"}}\" '; awk 'NR>1' '; xargs -a 1 cat"
     ),
     "written-and-listed-by-a-longer-program": f"{_PICK}\npython3 pick.py; awk 'NR>=1'$X run.sh",
+    "written-and-run-beside-an-awk-that-starts-a-program": (
+        f"{_RUN}; awk 'NR>=1 {{system(\"true\")}}' run.sh"
+    ),
+    "written-and-run-beside-an-awk-that-reads-a-list": (
+        f"{_RUN}; awk 'NR>=1 {{getline < \"l\"}}' run.sh"
+    ),
+    "written-and-run-beside-lines-of-the-file": f"{_RUN}; awk 'NR>=1' NAME",
     "written-and-run-again": f"{_PICK}\neval python3 pick.py awk 'NR>1'; xargs -a 1 cat",
     "opened": _script('print(open("NAME").read())'),
     "opened-beside-a-regex": _script(f'{_MATCH}\nprint(open("NAME").read())'),
