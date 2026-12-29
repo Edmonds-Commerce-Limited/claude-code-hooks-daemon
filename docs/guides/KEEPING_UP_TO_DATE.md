@@ -45,7 +45,16 @@ there first.
    .claude/hooks-daemon/bin/hooks-daemon status
    ```
 
-5. Land the changed files as one commit, by the repository's normal way. The
+5. Review the configuration. This closes every upgrade, patch releases too:
+
+   ```claude-code
+   /hooks-daemon optimise
+   ```
+
+   It scores the handlers and proposes; nothing is changed until someone
+   confirms.
+
+6. Land the changed files as one commit, by the repository's normal way. The
    commit carries the new `daemon.expected_version`.
 
 Every other checkout of the same repository pulls that commit and runs:
