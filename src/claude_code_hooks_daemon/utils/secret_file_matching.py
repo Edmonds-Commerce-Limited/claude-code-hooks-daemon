@@ -219,6 +219,32 @@ def closed_folders_as_written() -> Iterator[None]:
         _CLOSED_FOLDERS_AS_WRITTEN.reset(token)
 
 
+_PLAIN_NAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "secret_file_matching_plain_names_only", default=False
+)
+
+
+@contextlib.contextmanager
+def plain_names_only() -> Iterator[None]:
+    """Judge only the words that stand in the text as they are, for the block.
+
+    For a text whose full scan gave up. No brace group is spelled out, no quoting taken
+    away and no word placed in a folder, which is where a scan gives up. Every exemption
+    still counts, and each asks the same few words, so nothing is found here that the
+    full scan would let pass.
+    """
+    token = _PLAIN_NAMES_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _PLAIN_NAMES_ONLY.reset(token)
+
+
+def judges_plain_names_only() -> bool:
+    """Whether :func:`plain_names_only` is in force."""
+    return _PLAIN_NAMES_ONLY.get()
+
+
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
 MODE_ADDITIVE: Final[str] = "additive"
 MODE_REPLACE: Final[str] = "replace"
@@ -4857,6 +4883,8 @@ def iter_protected_mentions(
     project_root = resolve_project_root()
     if cwds is not None:
         effective = cwds
+    elif judges_plain_names_only():
+        effective = ()
     elif context == "bash":
         effective = effective_cwds(command, cwd)
     else:
@@ -5799,6 +5827,8 @@ def _mention_token_stream(
     # `import <name>` line naming a protected stem in its own module path
     # was exempted for `_tokenise` only, and still flagged by the other two).
     import_stripped = _without_import_module_paths(command)
+    if judges_plain_names_only():
+        return _with_option_value_forms(_tokenise(_without_parameter_lead_text(import_stripped)))
     words_for_normalised_stream: Iterable[str]
     words_for_file_url_stream: Iterable[str]
     if normalised_words is not None:

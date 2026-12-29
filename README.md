@@ -551,6 +551,7 @@ New team members get the same hooks automatically on first use. If your root `.g
 - [Subagent Model Tiers](docs/guides/SUBAGENT_MODEL_TIERS.md) — Which model each subagent runs on, and the tier advisories
 - [Debugging Hooks](CLAUDE/DEBUGGING_HOOKS.md) — Event introspection tool
 - [QA Pipeline](CLAUDE/development/QA.md) — Quality assurance automation
+- [Keeping Up to Date](docs/guides/KEEPING_UP_TO_DATE.md) — When to upgrade, who does it, how to go back
 - [Upgrade Guides](CLAUDE/UPGRADES/) — Version migration guides
 - [Bug Reporting](BUG_REPORTING.md) — The procedure for filing a daemon defect
 

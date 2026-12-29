@@ -12,7 +12,7 @@ import pkgutil
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 from claude_code_hooks_daemon.config.models import handler_options
 from claude_code_hooks_daemon.constants.config import ConfigKey, resolve_priority
@@ -39,6 +39,17 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.workspace import ProjectRegistry
 
 logger = logging.getLogger(__name__)
+
+#: The policy attributes a handler may declare, each with the config section the
+#: registry fills it from. A section that is switched off leaves the handler with
+#: nothing to act on. Only sections with an ``enabled`` switch stand here.
+_REFERENCE_REPOS_ATTRIBUTE: Final[str] = "_reference_repos"
+_DOCUMENTATION_ATTRIBUTE: Final[str] = "_documentation"
+POLICY_SECTIONS: Final[Mapping[str, str]] = {
+    "_plan_qa": "plan_workflow",
+    _DOCUMENTATION_ATTRIBUTE: "documentation",
+    _REFERENCE_REPOS_ATTRIBUTE: "reference_repos",
+}
 
 #: What ``HandlerRegistry.discover`` found per package path: the handler classes by
 #: class name, and the count it returns. Discovery imports and inspects every handler
@@ -899,7 +910,7 @@ class HandlerRegistry:
                             # "git" tag, so tag-matching would hand the block to
                             # every git handler that has no use for it. A
                             # handler opts in by declaring `_reference_repos`.
-                            reference_repos_attr_name = "_reference_repos"
+                            reference_repos_attr_name = _REFERENCE_REPOS_ATTRIBUTE
                             if reference_repos is not None and hasattr(
                                 instance, reference_repos_attr_name
                             ):
@@ -979,7 +990,7 @@ class HandlerRegistry:
                                 # above use `setattr`. Read from a variable, not a
                                 # literal, so it is not the constant-attribute form
                                 # ruff (B010) flags as a plain assignment in disguise.
-                                doc_attr_name = "_documentation"
+                                doc_attr_name = _DOCUMENTATION_ATTRIBUTE
                                 setattr(
                                     instance,
                                     doc_attr_name,

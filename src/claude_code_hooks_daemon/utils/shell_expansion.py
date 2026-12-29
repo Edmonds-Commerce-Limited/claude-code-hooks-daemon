@@ -293,6 +293,13 @@ DEFAULT_WORD_OPENER_RE: Final[re.Pattern[str]] = re.compile(
     r"\$\{!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[[^\]}]{0,64}\])?:?[-=+?]"
 )
 
+#: The opening of a parameter expansion in which a backslash makes the next
+#: character text: a plain name, then a replacement or a prefix or suffix
+#: removal. A closed list: each operator has rows beside the real bash.
+_ESCAPE_READ_RE: Final[re.Pattern[str]] = re.compile(
+    r"\$\{(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?://?|##?|%%?)"
+)
+
 #: A `case` word inside a substitution: where it is the reserved word, its
 #: patterns' bare `)` would end the substitution early for a paren count.
 _CASE_WORD_RE: Final[re.Pattern[str]] = re.compile(r"case(?=\s)")
@@ -412,8 +419,9 @@ def _parameter_end(
 
     Bash reads quotes, escapes and braces inside a parameter expansion by
     rules that depend on its operator (``${x:-'}'}``). A body holding any
-    of them, other than a nested substitution, plain ``$name`` or ``$'…'``
-    (one quoted text in double quotes too, GitHub #1190), cannot be
+    of them, other than a nested substitution, plain ``$name``, ``$'…'``
+    (one quoted text in double quotes too, GitHub #1190) or a backslash
+    behind a listed operator (:data:`_ESCAPE_READ_RE`), cannot be
     read with certainty, and neither can an unterminated one. The exception
     is the word of a ``-``, ``=``, ``+`` or ``?`` operator after a plain
     name (:data:`DEFAULT_WORD_OPENER_RE`), read by :func:`_default_word_end`;
@@ -422,12 +430,16 @@ def _parameter_end(
     _check_span_depth(text, start, depth)
     if DEFAULT_WORD_OPENER_RE.match(text, start) is not None:
         return _default_word_end(text, start, substitutions, in_double, depth=depth)
+    escapes = _ESCAPE_READ_RE.match(text, start) is not None
     n = len(text)
     j = start + 2
     while j < n:
         ch = text[j]
         if ch == "}":
             return j + 1
+        if escapes and ch == "\\":
+            j += 2
+            continue
         if text.startswith(_NESTED_DOLLAR_OPENERS, j):
             j = _quoted_span_end(text, j, substitutions, depth=depth + 1) or j + 1
             continue

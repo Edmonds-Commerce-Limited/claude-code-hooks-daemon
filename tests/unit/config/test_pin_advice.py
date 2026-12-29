@@ -45,6 +45,15 @@ class TestUpgradeFirst:
     def test_a_key_it_would_not_apply(self, key: str) -> None:
         assert upgrade_first("3.73.1", key, since="3.80.0") is not None
 
+    @pytest.mark.parametrize("pin", ["3.80.0", "3.81.0", "3.88.13"])
+    def test_a_pin_that_is_not_older_is_not_told_to_upgrade(self, pin: str) -> None:
+        """A release that is not older and does not know the key has lost it again."""
+        assert upgrade_first(pin, "scratch.no_such_key", since="3.80.0") is None
+
+    def test_a_pin_just_older_is_told(self) -> None:
+        said = upgrade_first("3.80.0", "scratch.no_such_key", since="3.80.16")
+        assert said is not None
+
     @pytest.mark.parametrize(
         ("pin", "key"),
         [

@@ -18,8 +18,7 @@ suspected to have changed.
 **This procedure belongs to the daemon repository only.** In a client install
 the vendored contract sits under `.claude/hooks-daemon/`, which every upgrade
 overwrites, so a refresh performed there is discarded and never reaches
-anyone. A client whose advisory fires should upgrade the daemon, or report it
-upstream if already current — which is what the client-mode advisory says.
+anyone. The advisory is shown in the daemon repository only.
 
 ## The one non-negotiable rule: RAW fetch only
 

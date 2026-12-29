@@ -79,8 +79,8 @@ advisory can *recommend enabling* a dormant feature, not just list it:
 | `dormant`           | `added`/`changed` | Marks an off-by-default feature that is inert until opted in (distinguishes a dormant opt-in from a default-safe FYI addition).                                                                                                                                                                                   |
 | `recommended_value` | `added`/`changed` | The value the client should set. For a **`changed`** entry (a default flip) the advisory compares the client's current value against this and promotes the change when they differ — covering both a client who never set the key (silently inherits the new default) and one who explicitly holds the old value. |
 
-A `changed` entry **without** `recommended_value` remains documentation-only
-(no suggestion is generated).
+A `recommended_value` of `null` is the same as none. A `changed` entry **without**
+`recommended_value` remains documentation-only (no suggestion is generated).
 
 A `changed` entry may also carry `only_if_set: true`. It restricts the
 comparison to a config that holds the key EXPLICITLY: an absent key produces
@@ -125,7 +125,8 @@ The `check-config-migrations` CLI command:
 2. Checks user config at the specified path
 3. For **renamed** keys: warns if user still has the old key
 4. For **added** keys: suggests if user doesn't have the new key yet (promoted
-   into the Recommended section when `recommended: true`)
+   into the Recommended section when `recommended: true`). A key, added or
+   changed, that a later manifest of the range removes is left out
 5. For **changed** keys with a `recommended_value`: promotes the change when the
    client's current value differs from `recommended_value` (default-flip path);
    with `only_if_set: true`, only when the key is present in the client's config;

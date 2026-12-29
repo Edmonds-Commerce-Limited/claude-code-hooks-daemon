@@ -42,6 +42,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00672: guard group 1 give up denies warn](00672-guard-group-1-give-up-denies-warn/PLAN.md) - In Progress, High (v3.80.17's first guard group, #1073, #737, #1072, #1033, #1075: every give-up deny in the read guards becomes allow plus a not-judged warning that names its case; a literal protected path still denies; a red test per case first)
 
+- [00673: token economy](00673-token-economy/PLAN.md) - Not Started, High (the daemon wastes no tokens itself and helps projects not to waste them: a command that measures what it adds, each note said once, the CLAUDE.md block within its limit; comes after branch and scratch hygiene and the plans branch; the first measurement is in the plan)
+
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
 - [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)

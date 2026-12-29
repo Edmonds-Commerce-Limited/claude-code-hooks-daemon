@@ -134,6 +134,18 @@ This plan is the first guard group of v3.80.17. It runs after #1091 and before #
 - [ ] ⬜ **Task 4.39**: A line beside a gh read that makes a folder with `mktemp -d` and works below it is allowed, also when the folder could not be made. Its row is known-limit-made-in-a-new-folder in `test_gh_read_lines.py`. A repair is a unit with its test.
 - [ ] ⬜ **Task 4.40**: Known limit: a read of a branch by its name behind `branches/`, with the name in a variable without quotes, is judged as before and may be refused. The way on is the address in double quotes. Its row is known-limit-branch-behind-branches in `test_gh_delete_routes_places_in_an_address.py`. A repair names the place in the closed list of Task 4.30, with a harmless row and its delete.
 - [ ] ⬜ **Task 4.41** (#1231): A commit whose path stands in a variable takes about 12 ms more processor time in the plan and document gates than in v3.88.12, 37 ms instead of 25. Where they come from is not measured. Measure it, and what the same commit costs with its path written out, on both versions.
+- [ ] ⬜ **Task 4.43**: Measure what one read of the edited file adds to an Edit of a file without an ending: median and worst, for 1 KB, 100 KB and the largest file that is read (1 MB). One Edit can read the file up to three times.
+- [ ] ⬜ **Task 4.44** (#948): Measure the search for the client's version when none is found: median and worst, at 64 KB, 1 MB and the limit of 4 MB, for one long entry, many short ones, and entries full of quoted versions.
+- [ ] ⬜ **Task 4.45** (#1281): A reader that gives up on a kind of expansion is made to read it. The rows come first and alone: the reader on the whole text, what stands behind the expansion, a read of a protected file as a command and as a script, and harmless twins beside each. A plant for each row. Any other unit that touches this reader waits for it.
+- [ ] ⬜ **Task 4.46** (#1282): A long script is judged once, not twice. First a row that counts the judgements of the whole file for one Edit, at two sizes; then the change. Every verdict of today stays, and so does the kind of answer at the time limit. A plain protected name in a script above that length stays refused.
+- [ ] ⬜ **Task 4.47**: A folder that only git is sent to does not count as a change of folder for the words after it. A real change of folder in front of the same words still counts. A unit of its own, behind Task 4.45.
+- [ ] ⬜ **Task 4.48**: The pattern of a cut names no file. A real star after a real change of folder stays refused, also with a folder given to git beside it. A commit of its own, beside Task 4.47.
+- [ ] ⬜ **Task 4.49**: An Edit whose changed lines cannot be judged is allowed without a word. It is to say so, like every other call that is not judged in full.
+- [ ] ⬜ **Task 4.50**: Known limit: an open quote or a bare brace inside the pattern of an expansion is not guessed, and the text is not judged in full. Its rows are in `test_shell_expansion_backslash_in_an_expansion.py`. A repair shows what bash reads there, beside the real shell.
+- [ ] ⬜ **Task 4.51**: A quoted word is not a pattern the shell expands. A unit of its own, beside #1252; rows first, a plant for each condition.
+- [ ] ⬜ **Task 4.52** (#205): A program given to an interpreter is not judged as shell text. A unit of its own; rows first, a plant for each condition. Plan 00616 holds the question that stands behind it.
+- [ ] ⬜ **Task 4.53** (#1283): A marker line of a merge conflict opens nothing. Rows first, a plant for each condition.
+- [ ] ⬜ **Task 4.54**: A chain of calls that only read the forge is not judged a delete. Beside #1257; rows first, a plant for each condition.
 
 ## Success Criteria
 

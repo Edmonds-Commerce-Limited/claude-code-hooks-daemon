@@ -273,6 +273,10 @@ deploy_init_script() {
         print_error "Could not deploy init.sh: $target_init"
         return 1
     fi
+    # The mode git_force_executable puts in the index. A link's target is not ours.
+    if [ ! -L "$target_init" ] && ! chmod "$_DEPLOYED_EXECUTABLE_MODE" "$target_init"; then
+        print_warning "Could not set the mode of init.sh: $target_init"
+    fi
     print_verbose "Copied init.sh"
 
     return 0

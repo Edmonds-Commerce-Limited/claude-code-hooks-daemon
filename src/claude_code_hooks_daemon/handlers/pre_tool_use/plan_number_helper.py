@@ -140,6 +140,8 @@ _STATEMENT_ENDS: Final[tuple[str, ...]] = ("&&", "||", ";", "\n")
 class PlanNumberHelperHandler(PreToolUseHandlerBase):
     """Detect bash commands attempting to discover plan numbers and provide correct answer."""
 
+    stands_down_without = ("plan_workflow",)
+
     def __init__(self) -> None:
         """Initialize handler."""
         super().__init__(

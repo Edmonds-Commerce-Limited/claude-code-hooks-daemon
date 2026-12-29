@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
 
+from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.config_optimisation.areas import AREA_ORDER, Area, area_for
 from claude_code_hooks_daemon.config_optimisation.qa_runner_agents import (
     find_full_qa_runner_agents,
@@ -34,6 +35,7 @@ from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.core.relevance import Relevance, RelevanceContext
 from claude_code_hooks_daemon.handlers.registry import (
+    POLICY_SECTIONS,
     handler_is_enabled,
     iter_builtin_handler_classes,
 )
@@ -90,6 +92,9 @@ class ChecklistItem:
     #: this handler's ``exempt_agent_types``. Only ever set on the full-QA
     #: blocker; empty everywhere else.
     exempt_agent_types: tuple[str, ...] = ()
+    #: The switches of the config sections this handler takes its policy from,
+    #: each off. Set only when none of its sections is on: it then does nothing.
+    switches_off: tuple[str, ...] = ()
 
     @property
     def status(self) -> ItemStatus:
@@ -98,7 +103,8 @@ class ChecklistItem:
             return ItemStatus.UNASSESSED
         if not self.relevance.applicable:
             return ItemStatus.NOT_APPLICABLE
-        return ItemStatus.OPTIMAL if self.enabled else ItemStatus.SHORTFALL
+        works = self.enabled and not self.switches_off
+        return ItemStatus.OPTIMAL if works else ItemStatus.SHORTFALL
 
 
 def _summarise(handler_cls: type[Handler]) -> str:
@@ -131,6 +137,8 @@ class _HandlerProbe:
     default_enabled: bool
     relevance: Relevance
     error: str = ""
+    #: The config sections it takes a policy from, each once and sorted.
+    sections: tuple[str, ...] = ()
 
 
 def _probe(handler_cls: type[Handler], context: RelevanceContext) -> _HandlerProbe:
@@ -141,6 +149,18 @@ def _probe(handler_cls: type[Handler], context: RelevanceContext) -> _HandlerPro
             tags=tuple(instance.tags),
             default_enabled=instance.get_default_enabled(),
             relevance=instance.get_relevance(context),
+            sections=tuple(
+                sorted(
+                    {
+                        *instance.stands_down_without,
+                        *(
+                            section
+                            for attribute, section in POLICY_SECTIONS.items()
+                            if hasattr(instance, attribute)
+                        ),
+                    }
+                )
+            ),
         )
     except Exception as exc:
         # Deliberately broad: a handler's constructor and its relevance
@@ -152,6 +172,16 @@ def _probe(handler_cls: type[Handler], context: RelevanceContext) -> _HandlerPro
             relevance=Relevance(applicable=False, reason=_UNASSESSED_REASON),
             error=f"{type(exc).__name__}: {exc}",
         )
+
+
+def _switches_off(config: Mapping[str, Any], sections: tuple[str, ...]) -> tuple[str, ...]:
+    """The switch of each of ``sections``, or nothing when one of them is on."""
+    defaults = Config()
+    for section in sections:
+        default = getattr(defaults, section).enabled
+        if _block(config, section).get(ConfigKey.ENABLED, default):
+            return ()
+    return tuple(f"{section}.{ConfigKey.ENABLED}" for section in sections)
 
 
 def _pseudo_enabled(pseudo_config: Mapping[str, Any] | None, config_key: str) -> bool:
@@ -219,6 +249,7 @@ def build_checklist(
                     if ref.config_key == HandlerID.SUBAGENT_FULL_QA_BLOCKER.config_key
                     else ()
                 ),
+                switches_off=_switches_off(config, probe.sections),
             )
         )
 
@@ -331,7 +362,9 @@ def render_report(items: list[ChecklistItem], optional: Sequence[str] = ()) -> s
                 f"    {len(enabled)} relevant handlers enabled; {len(shortfalls)} to enable:"
             )
             for item in shortfalls:
-                lines.append(f"    ✗ {item.config_path}{_default_marker(item)}")
+                waits = f"  [waits for {', '.join(item.switches_off)}]"
+                marker = waits if item.switches_off else _default_marker(item)
+                lines.append(f"    ✗ {item.config_path}{marker}")
                 lines.append(f"        {item.summary}")
                 recommendations.append(item)
         if not_applicable:
@@ -362,18 +395,29 @@ def render_report(items: list[ChecklistItem], optional: Sequence[str] = ()) -> s
         lines.append("No recommendations — every relevant handler is enabled.")
         return "\n".join(lines) + "\n"
 
-    lines.append(f"Recommendations ({len(recommendations)} improvements available):")
-    for number, item in enumerate(recommendations, start=1):
+    waiting: dict[tuple[str, ...], list[str]] = {}
+    for item in recommendations:
+        if item.switches_off:
+            waiting.setdefault(item.switches_off, []).append(item.config_key)
+    single = [item for item in recommendations if not item.enabled]
+    count = len(single) + len(waiting)
+    lines.append(f"Recommendations ({count} improvements available):")
+    for number, item in enumerate(single, start=1):
         lines.append(f"  [{number}] {item.area}: enable {item.config_path} — {item.summary}")
         if item.exempt_agent_types:
             lines.append(f"      with exempt_agent_types: [{', '.join(item.exempt_agent_types)}]")
+    for number, (switches, names) in enumerate(waiting.items(), start=len(single) + 1):
+        lines.append(
+            f"  [{number}] turn on {' or '.join(switches)} — without it these do "
+            f"nothing: {', '.join(names)}"
+        )
     return "\n".join(lines) + "\n"
 
 
 def report_as_json(items: list[ChecklistItem]) -> dict[str, Any]:
     """The same data as :func:`render_report`, machine-readable."""
     relevant = [item for item in items if item.relevance.applicable]
-    enabled = [item for item in relevant if item.enabled]
+    enabled = [item for item in items if item.status is ItemStatus.OPTIMAL]
     not_applicable = [item for item in items if item.status is ItemStatus.NOT_APPLICABLE]
     unassessed = [item for item in items if item.status is ItemStatus.UNASSESSED]
     return {
@@ -399,6 +443,7 @@ def report_as_json(items: list[ChecklistItem]) -> dict[str, Any]:
                 "summary": item.summary,
                 "construction_error": item.construction_error,
                 "exempt_agent_types": list(item.exempt_agent_types),
+                "switches_off": list(item.switches_off),
             }
             for item in items
         ],
