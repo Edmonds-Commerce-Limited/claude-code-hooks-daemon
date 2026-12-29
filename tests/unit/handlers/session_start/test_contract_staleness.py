@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.git_fixtures import run_git
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
     ContractStalenessHandler,
 )
@@ -216,6 +218,33 @@ class TestOnlyTheDaemonsOwnRepositoryIsTold:
 
         outrun.self_install_reader = _explode
         assert outrun.handle(_hook_input()).context == []
+
+    @pytest.mark.parametrize(
+        ("name", "source_in", "told"),
+        [
+            ("claude-code-hooks-daemon", ".claude/hooks-daemon", False),
+            ("some-other-name", ".", True),
+        ],
+        ids=["a-client-named-like-the-daemon", "the-daemon-under-another-name"],
+    )
+    def test_the_place_of_the_source_decides_and_not_the_name(
+        self,
+        outrun: ContractStalenessHandler,
+        tmp_path: Path,
+        name: str,
+        source_in: str,
+        told: bool,
+    ) -> None:
+        root = tmp_path / name
+        (root / source_in / "src" / "claude_code_hooks_daemon").mkdir(parents=True)
+        (root / ".claude").mkdir(exist_ok=True)
+        config = root / ".claude" / "hooks-daemon.yaml"
+        config.write_text("version: 1.0\n", encoding="utf-8")
+        run_git(root, "init", "-q")
+        run_git(root, "remote", "add", "origin", f"https://example.com/org/{name}.git")
+        ProjectContext.initialize(config)
+        outrun.self_install_reader = ProjectContext.self_install_mode
+        assert bool(outrun.handle(_hook_input()).context) is told
 
 
 class TestReviewDriftAdvisory:
