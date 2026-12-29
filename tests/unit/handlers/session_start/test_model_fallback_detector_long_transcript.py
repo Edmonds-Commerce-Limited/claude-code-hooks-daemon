@@ -121,6 +121,21 @@ def test_one_answer_settles_every_earlier_record_of_its_model(
     assert "recovered" in text.lower()
 
 
+def test_a_second_record_of_a_settled_model_is_open_again(
+    handler: ModelFallbackDetectorHandler, tmp_path: Path
+) -> None:
+    entries = [_record(), _said(_FIRST), _record(second=1)]
+    still_off = _answer(handler, tmp_path / "t.jsonl", entries)
+    assert "MODEL FALLBACK DETECTED" in still_off
+
+
+def test_and_it_is_settled_once_the_model_answers_again(
+    handler: ModelFallbackDetectorHandler, tmp_path: Path
+) -> None:
+    entries = [_record(), _said(_FIRST), _record(second=1), _said(_FIRST)]
+    assert "MODEL FALLBACK DETECTED" not in _answer(handler, tmp_path / "t.jsonl", entries)
+
+
 @pytest.mark.parametrize("back_on", [_FIRST, _SECOND])
 def test_two_records_of_different_models_are_settled_each_by_its_own(
     handler: ModelFallbackDetectorHandler, tmp_path: Path, back_on: str
