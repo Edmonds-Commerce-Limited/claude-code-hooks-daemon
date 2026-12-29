@@ -48,8 +48,8 @@ or plans them.
 ### Phase 2: Hand over
 
 - [x] ✅ **Task 2.1**: Triage by the reviewing seat of the section 7 findings into fix tasks or allowlist entries (ruling in AUDIT.md section 7)
-- [ ] ⬜ **Task 2.2**: Allowlist changes the triage assigns here (findings 3, 8, 9, 10), once the coordinator lifts the record-only limit
-- [ ] ⬜ **Task 2.3**: Landed by .4 through the release line after findings 1, 2 and issue 1278
+- [x] ✅ **Task 2.2**: Allowlist changes the triage assigns here (findings 3, 8, 9, 10), once the coordinator lifts the record-only limit
+- [x] ✅ **Task 2.3**: Landed by .4 through the release line after findings 1, 2 and issue 1278
 
 ## Success Criteria
 
