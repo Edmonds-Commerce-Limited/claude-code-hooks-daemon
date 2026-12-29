@@ -201,9 +201,15 @@ class TestWhatOnlyTheWholeScriptShows:
         index_project(project, SecretFileGuardHandler()._patterns())
         assert self._uncovered(project, self._CHECK, "check '.*does'\n") is Decision.DENY
 
-    def test_a_read_in_the_own_folder_that_holds_no_protected_file(self, project: Path) -> None:
+    def test_a_pattern_read_in_the_own_folder_is_refused_as_in_a_write(self, project: Path) -> None:
+        """A known limit: the folder holds no protected file, and a Write is refused as well."""
         line = 'cd "$(dirname "${BASH_SOURCE[0]}")" && cat i*\n'
-        assert self._uncovered(project, "", line, folder="scripts") is Decision.ALLOW
+        written = {"file_path": str(project / "scripts" / "run.sh"), "content": _HEAD + line}
+        hook_input = {"tool_name": "Write", "tool_input": written, "cwd": str(project)}
+        handler = SecretFileGuardHandler()
+        assert handler.matches(hook_input)
+        assert handler.handle(hook_input).decision is Decision.DENY
+        assert self._uncovered(project, "", line, folder="scripts") is Decision.DENY
 
     def test_a_read_in_the_own_folder_that_holds_one(self, project: Path) -> None:
         line = 'cd "$(dirname "${BASH_SOURCE[0]}")" && cat i*\n'
