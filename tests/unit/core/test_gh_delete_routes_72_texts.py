@@ -17,7 +17,9 @@ _ALLOWED = {
     "text-10": "for s in 0123abc 4567def; do gh api \"repos/o/n/commits/$s\" --jq '.sha'; done",
     "text-11": "cd sub && for s in 0123abc 4567def; do gh api repos/o/n/commits/$s --jq '.sha'; done",
     "text-12": "cd sub && for s in 0123abc 4567def; do gh api \"repos/o/n/commits/$s\" --jq '.sha'; done",
-    "text-13": "for s in 0123abc 4567def; do gh api repos/$R/commits/$s --jq '.sha'; done",
+    # Known limit: nothing in the line sets the name in the address.
+    "text-13-known-limit": "for s in 0123abc 4567def; do gh api repos/$R/commits/$s --jq '.sha'; done",
+    "other-name-known-limit": "for s in 0123abc 4567def; do gh api repos/$X/commits/$s --jq '.sha'; done",
     "text-14": "for s in 0123abc 4567def; do gh api \"repos/$R/commits/$s\" --jq '.sha'; done",
     "text-15": 'gh api repos/o/n/tarball/0123abc > a.tgz && tar -xzf a.tgz && echo "$(ls | wc -l)"',
     "text-16": 'R=o/n; gh api repos/$R/tarball/0123abc > a.tgz && tar -xzf a.tgz && echo "$(ls | wc -l)"',

@@ -24,7 +24,12 @@ _READS = {
     "bracket": f'for a in b c; do [ "$a" = b ] && {_READ}; done',
     "tested": f'for a in b c; do test "$a" = b && {_READ}; done',
     "sorted-and-counted": f"{_READ} | sort -k2,2 -rn | uniq -c",
-    "archive": f"{_READ} > a.tar && tar -xzf a.tar -C b --strip-components=1",
+    "archive": f"{_READ} > a.tar && tar -x -z -f a.tar",
+    "removed": f"{_READ}; rm b.txt; rm -f a/b.txt .github/c.txt",
+    "removed-in-a-loop": f"for a in b c; do {_READ} > $a.txt; rm -f $a.txt; done",
+    "made": f"mkdir a; mkdir -p b/c; {_READ} > b/c/d.json",
+    "made-in-a-new-folder": f'D=$(mktemp -d); mkdir -p "$D/a"; {_READ} > "$D/a/b.json"',
+    "folder-from-the-root": f"cd /srv/x && {_READ} 2> /dev/null",
     "pattern-that-ends-a-line": f'{_READ} | grep -E "main$"',
 }
 
@@ -75,10 +80,21 @@ _NOT_READ = {
     "loop-that-never-ends": f"for a in b; do {_READ}",
     "loop-over-nothing": f"for a in ; do {_READ}; done",
     "file-in-the-folder-of-git": f"{_READ} > .git/config",
-    "name-that-bash-reads": f"IFS=a; {_READ}",
-    "name-that-gh-reads": f"GH_HOST=a; {_READ}",
     "value-in-front-of-a-command": f"A=b {_READ}",
 }
+#: Names a line may give a value: nothing reads them.
+_FREE_NAMES = [
+    *("K", "AB", "R2D", "a", "repo", "run_id", "j2"),
+    *("REPO", "OWNER", "BRANCH", "HEAD", "BASE", "COMMIT", "NAME", "FILE"),
+]
+#: Names that the shell or a program may read, and names of a form that is not taken.
+_OTHER_NAMES = [
+    *("PATH", "HOME", "PAGER", "BASH_ENV", "LD_PRELOAD", "TAR_OPTIONS", "XDG_CONFIG_HOME"),
+    *("GH_PAGER", "GH_CONFIG_DIR", "GH_REPO", "GH_HOST"),
+    *("IFS", "ENV", "PWD", "UID", "TZ", "TMP", "PS4"),
+    *("histchars", "auto_resume", "path", "https_proxy"),
+    *("LONGER", "A_B", "Mixed", "_a"),
+]
 
 
 @pytest.mark.parametrize("command", _READS.values(), ids=_READS)
@@ -89,6 +105,24 @@ def test_a_line_that_only_reads_is_one(command: str) -> None:
 @pytest.mark.parametrize("command", _NOT_READ.values(), ids=_NOT_READ)
 def test_a_line_that_may_do_more_is_none(command: str) -> None:
     assert only_reads_through_gh(command) is False
+
+
+@pytest.mark.parametrize("name", _FREE_NAMES)
+def test_a_name_that_nothing_reads_may_be_set(name: str) -> None:
+    assert only_reads_through_gh(f"{name}=repos/o/n; gh api ${name}/commits/main") is True
+
+
+@pytest.mark.parametrize("name", _OTHER_NAMES)
+def test_any_other_name_ends_the_reading(name: str) -> None:
+    assert only_reads_through_gh(f"{name}=a; {_READ}") is False
+
+
+@pytest.mark.parametrize(
+    ("name", "is_read"),
+    [("K", True), ("run_id", True), ("PATH", False), ("GH_REPO", False), ("https_proxy", False)],
+)
+def test_the_name_of_a_loop_is_judged_in_the_same_way(name: str, is_read: bool) -> None:
+    assert only_reads_through_gh(f"for {name} in a b; do {_READ}; done") is is_read
 
 
 def test_nested_text_ends_the_reading() -> None:

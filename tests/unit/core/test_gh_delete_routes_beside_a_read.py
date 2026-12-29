@@ -54,6 +54,72 @@ _BESIDE = {
     "method-from-an-expansion": 'gh api -X "$M" repos/o/n/commits/main',
     "method-from-a-substitution": 'gh api -X "$(cat m)" repos/o/n/commits/main',
     "body-from-a-file": "gh api repos/o/n/issues --input a.json",
+    "body-from-the-input": "echo a | gh api repos/o/n/issues --input -",
+    "post": "gh api -X POST repos/o/n/issues",
+    "put": "gh api -X PUT repos/o/n/issues/1/lock",
+    "patch": "gh api -X PATCH repos/o/n/issues/1",
+    "typed-field": "gh api repos/o/n/issues -F title=a",
+    "long-field": "gh api repos/o/n/issues --field title=a",
+    "long-raw-field": "gh api repos/o/n/issues --raw-field title=a",
+    "mutation": "gh api graphql -f query='mutation { deleteRef(input: {refId: \"a\"}) { a } }'",
+    "query-in-a-variable": 'gh api graphql -f query="$Q"',
+    "header-that-names-a-method": f"{_PLAIN} -H 'X-HTTP-Method-Override: DELETE'",
+    # Deletes by other means. The two of git are judged by the guard for git as well.
+    "release-delete": "gh release delete v1",
+    "repository-delete": "gh repo delete o/n",
+    "push-that-deletes": "git push --delete origin main",
+    "push-of-nothing": "git push origin :main",
+}
+#: Programs that change what they are not to change here: a place that is not named in the line, one
+#: outside of the folder where it starts, or the folder of git.
+_CHANGES_A_FILE = {
+    "remove-the-folder-of-git": "rm -rf .git",
+    "remove-everything": "rm -rf /",
+    "remove-a-folder": "rm -r a",
+    "remove-in-the-folder-of-git": "rm -f .git/config",
+    "remove-from-the-root": "rm -f /etc/a",
+    "remove-above": "rm -f ../a",
+    "remove-above-on-the-way": "rm -f a/../../b",
+    "remove-in-the-home-folder": "rm -f ~/a",
+    "remove-what-a-pattern-matches": "rm -f *",
+    "remove-behind-a-value": "S=.git; rm -f $S/config",
+    "remove-behind-a-printed-value": "S=$(git rev-parse HEAD); rm -f $S/a",
+    "remove-behind-a-name-that-is-not-set": "rm -f $S/a",
+    "remove-behind-a-quoted-name-that-is-not-set": 'rm -f "$S/a"',
+    "remove-behind-a-name-set-in-a-condition": "test -f a && S=b; rm -f $S/a",
+    "remove-one-of-a-loop": "for a in b ../c; do rm -f $a; done",
+    "unpack-into-the-folder-of-git": "tar -xzf a -C .git",
+    "unpack-into-the-root": "tar -xzf a -C /",
+    "unpack-above": "tar -xzf a -C ..",
+    "unpack-into-a-folder": "tar -xzf a -C b",
+    "unpack-into-a-folder-by-the-long-option": "tar -xzf a --directory=b",
+    "unpack-what-a-file-names": "tar -xzf a -T b",
+    "unpack-without-the-first-folder": "tar -xzf a --strip-components=1",
+    "unpack-from-another-host": "tar -xzf b:a",
+    "pack": "tar -czf a b",
+    "make-in-the-folder-of-git": "mkdir -p .git/a",
+    "make-from-the-root": "mkdir -p /a",
+    "write-from-the-root": "echo a > /etc/a",
+    "write-in-the-folder-of-git": "echo a > .git/config",
+    "write-behind-a-name-that-is-not-set": 'echo a > "$S/a"',
+    "write-with-awk": "awk '{print \";\" > \"a.txt\"}' b.txt",
+    "write-with-awk-over-two-lines": "awk '{print $1,\n$2 > \"a.txt\"}' b.txt",
+    "write-with-base64": "base64 -o a.txt b.txt",
+    "write-with-sort": "sort -T .git a.txt",
+    "make-a-new-file-in-the-folder-of-git": "mktemp .git/aXXX",
+    "go-into-the-folder-of-git-and-remove": "cd .git && rm -f config",
+    "go-to-the-root-and-remove": "cd / && rm -f a",
+    "go-home-and-remove": "cd && rm -f a",
+    "go-where-a-name-says-and-remove": 'cd "$X" && rm -f a',
+}
+#: The method of a delete, in other spellings and places.
+_METHODS = {
+    "long": "gh api --method DELETE {ref}",
+    "long-with-a-sign": "gh api --method=DELETE {ref}",
+    "in-one-word": "gh api -XDELETE {ref}",
+    "small-letters": "gh api -X delete {ref}",
+    "behind-the-address": "gh api {ref} -X DELETE",
+    "in-one-word-behind-the-address": "gh api {ref} -XDELETE",
 }
 _READ_OF_A_VALUE = f"gh api $K/{_REFS}"
 _VALUES = {
@@ -84,6 +150,34 @@ def test_a_delete_beside_reads_is_one_wherever_it_stands(shape: str, place: str)
 @pytest.mark.parametrize("line", ["{read}; {beside}", "{beside}; {read}"], ids=["last", "first"])
 def test_a_line_with_more_than_reads_is_judged_as_before(line: str, read: str, beside: str) -> None:
     assert names_a_gh_delete(line.format(read=read, beside=beside)) is True
+
+
+@pytest.mark.parametrize("changes", _CHANGES_A_FILE.values(), ids=_CHANGES_A_FILE)
+@pytest.mark.parametrize("read", [_LOOP, _VALUE], ids=["loop", "value"])
+@pytest.mark.parametrize("line", ["{read}; {changes}", "{changes}; {read}"], ids=["last", "first"])
+def test_a_line_that_changes_another_place_is_judged_as_before(
+    line: str, read: str, changes: str
+) -> None:
+    assert names_a_gh_delete(line.format(read=read, changes=changes)) is True
+
+
+@pytest.mark.parametrize("method", _METHODS.values(), ids=_METHODS)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        f"{_LOOP}; for b in main dev; do {{delete}}; done",
+        f"{_VALUE}; B={_REF}; {{delete}}",
+    ],
+    ids=["loop", "value"],
+)
+def test_a_delete_is_one_in_every_spelling(shape: str, method: str) -> None:
+    ref = f"{_REF}/$b" if "for b" in shape else "$B/main"
+    assert names_a_gh_delete(shape.format(delete=method.format(ref=ref))) is True
+
+
+def test_known_limit_a_header_that_names_a_method_is_not_read() -> None:
+    """Whether the forge obeys such a header is not known; alone, the call is taken for a read."""
+    assert names_a_gh_delete(f"{_PLAIN} -H 'X-HTTP-Method-Override: DELETE'") is False
 
 
 @pytest.mark.parametrize("command", _VALUES.values(), ids=_VALUES)
