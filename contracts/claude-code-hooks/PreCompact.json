@@ -20,7 +20,7 @@
     "systemMessage",
     "continue"
   ],
-  "notes": "Exit 2 or decision: 'block' blocks compaction. systemMessage and continue are DISCARDED (dead-letter).",
+  "notes": "Exit 2 or decision: 'block' blocks compaction. systemMessage and continue are DISCARDED (dead-letter). Plain-text stdout is an output channel: 'When a PreCompact hook exits 0 and doesn't block, Claude Code uses its stdout as instructions for the compaction summary. Keep that stdout under 10,000 characters per hook.' Only stdout that is not a JSON output object counts as plain text.",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",

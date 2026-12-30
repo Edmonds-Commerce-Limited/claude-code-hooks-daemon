@@ -8,6 +8,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
+- [00674: hooks contract audit 2.1.358](00674-hooks-contract-audit-2-1-358/PLAN.md) - In Progress, Medium (audit record: vendored hooks contract moved from 2.1.296 to the 2.1.358 page, two new events, checker results for the coordinator in AUDIT.md section 7)
+
 - [00670: no daemon in worktree 1020](00670-no-daemon-in-worktree-1020/PLAN.md) - In Progress, High (#1020/#1006 for v3.80.14, owner rule Q44: a linked worktree, or a daemon clone inside one, never builds or starts a daemon, and worktree-reap treats the daemon's named runtime files there as regenerable)
 
 - [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)

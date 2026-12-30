@@ -28,7 +28,7 @@
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
     "cwd": "/Users/...",
     "hook_event_name": "TaskCreated",
-    "task_id": "task-001",
+    "task_id": "1",
     "task_subject": "Implement user authentication",
     "task_description": "Add login and signup endpoints",
     "teammate_name": "implementer",

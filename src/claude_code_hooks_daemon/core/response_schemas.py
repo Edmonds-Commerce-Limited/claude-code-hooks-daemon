@@ -333,8 +333,8 @@ WORKTREE_REMOVE_SCHEMA: Final[dict[str, Any]] = {
 # through to the systemMessage formatter, emitting the undefined token
 # {"decision": "deny"} — which VALIDATED under the permissive fail-open schema
 # and was silently ignored by Claude Code. These bespoke schemas re-arm the
-# tripwire: "decision" is constrained to the documented "block" (or absent
-# entirely for the continue-false events), so the old token cannot validate.
+# tripwire: "decision" is constrained to the documented "block", so the old
+# token cannot validate.
 
 #: The five universal output fields the docs define on every event.
 _UNIVERSAL_OUTPUT_PROPERTIES: Final[dict[str, Any]] = {
@@ -376,15 +376,6 @@ def _top_level_block_schema(
         }
     return {"type": "object", "properties": properties, "additionalProperties": False}
 
-
-#: TeammateIdle / TaskCompleted: blocking is ``continue: false`` + stopReason.
-#: No top-level ``decision`` exists for them, and additionalProperties: False is
-#: what rejects the historical ``{"decision": "deny"}`` shape.
-_CONTINUE_FALSE_SCHEMA: Final[dict[str, Any]] = {
-    "type": "object",
-    "properties": dict(_UNIVERSAL_OUTPUT_PROPERTIES),
-    "additionalProperties": False,
-}
 
 USER_PROMPT_EXPANSION_SCHEMA: Final[dict[str, Any]] = _top_level_block_schema(
     "UserPromptExpansion", with_context=True
@@ -436,8 +427,8 @@ def _elicitation_schema(event_name: str) -> dict[str, Any]:
 
 ELICITATION_SCHEMA: Final[dict[str, Any]] = _elicitation_schema("Elicitation")
 ELICITATION_RESULT_SCHEMA: Final[dict[str, Any]] = _elicitation_schema("ElicitationResult")
-TEAMMATE_IDLE_SCHEMA: Final[dict[str, Any]] = _CONTINUE_FALSE_SCHEMA
-TASK_COMPLETED_SCHEMA: Final[dict[str, Any]] = _CONTINUE_FALSE_SCHEMA
+TEAMMATE_IDLE_SCHEMA: Final[dict[str, Any]] = _top_level_block_schema("TeammateIdle")
+TASK_COMPLETED_SCHEMA: Final[dict[str, Any]] = _top_level_block_schema("TaskCompleted")
 
 RESPONSE_SCHEMAS: Final[dict[str, dict[str, Any]]] = {
     "PreToolUse": PRE_TOOL_USE_SCHEMA,

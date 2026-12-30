@@ -15,11 +15,14 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from tests.conftest import (
     HERMETIC_GIT_EMAIL,
     HERMETIC_GIT_NAME,
 )
+from tests.support.git_trace import git_version, upkeep_in
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -33,13 +36,14 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-class TestGlobalAndSystemConfigAreEmpty:
-    def test_global_config_is_an_empty_file_under_a_temp_dir(self, tmp_path: Path) -> None:
+class TestNoAmbientConfigIsRead:
+    def test_global_config_is_a_file_under_a_temp_dir_with_the_one_setting(
+        self, tmp_path: Path
+    ) -> None:
         global_config = Path(os.environ["GIT_CONFIG_GLOBAL"])
         assert global_config.is_file()
-        assert global_config.read_text(encoding="utf-8") == ""
         assert not global_config.is_relative_to(Path.home())
-        assert _git(tmp_path, "config", "--global", "--list").stdout == ""
+        assert _git(tmp_path, "config", "--global", "--list").stdout == "maintenance.auto=false\n"
 
     def test_system_config_is_not_consulted(self, tmp_path: Path) -> None:
         assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -101,3 +105,31 @@ class TestFixedIdentityIsSupplied:
     def test_ambient_dates_are_not_inherited(self) -> None:
         assert "GIT_AUTHOR_DATE" not in os.environ
         assert "GIT_COMMITTER_DATE" not in os.environ
+
+
+class TestGitsOwnUpkeepIsOff:
+    """Upkeep goes on behind the command that started it, so a picture of a clone can catch it."""
+
+    @pytest.mark.parametrize("step", ["commit", "fetch"])
+    @pytest.mark.parametrize("switched_on", [False, True], ids=["as-the-tests-run", "switched-on"])
+    def test_a_commit_and_a_fetch_start_it_only_where_it_is_switched_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, switched_on: bool
+    ) -> None:
+        source, clone, trace = tmp_path / "source", tmp_path / "clone", tmp_path / "trace"
+        for repository in (source, clone):
+            assert _git(tmp_path, "init", "-q", "-b", "main", str(repository)).returncode == 0
+        assert _git(source, "commit", "-q", "--allow-empty", "-m", "one").returncode == 0
+        asked = source if step == "commit" else clone
+        if switched_on:
+            for setting in ("maintenance.auto=true", "maintenance.autoDetach=false"):
+                assert _git(asked, "config", *setting.split("=")).returncode == 0
+        words = {
+            "commit": ("commit", "-q", "--allow-empty", "-m", "two"),
+            "fetch": ("fetch", "-q", str(source), "main"),
+        }[step]
+        monkeypatch.setenv("GIT_TRACE", str(trace))
+
+        assert _git(asked, *words).returncode == 0
+
+        started = upkeep_in(trace, step)
+        assert bool(started) is switched_on, (started, git_version())

@@ -1,6 +1,6 @@
 {
   "event": "TeammateIdle",
-  "block_mechanism": "exit-2-or-continue-false",
+  "block_mechanism": "exit-2-or-top-level-decision",
   "can_block": true,
   "ask_capable": false,
   "top_level_output_fields": [
@@ -8,15 +8,19 @@
     "stopReason",
     "suppressOutput",
     "systemMessage",
-    "terminalSequence"
+    "terminalSequence",
+    "decision",
+    "reason"
   ],
-  "top_level_decision_enum": null,
+  "top_level_decision_enum": [
+    "block"
+  ],
   "hook_specific_output_fields": null,
   "discarded_fields": [],
   "conditional_input_fields": {
     "agent_id": "The common agent_id field identifies the in-process teammate about to go idle. May be absent. Requires Claude Code v2.1.290 or later."
   },
-  "notes": "Exit 2 keeps the teammate working with stderr feedback; JSON {continue: false, stopReason} stops the teammate entirely.",
+  "notes": "Exit 2 keeps the teammate working with stderr feedback. JSON decision: 'block' with reason: 'the teammate receives `reason` and continues working.' continue: false is NOT a block here, it is the opposite: 'the teammate goes idle even if another of your TeammateIdle hooks blocks. The `stopReason` appears in the teammate's transcript.' Decision control table: 'Exit code 2 or `decision: \"block\"` keeps the teammate working or the task open. With `continue: false`, the teammate goes idle.' So a DENY serialised as continue: false lets the teammate go idle and also cancels any other hook's block; to keep the teammate working, use exit 2 or top-level decision: 'block'. Missing-script rule: 'when stdout is blank and stderr contains `No such file` or `can't open` in any letter case, Claude Code assumes a missing script, so exit 2 is a non-blocking error.'",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",

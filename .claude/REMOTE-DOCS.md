@@ -20,7 +20,7 @@ Re-render the index: `.claude/hooks-daemon/bin/hooks-daemon remote-docs index`
 | `code.claude.com/docs/en/code-mode.md` | https://code.claude.com/docs/en/code-mode.md | 2026-12-28 | 2027-03-28 |
 | `code.claude.com/docs/en/discover-plugins.md` | https://code.claude.com/docs/en/discover-plugins.md | 2026-12-28 | 2027-03-28 |
 | `code.claude.com/docs/en/env-vars.md` | https://code.claude.com/docs/en/env-vars.md | 2026-12-28 | 2027-03-28 |
-| `code.claude.com/docs/en/hooks.md` | https://code.claude.com/docs/en/hooks.md | 2026-12-28 | 2027-03-28 |
+| `code.claude.com/docs/en/hooks.md` | https://code.claude.com/docs/en/hooks.md | 2026-12-29 | 2027-03-29 |
 | `code.claude.com/docs/en/interactive-mode.md` | https://code.claude.com/docs/en/interactive-mode.md | 2026-12-28 | 2027-03-28 |
 | `code.claude.com/docs/en/managed-settings.md` | https://code.claude.com/docs/en/managed-settings | 2026-12-28 | 2027-03-28 |
 | `code.claude.com/docs/en/memory.md` | https://code.claude.com/docs/en/memory | 2026-12-28 | 2027-03-28 |

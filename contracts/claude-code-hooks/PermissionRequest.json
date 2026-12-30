@@ -37,9 +37,11 @@
   },
   "discarded_fields": [],
   "conditional_input_fields": {
-    "mcp_server": "Present only when the tool is an MCP tool: an object with the server's name and a source saying where its definition came from (see the PreToolUse mcp_server entry). Requires Claude Code v2.1.274 or later."
+    "mcp_server": "Present only when the tool is an MCP tool: an object with the server's name and a source saying where its definition came from (see the PreToolUse mcp_server entry). Requires Claude Code v2.1.274 or later.",
+    "model": "Not in the example. Upstream: 'ID of the model in use' ... 'Inside a subagent, the subagent's model. Present for events such as `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, and `SubagentStop` on Claude Code v2.1.345 or later.'",
+    "context_window": "Not in the example. Upstream: 'Object whose `context_window_size` field is the model's context window in tokens' ... 'Present for events such as `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, and `SubagentStop` on Claude Code v2.1.345 or later.'"
   },
-  "notes": "decision.behavior is 'allow' | 'deny' ONLY \u2014 the docs define no 'ask'. The deny explanation field is decision.message; the docs define no additionalContext for this event.",
+  "notes": "decision.behavior is 'allow' | 'deny' ONLY \u2014 the docs define no 'ask'. The deny explanation field is decision.message; the docs define no additionalContext for this event. 'Claude Code doesn't read exit code 2 as a decision on this event.' Monitor: 'A `PreToolUse` or `PermissionRequest` hook with a `Bash` matcher also runs on shell commands Claude starts with the Monitor tool, but its `allow` and `updatedInput` have no effect on them.'",
   "input_example": {
     "session_id": "abc123",
     "transcript_path": "/Users/.../.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
