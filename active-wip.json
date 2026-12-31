@@ -1,4 +1,11 @@
 {
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "branch": "release/3.88.16-b",
+      "seat": "agent",
+      "reason": "created under a reserved name",
+      "set_at": "2026-12-31T13:26:28Z"
+    }
+  ]
 }
